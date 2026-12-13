@@ -1522,6 +1522,9 @@ struct SiloTitleView: View {
     @State private var presentation: SiloPlayerPresentation?
     @State private var versions: [SiloFileVersion] = []
     @State private var selectedFileID: String?
+    @State private var defaultTrackFileID: String?
+    @State private var trackPickerScope: TitleSectionRequest?
+    @State private var trackSelection = PlaybackTrackSelection()
     @State private var updating = false
     @State private var updateError: String?
     @State private var showingAddToCollection = false
@@ -1530,6 +1533,12 @@ struct SiloTitleView: View {
         guard let detail, detail.id == summary.id, let detailsProfile,
               [.movie, .series, .episode].contains(detail.kind) else { return nil }
         return TitleSectionRequest(titleID: detail.id, profile: detailsProfile, revision: detailRevision)
+    }
+
+    private var editionForTrackChoices: SiloFileVersion? {
+        guard let trackPickerScope, trackPickerScope == titleSectionRequest else { return nil }
+        let id = selectedFileID ?? defaultTrackFileID
+        return versions.first { $0.id == id }
     }
 
     private var seriesEpisodeRequest: TitleSectionRequest? {
@@ -1551,6 +1560,7 @@ struct SiloTitleView: View {
                 if [.movie, .episode].contains(title.kind) {
                     playButtons(for: title)
                     if versions.count > 1 { versionMenu }
+                    playbackTrackPickers
                 } else if title.kind == .series {
                     seriesPlayControls
                 }
@@ -1621,6 +1631,9 @@ struct SiloTitleView: View {
             SiloPlaybackCover(client: client, presentation: selected, onSessionError: onSessionError)
         }
         .task { await load() }
+        .onChange(of: editionForTrackChoices?.id, initial: true) { _, fileID in
+            if let fileID { trackSelection.changeSource(to: fileID) }
+        }
         .task(id: titleSectionRequest) {
             if let titleSectionRequest { await loadSimilar(titleSectionRequest) }
         }
@@ -1755,8 +1768,20 @@ struct SiloTitleView: View {
         if let homeOpening {
             guard let detailsProfile, homeOpening.matches(title, profile: detailsProfile) else { return }
         }
-        presentation = .catalog(title, start: start, selectedFileID: selectedFileID,
-                                forProfile: homeOpening?.profile ?? episodeProfile, seasonContext: seasonContext)
+        let tracks = trackSelection.isExplicit && editionForTrackChoices?.id == trackSelection.sourceID ? trackSelection : nil
+        presentation = .catalog(title, start: start, selectedFileID: tracks?.sourceID ?? selectedFileID,
+                                forProfile: homeOpening?.profile ?? (tracks == nil ? episodeProfile : trackPickerScope?.profile),
+                                seasonContext: seasonContext, trackSelection: tracks)
+    }
+
+    @ViewBuilder private var playbackTrackPickers: some View {
+        if let edition = editionForTrackChoices, trackSelection.sourceID == edition.id {
+            let audio = edition.indexedAudioTracks ?? []
+            let subtitles = edition.indexedSubtitleTracks
+            NativePlaybackTrackPickers(audio: audio.count > 1 ? audio.map { .init(id: $0.index, title: $0.title) } : [],
+                                       subtitles: subtitles.map { .init(id: $0.index, title: $0.title) },
+                                       selection: $trackSelection, accessibilityPrefix: "silo.preplay")
+        }
     }
 
     private var versionMenu: some View {
@@ -1949,9 +1974,14 @@ struct SiloTitleView: View {
     private func load() async {
         loading = true
         error = nil
+        trackPickerScope = nil
         defer { loading = false }
         do {
             guard let profile = await client.activeProfile else { throw SiloClientError.profileRequired }
+            if detailsProfile != profile {
+                trackSelection = PlaybackTrackSelection()
+                selectedFileID = nil
+            }
             if let homeOpening, !homeOpening.permits(profile) { throw CancellationError() }
             if summary.kind != .season {
                 let authorized = try await client.detail(summary, forProfile: profile)
@@ -2011,19 +2041,26 @@ struct SiloTitleView: View {
     }
 
     private func loadVersions(_ title: SiloTitle, for profile: SiloClient.ProfileIdentity) async {
+        guard let request = titleSectionRequest, request.profile == profile, request.titleID == title.id else { return }
         do {
             let available = try await client.playbackVersions(title, forProfile: profile)
-            guard !Task.isCancelled, await client.activeProfile == profile else { return }
+            guard !Task.isCancelled, await client.activeProfile == profile, request == titleSectionRequest else { return }
             let counts = Dictionary(grouping: available, by: \.id)
             versions = available.filter { counts[$0.id]?.count == 1 }
+            defaultTrackFileID = available.first.flatMap { counts[$0.id]?.count == 1 ? $0.id : nil }
             if !versions.contains(where: { $0.id == selectedFileID }) { selectedFileID = nil }
+            guard versions.contains(where: { ($0.indexedAudioTracks?.count ?? 0) > 1 || !$0.indexedSubtitleTracks.isEmpty }),
+                  (try? await client.canPickPlaybackTracks(forProfile: profile)) == true,
+                  !Task.isCancelled, await client.activeProfile == profile, request == titleSectionRequest else { return }
+            trackPickerScope = request
         } catch is CancellationError {
             return
         } catch {
-            guard !Task.isCancelled, await client.activeProfile == profile else { return }
+            guard !Task.isCancelled, await client.activeProfile == profile, request == titleSectionRequest else { return }
             if !onSessionError(error) {
                 versions = []
                 selectedFileID = nil
+                defaultTrackFileID = nil
             }
         }
     }

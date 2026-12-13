@@ -9,9 +9,22 @@ extension SiloClient {
         return result.items
     }
 
+    func canPickPlaybackTracks(forProfile profile: ProfileIdentity) async throws -> Bool {
+        let capabilities = try await playbackCapabilities(forProfile: profile)
+        return capabilities.canPinFile
+    }
+
+    private func playbackCapabilities(forProfile profile: ProfileIdentity) async throws -> SiloPlaybackCapabilities {
+        let capabilities: SiloPlaybackCapabilities = try await decoded(["playback", "capabilities"], forProfile: profile)
+        guard capabilities.allowed, capabilities.protocols.contains(3), !capabilities.installationID.isEmpty else {
+            throw SiloClientError.playbackUnavailable
+        }
+        return capabilities
+    }
+
     func startPlayback(_ item: SiloTitle, startSeconds: Double, selectedFileID: String? = nil,
                        formFactor: String = "phone", forProfile expected: ProfileIdentity? = nil,
-                       chromecast: Bool = false) async throws -> SiloPlaybackSession {
+                       chromecast: Bool = false, trackSelection: PlaybackTrackSelection? = nil) async throws -> SiloPlaybackSession {
         guard let profile = expected ?? activeProfile else { throw SiloClientError.profileRequired }
         guard activeProfile == profile else { throw CancellationError() }
         if chromecast {
@@ -29,13 +42,22 @@ extension SiloClient {
         } else {
             version = defaultVersion
         }
+        if let trackSelection {
+            guard !chromecast, [.movie, .episode].contains(item.kind),
+                  versions.filter({ $0.id == version.id }).count == 1,
+                  trackSelection.validated(for: version.id, audio: version.indexedAudioTracks?.map(\.index) ?? [],
+                                           subtitles: version.indexedSubtitleTracks.map(\.index)) == trackSelection else {
+                throw SiloClientError.playbackUnavailable
+            }
+        }
         let seriesID = SiloEpisodeIdentity(item.id).flatMap { $0.matches(item) ? $0.seriesID : nil }
         let creditTitleID = item.kind == .movie || item.kind == .episode ? item.id : nil
         let source = SiloPlaybackSource(fileID: version.id, catalogTitleID: item.id, seriesID: seriesID,
                                         creditTitleID: creditTitleID, versions: versions,
                                         selectedEdition: version.id != defaultVersion.id)
         return try await beginPlayback(source, startSeconds: startSeconds, formFactor: formFactor, forProfile: profile,
-                                       chromecast: chromecast)
+                                       chromecast: chromecast, tracks: trackSelection,
+                                       subtitles: version.indexedSubtitleTracks)
     }
 
     func startExtraPlayback(_ extraID: String, parent: SiloTitle, forProfile profile: ProfileIdentity,
@@ -48,16 +70,15 @@ extension SiloClient {
     }
 
     private func beginPlayback(_ source: SiloPlaybackSource, startSeconds: Double, formFactor: String,
-                               forProfile profile: ProfileIdentity, chromecast: Bool = false) async throws -> SiloPlaybackSession {
-        let capabilities: SiloPlaybackCapabilities = try await decoded(["playback", "capabilities"], forProfile: profile)
-        guard capabilities.allowed, capabilities.protocols.contains(3), !capabilities.installationID.isEmpty else {
-            throw SiloClientError.playbackUnavailable
-        }
-        let pinsEdition = (source.selectedEdition || chromecast) && capabilities.features?.contains("fixed_media_file_v1") == true
+                               forProfile profile: ProfileIdentity, chromecast: Bool = false,
+                               tracks: PlaybackTrackSelection? = nil, subtitles: [SiloPreplaySubtitle] = []) async throws -> SiloPlaybackSession {
+        let capabilities = try await playbackCapabilities(forProfile: profile)
+        guard tracks == nil || capabilities.canPinFile else { throw SiloClientError.playbackUnavailable }
+        let pinsEdition = (source.selectedEdition || chromecast || tracks != nil) && capabilities.canPinFile
         let fixedFileID = pinsEdition || chromecast || source.catalogTitleID == nil ? source.fileID : nil
         let body = try SiloPlaybackRequest.body(installationID: capabilities.installationID, fileID: source.fileID,
                                                 profileID: profile.id, start: startSeconds, formFactor: formFactor,
-                                                fixedFile: pinsEdition, chromecast: chromecast)
+                                                fixedFile: pinsEdition, chromecast: chromecast, tracks: tracks)
         let response: SiloPlaybackDecision = try await decoded(["playback", "start"], method: "POST", body: body, forProfile: profile)
         guard response.outcome == "playable", let plan = response.plan, let id = response.id ?? plan.id, !id.isEmpty else {
             throw SiloClientError.playbackUnavailable
@@ -69,6 +90,9 @@ extension SiloClient {
                 throw SiloClientError.playbackUnavailable
             }
             let media = try playerPlan(plan, sessionID: id, fallbackFileID: source.fileID, forProfile: profile, chromecast: chromecast)
+            if let tracks {
+                try verifyPreplayTracks(tracks, fileID: source.fileID, subtitles: subtitles, decision: plan, media: media)
+            }
             return SiloPlaybackSession(client: self, plan: media, decision: plan, start: body, sessionID: id,
                                        installationID: capabilities.installationID, profile: profile,
                                        titleID: source.catalogTitleID, seriesID: source.seriesID, creditTitleID: source.creditTitleID,
@@ -81,6 +105,37 @@ extension SiloClient {
                 _ = try? await send(["playback", id], method: "DELETE", body: body, forProfile: profile)
             }
             throw error
+        }
+    }
+
+    private func verifyPreplayTracks(_ selection: PlaybackTrackSelection, fileID: String, subtitles: [SiloPreplaySubtitle],
+                                     decision: SiloPlaybackDecision.Plan, media: SiloPlaybackPlan) throws {
+        // Original HTTP can leave the selection up to AVPlayer. The authorized HLS plan must name the choice.
+        guard decision.effectiveFileID == fileID, media.isHLS else { throw SiloClientError.incompatibleStream }
+        if let audio = selection.audioIndex, media.selectedAudioID != "file:\(fileID):audio:\(audio)" {
+            throw SiloClientError.incompatibleStream
+        }
+        switch selection.subtitles {
+        case .automatic: break
+        case .off:
+            let mode = decision.subtitles?.mode
+            guard decision.selectedTracks?.subtitle == nil, decision.subtitles?.trackID == nil,
+                  mode == nil || mode == "off" || mode == "none" else { throw SiloClientError.incompatibleStream }
+        case .track(let index):
+            let identifier = "file:\(fileID):subtitle:\(index)"
+            let track = decision.selectedTracks?.subtitle
+            let expected = subtitles.first { $0.index == index }
+            let choices = decision.subtitles?.inventory?.filter { $0.trackID == identifier && $0.index == index }
+            guard let expected, let choices, choices.count == 1, let delivered = choices.first,
+                  delivered.source == expected.source, track?.id == identifier, track?.index == nil || track?.index == index,
+                  decision.subtitles?.trackID == identifier,
+                  media.selectedSubtitleID == identifier || media.embeddedSubtitles.sidecar?.id == identifier
+                    || media.embeddedSubtitles.burnedSubtitleID == identifier else { throw SiloClientError.incompatibleStream }
+            if expected.source == "embedded", let containerIndex = expected.containerIndex,
+               let url = delivered.url, let query = URLComponents(string: url)?.queryItems {
+                let reported = query.filter { $0.name == "embedded_stream_index" }.map(\.value)
+                guard reported.isEmpty || reported == [String(containerIndex)] else { throw SiloClientError.incompatibleStream }
+            }
         }
     }
 
@@ -545,6 +600,8 @@ private struct SiloPlaybackCapabilities: Decodable {
     let protocols: [Int]
     let allowed: Bool
     let features: [String]?
+    var canPinFile: Bool { features?.contains("fixed_media_file_v1") == true }
+
     enum CodingKeys: String, CodingKey {
         case installationID = "installation_id"
         case protocols = "protocol_versions"
@@ -690,7 +747,7 @@ private enum SiloPlaybackRequest {
     }
 
     static func body(installationID: String, fileID: String, profileID: String, start: Double,
-                     formFactor: String, fixedFile: Bool, chromecast: Bool) throws -> Data {
+                     formFactor: String, fixedFile: Bool, chromecast: Bool, tracks: PlaybackTrackSelection?) throws -> Data {
         // Declare only AVPlayer's baseline support. A server can remux or transcode other sources to HLS.
         let video = chromecast ? ["h264", "vp8", "vp9"] : ["h264", "hevc"]
         let audio = chromecast ? ["aac", "mp3", "vorbis", "opus"] : ["aac", "ac3", "eac3", "alac", "mp3"]
@@ -718,7 +775,7 @@ private enum SiloPlaybackRequest {
             "app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
             "device": ["platform": chromecast ? "chromecast" : platform, "manufacturer": chromecast ? "Google" : "Apple"],
             "output": ["display": ["hdr_evidence": "unknown"]],
-            "deliveries": ["original_http": delivery(containers: direct, supported: true, video: video, audio: audio),
+            "deliveries": ["original_http": delivery(containers: direct, supported: tracks == nil, video: video, audio: audio),
                            "progressive": delivery(containers: [], supported: false, video: video, audio: audio),
                            "hls": delivery(containers: ["hls"], supported: true,
                                            video: chromecast ? ["h264"] : video, audio: chromecast ? ["aac", "mp3"] : audio)]
@@ -731,6 +788,8 @@ private enum SiloPlaybackRequest {
             "start_position": start.isFinite ? max(0, start) : 0
         ]
         if fixedFile { fields["allow_alternate_versions"] = false }
+        if let audio = tracks?.audioIndex { fields["audio_track_index"] = audio }
+        if case .track(let subtitle) = tracks?.subtitles { fields["subtitle_track_index"] = subtitle }
         return try JSONSerialization.data(withJSONObject: fields)
     }
 }

@@ -65,6 +65,226 @@ final class SiloPlaybackTests: XCTestCase {
         XCTAssertEqual(counts.stop, 1)
     }
 
+    // Flutter's Silo start tests translate a file-local audio ordinal and sidecar-first subtitle order.
+    func testPreplayPinsTheAuthorizedEditionAndConfirmsBothTracksOnTheSourceClock() async throws {
+        let title = try preplayTitle()
+        let edition = try XCTUnwrap(title.versions?.last)
+        XCTAssertEqual(edition.indexedSubtitleTracks.map(\.index), [0, 1, 2])
+        XCTAssertEqual(edition.indexedSubtitleTracks.map(\.title), ["Sidecar One", "Sidecar Two", "Embedded Choice"])
+        let counts = PlaybackRequests()
+        let client = makeClient { request in
+            switch request.url?.path {
+            case "/moon/api/v2/auth/login": return Self.authentication
+            case "/moon/api/v2/playback/capabilities": return Self.preplayCapabilities
+            case "/moon/api/v2/playback/start":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test+token")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Id"), "family")
+                let body = try Self.body(request)
+                XCTAssertEqual(body["file_id"] as? String, "alternate")
+                XCTAssertEqual(body["allow_alternate_versions"] as? Bool, false)
+                XCTAssertEqual(body["audio_track_index"] as? Int, 1)
+                XCTAssertEqual(body["subtitle_track_index"] as? Int, 2)
+                XCTAssertEqual(body["start_position"] as? Double, 600)
+                let context = try XCTUnwrap(body["client_playback_context"] as? [String: Any])
+                let deliveries = try XCTUnwrap(context["deliveries"] as? [String: [String: Any]])
+                XCTAssertEqual(deliveries["original_http"]?["enabled"] as? Bool, false)
+                XCTAssertEqual(deliveries["hls"]?["enabled"] as? Bool, true)
+                return Self.preplayPlan()
+            case "/moon/api/v2/playback/session-1/progress":
+                let body = try Self.body(request)
+                XCTAssertEqual(body["position"] as? Double, 605)
+                await counts.progress()
+                return (Data(), 204)
+            case "/moon/api/v2/playback/session-1":
+                XCTAssertEqual(request.httpMethod, "DELETE")
+                await counts.stop()
+                return (Data(), 204)
+            default: return try Self.unexpected(request)
+            }
+        }
+        try await open(client)
+        let profile = await client.activeProfile
+        let canPick = try await client.canPickPlaybackTracks(forProfile: XCTUnwrap(profile))
+        XCTAssertTrue(canPick)
+        let playback = try await client.startPlayback(title, startSeconds: 600, selectedFileID: "alternate",
+                                                       forProfile: profile, trackSelection: preplaySelection())
+        XCTAssertEqual(playback.plan.fileID, "alternate")
+        XCTAssertEqual(playback.plan.selectedAudioID, "file:alternate:audio:1")
+        XCTAssertEqual(playback.plan.embeddedSubtitles.selected?.id, "file:alternate:subtitle:2")
+        XCTAssertNotNil(playback.plan.embeddedSubtitles.sidecar)
+        try await playback.progress(playerSeconds: 15, paused: true)
+        try await playback.stop(playerSeconds: 16)
+        let writes = await counts.counts
+        XCTAssertEqual(writes.progress, 1)
+        XCTAssertEqual(writes.stop, 1)
+    }
+
+    func testPreplayRejectsARefusedTrackOrSubstitutedFileBeforeReportingAndReleasesThePlan() async throws {
+        let invalid: [@Sendable () -> (Data, Int)] = [
+            { Self.preplayPlan(file: "different") },
+            { Self.preplayPlan(audio: 0) },
+            { Self.preplayPlan(subtitle: 1) },
+            { Self.preplayPlan(captionSource: "external") },
+            { Self.preplayPlan(captionDelivery: "unavailable") },
+            { Self.preplayPlan(embeddedIndex: 71) },
+            { Self.preplayPlan(delivery: "original_http") },
+        ]
+        for decision in invalid {
+            let counts = PlaybackRequests()
+            let client = makeClient { request in
+                switch request.url?.path {
+                case "/moon/api/v2/auth/login": return Self.authentication
+                case "/moon/api/v2/playback/capabilities": return Self.preplayCapabilities
+                case "/moon/api/v2/playback/start": return decision()
+                case "/moon/api/v2/playback/session-1":
+                    let body = try Self.body(request)
+                    XCTAssertEqual(request.httpMethod, "DELETE")
+                    XCTAssertEqual(Set(body.keys), ["installation_id", "stop_id"])
+                    await counts.stop()
+                    return (Data(), 204)
+                default: return try Self.unexpected(request)
+                }
+            }
+            try await open(client)
+            do {
+                _ = try await client.startPlayback(preplayTitle(), startSeconds: 600, selectedFileID: "alternate",
+                                                   trackSelection: preplaySelection())
+                XCTFail("An unconfirmed choice must not install a player or report viewing progress.")
+            } catch is SiloClientError { }
+            let writes = await counts.counts
+            XCTAssertEqual(writes.progress, 0)
+            XCTAssertEqual(writes.stop, 1)
+        }
+    }
+
+    func testPreplayOffOmitsTheSubtitleIndexAndRequiresAnOffPlan() async throws {
+        for acceptsOff in [true, false] {
+            let counts = PlaybackRequests()
+            let client = makeClient { request in
+                switch request.url?.path {
+                case "/moon/api/v2/auth/login": return Self.authentication
+                case "/moon/api/v2/playback/capabilities": return Self.preplayCapabilities
+                case "/moon/api/v2/playback/start":
+                    let body = try Self.body(request)
+                    XCTAssertNil(body["subtitle_track_index"])
+                    XCTAssertNil(body["audio_track_index"])
+                    XCTAssertEqual(body["allow_alternate_versions"] as? Bool, false)
+                    return Self.preplayPlan(subtitle: acceptsOff ? nil : 2)
+                case "/moon/api/v2/playback/session-1":
+                    await counts.stop()
+                    return (Data(), 204)
+                default: return try Self.unexpected(request)
+                }
+            }
+            try await open(client)
+            var selection = PlaybackTrackSelection()
+            selection.changeSource(to: "alternate")
+            selection.subtitles = .off
+            do {
+                let playback = try await client.startPlayback(preplayTitle(), startSeconds: 0, selectedFileID: "alternate",
+                                                              trackSelection: selection)
+                XCTAssertTrue(acceptsOff)
+                XCTAssertNil(playback.plan.embeddedSubtitles.selected)
+                try await playback.stop(playerSeconds: nil)
+            } catch is SiloClientError {
+                XCTAssertFalse(acceptsOff)
+            }
+            let writes = await counts.counts
+            XCTAssertEqual(writes.stop, 1)
+        }
+    }
+
+    func testPreplayRejectsACrossEditionSelectionAndAnUnpinnableServerBeforeStarting() async throws {
+        let client = makeClient { request in
+            switch request.url?.path {
+            case "/moon/api/v2/auth/login": return Self.authentication
+            case "/moon/api/v2/playback/capabilities": return Self.capabilities
+            default: return try Self.unexpected(request)
+            }
+        }
+        try await open(client)
+        let active = await client.activeProfile
+        let canPick = try await client.canPickPlaybackTracks(forProfile: XCTUnwrap(active))
+        XCTAssertFalse(canPick)
+        for requestedFile in ["standard", "alternate"] {
+            do {
+                _ = try await client.startPlayback(preplayTitle(), startSeconds: 0, selectedFileID: requestedFile,
+                                                   trackSelection: preplaySelection())
+                XCTFail("The server and scoped edition must support track choices before starting.")
+            } catch is SiloClientError { }
+        }
+    }
+
+    func testPreplayDoesNotOpenAnOldProfileSelectionAfterReturningToTheSameProfile() async throws {
+        let client = makeClient { request in
+            if request.url?.path == "/moon/api/v2/auth/login" { return Self.authentication }
+            return try Self.unexpected(request)
+        }
+        try await open(client)
+        let previous = await client.activeProfile
+        try await client.selectProfile(SiloProfile(id: "other", name: "Other", hasPIN: false, isPrimary: false, isChild: false))
+        try await client.selectProfile(SiloProfile(id: "family", name: "Family", hasPIN: false, isPrimary: true, isChild: false))
+        let current = await client.activeProfile
+        XCTAssertEqual(previous?.id, current?.id)
+        XCTAssertNotEqual(previous, current)
+        do {
+            _ = try await client.startPlayback(preplayTitle(), startSeconds: 0, selectedFileID: "alternate",
+                                               forProfile: XCTUnwrap(previous), trackSelection: preplaySelection())
+            XCTFail("A previous profile activation cannot open its playback choices.")
+        } catch is CancellationError { }
+    }
+
+    private func preplaySelection() -> PlaybackTrackSelection {
+        var selection = PlaybackTrackSelection()
+        selection.changeSource(to: "alternate")
+        selection.audioIndex = 1
+        selection.subtitles = .track(2)
+        return selection
+    }
+
+    private func preplayTitle() throws -> SiloTitle {
+        try JSONDecoder().decode(SiloTitle.self, from: Data("""
+        {"content_id":"movie-test","title":"Fixture","type":"movie","versions":[
+          {"file_id":"standard","audio_tracks":[{"title":"Main File"}]},
+          {"file_id":"alternate","audio_tracks":[{"title":"English"},{"title":"French"}],"subtitle_tracks":[
+            {"index":7,"embedded_title":"Embedded Choice","codec":"subrip","external":false},
+            {"index":11,"embedded_title":"Sidecar One","codec":"srt","external":true},
+            {"index":12,"embedded_title":"Sidecar Two","codec":"srt","external":true}
+          ]}
+        ]}
+        """.utf8))
+    }
+
+    private static let preplayCapabilities = json("""
+    {"allowed":true,"protocol_versions":[3],"installation_id":"install-1","features":["fixed_media_file_v1"]}
+    """)
+
+    private static func preplayPlan(file: String = "alternate", audio: Int = 1, subtitle: Int? = 2,
+                                    captionSource: String = "embedded", captionDelivery: String = "sidecar",
+                                    embeddedIndex: Int = 7, delivery: String = "server_remux_hls") -> (Data, Int) {
+        let track = subtitle.map { index in
+            ",\"subtitle\":{\"id\":\"file:alternate:subtitle:\(index)\",\"index\":\(index)}"
+        } ?? ""
+        let inventory = subtitle.map { index in
+            """
+            "mode":"render","track_id":"file:alternate:subtitle:\(index)","inventory":[{
+              "track_id":"file:alternate:subtitle:\(index)","combined_index":\(index),"source":"\(captionSource)",
+              "codec":"subrip","delivery":"\(captionDelivery)","label":"Embedded Choice",
+              "url":"/api/v2/stream/session-1/subtitles/\(index).vtt?file_id=alternate&embedded_stream_index=\(embeddedIndex)"
+            }]
+            """
+        } ?? "\"mode\":\"off\""
+        return json("""
+        {"outcome":"playable","session_id":"session-1","playback_plan":{
+          "effective_media_file_id":"\(file)","delivery":"\(delivery)","plan_id":"plan-1","plan_attempt_key":"key-1",
+          "stream":{"url":"/api/v2/playback/transcode/session-1/master.m3u8?st=signed","container":"mp4"},
+          "timeline":{"timeline_offset_seconds":590,"player_start_seconds":10},
+          "selected_tracks":{"audio":{"id":"file:alternate:audio:\(audio)","index":\(audio)}\(track)},
+          "subtitle":{\(inventory)}
+        }}
+        """, status: 201)
+    }
+
     func testVideoTimelineUsesTheAuthorizedSourceClockAndSeekWindow() throws {
         let progressive = timelinePlan(offset: 20, hls: false)
         let clock = try XCTUnwrap(progressive.videoTimeline(playerSeconds: 35, playerDuration: 180,

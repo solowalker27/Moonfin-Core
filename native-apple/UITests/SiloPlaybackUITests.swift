@@ -767,6 +767,131 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testPreplaySelectsTracksForTheExtendedSiloEditionAndCanStartWithSubtitlesOff() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_PREPLAY_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authorized Silo pre-play fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Start: Decodable, Equatable {
+                let file: String
+                let audio: Int?
+                let subtitle: Int?
+                let position: Double
+            }
+            let starts: [Start]
+            let stops: [Double?]
+            let captions: [Int]
+            let mediaReads: Int
+            let preferenceWrites: Int
+        }
+        let endpoint = address.appendingPathComponent("fixture/preplay")
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: endpoint)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        let connect = app.descendants(matching: .any)["login.silo"].firstMatch
+        for _ in 0..<22 {
+            if connect.exists && connect.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(connect)
+        type(address.absoluteString, into: app.textFields["silo.address"])
+        type("viewer", into: app.textFields["silo.username"])
+        type("fixture-password", into: app.secureTextFields["silo.password"])
+        tap(app.buttons["silo.signIn"])
+        let save = app.sheets["Save Password?"].buttons["Not Now"]
+        if save.exists { save.tap() }
+        tap(app.buttons["silo.profile.fixture-family"])
+        type("1234", into: app.secureTextFields["silo.pin"])
+        tap(app.buttons["silo.unlock"])
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+
+        let versions = app.descendants(matching: .any)["silo.versions"].firstMatch
+        let audio = app.descendants(matching: .any)["silo.preplay.audio"].firstMatch
+        let subtitles = app.descendants(matching: .any)["silo.preplay.subtitles"].firstMatch
+        let play = app.buttons["silo.play"]
+        let close = app.buttons["silo.playback.close"]
+        func closePlayback() {
+            if !close.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.42)).tap() }
+            tap(close)
+            XCTAssertTrue(close.waitForNonExistence(timeout: 6), app.debugDescription)
+        }
+        tap(versions)
+        tap(app.buttons["Extended Cut"])
+        for _ in 0..<6 where !audio.isHittable { app.swipeUp() }
+        tap(audio)
+        XCTAssertFalse(app.buttons["Standard Commentary"].exists)
+        tap(app.buttons["French Tone"])
+        tap(subtitles)
+        tap(app.buttons["Embedded Choice"])
+        for _ in 0..<6 where !versions.isHittable { app.swipeDown() }
+        tap(versions)
+        tap(app.buttons["Standard Cut"])
+        tap(versions)
+        tap(app.buttons["Extended Cut"])
+        for _ in 0..<6 where !audio.isHittable { app.swipeUp() }
+        XCTAssertTrue((audio.value as? String)?.contains("Automatic") == true || audio.label.contains("Automatic"))
+        XCTAssertTrue((subtitles.value as? String)?.contains("Automatic") == true || subtitles.label.contains("Automatic"))
+        tap(audio)
+        tap(app.buttons["French Tone"])
+        tap(subtitles)
+        tap(app.buttons["Embedded Choice"])
+        for _ in 0..<6 where !play.isHittable { app.swipeDown() }
+        tap(play)
+        XCTAssertTrue(app.staticTexts["Preselected native cue"].waitForExistence(timeout: 12), app.debugDescription)
+        var first = try await receipt()
+        for _ in 0..<24 where first.mediaReads == 0 {
+            try await Task.sleep(for: .milliseconds(250))
+            first = try await receipt()
+        }
+        XCTAssertEqual(first.starts, [.init(file: "audio-effective", audio: 1, subtitle: 2, position: 75)])
+        XCTAssertEqual(first.captions, [2])
+        XCTAssertGreaterThan(first.mediaReads, 0)
+        XCTAssertEqual(first.preferenceWrites, 0)
+        let heard = try await measureSiloAudio(endpoint.appendingPathComponent("probe"))
+        XCTAssertEqual(heard, 880, accuracy: 25)
+        closePlayback()
+
+        for _ in 0..<6 where !subtitles.isHittable { app.swipeUp() }
+        XCTAssertTrue((audio.value as? String)?.contains("French Tone") == true || audio.label.contains("French Tone"))
+        for _ in 0..<6 where !versions.isHittable { app.swipeDown() }
+        tap(versions)
+        tap(app.buttons["Standard Cut"])
+        tap(versions)
+        tap(app.buttons["Extended Cut"])
+        for _ in 0..<6 where !subtitles.isHittable { app.swipeUp() }
+        tap(subtitles)
+        tap(app.buttons["Off"])
+        for _ in 0..<6 where !play.isHittable { app.swipeDown() }
+        tap(play)
+        XCTAssertTrue(close.waitForExistence(timeout: 10), app.debugDescription)
+        var second = try await receipt()
+        for _ in 0..<24 where second.starts.count < 2 || second.mediaReads == 0 {
+            try await Task.sleep(for: .milliseconds(250))
+            second = try await receipt()
+        }
+        XCTAssertEqual(second.starts, first.starts + [.init(file: "audio-effective", audio: nil, subtitle: nil, position: 75)])
+        XCTAssertEqual(second.captions, [2])
+        XCTAssertGreaterThan(second.mediaReads, 0)
+        XCTAssertFalse(app.staticTexts["Preselected native cue"].exists)
+        closePlayback()
+        var stopped = try await receipt()
+        for _ in 0..<24 where stopped.stops.count < 2 {
+            try await Task.sleep(for: .milliseconds(250))
+            stopped = try await receipt()
+        }
+        XCTAssertEqual(stopped.preferenceWrites, 0)
+        XCTAssertEqual(stopped.stops.count, 2)
+        XCTAssertTrue(stopped.stops.allSatisfy { ($0 ?? 0) >= 75 })
+    }
+
+    @MainActor
     private func measureSiloAudio(_ probe: URL) async throws -> Double {
         let (data, response) = try await URLSession.shared.data(from: probe)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)

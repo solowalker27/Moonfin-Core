@@ -3,19 +3,19 @@ import SwiftUI
 
 enum SiloPlayerPresentation: Identifiable {
     case catalog(SiloTitle, start: Double, selectedFileID: String?, forProfile: SiloClient.ProfileIdentity? = nil,
-                 seasonContext: SiloSeasonScope? = nil)
+                 seasonContext: SiloSeasonScope? = nil, trackSelection: PlaybackTrackSelection? = nil)
     case extra(SiloLocalExtra, parent: SiloTitle, profile: SiloClient.ProfileIdentity)
 
     var id: String {
         switch self {
-        case .catalog(let title, _, _, _, _): title.id
+        case .catalog(let title, _, _, _, _, _): title.id
         case .extra(let extra, _, _): extra.id
         }
     }
 
     var title: String {
         switch self {
-        case .catalog(let title, _, _, _, _): title.title
+        case .catalog(let title, _, _, _, _, _): title.title
         case .extra(let extra, _, _): extra.title
         }
     }
@@ -177,7 +177,7 @@ private struct SiloPlayerView: View {
     @State private var didClose = false
 
     private var episodeBrowserRequest: SiloEpisodeBrowserRequest? {
-        guard case .catalog(let title, _, _, let profile?, let context) = presentation else { return nil }
+        guard case .catalog(let title, _, _, let profile?, let context, _) = presentation else { return nil }
         return SiloEpisodeBrowserRequest(current: title, seasonContext: context, profile: profile)
     }
 
@@ -187,7 +187,7 @@ private struct SiloPlayerView: View {
     }
 
     private var markerPlanID: UUID? {
-        guard case .catalog(let title, _, _, _, _) = presentation,
+        guard case .catalog(let title, _, _, _, _, _) = presentation,
               title.kind == .movie || title.kind == .episode,
               PlaybackMarkerPreferences(raw: markerActions).needsMarkers else { return nil }
         return activePlan?.subtitleRevision
@@ -226,7 +226,7 @@ private struct SiloPlayerView: View {
         guard GoogleCastCoordinator.shared != nil, !didClose, !isPreparing, !isChangingPlaybackPlan,
               !isHoldingFrame, errorMessage == nil, playback != nil, activePlan != nil,
               !player.isExternalPlaybackActive, accounts?.kidsMode.isEnabled != true,
-              case .catalog(let title, _, _, _, _) = presentation else { return false }
+              case .catalog(let title, _, _, _, _, _) = presentation else { return false }
         return title.kind == .movie || title.kind == .episode
     }
 
@@ -260,7 +260,7 @@ private struct SiloPlayerView: View {
     private func startCast(_ receiver: GoogleCastReceiver, selection: CastSelection,
                            controller: GoogleCastCoordinator) async {
         guard offersChromecast, holdsCastSelection(selection), let playback, let plan = activePlan,
-              plan.fileID == selection.fileID, case .catalog(let title, _, _, _, _) = presentation else { return }
+              plan.fileID == selection.fileID, case .catalog(let title, _, _, _, _, _) = presentation else { return }
         let playerSeconds = player.currentTime().seconds
         guard playerSeconds.isFinite else { return }
         let started = await controller.startSilo(receiver, client: client, profile: selection.profile,
@@ -746,9 +746,9 @@ private struct SiloPlayerView: View {
         #endif
         let pending = Task {
             switch presentation {
-            case .catalog(let title, let start, let fileID, let profile, _):
+            case .catalog(let title, let start, let fileID, let profile, _, let tracks):
                 try await client.startPlayback(title, startSeconds: start, selectedFileID: fileID,
-                                               formFactor: formFactor, forProfile: profile)
+                                               formFactor: formFactor, forProfile: profile, trackSelection: tracks)
             case .extra(let extra, let parent, let profile):
                 try await client.startExtraPlayback(extra.id, parent: parent, forProfile: profile, formFactor: formFactor)
             }
@@ -1180,7 +1180,7 @@ private struct SiloPlayerView: View {
     }
 
     private func loadCreditNextUp() async {
-        guard let request = creditNextUpRequest, case .catalog(let title, _, _, _, _) = presentation,
+        guard let request = creditNextUpRequest, case .catalog(let title, _, _, _, _, _) = presentation,
               let next = try? await client.nextPlaybackEpisode(after: title, in: request.episode.scope,
                                                                 forProfile: request.episode.profile),
               !Task.isCancelled, !didClose, creditNextUpRequest == request else { return }
@@ -1247,7 +1247,7 @@ private struct SiloPlayerView: View {
         guard !didClose, hasPlayed, !isPreparing, finishedEpisode == nil, pendingEpisodeAdvance == nil,
               !isChangingPlaybackPlan, markerSeek == nil,
               !previewDismissed, let request = episodeBrowserRequest, let plan = activePlan,
-              case .catalog(let title, _, _, _, _) = presentation else { return }
+              case .catalog(let title, _, _, _, _, _) = presentation else { return }
         let display = playbackAutomation.display
         guard display != .disabled, let duration = player.currentItem?.duration.seconds,
               duration.isFinite, duration > 0 else { return }
@@ -1307,7 +1307,7 @@ private struct SiloPlayerView: View {
         let playerSeconds = player.currentTime().seconds
         let preview = currentEpisodePreview
         if !previewDismissed, let timeout = playbackAutomation.siloNextUpTimeout, let plan = activePlan, playerSeconds.isFinite,
-           case .catalog(let title, _, _, _, _) = presentation {
+           case .catalog(let title, _, _, _, _, _) = presentation {
             holdFinishedEpisode(title, request: request, plan: plan, playerSeconds: playerSeconds,
                                 timeout: timeout, using: preview)
         } else if autoplayNextEpisode {
@@ -1442,7 +1442,7 @@ private struct SiloPlayerView: View {
     private func resolveFollowingEpisode(expectedID: String? = nil,
                                          using preview: EpisodePreview? = nil) async throws -> SiloPlayerPresentation? {
         guard expectedID != nil || autoplayNextEpisode, let request = episodeBrowserRequest,
-              case .catalog(let title, _, _, _, _) = presentation,
+              case .catalog(let title, _, _, _, _, _) = presentation,
               let next = try await resolveEpisodeCandidate(after: title, request: request, using: preview),
               expectedID.map({ $0 == next.title.id }) ?? autoplayNextEpisode else { return nil }
         return .catalog(next.title, start: 0, selectedFileID: nil, forProfile: request.profile, seasonContext: next.scope)

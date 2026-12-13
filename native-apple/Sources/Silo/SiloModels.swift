@@ -135,6 +135,38 @@ struct SiloAudioTrack: Equatable, Identifiable, Sendable {
     }
 }
 
+struct SiloPreplaySubtitle: Sendable {
+    let index: Int
+    let containerIndex: Int?
+    let title: String
+    let source: String
+
+    struct Metadata: Decodable, Sendable {
+        let embeddedTitle: String?
+        let language: String?
+        let codec: String?
+        let external: Bool?
+        let index: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case language, codec, external, index
+            case embeddedTitle = "embedded_title"
+        }
+
+        func choice(at index: Int) -> SiloPreplaySubtitle? {
+            guard let codec = codec?.lowercased(),
+                  TextSubtitleFormat(sidecarExtension: codec) != nil
+                    || ["mov_text", "tx3g", "hdmv_pgs_subtitle", "pgssub", "pgs", "sup"].contains(codec) else { return nil }
+            let supplied = embeddedTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = supplied.flatMap { $0.isEmpty ? nil : $0 }
+                ?? language.flatMap { Locale.current.localizedString(forLanguageCode: $0) }
+                ?? String(localized: "Track \(index + 1)")
+            return SiloPreplaySubtitle(index: index, containerIndex: self.index, title: name,
+                                       source: external == true ? "external" : "embedded")
+        }
+    }
+}
+
 struct SiloFileVersion: Decodable, Sendable {
     let id: String
     let resolution: String?
@@ -143,6 +175,7 @@ struct SiloFileVersion: Decodable, Sendable {
     private let videoCodec: String?
     private let hdr: Bool
     private let audioTracks: [SiloAudioTrack.Metadata]?
+    private let subtitleTracks: [SiloPreplaySubtitle.Metadata]?
 
     var displayName: String? {
         if let name = fileName.map({ ($0 as NSString).lastPathComponent }), !name.isEmpty {
@@ -159,9 +192,17 @@ struct SiloFileVersion: Decodable, Sendable {
         audioTracks?.enumerated().map { $0.element.track(fileID: id, index: $0.offset) }
     }
 
+    var indexedSubtitleTracks: [SiloPreplaySubtitle] {
+        let tracks = subtitleTracks ?? []
+        // Match the server's combined index. An unsupported track still occupies a slot.
+        let ordered = tracks.filter { $0.external == true } + tracks.filter { $0.external != true }
+        return ordered.enumerated().compactMap { $0.element.choice(at: $0.offset) }
+    }
+
     enum CodingKeys: String, CodingKey {
         case id = "file_id"
         case audioTracks = "audio_tracks"
+        case subtitleTracks = "subtitle_tracks"
         case fileName = "file_name"
         case edition = "edition_raw"
         case editionKey = "edition_key"
@@ -178,6 +219,7 @@ struct SiloFileVersion: Decodable, Sendable {
         videoCodec = try? values.decode(String.self, forKey: .videoCodec)
         hdr = (try? values.decode(Bool.self, forKey: .hdr)) ?? false
         audioTracks = try? values.decode([SiloAudioTrack.Metadata].self, forKey: .audioTracks)
+        subtitleTracks = try? values.decode([SiloPreplaySubtitle.Metadata].self, forKey: .subtitleTracks)
     }
 }
 

@@ -127,38 +127,10 @@ struct NativePremiereMediaSections<Version: View>: View {
 
     @ViewBuilder private var trackPickers: some View {
         if let trackSelection, let details {
-            if !details.audio.isEmpty {
-                Picker("Audio", selection: trackSelection.audioIndex) {
-                    Text("Automatic").tag(Int?.none)
-                    ForEach(details.audio) { track in
-                        Text(choiceName(track, among: details.audio)).tag(Optional(track.id))
-                    }
-                }
-                #if os(iOS)
-                .pickerStyle(.menu)
-                #endif
-                .accessibilityIdentifier("detail.premiere.audio")
-            }
-            if !details.subtitles.isEmpty {
-                Picker("Subtitles", selection: trackSelection.subtitles) {
-                    Text("Automatic").tag(PlaybackSubtitleChoice.automatic)
-                    Text("Off").tag(PlaybackSubtitleChoice.off)
-                    ForEach(details.subtitles) { track in
-                        Text(choiceName(track, among: details.subtitles)).tag(PlaybackSubtitleChoice.track(track.id))
-                    }
-                }
-                #if os(iOS)
-                .pickerStyle(.menu)
-                #endif
-                .accessibilityIdentifier("detail.premiere.subtitles")
-            }
+            NativePlaybackTrackPickers(audio: details.audio.map { .init(id: $0.id, title: trackDescription($0).title) },
+                                       subtitles: details.subtitles.map { .init(id: $0.id, title: trackDescription($0).title) },
+                                       selection: trackSelection, accessibilityPrefix: "detail.premiere")
         }
-    }
-
-    private func choiceName(_ track: PlaybackInformation.Track, among tracks: [PlaybackInformation.Track]) -> String {
-        let label = trackDescription(track).title
-        guard tracks.filter({ trackDescription($0).title == label }).count > 1 else { return label }
-        return String(localized: "\(label) (Track \(track.id))", locale: locale)
     }
 
     private func trackDescription(_ track: PlaybackInformation.Track) -> (title: String, details: String) {
@@ -219,5 +191,51 @@ struct NativePremiereMediaSections<Version: View>: View {
         guard let value else { return nil }
         let formatted = value.formatted(.number.precision(.fractionLength(0...3)).locale(locale))
         return String(localized: "\(formatted) fps", locale: locale)
+    }
+}
+
+struct NativePlaybackTrackPickers: View {
+    struct Choice: Identifiable {
+        let id: Int
+        let title: String
+    }
+
+    let audio: [Choice]
+    let subtitles: [Choice]
+    @Binding var selection: PlaybackTrackSelection
+    let accessibilityPrefix: String
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        if !audio.isEmpty {
+            Picker("Audio", selection: $selection.audioIndex) {
+                Text("Automatic").tag(Int?.none)
+                ForEach(audio) { track in
+                    Text(choiceName(track, among: audio)).tag(Optional(track.id))
+                }
+            }
+            #if os(iOS)
+            .pickerStyle(.menu)
+            #endif
+            .accessibilityIdentifier("\(accessibilityPrefix).audio")
+        }
+        if !subtitles.isEmpty {
+            Picker("Subtitles", selection: $selection.subtitles) {
+                Text("Automatic").tag(PlaybackSubtitleChoice.automatic)
+                Text("Off").tag(PlaybackSubtitleChoice.off)
+                ForEach(subtitles) { track in
+                    Text(choiceName(track, among: subtitles)).tag(PlaybackSubtitleChoice.track(track.id))
+                }
+            }
+            #if os(iOS)
+            .pickerStyle(.menu)
+            #endif
+            .accessibilityIdentifier("\(accessibilityPrefix).subtitles")
+        }
+    }
+
+    private func choiceName(_ track: Choice, among tracks: [Choice]) -> String {
+        guard tracks.filter({ $0.title == track.title }).count > 1 else { return track.title }
+        return String(localized: "\(track.title) (Track \(track.id))", locale: locale)
     }
 }
