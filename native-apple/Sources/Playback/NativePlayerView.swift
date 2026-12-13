@@ -484,6 +484,9 @@ struct NativePlayerView: View {
                     pendingLiveChannel = channel
                     showsLiveChannels = false
                 }
+                #if os(tvOS)
+                .presentationSizing(.page)
+                #endif
             }
         }
         .sheet(isPresented: $showsLiveGuide, onDismiss: switchToSelectedLiveChannel) {
@@ -752,15 +755,28 @@ struct NativePlayerView: View {
             VideoPlayer(player: session.player)
         }
         #else
-        if !synchronized, !session.request.isLive, !session.request.isAudio {
-            TVVideoPlaybackSurface(player: session.player, speeds: session.videoPlaybackSpeedOptions,
+        let liveChannels = tvLiveChannels
+        if !synchronized, !session.request.isAudio, !session.request.isLive || liveChannels != nil {
+            TVVideoPlaybackSurface(player: session.player, speeds: session.request.isLive ? [] : session.videoPlaybackSpeedOptions,
                                    selectedSpeed: session.videoPlaybackSpeed, onSelectSpeed: session.setVideoPlaybackSpeed,
-                                   onOpenEpisodes: canBrowseEpisodes ? openEpisodeBrowser : nil)
+                                   onOpenEpisodes: canBrowseEpisodes ? openEpisodeBrowser : nil,
+                                   liveChannels: liveChannels,
+                                   onOpenLiveChannels: liveChannels != nil && session.canSwitchLiveChannel && channelSwitch == nil
+                                     ? { showsLiveChannels = true } : nil,
+                                   onSelectLiveChannel: liveChannels != nil ? switchToLiveChannel : nil)
         } else {
             VideoPlayer(player: session.player)
         }
         #endif
     }
+
+    #if os(tvOS)
+    private var tvLiveChannels: TVVideoPlaybackSurface.LiveChannels? {
+        guard session.request.isLive, !synchronized, let liveTVSession, liveTVSession.kind != .plex,
+              onLiveChannelSelected != nil else { return nil }
+        return .init(session: liveTVSession, channelID: session.request.itemID)
+    }
+    #endif
 
     private var canBrowseEpisodes: Bool {
         !synchronized && onShowEpisodes != nil && !session.isLoading && session.prompt == nil
@@ -933,7 +949,11 @@ struct NativePlayerView: View {
     private func switchToSelectedLiveChannel() {
         let channel = pendingLiveChannel
         pendingLiveChannel = nil
-        guard let channel, let liveTVSession, channelSwitch == nil, let onLiveChannelSelected,
+        if let channel { switchToLiveChannel(channel) }
+    }
+
+    private func switchToLiveChannel(_ channel: LiveTVItem) {
+        guard let liveTVSession, channelSwitch == nil, let onLiveChannelSelected,
               let request = session.request.replacingLiveChannel(with: channel, session: liveTVSession) else { return }
         channelSwitch = Task {
             defer { channelSwitch = nil }

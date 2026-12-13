@@ -537,6 +537,10 @@ Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfi
 
 The fixtures serve rolling HLS and require authenticated favorite mutations. They check that each successful switch reports stop and closes the old tuner before requesting the next channel, and that a refused tuner closure leaves the next tuner unopened. A stop report identifies the playback session and the separate close request releases the shared tuner exactly once.
 
+## Apple TV channel carousel
+
+Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and set `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_URL` to its printed address. With `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_SEED=1`, run `MoonfinNativeTVTests/LiveTVChannelPickerTests` and `MoonfinNativeTVUITests/LiveTVChannelPickerUITests` on the same signed Apple TV simulator with parallel testing disabled. The Siri Remote test uses the current and upcoming programs and authenticated logo artwork, opens the full channel list, and checks that browsing, Back, and selecting the current channel leave the tuner alone. Selecting a different channel must close the old tuner before opening the new one.
+
 ## In-player Live TV program guide
 
 Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and set `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUIDE_URL` to its printed address for `LiveTVChannelPickerUITests/testPlayerGuideShowsCurrentAndNextRejectsAChangedAiringAndRetunes`. The test checks current and upcoming programs over a rolling stream and samples changing pixels in the in-player preview. It checks that activating the preview returns to the same tuner. The fixture changes the active program after the viewer opens its details and verifies that no old recording is submitted. It then checks the acknowledged tuner handoff and the replacement channel’s preview.

@@ -9,6 +9,14 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     let selectedSpeed: PlaybackVideoSpeed
     let onSelectSpeed: (PlaybackVideoSpeed) -> Void
     var onOpenEpisodes: (() -> Void)?
+    var liveChannels: LiveChannels? = nil
+    var onOpenLiveChannels: (() -> Void)? = nil
+    var onSelectLiveChannel: ((LiveTVItem) -> Void)? = nil
+
+    struct LiveChannels: Equatable {
+        let session: ServerSession
+        let channelID: String
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -24,9 +32,13 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         if controller.player !== player { controller.player = player }
         let coordinator = context.coordinator
         coordinator.onOpenEpisodes = onOpenEpisodes
+        coordinator.onOpenLiveChannels = onOpenLiveChannels
+        coordinator.onSelectLiveChannel = onSelectLiveChannel
         coordinator.onSelectSpeed = onSelectSpeed
+        configureLiveOverlay(controller, coordinator: coordinator)
         let configuration = MenuConfiguration(speeds: speeds, selectedSpeed: selectedSpeed,
-                                              showsEpisodes: onOpenEpisodes != nil)
+                                              showsEpisodes: onOpenEpisodes != nil,
+                                              showsLiveChannels: onOpenLiveChannels != nil)
         guard coordinator.configuration != configuration else { return }
         coordinator.configuration = configuration
 
@@ -35,6 +47,12 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
             items.append(UIAction(title: String(localized: "Episodes"), image: UIImage(systemName: "rectangle.stack.badge.play"),
                                   identifier: UIAction.Identifier("playback.episodes.open")) { [weak coordinator] _ in
                 coordinator?.onOpenEpisodes?()
+            })
+        }
+        if configuration.showsLiveChannels {
+            items.append(UIAction(title: String(localized: "Channels"), image: UIImage(systemName: "list.bullet.rectangle"),
+                                  identifier: UIAction.Identifier("playback.tvLiveChannels")) { [weak coordinator] _ in
+                coordinator?.onOpenLiveChannels?()
             })
         }
         if configuration.speeds.count > 1 {
@@ -50,16 +68,42 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         controller.transportBarCustomMenuItems = items
     }
 
+    private func configureLiveOverlay(_ controller: AVPlayerViewController, coordinator: Coordinator) {
+        guard coordinator.liveChannels != liveChannels else { return }
+        coordinator.liveChannels = liveChannels
+        guard let liveChannels else {
+            controller.customOverlayViewController = nil
+            return
+        }
+
+        // AVKit owns the remote swipe and the overlay presentation. The picker itself is SwiftUI.
+        let picker = LiveTVChannelPicker(client: LiveTVClient(session: liveChannels.session),
+            currentChannelID: liveChannels.channelID, closeOverlay: { [weak controller] in
+                controller?.customOverlayViewController?.dismiss(animated: true)
+            }) { [weak controller, weak coordinator] channel in
+                controller?.customOverlayViewController?.dismiss(animated: true) {
+                    coordinator?.onSelectLiveChannel?(channel)
+                }
+            }
+        let overlay = UIHostingController(rootView: picker)
+        overlay.view.backgroundColor = .clear
+        controller.customOverlayViewController = overlay
+    }
+
     struct MenuConfiguration: Equatable {
         let speeds: [PlaybackVideoSpeed]
         let selectedSpeed: PlaybackVideoSpeed
         let showsEpisodes: Bool
+        let showsLiveChannels: Bool
     }
 
     @MainActor
     final class Coordinator {
         var configuration: MenuConfiguration?
+        var liveChannels: LiveChannels?
         var onOpenEpisodes: (() -> Void)?
+        var onOpenLiveChannels: (() -> Void)?
+        var onSelectLiveChannel: ((LiveTVItem) -> Void)?
         var onSelectSpeed: ((PlaybackVideoSpeed) -> Void)?
     }
 }

@@ -2,6 +2,7 @@
 """Serve two authenticated channels and enforce tuner handoff order over rolling HLS."""
 
 import argparse
+from base64 import b64decode
 from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
 import json
@@ -17,9 +18,13 @@ DVR = run_path(Path(__file__).with_name("run-dvr-series-fixture.py"))
 generate_segments = run_path(Path(__file__).with_name("run-live-hls-fixture.py"))["generate_segments"]
 TOKEN = DVR["TOKEN"]
 CHANNELS = (
-    {"Id": "alpha", "Name": "Alpha Channel", "ChannelNumber": "12"},
-    {"Id": "beta", "Name": "Beta Channel", "ChannelNumber": "101.2"},
+    {"Id": "alpha", "Name": "Alpha Channel", "ChannelNumber": "12", "ImageTags": {"Primary": "alpha-logo"}},
+    {"Id": "beta", "Name": "Beta Channel", "ChannelNumber": "101.2", "ImageTags": {"Primary": "beta-logo"}},
 )
+CHANNEL_LOGOS = {
+    "alpha": b64decode("iVBORw0KGgoAAAANSUhEUgAAACAAAAAYCAYAAACbU/80AAAALElEQVR4nO3OIQEAAAgDMCLQPx0RaAAxbibmV9tzSSUgICAgICAgICAgkA48+eKdefg90mkAAAAASUVORK5CYII="),
+    "beta": b64decode("iVBORw0KGgoAAAANSUhEUgAAACAAAAAYCAYAAACbU/80AAAAK0lEQVR4nO3OIQEAAAgDMGIQmsA4iHEzMb/a6UsqAQEBAQEBAQEBAYF04AErwdFq5N24LAAAAABJRU5ErkJggg=="),
+}
 
 
 class Fixture(DVR["Fixture"]):
@@ -47,6 +52,20 @@ class Fixture(DVR["Fixture"]):
         if route.path == "/fixture/state":
             with self.server.lock:
                 return self.reply(200, self.server.state)
+        if route.path in ("/Items/alpha/Images/Primary", "/Items/beta/Images/Primary"):
+            channel = route.path.split("/")[2]
+            key = "ApiKey" if self.server.provider == "jellyfin" else "api_key"
+            if query.get(key) != [TOKEN] or query.get("tag") != [channel + "-logo"]:
+                return self.reject()
+            with self.server.lock:
+                self.server.state["artwork"][channel] += 1
+            artwork = CHANNEL_LOGOS[channel]
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(artwork)))
+            self.end_headers()
+            self.wfile.write(artwork)
+            return
         if route.path.startswith("/live/"):
             _, channel, asset = route.path.strip("/").split("/")
             with self.server.lock:
@@ -235,7 +254,7 @@ def main():
             server.start = now - timedelta(minutes=5)
             server.end = now + timedelta(hours=1)
             server.state = dict(lifecycle=[], favoriteChanges=[], invalidRequests=0, recordingWrites=0,
-                                media={"alpha": 0, "beta": 0})
+                                media={"alpha": 0, "beta": 0}, artwork={"alpha": 0, "beta": 0})
             print(f"http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()
 

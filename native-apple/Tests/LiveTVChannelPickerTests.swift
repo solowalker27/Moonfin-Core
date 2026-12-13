@@ -3,6 +3,57 @@ import XCTest
 @testable import MoonfinNative
 
 final class LiveTVChannelPickerTests: XCTestCase {
+    #if os(tvOS) && targetEnvironment(simulator)
+    @MainActor
+    func testSeedAppleTVChannelCarouselAccount() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_LIVE_TV_CAROUSEL_SEED"] == "1",
+              let endpoint = environment["MOONFIN_LIVE_TV_CAROUSEL_URL"].flatMap(URL.init(string:)),
+              endpoint.host == "127.0.0.1" else {
+            throw XCTSkip("Seed only the disposable Apple TV channel carousel fixture.")
+        }
+        let server = ServerSession(baseURL: endpoint, serverName: "Native DVR Fixture", kind: .jellyfin,
+                                   userID: "viewer", userName: "Viewer", token: "native-dvr-fixture-token",
+                                   deviceID: "fixture-carousel")
+        let defaults = UserDefaults.standard
+        defaults.set("useThisProfile", forKey: "startupAccountBehavior")
+        defaults.set(server.accountID, forKey: "preferredStartupAccount")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(true, forKey: "finishedWelcome")
+        let accounts = Accounts(demo: false, defaults: defaults)
+        try accounts.add(server)
+        XCTAssertEqual(accounts.active, server)
+    }
+    #endif
+
+    func testCarouselPrefetchesOnlyFocusedNeighborsInServerOrder() throws {
+        let channels = try (0..<12).map { index in
+            try channel("ch\(index)", name: "Channel \(index)", number: "\(index)")
+        }
+        XCTAssertEqual(LiveTVChannelLineup.carouselScheduleIDs(channels, focusedChannelID: "ch6"), (3...9).map { "ch\($0)" })
+        XCTAssertEqual(LiveTVChannelLineup.carouselScheduleIDs(channels, focusedChannelID: "ch11"), (8...11).map { "ch\($0)" })
+        XCTAssertEqual(LiveTVChannelLineup.carouselScheduleIDs(channels, focusedChannelID: "missing"), (0...3).map { "ch\($0)" })
+        XCTAssertEqual(LiveTVChannelLineup.carouselScheduleIDs([], focusedChannelID: "missing"), [])
+    }
+
+    func testCarouselArtworkUsesOnlyAChannelPrimaryTagOnTheCurrentServer() throws {
+        let tagged = try JSONDecoder().decode(LiveTVItem.self, from: Data(#"""
+        {"Id":"news","Name":"Local News","ImageTags":{"Primary":"channel-tag"}}
+        """#.utf8))
+        let untagged = try channel("plain", name: "Unknown", number: "8")
+        for (kind, tokenKey) in [(ServerKind.jellyfin, "ApiKey"), (.emby, "api_key")] {
+            let client = LiveTVClient(session: session(kind))
+            let url = try XCTUnwrap(client.channelArtwork(tagged))
+            XCTAssertEqual(url.host, "fixture.test")
+            XCTAssertEqual(url.path, "/prefix/Items/news/Images/Primary")
+            let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertTrue(query.contains(URLQueryItem(name: tokenKey, value: "synthetic")))
+            XCTAssertTrue(query.contains(URLQueryItem(name: "tag", value: "channel-tag")))
+            XCTAssertNil(client.channelArtwork(untagged))
+        }
+        XCTAssertNil(LiveTVClient(session: session(.plex)).channelArtwork(tagged))
+    }
+
     func testBrowseLoadsCurrentProgramAndAuthenticatedFavoriteData() throws {
         for provider: ServerKind in [.jellyfin, .emby] {
             let server = session(provider)

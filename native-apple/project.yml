@@ -137,6 +137,7 @@ targets:
     type: bundle.unit-test
     platform: tvOS
     sources:
+      - Tests/LiveTVChannelPickerTests.swift
       - Tests/NativeGameControllerStartTests.swift
       - Tests/NativeGameControllerPresetTests.swift
       - Tests/ScreensaverTests.swift

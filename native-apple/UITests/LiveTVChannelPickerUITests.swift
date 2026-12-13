@@ -280,4 +280,156 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         }
     }
 }
+#elseif os(tvOS)
+@MainActor
+final class LiveTVChannelPickerUITests: XCTestCase {
+    func testSiriRemoteBrowsesChannelsWithoutTuningThenConfirmsTheSwitch() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_TV_CAROUSEL_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the seeded Apple TV rolling HLS fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openAlpha(in: app, with: remote)
+
+        let alpha = app.buttons["playback.channel.carousel.alpha"]
+        let beta = app.buttons["playback.channel.carousel.beta"]
+        openCarousel(in: app, with: remote)
+        XCTAssertTrue(alpha.wait(for: \.hasFocus, toEqual: true, timeout: 10), app.debugDescription)
+        XCTAssertTrue(alpha.isSelected)
+        XCTAssertTrue(alpha.label.contains("12"), alpha.debugDescription)
+        let upcoming = NSPredicate(format: "label CONTAINS %@", "Alpha Upcoming")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: upcoming, object: alpha)], timeout: 12), .completed)
+        XCTAssertTrue(alpha.label.contains("Alpha Program"), alpha.debugDescription)
+
+        remote.press(.right)
+        XCTAssertTrue(beta.wait(for: \.hasFocus, toEqual: true, timeout: 6), app.debugDescription)
+        XCTAssertTrue(beta.label.contains("101.2"), beta.debugDescription)
+        XCTAssertTrue(beta.label.contains("Beta Upcoming"), beta.debugDescription)
+        let artwork = XCTAttachment(screenshot: app.screenshot())
+        artwork.name = "Channel artwork and program cards"
+        artwork.lifetime = .keepAlways
+        add(artwork)
+        let browsing = try await state(url)
+        XCTAssertEqual(browsing.lifecycle, ["prepare:alpha", "start:alpha"])
+        XCTAssertGreaterThan(browsing.media["alpha"] ?? 0, 0)
+        XCTAssertGreaterThan(browsing.artwork?["alpha"] ?? 0, 0)
+        XCTAssertGreaterThan(browsing.artwork?["beta"] ?? 0, 0)
+        XCTAssertEqual(browsing.invalidRequests, 0)
+
+        remote.press(.menu)
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 8), app.debugDescription)
+        let returned = try await state(url)
+        XCTAssertEqual(returned.lifecycle, browsing.lifecycle)
+
+        openCarousel(in: app, with: remote)
+        XCTAssertTrue(alpha.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let allChannels = app.buttons["playback.channels.all"]
+        for _ in 0..<3 where !hasFocus(allChannels) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(allChannels), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(app.buttons["playback.channels.favoritesOnly"].waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(allChannels.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.up)
+        XCTAssertTrue(alpha.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.right)
+        XCTAssertTrue(beta.wait(for: \.hasFocus, toEqual: true, timeout: 6), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 10), app.debugDescription)
+
+        var tuned = try await state(url)
+        for _ in 0..<50 where tuned.lifecycle.last != "start:beta" || (tuned.media["beta"] ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            tuned = try await state(url)
+        }
+        XCTAssertEqual(tuned.lifecycle, ["prepare:alpha", "start:alpha", "stop:alpha", "close:alpha", "prepare:beta", "start:beta"])
+        XCTAssertGreaterThan(tuned.media["beta"] ?? 0, 0)
+
+        openCarousel(in: app, with: remote)
+        XCTAssertTrue(beta.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(beta.isSelected)
+        remote.press(.select)
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 8), app.debugDescription)
+        let same = try await state(url)
+        XCTAssertEqual(same.lifecycle, tuned.lifecycle)
+
+        remote.press(.menu)
+        var final = try await state(url)
+        for _ in 0..<50 where final.lifecycle.last != "close:beta" {
+            try await Task.sleep(for: .milliseconds(100))
+            final = try await state(url)
+        }
+        XCTAssertEqual(final.lifecycle, tuned.lifecycle + ["stop:beta", "close:beta"])
+        XCTAssertEqual(final.invalidRequests, 0)
+    }
+
+    private func openAlpha(in app: XCUIApplication, with remote: XCUIRemote) {
+        let home = element("Home", in: app)
+        let libraries = element("Libraries", in: app)
+        XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<5 where !hasFocus(home) && !hasFocus(libraries) { remote.press(.up) }
+        if !hasFocus(libraries) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(libraries), app.debugDescription)
+        let live = app.navigationBars["Libraries"].buttons.matching(NSPredicate(format: "label IN %@", ["tv", "Live TV"])).firstMatch
+        if !live.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(live.waitForExistence(timeout: 8), app.debugDescription)
+        if !hasFocus(live), hasFocus(libraries) { remote.press(.down) }
+        if !hasFocus(live) { remote.press(.up) }
+        for _ in 0..<3 where !hasFocus(live) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(live), app.debugDescription)
+        remote.press(.select)
+
+        let alpha = app.cells.matching(NSPredicate(format: "label CONTAINS %@", "Alpha Channel")).firstMatch
+        XCTAssertTrue(alpha.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<8 where !hasFocus(alpha) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(alpha), app.debugDescription)
+        remote.press(.select)
+
+        let watch = app.cells["Watch Live"].firstMatch
+        XCTAssertTrue(watch.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<4 where !hasFocus(watch) { remote.press(.up) }
+        if !hasFocus(watch) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(watch), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(element("playback-close", in: app).waitForExistence(timeout: 12), app.debugDescription)
+    }
+
+    private func openCarousel(in app: XCUIApplication, with remote: XCUIRemote) {
+        let alpha = app.buttons["playback.channel.carousel.alpha"]
+        let beta = app.buttons["playback.channel.carousel.beta"]
+        remote.press(.up)
+        if alpha.waitForExistence(timeout: 3) || beta.exists { return }
+        let channels = app.cells["Channels"].firstMatch
+        XCTAssertTrue(channels.waitForExistence(timeout: 10), app.debugDescription)
+        if !hasFocus(channels) { remote.press(.up) }
+        for _ in 0..<8 where !hasFocus(channels) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(channels), app.debugDescription)
+        remote.press(.select)
+    }
+
+    private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    private func hasFocus(_ element: XCUIElement) -> Bool {
+        guard element.exists else { return false }
+        let focusHost = element.otherElements.firstMatch
+        return element.hasFocus || (focusHost.exists && focusHost.hasFocus)
+    }
+
+    private struct FixtureState: Decodable {
+        let lifecycle: [String]
+        let media: [String: Int]
+        let artwork: [String: Int]?
+        let invalidRequests: Int
+    }
+
+    private func state(_ url: URL) async throws -> FixtureState {
+        let (data, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/state"))
+        return try JSONDecoder().decode(FixtureState.self, from: data)
+    }
+}
 #endif

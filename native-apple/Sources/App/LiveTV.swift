@@ -50,11 +50,12 @@ struct LiveTVItem: Decodable, Identifiable {
     let currentProgram: LiveTVProgram?
     let runtimeTicks: Int64?
     let startDate: String?
+    let imageTags: [String: String]?
     var userData: MediaItem.UserData?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", channelNumber = "ChannelNumber", currentProgram = "CurrentProgram"
-        case runtimeTicks = "RunTimeTicks", startDate = "StartDate", userData = "UserData"
+        case runtimeTicks = "RunTimeTicks", startDate = "StartDate", imageTags = "ImageTags", userData = "UserData"
     }
 
     var isFavorite: Bool { userData?.isFavorite == true }
@@ -73,6 +74,12 @@ struct LiveTVClient {
 
     let session: ServerSession
     private var server: MediaServer { MediaServer(session: session) }
+
+    func channelArtwork(_ channel: LiveTVItem) -> URL? {
+        guard session.kind != .plex, let tag = channel.imageTags?["Primary"], !tag.isEmpty else { return nil }
+        let item = MediaItem(id: channel.id, name: channel.name, type: "TvChannel", imageTags: ["Primary": tag])
+        return server.artwork(for: item, wide: false)
+    }
 
     func channels() async throws -> [LiveTVItem] {
         let request = try channelsRequest()

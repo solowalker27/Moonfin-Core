@@ -1433,6 +1433,7 @@
 		FF49D7E37F6C0BA9E3D8EB4E /* RommAccountModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CA3BDCB847A06D5554E87CB /* RommAccountModel.swift */; };
 		FF54734FD7122F7BD3802BC5 /* NativeMediaBarReleaseBadge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F906461E4F0A7157FA6E7102 /* NativeMediaBarReleaseBadge.swift */; };
 		FF7DF1D2538ABA35C235D1CD /* AdministrationUsers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98A36198EE919D82D8153FB1 /* AdministrationUsers.swift */; };
+		E5795B914BD378B9293A992F /* LiveTVChannelPickerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13DBC858664183D65364F533 /* LiveTVChannelPickerTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -5203,6 +5204,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E5795B914BD378B9293A992F /* LiveTVChannelPickerTests.swift in Sources */,
 				1FF69838F80A4484DB15B9D1 /* NativeGameControllerPresetTests.swift in Sources */,
 				B43A81DE7E5B41E8FF6A580A /* NativeGameControllerStartTests.swift in Sources */,
 				CB55C93E9022DE63830780F4 /* ScreensaverTests.swift in Sources */,
