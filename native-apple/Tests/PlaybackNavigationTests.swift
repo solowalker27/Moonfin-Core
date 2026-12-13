@@ -3,6 +3,71 @@ import XCTest
 @testable import MoonfinNative
 
 final class PlaybackNavigationTests: XCTestCase {
+    func testMusicLibraryUsesTheAuthenticatedAncestorsRouteForJellyfinAndEmby() async throws {
+        let body = Data("""
+        [
+          {"Id":"album","Type":"MusicAlbum","Name":"An Album"},
+          {"Id":"library","Type":"CollectionFolder","CollectionType":"music","Name":"Record Collection"}
+        ]
+        """.utf8)
+        for provider in [ServerKind.jellyfin, .emby] {
+            let client = PlaybackNavigationClient(
+                baseURL: URL(string: "https://media.example.test/proxy")!,
+                authorization: "fixture-authorization", userID: "viewer", itemID: "track", sourceID: "track-edition",
+                serverKind: provider, transport: { request in
+                    let url = try XCTUnwrap(request.url)
+                    XCTAssertEqual(url.path, "/proxy/Items/track/Ancestors")
+                    XCTAssertEqual(request.httpMethod, "GET")
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "fixture-authorization")
+                    let userKey = provider == .emby ? "UserId" : "userId"
+                    XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                                   [URLQueryItem(name: userKey, value: "viewer")])
+                    XCTAssertLessThanOrEqual(request.timeoutInterval, 3)
+                    return (body, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+                }
+            )
+            let known = await client.isInMusicLibrary()
+            XCTAssertTrue(known)
+        }
+    }
+
+    func testMusicLibraryDoesNotInferFromAlbumTagsInaccessibleOrConflictingLibraries() async throws {
+        let cases = [
+            (200, #"[]"#),
+            (200, #"[{"Id":"album","Type":"MusicAlbum","Name":"Music","Artists":["Fixture"],"CollectionType":"music"}]"#),
+            (200, #"[{"Id":"library","Type":"CollectionFolder","CollectionType":"books"}]"#),
+            (200, #"[{"Id":"music","Type":"CollectionFolder","CollectionType":"music"},{"Id":"books","Type":"UserView","CollectionType":"books"}]"#),
+            (403, #"[{"Id":"library","Type":"CollectionFolder","CollectionType":"music"}]"#),
+            (200, #"[{"Id":"","Type":"CollectionFolder","CollectionType":"music"}]"#),
+            (200, #"{"Type":"CollectionFolder","CollectionType":"music"}"#),
+        ]
+        for (status, raw) in cases {
+            let client = PlaybackNavigationClient(
+                baseURL: URL(string: "https://media.example.test")!, authorization: "fixture",
+                userID: "viewer", itemID: "audio", sourceID: nil, serverKind: .jellyfin, transport: { request in
+                    let url = try XCTUnwrap(request.url)
+                    return (Data(raw.utf8), try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)))
+                }
+            )
+            let known = await client.isInMusicLibrary()
+            XCTAssertFalse(known, raw)
+        }
+    }
+
+    func testMusicLibrarySkipsUnsupportedProvidersAndMissingUserScope() async {
+        for (kind, user) in [(ServerKind.plex, "viewer"), (.jellyfin, "")] {
+            let client = PlaybackNavigationClient(
+                baseURL: URL(string: "https://media.example.test")!, authorization: "fixture",
+                userID: user, itemID: "audio", sourceID: nil, serverKind: kind, transport: { _ in
+                    XCTFail("Called an unsupported or unscoped library endpoint")
+                    throw MediaServerError.invalidResponse
+                }
+            )
+            let known = await client.isInMusicLibrary()
+            XCTAssertFalse(known)
+        }
+    }
+
     // test/data/utils/chapter_markers_test.dart
     func testChaptersFollowTheResolvedVersionAndValidateTimelinePositions() throws {
         let data = Data("""

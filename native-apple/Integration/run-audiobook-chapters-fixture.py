@@ -35,13 +35,16 @@ def media(runtime=RUNTIME):
     return data.getvalue()
 
 
-def book(include_chapters=False, music=False):
+def book(include_chapters=False, kind="audiobook"):
+    music = kind in {"music", "chaptered-music"}
     source = MUSIC if music else NARRATION
     item = {"Id": BOOK_ID, "Name": "The Music Fixture" if music else "The Evening Train",
-            "Type": "Audio" if music else "AudioBook", "MediaType": "Audio",
+            "Type": "AudioBook" if kind == "audiobook" else "Audio", "MediaType": "Audio",
             "ImageTags": {"Primary": "fixture-cover"},
             "RunTimeTicks": source["RunTimeTicks"], "MediaSources": [dict(source)]}
-    if include_chapters and not music:
+    if kind != "audiobook":
+        item.update({"Album": "Fixture Album", "Artists": ["Fixture Artist"]})
+    if include_chapters and kind != "music":
         item["Chapters"] = [{"Name": "Other Edition Intro", "StartPositionTicks": 0}]
         item["MediaSources"][0]["Chapters"] = CHAPTERS
     return item
@@ -68,7 +71,7 @@ class Fixture(BaseHTTPRequestHandler):
         elif not self.authorized():
             self.json(401, {})
         elif path == f"/Items/{BOOK_ID}/PlaybackInfo":
-            source = MUSIC if self.server.music else NARRATION
+            source = MUSIC if self.server.kind in {"music", "chaptered-music"} else NARRATION
             self.json(200, {"MediaSources": [source], "PlaySessionId": "audiobook-session"})
         elif self.server.has_places and path in [PLACES_PATH, f"{PLACES_PATH}/Notes"]:
             collection = "notes" if path.endswith("/Notes") else "bookmarks"
@@ -127,14 +130,24 @@ class Fixture(BaseHTTPRequestHandler):
         elif path == f"/Items/{BOOK_ID}/Download" and query.get("MediaSourceId") == ["narration"]:
             if self.record("downloads"):
                 self.audio(download=True)
+        elif path == f"/Items/{BOOK_ID}/Ancestors":
+            user_key = "UserId" if self.server.scheme == "Emby" else "userId"
+            if query.get(user_key) != ["viewer"]:
+                return self.json(400, {})
+            if self.record("ancestors"):
+                ancestors = [{"Id": "album", "Type": "MusicAlbum", "Name": "Fixture Album"}]
+                if self.server.kind == "chaptered-music":
+                    ancestors.append({"Id": "collection", "Type": "CollectionFolder", "Name": "Records",
+                                      "CollectionType": "music"})
+                self.json(200, ancestors)
         elif path == f"/Users/viewer/Items/{BOOK_ID}":
             fields = query.get("Fields", [""])[0].split(",")
             if "Chapters" not in fields:
-                self.json(200, book(music=self.server.music))
+                self.json(200, book(kind=self.server.kind))
             elif self.record("chapterDetails"):
-                self.json(200, book(include_chapters=True, music=self.server.music))
+                self.json(200, book(include_chapters=True, kind=self.server.kind))
         elif path.endswith("/Latest"):
-            self.json(200, [book(music=self.server.music)])
+            self.json(200, [book(kind=self.server.kind)])
         elif path.startswith(("/Users/", "/Shows/", "/UserItems/")):
             self.json(200, {"Items": [], "TotalRecordCount": 0})
         else:
@@ -183,7 +196,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", choices=("jellyfin", "emby"))
     parser.add_argument("--saved-places", action="store_true")
-    parser.add_argument("--music", action="store_true")
+    kinds = parser.add_mutually_exclusive_group()
+    kinds.add_argument("--music", action="store_const", dest="kind", const="music", default="audiobook")
+    kinds.add_argument("--chaptered-music", action="store_const", dest="kind", const="chaptered-music")
+    kinds.add_argument("--legacy-audio", action="store_const", dest="kind", const="legacy-audio")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.scheme = "Emby" if args.provider == "emby" else "MediaBrowser"
@@ -191,10 +207,11 @@ if __name__ == "__main__":
         server.offline = False
         server.counts = {}
         server.has_places = args.saved_places
-        server.music = args.music
+        server.kind = args.kind
         server.places_online = True
         server.places = {"bookmarks": [], "notes": []}
-        server.audio_data = media(MUSIC_RUNTIME if args.music else RUNTIME)
-        environment_key = "MOONFIN_MUSIC_TIME_FIXTURE_URL" if args.music else "MOONFIN_AUDIOBOOK_FIXTURE_URL"
+        server.audio_data = media(MUSIC_RUNTIME if args.kind in {"music", "chaptered-music"} else RUNTIME)
+        environment_key = {"music": "MOONFIN_MUSIC_TIME_FIXTURE_URL",
+                           "chaptered-music": "MOONFIN_CHAPTERED_MUSIC_URL"}.get(args.kind, "MOONFIN_AUDIOBOOK_FIXTURE_URL")
         print(f"{environment_key}=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

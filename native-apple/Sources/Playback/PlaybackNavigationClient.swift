@@ -11,6 +11,21 @@ struct PlaybackNavigationClient {
 
     private let embyWidth = 320
 
+    private struct LibraryAncestor: Decodable {
+        let id: String?
+        let type: String?
+        let collectionType: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id = "Id", type = "Type", collectionType = "CollectionType"
+        }
+
+        var libraryType: String? {
+            guard id?.isEmpty == false, type == "CollectionFolder" || type == "UserView" else { return nil }
+            return collectionType?.lowercased()
+        }
+    }
+
     func load(runtime: Double?, includePreviews: Bool, includeMarkers: Bool = false) async -> PlaybackNavigationMetadata {
         guard serverKind == .jellyfin || serverKind == .emby else { return PlaybackNavigationMetadata() }
         async let item = loadItem(runtime: runtime, includePreviews: includePreviews, includeMarkers: includeMarkers)
@@ -18,6 +33,17 @@ struct PlaybackNavigationClient {
         let (metadata, frames) = await (item, frameManifest)
         return PlaybackNavigationMetadata(chapters: metadata.chapters, previewManifest: metadata.previewManifest ?? frames,
                                           runtime: runtime, embyMarkers: metadata.embyMarkers)
+    }
+
+    func isInMusicLibrary() async -> Bool {
+        guard serverKind == .jellyfin || serverKind == .emby, !userID.isEmpty, !authorization.isEmpty else { return false }
+        let userKey = serverKind == .emby ? "UserId" : "userId"
+        guard var request = request(path: ["Items", itemID, "Ancestors"],
+                                    query: [URLQueryItem(name: userKey, value: userID)], accept: "application/json") else { return false }
+        request.timeoutInterval = 2
+        guard let data = await metadataData(for: request), !Task.isCancelled,
+              let ancestors = try? JSONDecoder().decode([LibraryAncestor].self, from: data) else { return false }
+        return Set(ancestors.compactMap(\.libraryType)) == ["music"]
     }
 
     func previewRequest(_ image: PlaybackPreviewImage) -> URLRequest? {

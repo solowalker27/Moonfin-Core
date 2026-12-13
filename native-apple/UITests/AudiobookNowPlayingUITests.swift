@@ -3,6 +3,55 @@ import XCTest
 #if os(iOS)
 final class AudiobookNowPlayingUITests: XCTestCase {
     @MainActor
+    func testChapteredTrackFromAnExplicitMusicLibraryKeepsTheMusicTransport() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_CHAPTERED_MUSIC_URL"], let url = URL(string: address),
+              url.host == "127.0.0.1" else { throw XCTSkip("Run with the chaptered Music fixture.") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "NO",
+                               "-audiobookDefaultSpeed", "2.0"]
+        app.launch()
+        let addressField = app.textFields["login.address"]
+        tap(addressField, in: app)
+        if !app.keyboards.firstMatch.waitForExistence(timeout: 3) { tap(addressField, in: app) }
+        addressField.typeText(address)
+        if environment["MOONFIN_CHAPTERED_MUSIC_PROVIDER"] == "emby" {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"], in: app)
+        }
+        let username = app.textFields["login.username"]
+        tap(username, in: app)
+        username.typeText("viewer")
+        tap(app.buttons["login.signIn"], in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        tap(app.buttons["catalog.item.fixture-audiobook"].firstMatch, in: app)
+        tap(app.buttons["detail.play"], in: app)
+
+        var ancestorRequests = 0
+        for _ in 0..<60 {
+            let (data, response) = try await URLSession.shared.data(from: url.appending(path: "_fixture/requests"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            ancestorRequests = try JSONDecoder().decode([String: Int].self, from: data)["ancestors"] ?? 0
+            if ancestorRequests > 0 { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertEqual(ancestorRequests, 1, "The playback session must consult its authenticated library.")
+        XCTAssertTrue(app.staticTexts["playback.audio.chapter.current"].waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertEqual(app.staticTexts["playback.audio.title"].label, "The Music Fixture")
+        let trailing = app.staticTexts["playback.music.trailingTime"]
+        XCTAssertTrue(trailing.exists, app.debugDescription)
+        XCTAssertEqual(trailing.label, "2:30")
+        XCTAssertFalse(app.buttons["playback.audio.controls"].exists)
+        XCTAssertFalse(app.staticTexts["playback.audio.remaining"].exists)
+        let speed = app.buttons["playback.music.speed"]
+        XCTAssertTrue(speed.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(speed.value as? String, "1×", "The saved 2× audiobook speed must stay scoped to audiobooks.")
+        XCTAssertTrue(app.buttons["playback.audio.chapter.next"].exists)
+    }
+
+    @MainActor
     func testMusicTimeDisplayChangesTheTrailingLabelOnTheActualPlayer() throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_MUSIC_TIME_FIXTURE_URL"],
               let url = URL(string: address), url.host == "127.0.0.1" else {

@@ -419,6 +419,12 @@ Moonbase saves use a read-before-upload comparison against the last synchronized
 
 The gameplay fixture also serves synthetic firmware and ZIP-delivered disc tracks. Moonfin stages BIOS files in the Libretro system directory, prepares archived PlayStation CUE tracks and M3U playlists, and switches discs in-session on cores that advertise disk control.
 
+## Chaptered music playback
+
+Run `python3 native-apple/Integration/run-audiobook-chapters-fixture.py jellyfin --chaptered-music` and set `TEST_RUNNER_MOONFIN_CHAPTERED_MUSIC_URL` to the printed address. Run `AudiobookNowPlayingUITests/testChapteredTrackFromAnExplicitMusicLibraryKeepsTheMusicTransport` to verify a chaptered recording with a Music library ancestor keeps its Music time display and normal speed. Run with `emby` and set `TEST_RUNNER_MOONFIN_CHAPTERED_MUSIC_PROVIDER=emby` for the Emby route.
+
+The existing audiobook Now Playing test can run with `--saved-places` for an explicit book and with `--legacy-audio --saved-places` for chaptered audio with album tags and no Music library ancestor. Both use the printed `TEST_RUNNER_MOONFIN_AUDIOBOOK_FIXTURE_URL`.
+
 ## Native audio and subtitle tracks
 
 Run `python3 native-apple/Integration/run-native-track-fixture.py` and set `TEST_RUNNER_MOONFIN_NATIVE_TRACK_FIXTURE_URL` to the printed loopback address for `NativeMediaTrackTests` and `NativeMediaTrackUITests`. The fixture generates two AAC audio tracks and two embedded text captions. The tests select actual AVPlayer options and verify that changing captions preserves the current EDL cut and mute timeline.

@@ -79,6 +79,7 @@ final class NativePlayerSession {
     private(set) var marker: PlaybackServer.Segment?
     private(set) var navigation = PlaybackNavigationMetadata()
     private(set) var currentAudioChapter: PlaybackChapter?
+    private var confirmedMusicLibrary = false
     private(set) var audiobookPlaybackState = AudiobookPlaybackState()
     private(set) var audiobookSpeed: Double = 1
     private(set) var videoPlaybackSpeed = PlaybackVideoSpeed.normal
@@ -170,7 +171,7 @@ final class NativePlayerSession {
     }
 
     var offersAudiobookControls: Bool {
-        request.isAudio && (request.isAudiobook || currentAudioChapter != nil)
+        request.isAudio && (request.isAudiobook || (!confirmedMusicLibrary && currentAudioChapter != nil))
     }
 
     #if os(iOS)
@@ -1160,6 +1161,7 @@ final class NativePlayerSession {
         navigationResumeRate = nil
         navigation = PlaybackNavigationMetadata()
         currentAudioChapter = nil
+        confirmedMusicLibrary = false
         audiobookPlaybackState = AudiobookPlaybackState()
         cancelAudiobookSleep()
         expiredAudiobookSleep = nil
@@ -1888,6 +1890,14 @@ final class NativePlayerSession {
                                               includeMarkers: includeMarkers)
                 ?? PlaybackNavigationMetadata()
             guard generation == attempt, !Task.isCancelled else { return }
+            #if os(iOS)
+            if request.isAudio, request.localURL == nil, !request.isAudiobook, !metadata.chapters.isEmpty, let client {
+                // Classify before exposing chapters so a Music track never inherits the saved audiobook speed.
+                let fromMusicLibrary = await client.isInMusicLibrary()
+                guard generation == attempt, !Task.isCancelled else { return }
+                confirmedMusicLibrary = fromMusicLibrary
+            }
+            #endif
             setNavigation(metadata)
             if includeMarkers, player.currentItem?.asset === asset {
                 segments = metadata.embyMarkers
