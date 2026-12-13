@@ -270,11 +270,11 @@ final class SeerrDiscoverCategoryTests: XCTestCase {
             old.scope: saved.enumerated().map { Stored(id: $0.element, enabled: $0.offset % 2 == 0) },
         ]))
         let upgraded = preferences.rows(for: old.scope)
-        XCTAssertEqual(upgraded.map(\.shelf.rawValue), saved + categories)
-        XCTAssertEqual(upgraded.map(\.enabled), [true, false, true, false, true, false, true, false] + Array(repeating: true, count: 4))
+        XCTAssertEqual(upgraded.map(\.shelf.rawValue), saved + categories + ["shortcuts"])
+        XCTAssertEqual(upgraded.map(\.enabled), [true, false, true, false, true, false, true, false] + Array(repeating: true, count: 5))
         preferences.setEnabled(false, shelf: .seriesGenres, for: old.scope)
         for access in [replacement, otherUser] {
-            XCTAssertEqual(preferences.rows(for: access.scope).map(\.shelf.rawValue), legacy + categories)
+            XCTAssertEqual(preferences.rows(for: access.scope).map(\.shelf.rawValue), ["shortcuts"] + legacy + categories)
             XCTAssertTrue(preferences.rows(for: access.scope).allSatisfy(\.enabled))
         }
     }
