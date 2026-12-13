@@ -32,7 +32,7 @@ struct MoonfinSettingsView: View {
     @State private var showKidsModeSetup = false
     @State private var achievementAccount: ServerSession?
     @State private var achievementConfiguration: AchievementConfiguration?
-    @State private var calendarEntitlement: MoonbaseFeatureContext?
+    @State private var calendarEntitlement: (context: MoonbaseFeatureContext, supportsReminders: Bool)?
     @State private var gamesAvailability: (identity: MoonbaseGamesClient.Identity, libraries: [MoonbaseGameLibrary])?
 
     private func automationPreference<Value>(_ field: KeyPath<PlaybackAutomationOptions, Value>,
@@ -315,12 +315,13 @@ struct MoonfinSettingsView: View {
                         .accessibilityIdentifier("settings.kids.enable")
                 }
             }
-            if let context = calendarContext, calendarEntitlement == context {
+            if let context = calendarContext, let calendarEntitlement, calendarEntitlement.context == context {
                 Section("Calendar") {
                     NavigationLink {
                         ReleaseCalendarSettingsView(accountID: context.session.accountID,
                                                     seerrClient: SeerrClient(server: MediaServer(session: context.session),
-                                                                             companion: context.companion))
+                                                                             companion: context.companion),
+                                                    supportsReminders: calendarEntitlement.supportsReminders)
                     } label: {
                         Label("Calendar Settings", systemImage: "calendar")
                     }
@@ -613,7 +614,7 @@ struct MoonfinSettingsView: View {
             let client = ReleaseCalendarClient(server: MediaServer(session: context.session), companion: context.companion)
             let status = try? await client.availability()
             guard !Task.isCancelled, context == calendarContext else { return }
-            calendarEntitlement = status?.isAvailable == true ? context : nil
+            calendarEntitlement = status.flatMap { $0.isAvailable ? (context, $0.supportsReminders) : nil }
         }
         .task(id: gamesClient?.identity) {
             gamesAvailability = nil

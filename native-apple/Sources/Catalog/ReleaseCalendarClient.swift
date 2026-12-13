@@ -143,14 +143,11 @@ struct ReleaseCalendarClient: Sendable {
             if unmonitored { query.append(URLQueryItem(name: "unmonitored", value: "true")) }
             return try connection.request(path: ["Moonfin", "Seerr", source.rawValue, "Calendar"], query: query)
         case .availability:
-            var request = try connection.request(path: ["Moonfin", "Ping"])
-            if let authorization = request.value(forHTTPHeaderField: "Authorization"), authorization.hasPrefix("Emby ") {
-                request.setValue("MediaBrowser " + authorization.dropFirst("Emby ".count), forHTTPHeaderField: "Authorization")
-            }
+            var request = try moonbaseRequest(path: ["Moonfin", "Ping"])
             request.timeoutInterval = 10
             return request
         case .reminders:
-            return try connection.request(path: reminders)
+            return try moonbaseRequest(path: reminders)
         case .seriesProgress(let ids):
             guard !ids.isEmpty else { throw MediaServerError.invalidURL }
             return try server.request(path: ["Users", server.session.userID, "Items"], query: [
@@ -161,10 +158,18 @@ struct ReleaseCalendarClient: Sendable {
         case .createReminder(let entry):
             guard entry.reminderKey != nil else { throw MediaServerError.invalidResponse }
             let data = try JSONSerialization.data(withJSONObject: entry.reminderPayload)
-            return try connection.request(path: reminders, method: "POST", body: data)
+            return try moonbaseRequest(path: reminders, method: "POST", body: data)
         case .removeReminder(let key):
-            return try connection.request(path: reminders + [key], method: "DELETE")
+            return try moonbaseRequest(path: reminders + [key], method: "DELETE")
         }
+    }
+
+    private func moonbaseRequest(path: [String], method: String = "GET", body: Data? = nil) throws -> URLRequest {
+        var request = try connection.request(path: path, method: method, body: body)
+        if let authorization = request.value(forHTTPHeaderField: "Authorization"), authorization.hasPrefix("Emby ") {
+            request.setValue("MediaBrowser " + authorization.dropFirst("Emby ".count), forHTTPHeaderField: "Authorization")
+        }
+        return request
     }
 
     func availability() async throws -> ReleaseCalendarAvailability {

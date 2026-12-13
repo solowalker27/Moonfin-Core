@@ -121,7 +121,8 @@ struct ReleaseCalendarView: View {
         }
         .sheet(isPresented: $showsSettings) {
             NavigationStack {
-                ReleaseCalendarSettingsView(accountID: accountID, seerrClient: client.seerrClient)
+                ReleaseCalendarSettingsView(accountID: accountID, seerrClient: client.seerrClient,
+                                            supportsReminders: availability.supportsReminders)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("Done") { showsSettings = false }
@@ -468,6 +469,7 @@ struct ReleaseEntryView: View {
     }
     private var actions: ReleaseCalendarActionPolicy { .init(entry: entry) }
     private var allowsActions: Bool { kidsModePolicy.allows(.calendar) }
+    private var allowsReminder: Bool { allowsActions && supportsReminders && preferences.offersReminders && entry.playableID == nil }
     private var canPlay: Bool {
         guard let media, playback?.accountID == accountID else { return false }
         return actions.canPlay(media, kidsMode: kidsModePolicy)
@@ -526,7 +528,7 @@ struct ReleaseEntryView: View {
                 }
                 .accessibilityIdentifier(seerrTarget.action == .request ? "calendar.action.seerr-request" : "calendar.action.seerr-details")
             }
-            if allowsActions, let reminder, entry.playableID == nil {
+            if allowsReminder, let reminder {
                 Button(reminder ? "Remove Reminder" : "Remind Me", systemImage: reminder ? "bell.slash" : "bell") {
                     Task { await setReminder(!reminder) }
                 }
@@ -534,9 +536,10 @@ struct ReleaseEntryView: View {
             }
         }
         .navigationTitle(entry.title)
-        .task(id: allowsActions) {
-            if allowsActions, supportsReminders, entry.playableID == nil, let key = entry.reminderKey,
-               let reminders = try? await client.reminderKeys(), !Task.isCancelled {
+        .task(id: allowsReminder) {
+            reminder = nil
+            if allowsReminder, let key = entry.reminderKey,
+               let reminders = try? await client.reminderKeys(), !Task.isCancelled, allowsReminder {
                 reminder = reminders.contains(key)
             }
         }
@@ -586,7 +589,7 @@ struct ReleaseEntryView: View {
     }
 
     private func setReminder(_ enabled: Bool) async {
-        guard allowsActions, !saving else { return }
+        guard allowsReminder, !saving else { return }
         saving = true
         defer { saving = false }
         do {

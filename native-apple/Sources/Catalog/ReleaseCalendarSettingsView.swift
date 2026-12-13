@@ -3,6 +3,7 @@ import SwiftUI
 struct ReleaseCalendarSettingsView: View {
     let accountID: String
     var seerrClient: SeerrClient? = nil
+    var supportsReminders = false
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @State private var allowsSeerrRequests = false
     @AppStorage("calendarDisplay") private var display = ReleaseCalendarDisplay.agenda
@@ -44,6 +45,12 @@ struct ReleaseCalendarSettingsView: View {
                     Text("Play").tag(ReleaseCalendarSelectionAction.play)
                 }
                 .accessibilityIdentifier("calendar.preferences.selection")
+                #if os(iOS)
+                if supportsReminders && kidsModePolicy.allows(.calendar) {
+                    Toggle("Reminders", isOn: preference(\.offersReminders))
+                        .accessibilityIdentifier("calendar.preferences.reminders")
+                }
+                #endif
                 if allowsSeerrRequests && kidsModePolicy.allows(.requests) {
                     Toggle("Show Seerr Request Button", isOn: preference(\.offersRequests))
                 }

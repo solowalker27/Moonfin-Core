@@ -96,6 +96,76 @@ final class PlaybackUpcomingEpisodeTests: XCTestCase {
         }
     }
 
+    func testReminderRequiresCapabilityAndTheAuthorizedParentTVDB() async throws {
+        let lookup = try XCTUnwrap(makeLookup(kind: .emby))
+        let parsed = instant("2026-12-09T06:00:00Z")
+        for (calendarAvailable, reminderEnabled, hasTVDB) in [(true, true, true), (true, false, true), (true, true, false), (false, true, true)] {
+            let ping = try JSONSerialization.data(withJSONObject: [
+                "CalendarAvailable": calendarAvailable, "CalendarReminders": reminderEnabled,
+                "SeerrEnabled": false, "TmdbAvailable": true,
+            ])
+            var providerIDs = ["Tmdb": "734", "Imdb": "tt0000734"]
+            if hasTVDB { providerIDs["TVDB"] = "574" }
+            let detail = try JSONSerialization.data(withJSONObject: [
+                "Id": "series", "Type": "Series", "Name": "Authorized Series", "ProviderIds": providerIDs,
+            ])
+            var reads: [String] = []
+            let result = try await lookup.load(now: instant("2026-12-07T03:00:00Z"), calendar: calendar,
+                                               isCurrent: { true }) { request in
+                let path = try XCTUnwrap(request.url?.path)
+                reads.append(path)
+                switch path {
+                case "/scope/Moonfin/Ping": return ping
+                case "/scope/Users/viewer/Items/series": return detail
+                case "/scope/Moonfin/Tmdb/NextEpisode":
+                    return Data(#"{"success":true,"airDate":"2026-12-09","seasonNumber":1,"episodeNumber":2,"name":"TBA"}"#.utf8)
+                default:
+                    XCTFail("The lookup must never read or write reminders before presenting the card.")
+                    return Data()
+                }
+            }
+            let upcoming = try XCTUnwrap(result)
+            XCTAssertEqual(upcoming.title, "Local Show")
+            XCTAssertEqual(reads.count, 3)
+            if calendarAvailable && reminderEnabled && hasTVDB {
+                let reminder = try XCTUnwrap(upcoming.reminder)
+                XCTAssertEqual(reminder.date, parsed)
+                XCTAssertNil(reminder.subtitle)
+                XCTAssertEqual(reminder.title, "Authorized Series")
+                XCTAssertEqual(reminder.reminderKey, "episode:574:1:2")
+                let client = ReleaseCalendarClient(server: MediaServer(session: lookup.episode.profile))
+                let create = try client.request(.createReminder(entry: reminder))
+                let list = try client.request(.reminders)
+                let remove = try client.request(.removeReminder(key: try XCTUnwrap(reminder.reminderKey)))
+                XCTAssertEqual([list, create, remove].map(\.httpMethod), ["GET", "POST", "DELETE"])
+                XCTAssertEqual(create.url?.path, "/scope/Moonfin/Calendar/Reminders")
+                XCTAssertEqual(remove.url?.path, "/scope/Moonfin/Calendar/Reminders/episode:574:1:2")
+                XCTAssertTrue([list, create, remove].allSatisfy {
+                    let authorization = $0.value(forHTTPHeaderField: "Authorization")
+                    return authorization?.hasPrefix("MediaBrowser ") == true
+                        && authorization?.contains("Token=\"viewer-token\"") == true
+                })
+                let payload = try JSONSerialization.jsonObject(with: XCTUnwrap(create.httpBody)) as? [String: Any]
+                XCTAssertEqual(payload?["tmdbId"] as? Int, 734)
+                XCTAssertEqual(payload?["imdbId"] as? String, "tt0000734")
+            } else {
+                XCTAssertNil(upcoming.reminder)
+            }
+        }
+    }
+
+    func testReleaseReminderPreferenceDefaultsOnAndPersistsOnlyForTheSelectedAccount() {
+        var preferences = ReleaseCalendarPreferences(data: Data(#"{"viewer":{"showsNavigation":false}}"#.utf8))
+        var viewer = preferences.options(accountID: "viewer")
+        XCTAssertTrue(viewer.offersReminders)
+        XCTAssertFalse(viewer.showsNavigation)
+        viewer.offersReminders = false
+        preferences.save(viewer, accountID: "viewer")
+        let reopened = ReleaseCalendarPreferences(data: preferences.data)
+        XCTAssertFalse(reopened.options(accountID: "viewer").offersReminders)
+        XCTAssertTrue(reopened.options(accountID: "other-viewer").offersReminders)
+    }
+
     func testProfilePlaybackIdentityCannotBeSubstituted() throws {
         let source = session(kind: .jellyfin)
         let current = playback(source)

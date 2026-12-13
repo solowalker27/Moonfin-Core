@@ -9,6 +9,7 @@ struct QueuePlayerView: View {
 
     private struct UpcomingEpisodeScope: Equatable {
         let playbackID: UUID
+        let profile: ServerSession
         let allowsSonarr: Bool
     }
 
@@ -17,6 +18,7 @@ struct QueuePlayerView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage(ScreensaverContext.audioPreferenceKey) private var showsScreensaverDuringAudio = false
+    @AppStorage(ReleaseCalendarPreferences.storageKey) private var calendarPreferenceData = Data()
     @State private var queue: PlaybackQueue
     @State private var stillWatching = StillWatchingState()
     @State private var showsQueue = false
@@ -204,10 +206,12 @@ struct QueuePlayerView: View {
             if let nextUp = displayedNextUp, let candidate = queue.upcoming.first {
                 nextUpCard(nextUp, candidate: candidate)
                     .padding()
-            } else if let episode = displayedUpcomingEpisode {
+            } else if let episode = displayedUpcomingEpisode, let upcomingLookup {
                 PlaybackUpcomingEpisodeCard(episode: episode, compact: automation.display == .minimal,
                                             remaining: upcomingCountdown == nil ? nil : upcomingSecondsRemaining,
+                                            reminderAccess: upcomingReminder(for: episode, scope: upcomingLookup),
                                             dismiss: dismissUpcomingEpisode)
+                    .id(upcomingLookup.playbackID)
                     .padding()
             }
         }
@@ -350,7 +354,7 @@ struct QueuePlayerView: View {
               queue.current.isEpisode, queue.current.episodeContext != nil,
               queue.upcoming.first.map({ $0.id == queue.current.id }) != false else { return nil }
         let allowsSonarr = !SeerrAccountState.shared.blocks(SeerrAccountScope(session: profile, companion: nil))
-        return UpcomingEpisodeScope(playbackID: queue.playbackID, allowsSonarr: allowsSonarr)
+        return UpcomingEpisodeScope(playbackID: queue.playbackID, profile: profile, allowsSonarr: allowsSonarr)
     }
 
     private var displayedUpcomingEpisode: PlaybackUpcomingEpisode? {
@@ -360,6 +364,25 @@ struct QueuePlayerView: View {
         guard let preview = nextUpPreview, preview.playbackID == upcomingEpisode.scope.playbackID,
               automation.display.includes(preview.presentation.window) else { return nil }
         return upcomingEpisode.episode
+    }
+
+    private func upcomingReminder(for episode: PlaybackUpcomingEpisode, scope: UpcomingEpisodeScope)
+        -> PlaybackUpcomingEpisodeCard.ReminderAccess? {
+        #if os(iOS)
+        guard let entry = episode.reminder, let key = entry.reminderKey, allowsUpcomingReminder(for: scope) else { return nil }
+        let client = ReleaseCalendarClient(server: MediaServer(session: scope.profile))
+        return .init(entry: entry, client: client, isCurrent: {
+            upcomingEpisodeScope == scope && allowsUpcomingReminder(for: scope)
+                && displayedUpcomingEpisode?.reminder?.reminderKey == key
+        })
+        #else
+        return nil
+        #endif
+    }
+
+    private func allowsUpcomingReminder(for scope: UpcomingEpisodeScope) -> Bool {
+        kidsModePolicy.allows(.calendar)
+            && ReleaseCalendarPreferences(data: calendarPreferenceData).options(accountID: scope.profile.accountID).offersReminders
     }
 
     private var upcomingCountdownID: UUID? {

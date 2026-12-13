@@ -46,6 +46,7 @@ struct ReleaseCalendarPreferences {
         var countdownArtwork = ReleaseCalendarArtworkStyle.poster
         var selectionAction = ReleaseCalendarSelectionAction.details
         var offersRequests = true
+        var offersReminders = true
 
         init() {}
 
@@ -61,6 +62,7 @@ struct ReleaseCalendarPreferences {
             countdownArtwork = (try? values.decode(ReleaseCalendarArtworkStyle.self, forKey: .countdownArtwork)) ?? countdownArtwork
             selectionAction = (try? values.decode(ReleaseCalendarSelectionAction.self, forKey: .selectionAction)) ?? selectionAction
             offersRequests = try values.decodeIfPresent(Bool.self, forKey: .offersRequests) ?? offersRequests
+            offersReminders = try values.decodeIfPresent(Bool.self, forKey: .offersReminders) ?? offersReminders
         }
 
         func allowsNavigation(available: Bool, allowed: Bool) -> Bool {

@@ -1,11 +1,15 @@
 import Foundation
 import SwiftUI
 
-struct PlaybackUpcomingEpisode: Equatable {
-    let title: String
+struct PlaybackUpcomingEpisode {
+    let seriesName: String
+    let episodeTitle: String?
     let season: Int
     let episode: Int
     let date: Date
+    fileprivate(set) var reminder: ReleaseCalendarEntry?
+
+    var title: String { episodeTitle ?? seriesName }
 
     func isUpcoming(now: Date = .now, calendar: Calendar = .current) -> Bool {
         date >= calendar.startOfDay(for: now)
@@ -47,6 +51,18 @@ struct PlaybackUpcomingEpisodeLookup {
         let parent = try JSONDecoder().decode(MediaItem.self, from: detailData)
         guard parent.type == "Series", parent.id == episode.context.seriesID, let providerIDs = parent.providerIDs else { return nil }
         let seriesName = episode.context.seriesName ?? parent.name
+        let tvdbID = (providerIDs["Tvdb"] ?? providerIDs["tvdb"] ?? providerIDs["TVDB"]).flatMap(Int.init)
+        let tmdbID = (providerIDs["Tmdb"] ?? providerIDs["tmdb"] ?? providerIDs["TMDB"]).flatMap(Int.init)
+
+        func withReminder(_ airing: PlaybackUpcomingEpisode) -> PlaybackUpcomingEpisode {
+            guard availability.supportsReminders, let tvdbID, tvdbID > 0 else { return airing }
+            var airing = airing
+            airing.reminder = ReleaseCalendarEntry(id: "episode:\(tvdbID):\(airing.season):\(airing.episode)",
+                title: parent.name, date: airing.date, hasTime: false, release: .airing, subtitle: airing.episodeTitle,
+                season: airing.season, episode: airing.episode, tvdbID: tvdbID,
+                tmdbID: tmdbID, imdbID: providerIDs["Imdb"] ?? providerIDs["imdb"] ?? providerIDs["IMDB"])
+            return airing
+        }
 
         var wireCalendar = Calendar(identifier: .gregorian)
         wireCalendar.timeZone = calendar.timeZone
@@ -55,24 +71,21 @@ struct PlaybackUpcomingEpisodeLookup {
               let upperBound = wireCalendar.date(byAdding: .day, value: 1, to: lastDay) else { return nil }
         let window = ReleaseCalendarWindow(interval: DateInterval(start: today, end: upperBound), calendar: wireCalendar)
         let connection = MoonbaseFeatureConnection(server: server, companion: nil)
-        if usesSonarr,
-           let tvdbID = (providerIDs["Tvdb"] ?? providerIDs["tvdb"] ?? providerIDs["TVDB"]).flatMap(Int.init), tvdbID > 0 {
+        if usesSonarr, let tvdbID, tvdbID > 0 {
             let firstAiring = try? await earliestSonarrAiring(seriesID: tvdbID, seriesName: seriesName,
                                                              window: window, lastDay: lastDay, connection: connection, send: send)
             guard !Task.isCancelled, isCurrent() else { return nil }
-            if let firstAiring { return follows(firstAiring) ? firstAiring : nil }
+            if let firstAiring { return follows(firstAiring) ? withReminder(firstAiring) : nil }
         }
 
-        guard availability.allowsTMDbProxy,
-              let tmdbID = (providerIDs["Tmdb"] ?? providerIDs["tmdb"] ?? providerIDs["TMDB"]).flatMap(Int.init),
-              tmdbID > 0 else { return nil }
+        guard availability.allowsTMDbProxy, let tmdbID, tmdbID > 0 else { return nil }
         let request = try moonbaseRequest(connection, path: ["Moonfin", "Tmdb", "NextEpisode"],
                                           query: [URLQueryItem(name: "tmdbId", value: String(tmdbID))], timeout: 10)
         let data = try await send(request)
         guard !Task.isCancelled, isCurrent(), let payload = try? JSONDecoder().decode(TMDbAiring.self, from: data),
               let airing = payload.episode(seriesName: seriesName, window: window), airing.date >= today,
               follows(airing) else { return nil }
-        return airing
+        return withReminder(airing)
     }
 
     @MainActor
@@ -101,8 +114,8 @@ struct PlaybackUpcomingEpisodeLookup {
         return request
     }
 
-    private static func displayTitle(_ name: String?, seriesName: String) -> String {
-        name.flatMap { $0.isEmpty || $0 == "TBA" ? nil : $0 } ?? seriesName
+    private static func knownEpisodeTitle(_ name: String?) -> String? {
+        name.flatMap { $0.isEmpty || $0 == "TBA" ? nil : $0 }
     }
 
     private static func timestamp(_ value: String) -> Date? {
@@ -126,7 +139,7 @@ struct PlaybackUpcomingEpisodeLookup {
                 date = PlaybackUpcomingEpisodeLookup.timestamp(airDate)
             }
             guard let date else { return nil }
-            return PlaybackUpcomingEpisode(title: PlaybackUpcomingEpisodeLookup.displayTitle(name, seriesName: seriesName),
+            return PlaybackUpcomingEpisode(seriesName: seriesName, episodeTitle: PlaybackUpcomingEpisodeLookup.knownEpisodeTitle(name),
                                            season: seasonNumber, episode: episodeNumber, date: date)
         }
     }
@@ -164,17 +177,24 @@ struct PlaybackUpcomingEpisodeLookup {
         func episode(series: Int, title: String, window: ReleaseCalendarWindow) -> PlaybackUpcomingEpisode? {
             guard let row, row.series.tvdbId == series, row.seasonNumber >= 0, row.episodeNumber > 0,
                   let date = PlaybackUpcomingEpisodeLookup.timestamp(row.airDateUtc), window.includes(date) else { return nil }
-            let name = PlaybackUpcomingEpisodeLookup.displayTitle(row.title, seriesName: title)
-            return PlaybackUpcomingEpisode(title: name, season: row.seasonNumber, episode: row.episodeNumber, date: date)
+            return PlaybackUpcomingEpisode(seriesName: title, episodeTitle: PlaybackUpcomingEpisodeLookup.knownEpisodeTitle(row.title),
+                                           season: row.seasonNumber, episode: row.episodeNumber, date: date)
         }
     }
 }
 
 struct PlaybackUpcomingEpisodeCard: View {
+    struct ReminderAccess {
+        let entry: ReleaseCalendarEntry
+        let client: ReleaseCalendarClient
+        let isCurrent: @MainActor () -> Bool
+    }
+
     @Environment(\.dynamicTypeSize) private var typeSize
     let episode: PlaybackUpcomingEpisode
     let compact: Bool
     let remaining: Int?
+    var reminderAccess: ReminderAccess?
     let dismiss: () -> Void
 
     var body: some View {
@@ -201,6 +221,11 @@ struct PlaybackUpcomingEpisodeCard: View {
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("playback.upcoming-air-date.dismiss")
             }
+            #if os(iOS)
+            if let reminderAccess {
+                PlaybackUpcomingEpisodeReminderButton(access: reminderAccess)
+            }
+            #endif
             if let remaining {
                 let duration = Duration.seconds(remaining).formatted(.units(allowed: [.seconds], width: .wide))
                 Text("Closing in \(duration)")
@@ -228,3 +253,48 @@ struct PlaybackUpcomingEpisodeCard: View {
         }
     }
 }
+
+#if os(iOS)
+private struct PlaybackUpcomingEpisodeReminderButton: View {
+    let access: PlaybackUpcomingEpisodeCard.ReminderAccess
+    @State private var isSet: Bool?
+    @State private var pending: Bool?
+    @State private var updateFailed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let isSet, access.isCurrent() {
+                Button(isSet ? "Remove Reminder" : "Remind Me", systemImage: isSet ? "bell.slash" : "bell") {
+                    guard access.isCurrent(), pending == nil else { return }
+                    updateFailed = false
+                    pending = !isSet
+                }
+                .buttonStyle(.bordered)
+                .disabled(pending != nil)
+                .accessibilityIdentifier("playback.upcoming-air-date.reminder")
+
+                if updateFailed {
+                    Text("Couldn't save the reminder").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .task {
+            guard access.isCurrent(), !Task.isCancelled, let key = access.entry.reminderKey,
+                  let keys = try? await access.client.reminderKeys(), !Task.isCancelled, access.isCurrent() else { return }
+            isSet = keys.contains(key)
+        }
+        .task(id: pending) {
+            guard let pending, !Task.isCancelled, access.isCurrent() else { return }
+            do {
+                try await access.client.setReminder(pending, entry: access.entry)
+                guard !Task.isCancelled, access.isCurrent() else { return }
+                isSet = pending
+            } catch {
+                guard !Task.isCancelled, access.isCurrent() else { return }
+                updateFailed = true
+            }
+            self.pending = nil
+        }
+    }
+}
+#endif

@@ -559,6 +559,77 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertFalse(closed.events.contains { $0.event.hasPrefix("unexpected-upcoming") })
     }
 
+    func testUpcomingEpisodeOffersAnExplicitServerReminderAndRemovesIt() async throws {
+        let address = try fixture("MOONFIN_PLAYER_UPCOMING_REMINDERS_URL")
+        try await exerciseUpcomingReminder(at: address, provider: "Jellyfin", title: "A Wednesday at Sea")
+    }
+
+    func testEmbyTMDbAiringSchedulesAReminderUsingTheAuthorizedParentTVDB() async throws {
+        let address = try fixture("MOONFIN_PLAYER_UPCOMING_REMINDERS_EMBY_URL")
+        try await exerciseUpcomingReminder(at: address, provider: "Emby", title: "The Harbor Returns")
+    }
+
+    func testUpcomingEpisodeHidesReminderWhenTheServerDisablesIt() async throws {
+        let address = try fixture("MOONFIN_PLAYER_UPCOMING_REMINDERS_DISABLED_URL")
+        let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: false, nextUpDisplay: "extended")
+        try await setUpcomingKeyboardPaused(true, in: app, at: address)
+        jumpToPreviewChapter(1, in: app)
+        XCTAssertTrue(app.staticTexts["A Wednesday at Sea"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["playback.upcoming-air-date.reminder"].exists)
+        let state = try await receipt(at: address)
+        XCTAssertFalse(state.events.contains { $0.event.hasPrefix("reminder-") || $0.event.hasPrefix("unexpected-upcoming") })
+        tap(app.buttons["playback.upcoming-air-date.dismiss"])
+    }
+
+    func testAnOutstandingReminderReadCannotUpdateClosedPlayback() async throws {
+        let address = try fixture("MOONFIN_PLAYER_UPCOMING_REMINDERS_HELD_URL")
+        let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: false, nextUpDisplay: "extended")
+        try await setUpcomingKeyboardPaused(true, in: app, at: address)
+        jumpToPreviewChapter(1, in: app)
+        _ = try await receipt(at: address) { $0.events.contains { $0.event == "reminder-read" } }
+        XCTAssertFalse(app.buttons["playback.upcoming-air-date.reminder"].exists)
+        tap(app.buttons["playback.upcoming-air-date.dismiss"])
+        XCTAssertTrue(app.buttons["playback-close"].waitForNonExistence(timeout: 8))
+        var release = URLRequest(url: address.appending(path: "player-upcoming-fixture/release-reminders"))
+        release.httpMethod = "POST"
+        release.setValue("release-upcoming-reminders", forHTTPHeaderField: "X-Moonfin-Fixture")
+        let (_, response) = try await URLSession.shared.data(for: release)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertFalse(app.buttons["playback.upcoming-air-date.reminder"].exists)
+        let stopped = try await receipt(at: address) { $0.events.contains { $0.event == "stop" } }
+        XCTAssertEqual(stopped.events.filter { $0.event.hasPrefix("reminder-") }.map(\.event), ["reminder-read"])
+    }
+
+    private func exerciseUpcomingReminder(at address: URL, provider: String, title: String) async throws {
+        let app = openPlayer(at: address, provider: provider, nextUpAutoplay: false, nextUpDisplay: "extended")
+        try await setUpcomingKeyboardPaused(true, in: app, at: address)
+        jumpToPreviewChapter(0, in: app)
+        let early = try await receipt(at: address)
+        XCTAssertFalse(early.events.contains { $0.event.hasPrefix("reminder-") })
+        jumpToPreviewChapter(1, in: app)
+        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 10))
+        let reminder = app.buttons["playback.upcoming-air-date.reminder"]
+        guard reminder.waitForExistence(timeout: 8) else {
+            XCTFail("The authorized Upcoming Episode card should expose Remind Me.")
+            return
+        }
+        XCTAssertEqual(reminder.label, "Remind Me")
+        let preview = try await receipt(at: address)
+        XCTAssertEqual(preview.events.filter { $0.event.hasPrefix("reminder-") }.map(\.event), ["reminder-read"])
+        tap(reminder)
+        _ = try await receipt(at: address) { $0.events.contains { $0.event == "reminder-created" } }
+        let set = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Remove Reminder"), object: reminder)
+        await fulfillment(of: [set], timeout: 8)
+        tap(reminder)
+        let state = try await receipt(at: address) { $0.events.contains { $0.event == "reminder-removed" } }
+        let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Remind Me"), object: reminder)
+        await fulfillment(of: [removed], timeout: 8)
+        XCTAssertEqual(state.events.filter { $0.event.hasPrefix("reminder-") }.map { "\($0.event)/\($0.item)" },
+                       ["reminder-read/episode:574:1:2", "reminder-created/episode:574:1:2", "reminder-removed/episode:574:1:2"])
+        XCTAssertFalse(state.events.contains { $0.event.hasPrefix("unexpected-upcoming") })
+        tap(app.buttons["playback.upcoming-air-date.dismiss"])
+    }
+
     func testAPlayableQueueSuccessorPreventsAnyUpcomingMetadataRead() async throws {
         let address = try fixture("MOONFIN_PLAYER_ELIGIBLE_SUCCESSOR_FIXTURE_URL")
         let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: false, nextUpDisplay: "extended")

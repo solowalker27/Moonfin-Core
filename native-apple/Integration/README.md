@@ -105,6 +105,8 @@ The display cases use `--preview-windows` to generate source-clock chapter jumps
 
 Run `python3 native-apple/Integration/run-player-upcoming-air-date-fixture.py` and pass its URL as `TEST_RUNNER_MOONFIN_PLAYER_UPCOMING_FIXTURE_URL` to the Upcoming Episode cases in `PlaybackEpisodeBrowserUITests`. The runner has exhausted, held response, held selection, eligible and denied modes, plus a separate Emby option. The tests use real AVPlayer media and the authorized parent and Sonarr routes.
 
+Run the same fixture with `--mode reminders` for `MOONFIN_PLAYER_UPCOMING_REMINDERS_URL` and with `--mode reminders-tmdb --emby` for `MOONFIN_PLAYER_UPCOMING_REMINDERS_EMBY_URL`. Use `--mode reminders-disabled` for `MOONFIN_PLAYER_UPCOMING_REMINDERS_DISABLED_URL` and `--mode reminders-held` for `MOONFIN_PLAYER_UPCOMING_REMINDERS_HELD_URL`. Prefix each variable with `TEST_RUNNER_` when launching Xcode tests. The authenticated fixture checks the parent series TVDB key, the exact create and delete requests, capability gates, and a pending reminder read after playback closes.
+
 ## Plex and Emby playback markers
 
 Run `python3 native-apple/Integration/run-provider-marker-fixture.py --provider plex` and an independent instance with `--provider emby`. Additional Emby instances with `--deny-markers` and `--flat-markers` exercise denied and item-level chapters. Set their printed `MOONFIN_PROVIDER_MARKER_*_URL` variables in the `MoonfinNativeTests` environment for `ProviderPlaybackMarkerTests`.
