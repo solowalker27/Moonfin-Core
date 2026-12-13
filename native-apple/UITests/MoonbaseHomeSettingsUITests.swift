@@ -187,11 +187,34 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
             element.tap()
         }
 
+        func tapLoginControl(_ element: XCUIElement) {
+            let screen = app.frame
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            for _ in 0..<24 {
+                let keyboard = app.keyboards.firstMatch
+                let bottom = keyboard.exists ? keyboard.frame.minY - 12 : screen.maxY - 50
+                let top = screen.minY + 180
+                let frame = element.exists ? element.frame : .null
+                if !frame.isNull, frame.midY >= top, frame.midY <= bottom, element.isHittable {
+                    element.tap()
+                    return
+                }
+                let upper = origin.withOffset(CGVector(dx: screen.width * 0.62, dy: top + 16 - screen.minY))
+                let lower = origin.withOffset(CGVector(dx: screen.width * 0.62, dy: bottom - 16 - screen.minY))
+                if !frame.isNull, frame.midY < top {
+                    upper.press(forDuration: 0.05, thenDragTo: lower)
+                } else {
+                    lower.press(forDuration: 0.05, thenDragTo: upper)
+                }
+            }
+            XCTFail("Could not reach \(element) in the login form.\n\(app.debugDescription)")
+        }
+
         for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
-            tap(field)
+            tapLoginControl(field)
             field.typeText(value)
         }
-        tap(app.buttons["login.signIn"])
+        tapLoginControl(app.buttons["login.signIn"])
         tap(app.buttons["home.options"])
         tap(app.buttons["Edit Home"])
         tap(app.buttons["home.external-rows.manage"], scrolling: true)
