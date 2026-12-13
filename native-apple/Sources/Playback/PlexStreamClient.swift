@@ -38,14 +38,14 @@ struct PlexStreamClient {
     func resolve(_ playback: PlaybackRequest, forceTranscoding: Bool, initialTime: Double? = nil) async throws -> PlaybackServer.Stream {
         let transcode = forceTranscoding || playback.maxStreamingBitrate != nil
         if let selection = playback.trackSelection, !selection.plexMultipartFiles.isEmpty,
-           selection.plexEmbeddedSubtitle?.requiresTranscoding == true, (playback.maxStreamingBitrate ?? 0) <= 0 {
-            throw Self.multipartSubtitleRequiresCap
-        }
-        if transcode, let selection = playback.trackSelection, !selection.plexMultipartFiles.isEmpty {
-            guard selection.subtitles != .off else {
-                throw PlaybackFailure(String(localized: "Turning off subtitles for these Plex files requires Direct Play. Select Automatic subtitles and try again."))
+           (playback.maxStreamingBitrate ?? 0) <= 0 {
+            let requiresServerOff = selection.subtitles == .off && (transcode || selection.plexMultipartFiles.contains {
+                !PlexCatalog.supportsNativeTracks(in: $0.key)
+            })
+            if requiresServerOff || selection.plexEmbeddedSubtitle?.requiresTranscoding == true {
+                throw Self.multipartSubtitleRequiresCap
             }
-            guard (playback.maxStreamingBitrate ?? 0) > 0 else {
+            if transcode {
                 if selection.plexEmbeddedSubtitle != nil {
                     throw PlaybackFailure(String(localized: "This split-file subtitle choice requires Direct Play or a Plex bitrate limit. Select Automatic subtitles and try again."))
                 }
@@ -53,7 +53,8 @@ struct PlexStreamClient {
             }
         }
         guard transcode, let selection = playback.trackSelection,
-              selection.audioIndex != nil || selection.plexEmbeddedSubtitle != nil,
+              selection.audioIndex != nil || selection.plexEmbeddedSubtitle != nil
+                  || (selection.subtitles == .off && !selection.plexMultipartFiles.isEmpty),
               let partID = selection.plexPartID, partID > 0 else {
             return try await resolve(playback, transcode: transcode, initialTime: initialTime)
         }
@@ -381,7 +382,8 @@ struct PlexStreamClient {
             preferredSubtitle = externalSubtitles.first(where: { $0 == activeSubtitle?.track })?.id
         }
         let encoderCaption = transcode ? embeddedSubtitle : nil
-        let verifiesSavedTracks = transcode && (preferredAudio != nil || encoderCaption != nil)
+        let encoderSubtitlesOff = transcode && multipart && localSubtitleChoice == .off
+        let verifiesSavedTracks = transcode && (preferredAudio != nil || encoderCaption != nil || encoderSubtitlesOff)
         let splitFiles = playback.trackSelection?.plexMultipartFiles ?? []
         let verifiesSplitTracks = verifiesSavedTracks && !splitFiles.isEmpty
         let verifiedMedia: PlexCatalog.Playable
@@ -412,11 +414,13 @@ struct PlexStreamClient {
                             throw PlaybackFailure(failure)
                         }
                     }
-                    let expectedAudioID = encoderCaption == nil ? preferredAudio?.id : verifiedMedia.parts[index].selectedAudioID
+                    let expectedAudioID = encoderCaption != nil || encoderSubtitlesOff
+                        ? verifiedMedia.parts[index].selectedAudioID : preferredAudio?.id
                     try verifyTranscodingDecision(decision, partID: partID,
                                                   subtitleID: encoderCaption?.id ?? activeSubtitle?.burnedTrack?.id,
                                                   audioID: expectedAudioID, requiresVideoTranscode: encoderCaption != nil
-                                                      || (verifiesSplitTracks && activeSubtitle?.burnedTrack != nil))
+                                                      || (verifiesSplitTracks && activeSubtitle?.burnedTrack != nil),
+                                                  requiresSubtitlesOff: encoderSubtitlesOff)
                 }
                 url = try PlexCatalog.url(base: baseURL, path: prefix + "/start.m3u8", query: query, token: token)
             } catch {
@@ -424,7 +428,9 @@ struct PlexStreamClient {
                     await stopEncoder(encoderID ?? logicalSessionID, isAudio: false)
                 }
                 try Task.checkCancellation()
-                if verifiesSplitTracks { throw Self.unverifiedMultipartEncoder(hasCaptionChoice: encoderCaption != nil) }
+                if verifiesSplitTracks {
+                    throw Self.unverifiedMultipartEncoder(hasCaptionChoice: encoderCaption != nil || encoderSubtitlesOff)
+                }
                 throw error
             }
         } else {
@@ -434,7 +440,7 @@ struct PlexStreamClient {
         return PlaybackServer.Stream(url: url, sourceID: verifiedMedia.sourceID, sessionID: logicalSessionID, liveStreamID: nil,
                                      runtime: runtime, method: transcode ? "Transcode" : "DirectPlay",
                                      externalSubtitles: externalSubtitles, preferredExternalSubtitle: preferredSubtitle,
-                                     usesPlexPreplaySubtitle: localSubtitleChoice != nil && encoderCaption == nil,
+                                     usesPlexPreplaySubtitle: localSubtitleChoice != nil && encoderCaption == nil && !encoderSubtitlesOff,
                                      preferredPlexAudio: transcode ? nil : preferredAudio,
                                      preferredPlexEmbeddedSubtitle: transcode ? nil : embeddedSubtitle,
                                      plexMedia: verifiedMedia, partIndex: index, encoderSessionID: encoderID)
@@ -473,12 +479,13 @@ struct PlexStreamClient {
                                  media: PlexCatalog.Playable, index: Int, itemID: String,
                                  localSubtitle: PlaybackSubtitleChoice?,
                                  splitFiles: [PlexPreplayFile]) async throws -> PlexCatalog.Playable {
-        let failure = PlaybackFailure(caption == nil
-            ? String(localized: "Plex could not verify the audio choice for this file. Select Automatic audio and try again.")
-            : String(localized: "Plex could not verify the embedded caption and audio for this file. Select Automatic subtitles and try again."))
         let part = media.parts[index]
         let split = !splitFiles.isEmpty
-        let verifiedSplitDraft = localSubtitle == nil || caption.map {
+        let turnsOff = split && localSubtitle == .off
+        let failure = PlaybackFailure(caption == nil && !turnsOff
+            ? String(localized: "Plex could not verify the audio choice for this file. Select Automatic audio and try again.")
+            : String(localized: "Plex could not verify the requested subtitle setting and audio for this file. Select Automatic subtitles and try again."))
+        let verifiedSplitDraft = localSubtitle == nil || turnsOff || caption.map {
             $0.splitIdentity != nil && localSubtitle == .track($0.id)
         } == true
         guard media.parts.count == 1 || (split && verifiedSplitDraft),
@@ -490,12 +497,14 @@ struct PlexStreamClient {
         guard savedCaptions.count <= 1, !savedCaptions.contains(nil) else { throw failure }
 
         let expectedAudio = audio?.id ?? savedAudio
-        let expectedCaptions: [Int?] = caption.map { [$0.id] } ?? savedCaptions
+        let expectedCaptions: [Int?] = turnsOff ? [] : (caption.map { [$0.id] } ?? savedCaptions)
         if expectedAudio == savedAudio, expectedCaptions == savedCaptions { return media }
 
         var preferences = [URLQueryItem(name: "allParts", value: "0")]
         if let audio { preferences.append(URLQueryItem(name: "audioStreamID", value: String(audio.id))) }
-        if let caption { preferences.append(URLQueryItem(name: "subtitleStreamID", value: String(caption.id))) }
+        if let subtitleID = turnsOff ? 0 : caption?.id {
+            preferences.append(URLQueryItem(name: "subtitleStreamID", value: String(subtitleID)))
+        }
         try Task.checkCancellation()
         // Plex may have committed the selected tracks before a response was lost. Confirm them with a read.
         _ = try? await send(PlexCatalog.Route(path: "/library/parts/\(partID)", query: preferences, method: "PUT"))
@@ -545,7 +554,8 @@ struct PlexStreamClient {
     }
 
     private func verifyTranscodingDecision(_ data: Data, partID: Int, subtitleID: Int?, audioID: Int? = nil,
-                                            requiresVideoTranscode: Bool = false) throws {
+                                            requiresVideoTranscode: Bool = false,
+                                            requiresSubtitlesOff: Bool = false) throws {
         func integer(_ value: Any?) -> Int? {
             (value as? Int) ?? (value as? String).flatMap(Int.init)
         }
@@ -559,6 +569,15 @@ struct PlexStreamClient {
                                                : "Plex could not verify the selected audio encoder.")
         }
         let streams = part["Stream"] as? [[String: Any]] ?? []
+        func isSelected(_ stream: [String: Any]) -> Bool {
+            stream["selected"] as? Bool == true || integer(stream["selected"]) == 1
+        }
+        if requiresSubtitlesOff, streams.contains(where: { stream in
+            integer(stream["streamType"]) == 3 && (isSelected(stream)
+                || ["burn", "copy", "transcode", "directplay", "directstream"].contains(stream["decision"] as? String ?? ""))
+        }) {
+            throw PlaybackFailure(String(localized: "Plex did not turn off the subtitles for this file."))
+        }
         if requiresVideoTranscode {
             let video = streams.filter { integer($0["streamType"]) == 1 }
             guard video.count == 1, video.first?["decision"] as? String == "transcode" else {
@@ -567,7 +586,7 @@ struct PlexStreamClient {
         }
         if let audioID {
             let selectedAudio = streams.filter {
-                integer($0["streamType"]) == 2 && ($0["selected"] as? Bool == true || integer($0["selected"]) == 1)
+                integer($0["streamType"]) == 2 && isSelected($0)
             }
             guard selectedAudio.count == 1, integer(selectedAudio.first?["id"]) == audioID else {
                 throw PlaybackFailure("Plex did not confirm the selected audio in the HLS encoder.")

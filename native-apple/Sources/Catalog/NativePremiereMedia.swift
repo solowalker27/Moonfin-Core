@@ -99,6 +99,7 @@ struct NativePremiereMediaSections<Version: View>: View {
     let showsVersions: Bool
     let version: Version
     var trackSelection: Binding<PlaybackTrackSelection>?
+    @AppStorage("maximumBitrate") private var maximumBitrate = 0
     @Environment(\.locale) private var locale
 
     var body: some View {
@@ -141,7 +142,7 @@ struct NativePremiereMediaSections<Version: View>: View {
                                            return .init(id: choice.id, title: title)
                                        } ?? [],
                                        selection: trackSelection, accessibilityPrefix: "detail.premiere",
-                                       offersSubtitleOff: details.plexPreplayCaptions?.offersOff ?? true)
+                                       offersSubtitleOff: details.plexPreplayCaptions?.offersOff(withStreamingBitrate: maximumBitrate) ?? true)
         } else if let trackSelection, let details {
             NativePlaybackTrackPickers(audio: details.audio.map { .init(id: $0.id, title: trackDescription($0).title) },
                                        subtitles: details.subtitles.map { .init(id: $0.id, title: trackDescription($0).title) },

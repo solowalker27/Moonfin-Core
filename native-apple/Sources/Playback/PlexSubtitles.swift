@@ -59,6 +59,8 @@ struct PlexPreplayCaptions: Hashable, Sendable {
 
     var offersOff: Bool { files.isEmpty || choices.contains { !$0.requiresTranscoding } }
 
+    func offersOff(withStreamingBitrate bitrate: Int) -> Bool { offersOff || (!files.isEmpty && bitrate > 0) }
+
     func matchingSplitTrack(_ requested: Choice) -> Choice? {
         guard let identity = requested.splitIdentity else { return nil }
         let matches = choices.filter {

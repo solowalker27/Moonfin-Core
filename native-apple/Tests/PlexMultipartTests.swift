@@ -473,6 +473,8 @@ final class PlexMultipartTests: XCTestCase {
         }
         let tracks = try XCTUnwrap(captions(Self.subRipPremierePayload()))
         XCTAssertFalse(tracks.offersOff)
+        XCTAssertFalse(tracks.offersOff(withStreamingBitrate: 0))
+        XCTAssertTrue(tracks.offersOff(withStreamingBitrate: 8_000_000))
         XCTAssertTrue(PlexPreplayCaptions(partID: tracks.partID, choices: tracks.choices).offersOff)
         XCTAssertEqual(tracks.partID, 401)
         XCTAssertEqual(tracks.choices.map(\.id), [31, 32, 33])
@@ -552,11 +554,122 @@ final class PlexMultipartTests: XCTestCase {
         }
     }
 
+    func testPremiereCappedSplitHLSOffClearsOnlyEachReachedFilesCaptionAndKeepsItsAudio() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example.net/proxy"))
+        for subRip in [false, true] {
+            for resume in [22.5, 17.5] {
+                let startsInSecond = resume > 20
+                let fixture = SplitEncoderFixture(.lostReceipt, selectedText: true, subRip: subRip, turnsOff: true)
+                let request = try Self.splitOffRequest(base, subRip: subRip, resume: resume)
+                let server = PlaybackServer(request: request, baseURL: base, plexTransport: { try await fixture.send($0) })
+                let stream = try await server.resolve()
+                XCTAssertEqual(stream.method, "Transcode")
+                XCTAssertEqual(stream.partOffset, startsInSecond ? 20 : 0)
+                XCTAssertEqual(stream.plexPart?.id, startsInSecond ? 402 : 401)
+                XCTAssertEqual(Self.parameters(stream.url)["subtitles"], "none")
+                XCTAssertNil(stream.selectedBurnedSubtitleID)
+                XCTAssertFalse(stream.usesPlexPreplaySubtitle)
+                XCTAssertNil(stream.preferredPlexEmbeddedSubtitle)
+                let beforeRollover = await fixture.savedCaptions
+                XCTAssertEqual(beforeRollover, startsInSecond ? [401: 31, 402: 0] : [401: 0, 402: 42])
+                let start = await fixture.calls
+                XCTAssertEqual(start.map(\.method), ["GET", "PUT", "GET", "GET"])
+                XCTAssertEqual(start[1].path, startsInSecond ? "/proxy/library/parts/402" : "/proxy/library/parts/401")
+                XCTAssertEqual(start[1].query, ["subtitleStreamID": "0", "allParts": "0"])
+                XCTAssertEqual(start[3].query["session"], Self.parameters(stream.url)["session"])
+                if !startsInSecond {
+                    let next = try await server.resolvePart(1, of: stream)
+                    XCTAssertEqual(next.sessionID, stream.sessionID)
+                    XCTAssertNotEqual(next.encoderSessionID, stream.encoderSessionID)
+                    XCTAssertEqual(next.partOffset, 20)
+                    XCTAssertEqual(next.runtime, 44)
+                    XCTAssertNil(next.selectedBurnedSubtitleID)
+                    let writes = await fixture.calls.filter { $0.method == "PUT" }
+                    XCTAssertEqual(writes.map(\.path), ["/proxy/library/parts/401", "/proxy/library/parts/402"])
+                    XCTAssertEqual(writes.last?.query, ["subtitleStreamID": "0", "allParts": "0"])
+                }
+                let again = try await server.resolve()
+                XCTAssertNil(again.selectedBurnedSubtitleID)
+                let writes = await fixture.calls.filter { $0.method == "PUT" }
+                XCTAssertEqual(writes.count, startsInSecond ? 1 : 2, "Confirmed Off must not write on replay.")
+                let savedAudio = await fixture.savedAudio
+                XCTAssertEqual(savedAudio, [401: 11, 402: 22])
+            }
+        }
+    }
+
+    func testPremiereCappedSplitHLSOffRejectsUnrelatedPreferenceChangesAndWrongEncoderOutput() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example.net/proxy"))
+        for mode in [SplitEncoderFixture.Mode.ignoresSubtitleOff, .unrelatedCaptionDrift, .selectedAudioDrift,
+                     .wrongDecisionAudio, .wrongDecisionCaption, .wrongDecisionSubtitleDelivery,
+                     .missingVersionIdentity, .wrongActiveFile] {
+            let fixture = SplitEncoderFixture(mode, selectedText: true, subRip: true, turnsOff: true)
+            let request = try Self.splitOffRequest(base, subRip: true, resume: 22.5)
+            let server = PlaybackServer(request: request, baseURL: base, plexTransport: { try await fixture.send($0) })
+            do {
+                _ = try await server.resolve()
+                XCTFail("Plex must prove cleared captions, retained audio and the current encoder for \(mode).")
+            } catch is PlaybackFailure { }
+            let calls = await fixture.calls
+            XCTAssertEqual(calls.filter { $0.method == "PUT" }.count, 1)
+            let decision = calls.filter { $0.path.hasSuffix("/decision") }
+            let stop = calls.filter { $0.path.hasSuffix("/stop") }
+            let badReadback = mode == .ignoresSubtitleOff || mode == .unrelatedCaptionDrift || mode == .selectedAudioDrift
+            XCTAssertEqual(decision.count, badReadback ? 0 : 1)
+            XCTAssertEqual(stop.count, decision.count)
+            XCTAssertEqual(stop.first?.query["session"], decision.first?.query["session"])
+        }
+    }
+
+    func testPremiereCappedSplitHLSOffAndExplicitMP4AudioUseOneReachedFileUpdate() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example.net/proxy"))
+        let fixture = SplitEncoderFixture(.applied, selectedText: true, explicitAudio: true, turnsOff: true)
+        let request = try Self.splitOffRequest(base, subRip: false, resume: 22.5, chooseAudio: true)
+        let server = PlaybackServer(request: request, baseURL: base, plexTransport: { try await fixture.send($0) })
+        let stream = try await server.resolve()
+        XCTAssertNil(stream.selectedBurnedSubtitleID)
+        let calls = await fixture.calls
+        XCTAssertEqual(calls.filter { $0.method == "PUT" }.map(\.query),
+                       [["allParts": "0", "audioStreamID": "21", "subtitleStreamID": "0"]])
+        let savedAudio = await fixture.savedAudio
+        let savedCaptions = await fixture.savedCaptions
+        XCTAssertEqual(savedAudio, [401: 11, 402: 21])
+        XCTAssertEqual(savedCaptions, [401: 31, 402: 0])
+    }
+
+    func testPremiereSplitMKVOffWithoutCapRequiresPlexStreamingBeforeOpeningAnOriginal() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example.net/proxy"))
+        let fixture = SplitEncoderFixture(.applied, selectedText: true, subRip: true, turnsOff: true)
+        var request = try Self.splitOffRequest(base, subRip: true, resume: 22.5)
+        request.maxStreamingBitrate = nil
+        let server = PlaybackServer(request: request, baseURL: base, plexTransport: { try await fixture.send($0) })
+        for force in [false, true] {
+            do {
+                _ = try await server.resolve(forceTranscoding: force)
+                XCTFail("MKV Off is only scoped to verified capped HLS.")
+            } catch let failure as PlaybackFailure {
+                XCTAssertTrue(failure.localizedDescription.contains("Plex streaming quality limit"))
+            }
+        }
+        let calls = await fixture.calls
+        XCTAssertTrue(calls.isEmpty)
+    }
+
+    private static func splitOffRequest(_ base: URL, subRip: Bool, resume: Double, chooseAudio: Bool = false) throws -> PlaybackRequest {
+        let metadata = subRip ? Self.subRipPremierePayload() : Self.embeddedPremierePayload()
+        var request = try Self.embeddedPremiereRequest(base, metadata: metadata, selectAudio: chooseAudio, resume: resume)
+        request.trackSelection?.subtitles = .off
+        request.trackSelection?.plexEmbeddedSubtitle = nil
+        request.maxStreamingBitrate = 8_000_000
+        return request
+    }
+
     private actor SplitEncoderFixture {
         enum Mode {
             case applied, lostReceipt, captionDrift, unrelatedAudioDrift
             case wrongActiveFile, missingTitleIdentity, missingVersionIdentity
             case selectedAudioDrift, wrongDecisionAudio, wrongDecisionCaption, decisionCopiesVideo
+            case unrelatedCaptionDrift, ignoresSubtitleOff, wrongDecisionSubtitleDelivery
         }
         struct Call {
             let method: String
@@ -568,15 +681,18 @@ final class PlexMultipartTests: XCTestCase {
         let selectedText: Bool
         let explicitAudio: Bool
         let subRip: Bool
+        let turnsOff: Bool
         private(set) var savedAudio = [401: 11, 402: 22]
         private(set) var savedCaptions = [401: 31, 402: 32]
         private(set) var calls: [Call] = []
 
-        init(_ mode: Mode, selectedText: Bool = false, explicitAudio: Bool = false, subRip: Bool = false) {
+        init(_ mode: Mode, selectedText: Bool = false, explicitAudio: Bool = false, subRip: Bool = false,
+             turnsOff: Bool = false) {
             self.mode = mode
             self.selectedText = selectedText
             self.explicitAudio = explicitAudio
             self.subRip = subRip
+            self.turnsOff = turnsOff
             if selectedText { savedCaptions[402] = 42 }
         }
 
@@ -596,7 +712,7 @@ final class PlexMultipartTests: XCTestCase {
                 let part = try XCTUnwrap(Int(url.lastPathComponent))
                 XCTAssertTrue([401, 402].contains(part))
                 let audio = part == 401 ? 12 : 21
-                let caption = part == 401 ? 32 : 41
+                let caption = turnsOff ? 0 : (part == 401 ? 32 : 41)
                 var expected = ["allParts": "0"]
                 if !selectedText || explicitAudio {
                     expected["audioStreamID"] = String(audio)
@@ -604,10 +720,11 @@ final class PlexMultipartTests: XCTestCase {
                 }
                 if selectedText {
                     expected["subtitleStreamID"] = String(caption)
-                    savedCaptions[part] = caption
+                    if mode != .ignoresSubtitleOff { savedCaptions[part] = caption }
                 }
                 XCTAssertEqual(query, expected)
                 if mode == .captionDrift { savedCaptions[part] = 35 }
+                if mode == .unrelatedCaptionDrift { savedCaptions[401] = 0 }
                 if mode == .selectedAudioDrift { savedAudio[part] = audio }
                 if mode == .unrelatedAudioDrift { savedAudio[401] = 12 }
                 if mode == .lostReceipt { throw URLError(.networkConnectionLost) }
@@ -616,19 +733,22 @@ final class PlexMultipartTests: XCTestCase {
             if url.path.hasSuffix("/stop") { return Data() }
             XCTAssertTrue(url.path.hasSuffix("/decision"))
             let index = try XCTUnwrap(query["partIndex"].flatMap(Int.init))
-            XCTAssertEqual(query["subtitles"], "burn")
+            XCTAssertEqual(query["subtitles"], turnsOff ? "none" : "burn")
             let active = mode == .wrongActiveFile ? 1 - index : index
             let parts: [[String: Any]] = [401, 402].enumerated().map { partIndex, part in
-                var row: [String: Any] = [
-                    "id": String(part), "decision": "transcode",
-                    "Stream": [
-                        ["id": "1", "streamType": 1, "decision": mode == .decisionCopiesVideo ? "copy" : "transcode"],
-                        ["id": String(mode == .wrongDecisionAudio ? 999 : savedAudio[part]!),
-                         "streamType": 2, "decision": "copy", "selected": true],
-                        ["id": String(mode == .wrongDecisionCaption ? 998 : savedCaptions[part]!),
-                         "streamType": 3, "decision": "burn", "selected": true],
-                    ],
+                var streams: [[String: Any]] = [
+                    ["id": "1", "streamType": 1, "decision": mode == .decisionCopiesVideo || (turnsOff && !subRip) ? "copy" : "transcode"],
+                    ["id": String(mode == .wrongDecisionAudio ? 999 : savedAudio[part]!),
+                     "streamType": 2, "decision": "copy", "selected": true],
                 ]
+                if mode == .wrongDecisionSubtitleDelivery {
+                    streams.append(["id": "998", "streamType": 3, "decision": "copy"])
+                }
+                if mode == .wrongDecisionCaption || !turnsOff {
+                    streams.append(["id": String(mode == .wrongDecisionCaption ? 998 : savedCaptions[part]!),
+                                    "streamType": 3, "decision": "burn", "selected": true])
+                }
+                var row: [String: Any] = ["id": String(part), "decision": "transcode", "Stream": streams]
                 if partIndex == active { row["selected"] = true }
                 return row
             }
