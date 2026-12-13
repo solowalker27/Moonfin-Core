@@ -108,6 +108,9 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
         ticks = body.get("PositionTicks")
         if path.endswith("/Stopped"):
             self.record("stopping", item, ticks=ticks)
+            if item == FIRST and getattr(self.server, "reject_stop", False):
+                self.record("stop-rejected", item, ticks=ticks)
+                return self.send_error(503)
             if item == FIRST and not self.server.stop_release.wait(timeout=25):
                 self.record("stop-timeout", item)
                 return self.send_error(409)
@@ -136,6 +139,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--hold-stop", action="store_true")
+    parser.add_argument("--reject-stop", action="store_true")
     parser.add_argument("--preview-windows", action="store_true")
     parser.add_argument("--unedited", action="store_true")
     args = parser.parse_args()
@@ -149,6 +153,7 @@ def main():
             server.events = []
             server.edl = None if args.unedited else EDL
             server.preview_windows = args.preview_windows
+            server.reject_stop = args.reject_stop
             server.rows = dict(ROWS)
             if args.preview_windows:
                 end = 120 if args.unedited else 117

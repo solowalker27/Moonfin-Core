@@ -154,6 +154,8 @@ struct NativePlayerView: View {
             }
             .onChange(of: session.nextUpWindow) { _, window in
                 guard !synchronized else { return }
+                // Completion takes over the same timed offer without hiding its preview first.
+                if window == .outside, session.isFinished, session.request.supportsTimedNextUpPreview { return }
                 onNextUpPreview?(PlaybackNextUpPreview(window: window, finish: session.finishFromNextUp))
             }
             .onChange(of: session.isFinished) { _, finished in

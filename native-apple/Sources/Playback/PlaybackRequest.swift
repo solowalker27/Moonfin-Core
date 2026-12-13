@@ -39,6 +39,15 @@ struct PlaybackRequest: Identifiable {
 }
 
 extension PlaybackRequest {
+    var supportsTimedNextUpPreview: Bool {
+        #if os(iOS)
+        serverURL != nil && localURL == nil && !isAudio && !isLive && cinemaPreroll == nil
+            && (serverKind == .jellyfin || serverKind == .emby)
+        #else
+        false
+        #endif
+    }
+
     func replacingLiveChannel(with channel: LiveTVItem, session: ServerSession) -> PlaybackRequest? {
         guard isLive, !isAudio, localURL == nil, session.kind != .plex, !session.token.isEmpty,
               accountID == session.accountID, serverURL == session.baseURL, serverKind == session.kind,

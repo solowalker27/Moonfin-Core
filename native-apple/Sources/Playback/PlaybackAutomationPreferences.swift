@@ -34,10 +34,12 @@ struct PlaybackAutomationSelection: Equatable {
     let revision: UUID
 
     @MainActor
-    static func permitsTransition(after stop: Task<Bool, Never>, ifCurrent isCurrent: () -> Bool) async -> Bool {
+    static func permitsTransition(
+        after stop: Task<Bool, Never>, requiresSuccessfulStop: Bool = false, ifCurrent isCurrent: () -> Bool
+    ) async -> Bool {
         guard !Task.isCancelled, isCurrent() else { return false }
-        _ = await stop.value
-        return !Task.isCancelled && isCurrent()
+        let stopped = await stop.value
+        return (!requiresSuccessfulStop || stopped) && !Task.isCancelled && isCurrent()
     }
 }
 

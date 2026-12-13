@@ -93,6 +93,21 @@ final class PlaybackAutomationPreferencesTests: XCTestCase {
         XCTAssertFalse(permitted)
     }
 
+    func testPreviewAutoplayCanRequireASuccessfulStopWithoutChangingOtherTransitions() async {
+        let rejected = Task { false }
+        let accepted = Task { true }
+        let regular = await PlaybackAutomationSelection.permitsTransition(after: rejected, ifCurrent: { true })
+        let declined = await PlaybackAutomationSelection.permitsTransition(
+            after: rejected, requiresSuccessfulStop: true, ifCurrent: { true }
+        )
+        let confirmed = await PlaybackAutomationSelection.permitsTransition(
+            after: accepted, requiresSuccessfulStop: true, ifCurrent: { true }
+        )
+        XCTAssertTrue(regular)
+        XCTAssertFalse(declined)
+        XCTAssertTrue(confirmed)
+    }
+
     func testAuthenticatedSiloProfileRetainsItsMigratedAutoplayChoice() throws {
         let fixture = try Fixture()
         defer { fixture.clean() }

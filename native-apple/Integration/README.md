@@ -107,6 +107,8 @@ For configurable countdown tests, start three independent fixtures. Pass the add
 
 The display cases use `--preview-windows` to generate source-clock chapter jumps around the one-second and half-second windows. Pass the edited held fixture as `TEST_RUNNER_MOONFIN_NEXT_UP_EXTENDED_FIXTURE_URL`. For Minimal and Disabled, add `--unedited` and pass the independent addresses as `TEST_RUNNER_MOONFIN_NEXT_UP_MINIMAL_FIXTURE_URL`, `TEST_RUNNER_MOONFIN_NEXT_UP_DISABLED_FIXTURE_URL` (with `--hold-stop`), and `TEST_RUNNER_MOONFIN_NEXT_UP_DISABLED_OFF_FIXTURE_URL`.
 
+For timers that begin during the edited preview, start four independent fixtures with `--preview-windows`. Add `--hold-stop` for `TEST_RUNNER_MOONFIN_NEXT_UP_PREVIEW_TIMER_FIXTURE_URL` and `TEST_RUNNER_MOONFIN_NEXT_UP_PREVIEW_EOF_TIMER_FIXTURE_URL`. Pass the regular address as `TEST_RUNNER_MOONFIN_NEXT_UP_PREVIEW_CLOSE_FIXTURE_URL` to verify that autoplay-off completes and closes paused playback. Add `--reject-stop` for `TEST_RUNNER_MOONFIN_NEXT_UP_PREVIEW_REJECTED_STOP_FIXTURE_URL` to verify that a failed Stop prevents a new session.
+
 ## Upcoming Episode during playback
 
 Run `python3 native-apple/Integration/run-player-upcoming-air-date-fixture.py` and pass its URL as `TEST_RUNNER_MOONFIN_PLAYER_UPCOMING_FIXTURE_URL` to the Upcoming Episode cases in `PlaybackEpisodeBrowserUITests`. The runner has exhausted, held response, held selection, eligible and denied modes, plus a separate Emby option. The tests use real AVPlayer media and the authorized parent and Sonarr routes.

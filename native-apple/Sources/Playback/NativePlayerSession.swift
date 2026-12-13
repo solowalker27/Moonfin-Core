@@ -683,6 +683,7 @@ final class NativePlayerSession {
         guard !request.isLive, !seeking, !isFinished, prompt == nil,
               position.isFinite, position >= 0 else { return }
         unpauseRewindPosition = nil
+        if reportsActivity, request.supportsTimedNextUpPreview { nextUpWindow = .outside }
         #if MOONFIN_AETHER_COMPATIBILITY
         if let playback = compatibilityPlayback {
             let attempt = generation

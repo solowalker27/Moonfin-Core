@@ -76,6 +76,12 @@ struct PlaybackNextUpPreview {
     let finish: @MainActor (PlaybackNextUpDisplay) -> Bool
 }
 
+struct PlaybackNextUpCountdown: Hashable {
+    let offer: PlaybackQueue.NextUp
+    let timeout: PlaybackNextUpTimeout
+    let autoplay: Bool
+}
+
 struct PlaybackQueue {
     struct NextUp: Hashable {
         let playbackID: UUID
@@ -130,6 +136,19 @@ struct PlaybackQueue {
               !current.isAudio, !current.isLive, current.cinemaPreroll == nil,
               !next.isAudio, !next.isLive, next.runtimeTicks.map({ $0 > 0 }) != false else { return nil }
         return nextOffer
+    }
+
+    var startsNextUpCountdownInPreview: Bool {
+        guard current.supportsTimedNextUpPreview, let next = upcomingEntries.first?.request,
+              next.supportsTimedNextUpPreview else { return false }
+        return current.serverKind == next.serverKind && current.serverURL == next.serverURL
+            && current.userID == next.userID && current.accountID == next.accountID
+    }
+
+    func timedNextUp(preview: NextUp?, timeout: PlaybackNextUpTimeout, autoplay: Bool) -> PlaybackNextUpCountdown? {
+        guard timeout != .off, let offer = nextUpPreview,
+              nextUp == offer || (startsNextUpCountdownInPreview && preview == offer) else { return nil }
+        return PlaybackNextUpCountdown(offer: offer, timeout: timeout, autoplay: autoplay)
     }
 
     private var nextOffer: NextUp? {

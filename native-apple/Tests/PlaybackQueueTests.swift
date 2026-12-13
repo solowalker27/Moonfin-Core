@@ -120,6 +120,50 @@ final class PlaybackQueueTests: XCTestCase {
         XCTAssertNil(queue.nextUpPreview)
     }
 
+    // The Flutter prompt owns one timer from appearance until completion or removal.
+    func testVisiblePreviewAndFinishedOfferShareTheSameCountdownIdentity() throws {
+        #if os(iOS)
+        var queue = PlaybackQueue(request: serverRequest("one", kind: .jellyfin))
+        queue.append([serverRequest("two", kind: .jellyfin)])
+        let offer = try XCTUnwrap(queue.nextUpPreview)
+        let preview = try XCTUnwrap(queue.timedNextUp(preview: offer, timeout: .sevenSeconds, autoplay: true))
+        XCTAssertNil(queue.timedNextUp(preview: nil, timeout: .sevenSeconds, autoplay: true))
+        XCTAssertNil(queue.timedNextUp(preview: offer, timeout: .off, autoplay: true))
+        XCTAssertEqual(queue.timedNextUp(preview: offer, timeout: .sevenSeconds, autoplay: true), preview)
+
+        XCTAssertTrue(queue.finish(playbackID: queue.playbackID))
+        XCTAssertEqual(queue.timedNextUp(preview: nil, timeout: .sevenSeconds, autoplay: true), preview)
+        XCTAssertNotEqual(queue.timedNextUp(preview: nil, timeout: .sevenSeconds, autoplay: false), preview)
+        queue.dismissNextUp()
+        XCTAssertNil(queue.timedNextUp(preview: offer, timeout: .sevenSeconds, autoplay: true))
+        #endif
+    }
+
+    func testEarlyNextUpCountdownIsScopedToSameProfileOnlineJellyfinAndEmbyVideo() throws {
+        #if os(iOS)
+        for kind in [ServerKind.jellyfin, .emby] {
+            var queue = PlaybackQueue(request: serverRequest("one", kind: kind))
+            queue.append([serverRequest("two", kind: kind)])
+            let preview = try XCTUnwrap(queue.nextUpPreview)
+            XCTAssertNotNil(queue.timedNextUp(preview: preview, timeout: .sevenSeconds, autoplay: false))
+        }
+        var offline = serverRequest("two", kind: .jellyfin)
+        offline.localURL = URL(fileURLWithPath: "/offline.mp4")
+        let excluded = [serverRequest("two", kind: .plex), serverRequest("two", kind: .emby),
+                        serverRequest("two", kind: .jellyfin, user: "other"),
+                        serverRequest("two", kind: .jellyfin, account: "other"),
+                        serverRequest("two", kind: .jellyfin, host: "other.test"), offline, request("two")]
+        for next in excluded {
+            var queue = PlaybackQueue(request: serverRequest("one", kind: .jellyfin))
+            queue.append([next])
+            let preview = try XCTUnwrap(queue.nextUpPreview)
+            XCTAssertNil(queue.timedNextUp(preview: preview, timeout: .sevenSeconds, autoplay: true))
+            XCTAssertTrue(queue.finish(playbackID: queue.playbackID))
+            XCTAssertNotNil(queue.timedNextUp(preview: nil, timeout: .sevenSeconds, autoplay: true))
+        }
+        #endif
+    }
+
     func testNextUpTimeoutOffersTheFlutterRangeInWholeSeconds() {
         XCTAssertEqual(PlaybackNextUpTimeout.allCases.map(\.rawValue), Array(stride(from: 0, through: 30_000, by: 1_000)))
         XCTAssertEqual(PlaybackNextUpTimeout(rawValue: 7_000), .sevenSeconds)
@@ -208,5 +252,13 @@ final class PlaybackQueueTests: XCTestCase {
     private func request(_ id: String, resumeTicks: Int64 = 0) -> PlaybackRequest {
         PlaybackRequest(title: id, itemID: id, serverURL: nil, userID: "", authorization: "",
                         accessToken: "", usesJellyfinEDL: false, resumeTicks: resumeTicks)
+    }
+
+    private func serverRequest(
+        _ id: String, kind: ServerKind, host: String = "media.test", user: String = "user", account: String = "account"
+    ) -> PlaybackRequest {
+        PlaybackRequest(title: id, itemID: id, serverURL: URL(string: "https://\(host)"), userID: user,
+                        authorization: "profile", accessToken: "token", usesJellyfinEDL: kind == .jellyfin,
+                        isEpisode: true, serverKind: kind, accountID: account)
     }
 }
