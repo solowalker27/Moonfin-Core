@@ -1,0 +1,70 @@
+import Foundation
+import XCTest
+@testable import MoonfinNative
+
+final class SettingsSearchTests: XCTestCase {
+    // lib/ui/screens/settings/panel/settings_search_index.dart
+    func testSearchRequiresAllWordsAndRanksTitlesAheadOfBreadcrumbsAndKeywords() {
+        let scope = SettingsSearchIndex.Scope(profileRevision: UUID(), demo: true, platform: .mobile)
+        XCTAssertTrue(results("  \n ", scope).isEmpty)
+        XCTAssertTrue(results("playback submarine", scope).isEmpty)
+        XCTAssertEqual(results(" THEME ", scope).prefix(2).map(\.id), ["theme-store", "app-theme"])
+        XCTAssertEqual(results("resume \n rewind", scope).first?.id, "resume-rewind")
+        XCTAssertEqual(results("wi-fi downloads", scope).first?.id, "wifi-downloads")
+        XCTAssertEqual(results("subtitle font", scope).first?.route, .subtitles)
+        XCTAssertEqual(results("cover flow", scope).first?.route, .homeRows)
+        XCTAssertEqual(results("dark mode", scope).first?.route, .appearance)
+    }
+
+    func testRoutesReflectTheCurrentPlatformProviderAndVerifiedCapabilities() {
+        let revision = UUID()
+        let mobile = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .mobile,
+                                              verified: [.administration, .certificate, .serverMessages, .nextUp, .nextAirDate])
+        XCTAssertEqual(results("server dashboard", mobile).first?.route, .administration)
+        XCTAssertEqual(results("client certificate", mobile).first?.route, .certificate)
+        XCTAssertEqual(results("on launch", mobile).first?.route, .account)
+        XCTAssertEqual(results("quick connect", mobile).first?.route, .quickConnect)
+        XCTAssertEqual(results("EDL", mobile).first?.route, .edl)
+        XCTAssertEqual(results("next air date", mobile).first?.route, .nextAirDate)
+
+        let unverified = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .mobile)
+        for query in ["server dashboard", "certificate", "server messages", "next air date", "calendar settings"] {
+            XCTAssertTrue(results(query, unverified).isEmpty, query)
+        }
+        let television = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .tv,
+                                                  verified: [.administration, .certificate])
+        XCTAssertTrue(results("wifi downloads", television).isEmpty)
+        XCTAssertTrue(results("client certificate", television).isEmpty)
+
+        let plex = SettingsSearchIndex.Scope(profileRevision: revision, kind: .plex, platform: .mobile,
+                                            verified: [.administration, .moonbaseAddress])
+        XCTAssertEqual(results("moonbase address", plex).first?.route, .moonbaseAddress)
+        for query in ["quick connect", "server dashboard", "remote control", "EDL", "require server password"] {
+            XCTAssertTrue(results(query, plex).isEmpty, query)
+        }
+    }
+
+    func testRetiredProfilesAndLostPermissionsCannotOpenExistingSearchResults() throws {
+        let revision = UUID()
+        let admin = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .mobile,
+                                             verified: [.administration])
+        let result = try XCTUnwrap(results("server administration", admin).first)
+        let selection = SettingsSearchIndex.Selection(result: result, profileRevision: revision)
+        XCTAssertTrue(admin.allows(selection))
+
+        let sameAccountAfterRoundTrip = SettingsSearchIndex.Scope(profileRevision: UUID(), kind: .jellyfin, platform: .mobile,
+                                                                 verified: [.administration])
+        XCTAssertFalse(sameAccountAfterRoundTrip.allows(selection))
+        let revoked = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .mobile)
+        XCTAssertFalse(revoked.allows(selection))
+        let restricted = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, kidsMode: true,
+                                                   platform: .mobile, verified: [.administration])
+        XCTAssertFalse(restricted.allows(selection))
+        XCTAssertTrue(results("home rows", restricted).isEmpty)
+        XCTAssertTrue(results("playback", restricted).isEmpty)
+    }
+
+    private func results(_ query: String, _ scope: SettingsSearchIndex.Scope) -> [SettingsSearchIndex.Entry] {
+        SettingsSearchIndex.results(matching: query, scope: scope, locale: Locale(identifier: "en_US"))
+    }
+}

@@ -469,6 +469,10 @@ Run `python3 native-apple/Integration/run-moonbase-incomplete-recordings-fixture
 
 Run `python3 native-apple/Integration/run-seasonal-home-settings-fixture.py` and set `TEST_RUNNER_MOONFIN_SEASONAL_HOME_SYNC_URL` to the printed address for `MoonbaseHomeSettingsUITests/testSeasonalPreferencesOptInAndRetryWithoutOverwritingOtherFields`. The signed iPhone test opts in per profile, pulls the server settings, encounters a concurrent revision, retries a single-field edit, and syncs the enabled seasonal row without changing the other Home rows.
 
+## Settings search
+
+Run `SettingsSearchUITests` on a signed iPhone simulator. Set `TEST_RUNNER_MOONFIN_ADMIN_BACKUPS_FIXTURE_URL` to the address printed by `python3 native-apple/Integration/run-admin-backups-fixture.py` to exercise the administrator and viewer profiles. The demo walkthrough covers playback, Home rows, and offline download destinations.
+
 ## Seasonal IMDb suggestions
 
 Run `python3 native-apple/Integration/run-federated-search-fixture.py --seasonal-legacy-imdb` and set `TEST_RUNNER_MOONFIN_FEDERATED_FIXTURE_URL` and `TEST_RUNNER_MOONFIN_SEASONAL_LEGACY_IMDB_FIXTURE=1` for `FederatedSearchUITests/testSeasonalSuggestionsRecheckAccessAndRequestTheExactMovie`. The signed iPhone test checks sign-in, a blocklisted IMDb result, and the exact title and year fallback before requesting the movie. `--seasonal-suggestions` and `TEST_RUNNER_MOONFIN_SEASONAL_SUGGESTIONS_FIXTURE=1` exercise that test with the direct TMDB path.

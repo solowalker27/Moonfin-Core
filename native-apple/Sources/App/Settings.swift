@@ -7,6 +7,7 @@ struct MoonfinSettingsView: View {
     var watchParties: MoonbaseWatchPartyCoordinator? = nil
     var previewScreensaver: (() -> Void)? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @Environment(\.locale) private var locale
     @AppStorage("appearance") private var appearance = Appearance.system
     @AppStorage(NativeHomeRowsStyle.storageKey) private var homeRowsStyle = NativeHomeRowsStyle.classic
     @AppStorage(NativeMediaBarPreferences.storageKey) private var mediaBarData = Data()
@@ -28,13 +29,16 @@ struct MoonfinSettingsView: View {
     @State private var showQuickConnect = false
     @State private var showSignOut = false
     @State private var message: String?
-    @State private var administrationAccount: ServerSession?
+    @State private var administrationAccess: (account: ServerSession, revision: UUID)?
     @State private var showKidsModeSetup = false
     @State private var achievementScope: AchievementProfileScope?
     @State private var achievementConfiguration: AchievementConfiguration?
     @State private var achievementQuestState: (revision: UUID, state: AchievementQuestState)?
     @State private var calendarEntitlement: (context: MoonbaseFeatureContext, supportsReminders: Bool)?
     @State private var gamesAvailability: (identity: MoonbaseGamesClient.Identity, libraries: [MoonbaseGameLibrary])?
+    @State private var searchText = ""
+    @State private var showsSearch = false
+    @State private var searchSelection: SettingsSearchIndex.Selection?
 
     private func automationPreference<Value>(_ field: KeyPath<PlaybackAutomationOptions, Value>,
                                              edit: @escaping (Value) -> PlaybackAutomationEdit) -> Binding<Value> {
@@ -57,6 +61,38 @@ struct MoonfinSettingsView: View {
     private var calendarContext: MoonbaseFeatureContext? {
         guard kidsModePolicy.allows(.calendar) else { return nil }
         return accounts.featureMoonbaseContext(for: accounts.active)
+    }
+
+    private var currentAdministration: (account: ServerSession, revision: UUID)? {
+        guard let access = administrationAccess, access.account == accounts.active,
+              access.revision == accounts.activeProfileRevision, kidsModePolicy.allows(.administration) else { return nil }
+        return access
+    }
+
+    private var searchScope: SettingsSearchIndex.Scope {
+        let active = accounts.active
+        var verified = Set<SettingsSearchIndex.Scope.Feature>()
+        if currentAdministration != nil { verified.insert(.administration) }
+        if let active {
+            if active.kind != .plex || accounts.plexFeatureMoonbaseEndpoint(for: active) != nil { verified.insert(.serverMessages) }
+            if active.kind == .plex, active.plexHome != nil { verified.insert(.moonbaseAddress) }
+            if PlaybackUpcomingEpisodeLookup.supports(active.kind) { verified.insert(.nextAirDate) }
+            #if os(iOS)
+            if ServerClientCertificateOrigin(active.baseURL) != nil { verified.insert(.certificate) }
+            #endif
+        }
+        if let calendarContext, calendarEntitlement?.context == calendarContext { verified.insert(.calendar) }
+        if previewScreensaver != nil { verified.insert(.screensaver) }
+        if syncPlay != nil { verified.insert(.syncPlay) }
+        if watchParties?.available == true { verified.insert(.watchParties) }
+        if automationPreference(\.display, edit: PlaybackAutomationEdit.display).wrappedValue != .disabled { verified.insert(.nextUp) }
+        #if os(iOS)
+        let platform = SettingsSearchIndex.Scope.Platform.mobile
+        #else
+        let platform = SettingsSearchIndex.Scope.Platform.tv
+        #endif
+        return .init(profileRevision: accounts.activeProfileRevision, kind: active?.kind, demo: demo,
+                     kidsMode: kidsModePolicy.enabled || accounts.kidsMode.isEnabled, platform: platform, verified: verified)
     }
 
     private var mediaBarMode: Binding<NativeMediaBarMode> {
@@ -218,401 +254,34 @@ struct MoonfinSettingsView: View {
     }
 
     private var fullSettings: some View {
-        Form {
-            Section("Account") {
-                if let account = accounts.active {
-                    LabeledContent("Server", value: account.serverName)
-                    LabeledContent("Signed In As", value: account.userName)
-                    #if os(iOS)
-                    if let origin = ServerClientCertificateOrigin(account.baseURL) {
-                        NavigationLink {
-                            ServerClientCertificateView(origin: origin)
-                        } label: {
-                            Label("Client Certificate", systemImage: "checkmark.shield")
-                        }
-                        .accessibilityIdentifier("settings.clientCertificate")
-                    }
-                    #endif
-                    Button("Switch or Add Account", systemImage: "person.2") { showAccounts = true }
-                    Picker("On Launch", selection: Binding(get: { accounts.startupBehavior }, set: accounts.setStartupBehavior)) {
-                        ForEach(AccountStartupBehavior.allCases) { behavior in
-                            Text(behavior.title).tag(behavior)
-                        }
-                    }
-                    if accounts.startupBehavior == .useThisProfile {
-                        if let name = accounts.startupProfileName {
-                            LabeledContent("Startup Profile", value: name)
-                        }
-                        if !accounts.usesActiveProfileAtStartup {
-                            Button("Use \(account.userName) on Launch") { accounts.setStartupBehavior(.useThisProfile) }
-                        }
-                    }
-                    if account.kind != .plex || accounts.plexFeatureMoonbaseEndpoint(for: account) != nil {
-                        Toggle("Show Server Messages on Home", isOn: $showServerMessages)
-                            .accessibilityIdentifier("settings.serverMessages")
-                    }
-                    if account.kind != .plex {
-                        NavigationLink {
-                            RemoteControlView(accounts: accounts, session: account)
-                        } label: {
-                            Label("Remote Control", systemImage: "appletvremote.gen4")
-                        }
-                        .accessibilityIdentifier("settings.remoteControl")
-                        Toggle("Receive Remote Control", isOn: $receivesRemoteControl)
-                            .accessibilityIdentifier("settings.receiveRemoteControl")
-                        Toggle("Require Server Password", isOn: Binding(get: { accounts.alwaysAuthenticate },
-                                                                        set: accounts.setAlwaysAuthenticate))
-                            .accessibilityIdentifier("settings.alwaysAuthenticate")
-                    }
-                    NavigationLink {
-                        AccountPINSettingsView(account: account, accounts: accounts)
-                    } label: {
-                        Label("Profile PIN", systemImage: "lock")
-                    }
-                    if let gamesClient, let gamesAvailability, gamesAvailability.identity == gamesClient.identity {
-                        MoonbaseGamesLink(client: gamesClient, libraries: gamesAvailability.libraries)
-                    }
-                    if let achievementScope, achievementScope.allows(in: accounts), let achievementConfiguration,
-                       let achievementQuestState, achievementQuestState.revision == achievementScope.revision {
-                        NavigationLink {
-                            AchievementsView(client: AchievementsClient(server: MediaServer(session: account)),
-                                             configuration: achievementConfiguration, profileScope: achievementScope,
-                                             questState: achievementQuestState.state)
-                                .id(achievementScope.revision)
-                        } label: {
-                            Label("Achievements", systemImage: "trophy")
-                        }
-                        .accessibilityIdentifier("settings.achievements")
-                    }
-                    if account.kind == .plex, account.plexHome != nil {
-                        NavigationLink {
-                            PlexMoonbaseSettingsView(account: account, accounts: accounts)
-                        } label: {
-                            Label("Moonbase Address", systemImage: "network")
-                        }
-                    }
-                }
-                if demo || accounts.active?.kind == .jellyfin {
-                    Button("Quick Connect", systemImage: "number") { showQuickConnect = true }
-                        .accessibilityIdentifier("settings.quickConnect")
-                }
-                if accounts.active != nil {
-                    Button("Remove Account", systemImage: "person.crop.circle.badge.minus", role: .destructive) {
-                        showSignOut = true
-                    }
-                }
-            }
-            if let account = accounts.active, kidsModePolicy.allows(.administration), administrationAccount == account {
-                Section("Server") {
-                    NavigationLink {
-                        ServerAdministrationView(session: account, isCurrent: { [accounts, revision = accounts.activeProfileRevision] in
-                            accounts.active == account && accounts.activeProfileRevision == revision && !accounts.kidsMode.isEnabled
-                        })
-                    } label: {
-                        Label("Server Administration", systemImage: "server.rack")
-                    }
-                }
-            }
-            if accounts.active != nil || demo {
-                Section("Family") {
-                    Button("Kids Mode", systemImage: "person.2.fill") { showKidsModeSetup = true }
-                        .accessibilityIdentifier("settings.kids.enable")
-                }
-            }
-            if let context = calendarContext, let calendarEntitlement, calendarEntitlement.context == context {
-                Section("Calendar") {
-                    NavigationLink {
-                        ReleaseCalendarSettingsView(accountID: context.session.accountID,
-                                                    seerrClient: SeerrClient(server: MediaServer(session: context.session),
-                                                                             companion: context.companion),
-                                                    supportsReminders: calendarEntitlement.supportsReminders)
-                    } label: {
-                        Label("Calendar Settings", systemImage: "calendar")
-                    }
-                    .accessibilityIdentifier("settings.release-calendar")
-                }
-            }
-            Section("Appearance") {
-                if let account = accounts.active, account.kind != .plex {
-                    Picker("Personal Rating Style", selection: ratingStyle(accountID: account.accountID)) {
-                        ForEach(PersonalRatingPreferences.Style.allCases) { style in
-                            Text(style.title).tag(style)
-                        }
-                    }
-                    .accessibilityIdentifier("settings.personalRatingStyle")
-                }
-                Picker("Appearance", selection: $appearance) {
-                    ForEach(Appearance.allCases) { option in
-                        Text(option.rawValue).tag(option)
-                    }
-                }
-                NavigationLink {
-                    List {
-                        NativeBuiltInThemeChoices(accessibilityPrefix: "settings.appTheme.option")
-                    }
-                    .navigationTitle("App Theme")
-                } label: {
-                    let active = ThemeStoreLibrary(data: themeData).active
-                    let name = active.map { Text($0.displayName) } ?? builtInTheme.label
-                    LabeledContent {
-                        name
-                    } label: {
-                        Text("App Theme")
-                    }
-                    .accessibilityValue(name)
-                }
-                .accessibilityIdentifier("settings.appTheme")
-                NavigationLink {
-                    List {
-                        NativeMediaBarChoices(selection: mediaBarMode, accessibilityPrefix: "settings.mediaBar.mode")
-                        if let session = accounts.active, !kidsModePolicy.enabled {
-                            Section {
-                                NavigationLink("Media Bar Sources") {
-                                    let saved = NativeMediaBarPreferences(data: mediaBarData).sourceSettings(for: session.accountID)
-                                    NativeMediaBarSourceView(accounts: accounts, session: session, settings: saved ?? .init())
-                                }
-                                .accessibilityIdentifier("settings.mediaBar.sources")
-                            }
-                        }
-                        Section("Behavior") {
-                            Toggle("Auto-Advance", isOn: mediaBarRotation(\.autoAdvance))
-                                .accessibilityIdentifier("settings.mediaBar.autoAdvance")
-                            Picker("Auto-Advance Interval", selection: mediaBarRotation(\.interval)) {
-                                ForEach(NativeMediaBarRotation.Interval.allCases, id: \.self) { interval in
-                                    Text("\(interval.rawValue) seconds").tag(interval)
-                                }
-                            }
-                            #if os(iOS)
-                            .pickerStyle(.menu)
-                            #endif
-                            .disabled(!mediaBarRotation(\.autoAdvance).wrappedValue)
-                            .accessibilityIdentifier("settings.mediaBar.interval")
-                            if accounts.active != nil, !kidsModePolicy.enabled {
-                                Toggle("New Release Badges", isOn: mediaBarReleaseBadges)
-                                    .accessibilityIdentifier("settings.mediaBar.releaseBadges")
-                            }
-                        }
-                        let mode = mediaBarMode.wrappedValue
-                        if mode.supportsRatings {
-                            Section("Ratings") {
-                                if !kidsModePolicy.enabled, let context = accounts.featureMoonbaseContext(for: accounts.active) {
-                                    let extra = mediaBarRatingPresentation(\.enablesAdditionalRatings)
-                                    Toggle("Additional Ratings", isOn: extra)
-                                        .accessibilityIdentifier("settings.mediaBar.additionalRatings")
-                                    if extra.wrappedValue {
-                                        NavigationLink("Rating Sources") {
-                                            NativeMediaBarRatingSourceEditor(accounts: accounts, context: context,
-                                                options: NativeMediaBarPreferences(data: mediaBarData)
-                                                    .ratingPresentation(for: context.session.accountID))
-                                        }
-                                        .accessibilityIdentifier("settings.mediaBar.ratingSources")
-                                    }
-                                }
-                                if mode.supportsRatingLabels {
-                                    Toggle("Rating Labels", isOn: mediaBarRatingPresentation(\.showsLabels))
-                                        .accessibilityIdentifier("settings.mediaBar.ratingLabels")
-                                }
-                                if mode.supportsRatingBadges {
-                                    Toggle("Rating Badges", isOn: mediaBarRatingPresentation(\.showsBadges))
-                                        .accessibilityIdentifier("settings.mediaBar.ratingBadges")
-                                }
-                            }
-                        }
-                        if accounts.active != nil, !kidsModePolicy.enabled {
-                            Section("Trailers") {
-                                Toggle("Trailer Preview", isOn: mediaBarPreview(\.enabled))
-                                    .accessibilityIdentifier("settings.mediaBar.preview")
-                                Toggle("Trailer Audio", isOn: mediaBarPreview(\.playsAudio))
-                                    .disabled(!mediaBarPreview(\.enabled).wrappedValue)
-                                    .accessibilityIdentifier("settings.mediaBar.preview.audio")
-                                mediaBarTrailerVolume
-                                Toggle("Trailer Captions", isOn: mediaBarPreview(\.showsCaptions))
-                                    .accessibilityIdentifier("settings.mediaBar.preview.captions")
-                            }
-                        }
-                    }
-                    .navigationTitle("Media Bar")
-                } label: {
-                    LabeledContent {
-                        mediaBarMode.wrappedValue.title
-                    } label: {
-                        Text("Media Bar")
-                    }
-                    .accessibilityValue(mediaBarMode.wrappedValue.title)
-                }
-                .accessibilityIdentifier("settings.mediaBar")
-                NavigationLink {
-                    List {
-                        NativeHomeRowsChoices(selection: $homeRowsStyle, accessibilityPrefix: "settings.homeRows.style")
-                    }
-                    .navigationTitle("Home Rows")
-                } label: {
-                    LabeledContent {
-                        homeRowsStyle.title
-                    } label: {
-                        Text("Home Rows")
-                    }
-                    .accessibilityValue(homeRowsStyle.title)
-                }
-                .accessibilityIdentifier("settings.homeRows")
-                NavigationLink {
-                    List {
-                        NativeDetailStyleChoices(selection: detailStyle, accessibilityPrefix: "settings.detailStyle.style")
-                    }
-                    .navigationTitle("Detail Style")
-                } label: {
-                    LabeledContent {
-                        detailStyle.wrappedValue.title
-                    } label: {
-                        Text("Detail Style")
-                    }
-                    .accessibilityValue(detailStyle.wrappedValue.title)
-                }
-                .accessibilityIdentifier("settings.detailStyle")
-                NavigationLink {
-                    ThemeStoreView()
-                } label: {
-                    Label("Theme Store", systemImage: "paintpalette")
-                }
-                .accessibilityIdentifier("settings.themeStore")
-                if let previewScreensaver {
-                    NavigationLink {
-                        ScreensaverSettingsView(preview: previewScreensaver, server: accounts.active.map(MediaServer.init(session:)))
-                    } label: {
-                        Label("Screensaver", systemImage: "rectangle.on.rectangle")
-                    }
-                    .accessibilityIdentifier("settings.screensaver")
-                }
-            }
-            #if os(iOS)
-            Section("Downloads") {
-                NavigationLink {
-                    DownloadSettingsView()
-                } label: {
-                    Label("Download Settings", systemImage: "arrow.down.circle")
-                }
-                .accessibilityIdentifier("settings.downloads")
-            }
-            #endif
-            Section("Playback") {
-                if let watchParties, watchParties.available {
-                    NavigationLink {
-                        MoonbaseWatchPartiesView(coordinator: watchParties)
-                    } label: {
-                        Label("Watch Parties", systemImage: "person.2.badge.plus")
-                    }
-                }
-                if let syncPlay {
-                    NavigationLink {
-                        SyncPlayGroupsView(coordinator: syncPlay)
-                    } label: {
-                        Label("SyncPlay", systemImage: "person.2.wave.2")
-                    }
-                    .accessibilityIdentifier("syncPlay.settings")
-                }
-                if demo || CinemaModePlan.supports(accounts.active?.kind) {
-                    Toggle("Cinema Mode", isOn: cinemaPreference(\.enabled))
-                        .accessibilityIdentifier("settings.playback.cinema.enabled")
-                    Toggle("Cinema Mode for episodes", isOn: cinemaPreference(\.episodes))
-                        .accessibilityIdentifier("settings.playback.cinema.episodes")
-                    if cinemaMode.enabled || cinemaMode.episodes {
-                        Toggle("Cinema Mode Skip Button", isOn: cinemaPreference(\.skipButton))
-                            .accessibilityIdentifier("settings.playback.cinema.skip")
-                    }
-                }
-                Toggle("Resume from Last Position", isOn: $resume)
-                Picker("Resume Rewind", selection: rewindPreference($resumeRewindData)) {
-                    ForEach(PlaybackRewindInterval.allCases) { Text($0.title).tag($0) }
-                }
-                .accessibilityIdentifier("settings.playback.resumeRewind")
-                Picker("Unpause Rewind", selection: rewindPreference($unpauseRewindData)) {
-                    ForEach(PlaybackRewindInterval.allCases) { Text($0.title).tag($0) }
-                }
-                .accessibilityIdentifier("settings.playback.unpauseRewind")
-                Picker("Skip Back Length", selection: playbackSkips.$backward) {
-                    ForEach(PlaybackSkipInterval.allCases) { Text($0.title).tag($0) }
-                }
-                .accessibilityIdentifier("settings.playback.skipBack")
-                Picker("Skip Forward Length", selection: playbackSkips.$forward) {
-                    ForEach(PlaybackSkipInterval.allCases) { Text($0.title).tag($0) }
-                }
-                .accessibilityIdentifier("settings.playback.skipForward")
-                NavigationLink {
-                    Form {
-                        PlaybackMarkerPreferencePickers(kinds: [.intro, .credits], identifierPrefix: "playback.marker-settings")
-                    }
-                    .navigationTitle("Skip Segments")
-                } label: {
-                    Label("Skip Segments", systemImage: "forward.end")
-                }
-                .accessibilityIdentifier("settings.playback.skipSegments")
-                Toggle("Open Trailers Externally", isOn: opensTrailersExternally)
-                    .accessibilityIdentifier("settings.externalTrailers")
-                Toggle("Autoplay Next Episode", isOn: automationPreference(\.autoplay, edit: PlaybackAutomationEdit.autoplay))
-                    .accessibilityIdentifier("settings.autoplayNextEpisode")
-                let nextUpDisplay = automationPreference(\.display, edit: PlaybackAutomationEdit.display)
-                Picker("Next Up Display", selection: nextUpDisplay) {
-                    ForEach(PlaybackNextUpDisplay.allCases) { Text($0.title).tag($0) }
-                }
-                .accessibilityValue(Text(nextUpDisplay.wrappedValue.title))
-                .accessibilityIdentifier("settings.playback.nextUpDisplay")
-                if nextUpDisplay.wrappedValue != .disabled {
-                    if let kind = accounts.active?.kind, PlaybackUpcomingEpisodeLookup.supports(kind) {
-                        Toggle("Next Air Date at End",
-                               isOn: automationPreference(\.showsUpcomingEpisode, edit: PlaybackAutomationEdit.showUpcomingEpisode))
-                            .accessibilityHint("Shows when the next episode airs if it’s still missing from your library.")
-                            .accessibilityIdentifier("settings.playback.upcomingEpisodeAirDate")
-                    }
-                    let nextUpTimeout = automationPreference(\.timeout, edit: PlaybackAutomationEdit.timeout)
-                    Picker("Next Up Timeout", selection: nextUpTimeout) {
-                        ForEach(PlaybackNextUpTimeout.allCases) { Text($0.title).tag($0) }
-                    }
-                    .accessibilityValue(Text(nextUpTimeout.wrappedValue.title))
-                    .accessibilityIdentifier("settings.playback.nextUpTimeout")
-                }
-                if let account = accounts.active {
-                    NavigationLink {
-                        NativeGameDownloadsView(accountID: account.accountID)
-                    } label: {
-                        Label("Downloaded Games", systemImage: "arrow.down.circle")
-                    }
-                    .accessibilityIdentifier("settings.downloadedGames")
-                }
-                NavigationLink {
-                    CaptionSettingsView()
-                } label: {
-                    Label("Subtitle Appearance", systemImage: "captions.bubble")
-                }
-                let stillWatching = automationPreference(\.stillWatching, edit: PlaybackAutomationEdit.stillWatching)
-                Picker("Still Watching Prompt", selection: stillWatching) {
-                    ForEach(StillWatchingBehavior.allCases) { behavior in
-                        if behavior == .disabled {
-                            Text("Off").tag(behavior)
-                        } else {
-                            Text("After \(behavior.rawValue) Episodes").tag(behavior)
-                        }
-                    }
-                }
-                .accessibilityValue(stillWatching.wrappedValue == .disabled
-                    ? Text("Off") : Text("After \(stillWatching.wrappedValue.rawValue) Episodes"))
-                .accessibilityIdentifier("settings.stillWatching")
-                if demo || accounts.active?.kind == .jellyfin {
-                    Toggle("Apply Jellyfin Edit Decision Lists", isOn: $applyEDL)
-                }
-                Picker("Maximum Streaming Quality", selection: $maximumBitrate) {
-                    Text("Automatic").tag(0)
-                    Text("4 Mbps").tag(4_000_000)
-                    Text("8 Mbps").tag(8_000_000)
-                    Text("20 Mbps").tag(20_000_000)
-                    Text("40 Mbps").tag(40_000_000)
-                }
-            }
-            Section("About") {
-                LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1")
-                Link("Moonfin on GitHub", destination: URL(string: "https://github.com/Moonfin-Client/Moonfin-Core")!)
+        let terms = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Form {
+            if terms.isEmpty {
+                accountSettings
+                serverSettings
+                familySettings
+                calendarSection
+                appearanceSettings
+                downloadsSettings
+                playbackSettings
+                aboutSettings
+            } else {
+                SettingsSearchResults(terms: terms, scope: searchScope, locale: locale, open: openSearchResult)
             }
         }
         .navigationTitle("Settings")
+        #if os(iOS)
+        .searchable(text: $searchText, isPresented: $showsSearch, placement: .navigationBarDrawer(displayMode: .always),
+                    prompt: Text("Search settings"))
+        #else
+        .searchable(text: $searchText, prompt: Text("Search settings"))
+        #endif
+        .navigationDestination(item: $searchSelection, destination: searchDestination)
+        .onChange(of: accounts.activeProfileRevision) {
+            searchText = ""
+            showsSearch = false
+            searchSelection = nil
+        }
         .task(id: calendarContext) {
             guard let context = calendarContext else { return }
             let client = ReleaseCalendarClient(server: MediaServer(session: context.session), companion: context.companion)
@@ -626,12 +295,13 @@ struct MoonfinSettingsView: View {
                   !Task.isCancelled, !libraries.isEmpty else { return }
             gamesAvailability = (gamesClient.identity, libraries)
         }
-        .task(id: accounts.active) {
-            let account = accounts.active
-            administrationAccount = nil
-            if let account, account.kind != .plex, await ServerAdministrationClient(session: account).hasAccess(), !Task.isCancelled {
-                administrationAccount = account
-            }
+        .task(id: accounts.activeProfileRevision) {
+            administrationAccess = nil
+            let revision = accounts.activeProfileRevision
+            guard let account = accounts.active, account.kind != .plex,
+                  await ServerAdministrationClient(session: account).hasAccess(),
+                  !Task.isCancelled, accounts.activeProfileRevision == revision, accounts.active == account else { return }
+            administrationAccess = (account, revision)
         }
         .task(id: accounts.activeProfileRevision) {
             achievementScope = nil
@@ -674,6 +344,608 @@ struct MoonfinSettingsView: View {
             Button("OK", role: .cancel) { message = nil }
         } message: {
             Text(message ?? "")
+        }
+    }
+
+    private func openSearchResult(_ selection: SettingsSearchIndex.Selection) {
+        guard searchScope.allows(selection) else { return }
+        searchText = ""
+        showsSearch = false
+        if selection.result.route == .quickConnect { showQuickConnect = true }
+        else { searchSelection = selection }
+    }
+
+    private func searchDestination(_ selection: SettingsSearchIndex.Selection) -> AnyView {
+        guard searchScope.allows(selection) else {
+            return AnyView(ContentUnavailableView("Setting Unavailable", systemImage: "lock"))
+        }
+        let anchor = selection.result.anchor
+        switch selection.result.route {
+        case .account, .serverPassword, .serverMessages:
+            return AnyView(focusedSettings("Account", anchor: anchor) { accountSettings })
+        case .appearance, .personalRating:
+            return AnyView(focusedSettings("Appearance", anchor: anchor) { appearanceSettings })
+        case .playback, .cinemaMode, .edl, .nextUpTimeout, .nextAirDate:
+            return AnyView(focusedSettings("Playback", anchor: anchor) { playbackSettings })
+        case .family: return AnyView(focusedSettings("Family", anchor: anchor) { familySettings })
+        case .about: return AnyView(focusedSettings("About", anchor: anchor) { aboutSettings })
+        case .profilePIN: return AnyView(profilePINSettings)
+        case .certificate: return AnyView(certificateSettings)
+        case .remoteControl: return AnyView(remoteControlSettings)
+        case .moonbaseAddress: return AnyView(moonbaseAddressSettings)
+        case .administration: return AnyView(administrationSettings)
+        case .calendar: return AnyView(calendarSettings)
+        case .appTheme: return AnyView(appThemeSettings)
+        case .themeStore: return AnyView(ThemeStoreView())
+        case .homeRows: return AnyView(homeRowsSettings)
+        case .mediaBar: return AnyView(mediaBarSettings)
+        case .mediaBarSources: return AnyView(mediaBarSourcesSettings)
+        case .detailStyle: return AnyView(detailStyleSettings)
+        case .screensaver: return AnyView(screensaverSettings)
+        case .downloads: return AnyView(downloadPreferences)
+        case .skipSegments: return AnyView(skipSegmentSettings)
+        case .subtitles: return AnyView(CaptionSettingsView())
+        case .watchParties: return AnyView(watchPartiesSettings)
+        case .syncPlay: return AnyView(syncPlaySettings)
+        case .quickConnect: return AnyView(EmptyView())
+        }
+    }
+
+    private func focusedSettings<Content: View>(_ title: LocalizedStringResource, anchor: String?,
+                                                @ViewBuilder content: @escaping () -> Content) -> some View {
+        ScrollViewReader { proxy in
+            Form(content: content)
+                .navigationTitle(Text(title))
+                .task(id: anchor) {
+                    guard let anchor else { return }
+                    await Task.yield()
+                    proxy.scrollTo(anchor, anchor: .center)
+                }
+        }
+    }
+
+    @ViewBuilder private var accountSettings: some View {
+        Section("Account") {
+            if let account = accounts.active {
+                LabeledContent("Server", value: account.serverName)
+                LabeledContent("Signed In As", value: account.userName)
+                #if os(iOS)
+                if ServerClientCertificateOrigin(account.baseURL) != nil {
+                    NavigationLink {
+                        certificateSettings
+                    } label: {
+                        Label("Client Certificate", systemImage: "checkmark.shield")
+                    }
+                    .accessibilityIdentifier("settings.clientCertificate")
+                }
+                #endif
+                Button("Switch or Add Account", systemImage: "person.2") { showAccounts = true }
+                    .id("switch-account")
+                Picker("On Launch", selection: Binding(get: { accounts.startupBehavior }, set: accounts.setStartupBehavior)) {
+                    ForEach(AccountStartupBehavior.allCases) { behavior in
+                        Text(behavior.title).tag(behavior)
+                    }
+                }
+                .id("startup")
+                if accounts.startupBehavior == .useThisProfile {
+                    if let name = accounts.startupProfileName {
+                        LabeledContent("Startup Profile", value: name)
+                    }
+                    if !accounts.usesActiveProfileAtStartup {
+                        Button("Use \(account.userName) on Launch") { accounts.setStartupBehavior(.useThisProfile) }
+                    }
+                }
+                if account.kind != .plex || accounts.plexFeatureMoonbaseEndpoint(for: account) != nil {
+                    Toggle("Show Server Messages on Home", isOn: $showServerMessages)
+                        .accessibilityIdentifier("settings.serverMessages")
+                        .id("server-messages")
+                }
+                if account.kind != .plex {
+                    NavigationLink {
+                        remoteControlSettings
+                    } label: {
+                        Label("Remote Control", systemImage: "appletvremote.gen4")
+                    }
+                    .accessibilityIdentifier("settings.remoteControl")
+                    Toggle("Receive Remote Control", isOn: $receivesRemoteControl)
+                        .accessibilityIdentifier("settings.receiveRemoteControl")
+                    Toggle("Require Server Password", isOn: Binding(get: { accounts.alwaysAuthenticate },
+                                                                    set: accounts.setAlwaysAuthenticate))
+                        .accessibilityIdentifier("settings.alwaysAuthenticate")
+                        .id("server-password")
+                }
+                NavigationLink {
+                    profilePINSettings
+                } label: {
+                    Label("Profile PIN", systemImage: "lock")
+                }
+                if let gamesClient, let gamesAvailability, gamesAvailability.identity == gamesClient.identity {
+                    MoonbaseGamesLink(client: gamesClient, libraries: gamesAvailability.libraries)
+                }
+                if let achievementScope, achievementScope.allows(in: accounts), let achievementConfiguration,
+                   let achievementQuestState, achievementQuestState.revision == achievementScope.revision {
+                    NavigationLink {
+                        AchievementsView(client: AchievementsClient(server: MediaServer(session: account)),
+                                         configuration: achievementConfiguration, profileScope: achievementScope,
+                                         questState: achievementQuestState.state)
+                            .id(achievementScope.revision)
+                    } label: {
+                        Label("Achievements", systemImage: "trophy")
+                    }
+                    .accessibilityIdentifier("settings.achievements")
+                }
+                if account.kind == .plex, account.plexHome != nil {
+                    NavigationLink {
+                        moonbaseAddressSettings
+                    } label: {
+                        Label("Moonbase Address", systemImage: "network")
+                    }
+                }
+            }
+            if demo || accounts.active?.kind == .jellyfin {
+                Button("Quick Connect", systemImage: "number") { showQuickConnect = true }
+                    .accessibilityIdentifier("settings.quickConnect")
+            }
+            if accounts.active != nil {
+                Button("Remove Account", systemImage: "person.crop.circle.badge.minus", role: .destructive) {
+                    showSignOut = true
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var serverSettings: some View {
+        if currentAdministration != nil {
+            Section("Server") {
+                NavigationLink {
+                    administrationSettings
+                } label: {
+                    Label("Server Administration", systemImage: "server.rack")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var familySettings: some View {
+        if accounts.active != nil || demo {
+            Section("Family") {
+                Button("Kids Mode", systemImage: "person.2.fill") { showKidsModeSetup = true }
+                    .accessibilityIdentifier("settings.kids.enable")
+            }
+        }
+    }
+
+    @ViewBuilder private var calendarSection: some View {
+        if let context = calendarContext, calendarEntitlement?.context == context {
+            Section("Calendar") {
+                NavigationLink {
+                    calendarSettings
+                } label: {
+                    Label("Calendar Settings", systemImage: "calendar")
+                }
+                .accessibilityIdentifier("settings.release-calendar")
+            }
+        }
+    }
+
+    @ViewBuilder private var appearanceSettings: some View {
+        Section("Appearance") {
+            if let account = accounts.active, account.kind != .plex {
+                Picker("Personal Rating Style", selection: ratingStyle(accountID: account.accountID)) {
+                    ForEach(PersonalRatingPreferences.Style.allCases) { style in
+                        Text(style.title).tag(style)
+                    }
+                }
+                .accessibilityIdentifier("settings.personalRatingStyle")
+                .id("personal-rating")
+            }
+            Picker("Appearance", selection: $appearance) {
+                ForEach(Appearance.allCases) { option in
+                    Text(option.rawValue).tag(option)
+                }
+            }
+            .id("appearance")
+            NavigationLink {
+                appThemeSettings
+            } label: {
+                let active = ThemeStoreLibrary(data: themeData).active
+                let name = active.map { Text($0.displayName) } ?? builtInTheme.label
+                LabeledContent {
+                    name
+                } label: {
+                    Text("App Theme")
+                }
+                .accessibilityValue(name)
+            }
+            .accessibilityIdentifier("settings.appTheme")
+            NavigationLink {
+                mediaBarSettings
+            } label: {
+                LabeledContent {
+                    mediaBarMode.wrappedValue.title
+                } label: {
+                    Text("Media Bar")
+                }
+                .accessibilityValue(mediaBarMode.wrappedValue.title)
+            }
+            .accessibilityIdentifier("settings.mediaBar")
+            NavigationLink {
+                homeRowsSettings
+            } label: {
+                LabeledContent {
+                    homeRowsStyle.title
+                } label: {
+                    Text("Home Rows")
+                }
+                .accessibilityValue(homeRowsStyle.title)
+            }
+            .accessibilityIdentifier("settings.homeRows")
+            NavigationLink {
+                detailStyleSettings
+            } label: {
+                LabeledContent {
+                    detailStyle.wrappedValue.title
+                } label: {
+                    Text("Detail Style")
+                }
+                .accessibilityValue(detailStyle.wrappedValue.title)
+            }
+            .accessibilityIdentifier("settings.detailStyle")
+            NavigationLink {
+                ThemeStoreView()
+            } label: {
+                Label("Theme Store", systemImage: "paintpalette")
+            }
+            .accessibilityIdentifier("settings.themeStore")
+            if previewScreensaver != nil {
+                NavigationLink {
+                    screensaverSettings
+                } label: {
+                    Label("Screensaver", systemImage: "rectangle.on.rectangle")
+                }
+                .accessibilityIdentifier("settings.screensaver")
+            }
+        }
+    }
+
+    @ViewBuilder private var downloadsSettings: some View {
+        #if os(iOS)
+        Section("Downloads") {
+            NavigationLink {
+                downloadPreferences
+            } label: {
+                Label("Download Settings", systemImage: "arrow.down.circle")
+            }
+            .accessibilityIdentifier("settings.downloads")
+        }
+        #endif
+    }
+
+    @ViewBuilder private var playbackSettings: some View {
+        Section("Playback") {
+            if let watchParties, watchParties.available {
+                NavigationLink {
+                    watchPartiesSettings
+                } label: {
+                    Label("Watch Parties", systemImage: "person.2.badge.plus")
+                }
+            }
+            if syncPlay != nil {
+                NavigationLink {
+                    syncPlaySettings
+                } label: {
+                    Label("SyncPlay", systemImage: "person.2.wave.2")
+                }
+                .accessibilityIdentifier("syncPlay.settings")
+            }
+            if demo || CinemaModePlan.supports(accounts.active?.kind) {
+                Toggle("Cinema Mode", isOn: cinemaPreference(\.enabled))
+                    .accessibilityIdentifier("settings.playback.cinema.enabled")
+                    .id("cinema-mode")
+                Toggle("Cinema Mode for episodes", isOn: cinemaPreference(\.episodes))
+                    .accessibilityIdentifier("settings.playback.cinema.episodes")
+                if cinemaMode.enabled || cinemaMode.episodes {
+                    Toggle("Cinema Mode Skip Button", isOn: cinemaPreference(\.skipButton))
+                        .accessibilityIdentifier("settings.playback.cinema.skip")
+                }
+            }
+            Toggle("Resume from Last Position", isOn: $resume)
+                .id("resume")
+            Picker("Resume Rewind", selection: rewindPreference($resumeRewindData)) {
+                ForEach(PlaybackRewindInterval.allCases) { Text($0.title).tag($0) }
+            }
+            .accessibilityIdentifier("settings.playback.resumeRewind")
+            .id("resume-rewind")
+            Picker("Unpause Rewind", selection: rewindPreference($unpauseRewindData)) {
+                ForEach(PlaybackRewindInterval.allCases) { Text($0.title).tag($0) }
+            }
+            .accessibilityIdentifier("settings.playback.unpauseRewind")
+            .id("unpause-rewind")
+            Picker("Skip Back Length", selection: playbackSkips.$backward) {
+                ForEach(PlaybackSkipInterval.allCases) { Text($0.title).tag($0) }
+            }
+            .accessibilityIdentifier("settings.playback.skipBack")
+            .id("skip-back")
+            Picker("Skip Forward Length", selection: playbackSkips.$forward) {
+                ForEach(PlaybackSkipInterval.allCases) { Text($0.title).tag($0) }
+            }
+            .accessibilityIdentifier("settings.playback.skipForward")
+            .id("skip-forward")
+            NavigationLink {
+                skipSegmentSettings
+            } label: {
+                Label("Skip Segments", systemImage: "forward.end")
+            }
+            .accessibilityIdentifier("settings.playback.skipSegments")
+            Toggle("Open Trailers Externally", isOn: opensTrailersExternally)
+                .accessibilityIdentifier("settings.externalTrailers")
+            Toggle("Autoplay Next Episode", isOn: automationPreference(\.autoplay, edit: PlaybackAutomationEdit.autoplay))
+                .accessibilityIdentifier("settings.autoplayNextEpisode")
+                .id("autoplay")
+            let nextUpDisplay = automationPreference(\.display, edit: PlaybackAutomationEdit.display)
+            Picker("Next Up Display", selection: nextUpDisplay) {
+                ForEach(PlaybackNextUpDisplay.allCases) { Text($0.title).tag($0) }
+            }
+            .accessibilityValue(Text(nextUpDisplay.wrappedValue.title))
+            .accessibilityIdentifier("settings.playback.nextUpDisplay")
+            .id("next-up-display")
+            if nextUpDisplay.wrappedValue != .disabled {
+                if let kind = accounts.active?.kind, PlaybackUpcomingEpisodeLookup.supports(kind) {
+                    Toggle("Next Air Date at End",
+                           isOn: automationPreference(\.showsUpcomingEpisode, edit: PlaybackAutomationEdit.showUpcomingEpisode))
+                        .accessibilityHint("Shows when the next episode airs if it’s still missing from your library.")
+                        .accessibilityIdentifier("settings.playback.upcomingEpisodeAirDate")
+                        .id("next-air-date")
+                }
+                let nextUpTimeout = automationPreference(\.timeout, edit: PlaybackAutomationEdit.timeout)
+                Picker("Next Up Timeout", selection: nextUpTimeout) {
+                    ForEach(PlaybackNextUpTimeout.allCases) { Text($0.title).tag($0) }
+                }
+                .accessibilityValue(Text(nextUpTimeout.wrappedValue.title))
+                .accessibilityIdentifier("settings.playback.nextUpTimeout")
+                .id("next-up-timeout")
+            }
+            if let account = accounts.active {
+                NavigationLink {
+                    NativeGameDownloadsView(accountID: account.accountID)
+                } label: {
+                    Label("Downloaded Games", systemImage: "arrow.down.circle")
+                }
+                .accessibilityIdentifier("settings.downloadedGames")
+            }
+            NavigationLink {
+                CaptionSettingsView()
+            } label: {
+                Label("Subtitle Appearance", systemImage: "captions.bubble")
+            }
+            let stillWatching = automationPreference(\.stillWatching, edit: PlaybackAutomationEdit.stillWatching)
+            Picker("Still Watching Prompt", selection: stillWatching) {
+                ForEach(StillWatchingBehavior.allCases) { behavior in
+                    if behavior == .disabled {
+                        Text("Off").tag(behavior)
+                    } else {
+                        Text("After \(behavior.rawValue) Episodes").tag(behavior)
+                    }
+                }
+            }
+            .accessibilityValue(stillWatching.wrappedValue == .disabled
+                ? Text("Off") : Text("After \(stillWatching.wrappedValue.rawValue) Episodes"))
+            .accessibilityIdentifier("settings.stillWatching")
+            .id("still-watching")
+            if demo || accounts.active?.kind == .jellyfin {
+                Toggle("Apply Jellyfin Edit Decision Lists", isOn: $applyEDL)
+                    .id("edl")
+            }
+            Picker("Maximum Streaming Quality", selection: $maximumBitrate) {
+                Text("Automatic").tag(0)
+                Text("4 Mbps").tag(4_000_000)
+                Text("8 Mbps").tag(8_000_000)
+                Text("20 Mbps").tag(20_000_000)
+                Text("40 Mbps").tag(40_000_000)
+            }
+            .id("streaming-quality")
+        }
+    }
+
+    @ViewBuilder private var aboutSettings: some View {
+        Section("About") {
+            LabeledContent("Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1")
+            Link("Moonfin on GitHub", destination: URL(string: "https://github.com/Moonfin-Client/Moonfin-Core")!)
+        }
+    }
+
+    @ViewBuilder private var appThemeSettings: some View {
+        List {
+            NativeBuiltInThemeChoices(accessibilityPrefix: "settings.appTheme.option")
+        }
+        .navigationTitle("App Theme")
+    }
+
+    @ViewBuilder private var profilePINSettings: some View {
+        if let account = accounts.active { AccountPINSettingsView(account: account, accounts: accounts) }
+    }
+
+    @ViewBuilder private var certificateSettings: some View {
+        #if os(iOS)
+        if let account = accounts.active, let origin = ServerClientCertificateOrigin(account.baseURL) {
+            ServerClientCertificateView(origin: origin)
+        }
+        #endif
+    }
+
+    @ViewBuilder private var remoteControlSettings: some View {
+        if let account = accounts.active, account.kind != .plex { RemoteControlView(accounts: accounts, session: account) }
+    }
+
+    @ViewBuilder private var moonbaseAddressSettings: some View {
+        if let account = accounts.active, account.kind == .plex, account.plexHome != nil {
+            PlexMoonbaseSettingsView(account: account, accounts: accounts)
+        }
+    }
+
+    @ViewBuilder private var administrationSettings: some View {
+        if let access = currentAdministration {
+            ServerAdministrationView(session: access.account, isCurrent: { [accounts] in
+                accounts.active == access.account && accounts.activeProfileRevision == access.revision && !accounts.kidsMode.isEnabled
+            })
+        }
+    }
+
+    @ViewBuilder private var calendarSettings: some View {
+        if let context = calendarContext, let calendarEntitlement, calendarEntitlement.context == context {
+            ReleaseCalendarSettingsView(accountID: context.session.accountID,
+                                        seerrClient: SeerrClient(server: MediaServer(session: context.session), companion: context.companion),
+                                        supportsReminders: calendarEntitlement.supportsReminders)
+        }
+    }
+
+    @ViewBuilder private var screensaverSettings: some View {
+        if let previewScreensaver {
+            ScreensaverSettingsView(preview: previewScreensaver, server: accounts.active.map(MediaServer.init(session:)))
+        }
+    }
+
+    @ViewBuilder private var watchPartiesSettings: some View {
+        if let watchParties, watchParties.available { MoonbaseWatchPartiesView(coordinator: watchParties) }
+    }
+
+    @ViewBuilder private var syncPlaySettings: some View {
+        if let syncPlay { SyncPlayGroupsView(coordinator: syncPlay) }
+    }
+
+    @ViewBuilder private var downloadPreferences: some View {
+        #if os(iOS)
+        DownloadSettingsView()
+        #endif
+    }
+
+    @ViewBuilder private var mediaBarSourcesSettings: some View {
+        if let session = accounts.active, !kidsModePolicy.enabled {
+            let saved = NativeMediaBarPreferences(data: mediaBarData).sourceSettings(for: session.accountID)
+            NativeMediaBarSourceView(accounts: accounts, session: session, settings: saved ?? .init())
+        }
+    }
+
+    @ViewBuilder private var mediaBarSettings: some View {
+        List {
+            NativeMediaBarChoices(selection: mediaBarMode, accessibilityPrefix: "settings.mediaBar.mode")
+            if accounts.active != nil, !kidsModePolicy.enabled {
+                Section {
+                    NavigationLink("Media Bar Sources") {
+                        mediaBarSourcesSettings
+                    }
+                    .accessibilityIdentifier("settings.mediaBar.sources")
+                }
+            }
+            Section("Behavior") {
+                Toggle("Auto-Advance", isOn: mediaBarRotation(\.autoAdvance))
+                    .accessibilityIdentifier("settings.mediaBar.autoAdvance")
+                Picker("Auto-Advance Interval", selection: mediaBarRotation(\.interval)) {
+                    ForEach(NativeMediaBarRotation.Interval.allCases, id: \.self) { interval in
+                        Text("\(interval.rawValue) seconds").tag(interval)
+                    }
+                }
+                #if os(iOS)
+                .pickerStyle(.menu)
+                #endif
+                .disabled(!mediaBarRotation(\.autoAdvance).wrappedValue)
+                .accessibilityIdentifier("settings.mediaBar.interval")
+                if accounts.active != nil, !kidsModePolicy.enabled {
+                    Toggle("New Release Badges", isOn: mediaBarReleaseBadges)
+                        .accessibilityIdentifier("settings.mediaBar.releaseBadges")
+                }
+            }
+            let mode = mediaBarMode.wrappedValue
+            if mode.supportsRatings {
+                Section("Ratings") {
+                    if !kidsModePolicy.enabled, let context = accounts.featureMoonbaseContext(for: accounts.active) {
+                        let extra = mediaBarRatingPresentation(\.enablesAdditionalRatings)
+                        Toggle("Additional Ratings", isOn: extra)
+                            .accessibilityIdentifier("settings.mediaBar.additionalRatings")
+                        if extra.wrappedValue {
+                            NavigationLink("Rating Sources") {
+                                NativeMediaBarRatingSourceEditor(accounts: accounts, context: context,
+                                    options: NativeMediaBarPreferences(data: mediaBarData)
+                                        .ratingPresentation(for: context.session.accountID))
+                            }
+                            .accessibilityIdentifier("settings.mediaBar.ratingSources")
+                        }
+                    }
+                    if mode.supportsRatingLabels {
+                        Toggle("Rating Labels", isOn: mediaBarRatingPresentation(\.showsLabels))
+                            .accessibilityIdentifier("settings.mediaBar.ratingLabels")
+                    }
+                    if mode.supportsRatingBadges {
+                        Toggle("Rating Badges", isOn: mediaBarRatingPresentation(\.showsBadges))
+                            .accessibilityIdentifier("settings.mediaBar.ratingBadges")
+                    }
+                }
+            }
+            if accounts.active != nil, !kidsModePolicy.enabled {
+                Section("Trailers") {
+                    Toggle("Trailer Preview", isOn: mediaBarPreview(\.enabled))
+                        .accessibilityIdentifier("settings.mediaBar.preview")
+                    Toggle("Trailer Audio", isOn: mediaBarPreview(\.playsAudio))
+                        .disabled(!mediaBarPreview(\.enabled).wrappedValue)
+                        .accessibilityIdentifier("settings.mediaBar.preview.audio")
+                    mediaBarTrailerVolume
+                    Toggle("Trailer Captions", isOn: mediaBarPreview(\.showsCaptions))
+                        .accessibilityIdentifier("settings.mediaBar.preview.captions")
+                }
+            }
+        }
+        .navigationTitle("Media Bar")
+    }
+
+    @ViewBuilder private var homeRowsSettings: some View {
+        List {
+            NativeHomeRowsChoices(selection: $homeRowsStyle, accessibilityPrefix: "settings.homeRows.style")
+        }
+        .navigationTitle("Home Rows")
+    }
+
+    @ViewBuilder private var detailStyleSettings: some View {
+        List {
+            NativeDetailStyleChoices(selection: detailStyle, accessibilityPrefix: "settings.detailStyle.style")
+        }
+        .navigationTitle("Detail Style")
+    }
+
+    @ViewBuilder private var skipSegmentSettings: some View {
+        Form {
+            PlaybackMarkerPreferencePickers(kinds: [.intro, .credits], identifierPrefix: "playback.marker-settings")
+        }
+        .navigationTitle("Skip Segments")
+    }
+}
+
+private struct SettingsSearchResults: View {
+    let terms: String
+    let scope: SettingsSearchIndex.Scope
+    let locale: Locale
+    let open: (SettingsSearchIndex.Selection) -> Void
+
+    var body: some View {
+        let results = SettingsSearchIndex.results(matching: terms, scope: scope, locale: locale)
+        if results.isEmpty {
+            ContentUnavailableView("No Settings Found", systemImage: "magnifyingglass")
+        } else {
+            ForEach(results) { entry in
+                Button {
+                    open(.init(result: entry, profileRevision: scope.profileRevision))
+                } label: {
+                    Label {
+                        VStack(alignment: .leading) {
+                            Text(entry.title)
+                            let breadcrumb = entry.breadcrumb(locale: locale)
+                            if !breadcrumb.isEmpty { Text(breadcrumb).font(.caption).foregroundStyle(.secondary) }
+                        }
+                    } icon: {
+                        Image(systemName: entry.route.symbol)
+                    }
+                }
+                .accessibilityIdentifier("settings.search.result.\(entry.id)")
+            }
         }
     }
 }
