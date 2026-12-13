@@ -222,7 +222,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         reveal(submit, in: app)
         tap(submit)
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15))
-        tap(app.tabBars.buttons["Libraries"])
+        let libraryTab = app.tabBars.buttons["Libraries"].firstMatch
+        tap(libraryTab.exists ? libraryTab : app.buttons["rectangle.stack"].firstMatch)
         tap(app.buttons["Live TV"])
         tap(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Alpha Channel")).firstMatch)
         tap(app.buttons["Watch Live"])
