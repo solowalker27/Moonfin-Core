@@ -47,7 +47,8 @@ struct VideoPlaybackTimelineOverlay: View {
                 let sideLane = (geometry.size.width - 390) / 2
                 let width = isWide ? max(144, sideLane - 16) : geometry.size.width - 32
                 VideoPlaybackTimelineView(layout: layout, sample: sample, seek: seek, storyboard: storyboard,
-                                          scrubActions: scrubActions, onInteraction: onInteraction)
+                                          scrubActions: layout.pauseWhileScrubbing ? scrubActions : nil,
+                                          onInteraction: onInteraction)
                     .frame(width: max(1, min(width, 460)))
                     .frame(maxWidth: .infinity, alignment: isWide ? .leading : .center)
                     .padding(.leading, isWide ? 16 : 0)
@@ -214,14 +215,20 @@ private struct VideoPlaybackTimelineView: View {
 struct VideoPlaybackTimeSettingsView: View {
     let accountID: String
     let canEdit: () -> Bool
+    var supportsStoryboardPreviews = false
     var moonbaseSync: VideoPlaybackTimeSyncView? = nil
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var data = Data()
 
     var body: some View {
+        let showTimeline = selection(\.isEnabled)
         Form {
             Section {
-                Toggle("Show Video Timeline", isOn: selection(\.isEnabled))
+                Toggle("Show Video Timeline", isOn: showTimeline)
                     .accessibilityIdentifier("settings.videoTimeline.enabled")
+                if supportsStoryboardPreviews && showTimeline.wrappedValue {
+                    Toggle("Pause While Scrubbing", isOn: selection(\.pauseWhileScrubbing))
+                        .accessibilityIdentifier("settings.videoTimeline.pauseWhileScrubbing")
+                }
             } footer: {
                 Text("Adds a second progress bar with your chosen time labels to the standard iPhone and iPad video player.")
             }

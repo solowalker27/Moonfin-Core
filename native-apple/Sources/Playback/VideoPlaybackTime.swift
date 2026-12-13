@@ -45,6 +45,7 @@ struct VideoPlaybackTimeLayout: Equatable {
     }
 
     var isEnabled = false
+    var pauseWhileScrubbing = true
     private var slots: [Position: VideoPlaybackTimeSlot] = [:]
 
     subscript(position: Position) -> VideoPlaybackTimeSlot {
@@ -65,6 +66,7 @@ struct VideoPlaybackTimePreferences {
         var layout = VideoPlaybackTimeLayout()
         guard let accountID, let saved = fields[accountID] else { return layout }
         layout.isEnabled = saved["enabled"] == "true"
+        layout.pauseWhileScrubbing = saved["pauseWhileScrubbing"] != "false"
         for position in VideoPlaybackTimeLayout.Position.allCases {
             if let value = saved[position.rawValue].flatMap(VideoPlaybackTimeSlot.init) {
                 layout[position] = value
@@ -75,6 +77,7 @@ struct VideoPlaybackTimePreferences {
 
     mutating func set(_ layout: VideoPlaybackTimeLayout, for accountID: String) {
         fields[accountID, default: [:]]["enabled"] = String(layout.isEnabled)
+        fields[accountID, default: [:]]["pauseWhileScrubbing"] = String(layout.pauseWhileScrubbing)
         for position in VideoPlaybackTimeLayout.Position.allCases {
             fields[accountID, default: [:]][position.rawValue] = layout[position].rawValue
         }

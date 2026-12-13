@@ -18,7 +18,8 @@ struct SiloMarkerSettingsView: View {
                 if let videoTimelineScope {
                     Section {
                         NavigationLink {
-                            VideoPlaybackTimeSettingsView(accountID: videoTimelineScope, canEdit: canEditVideoTimeline)
+                            VideoPlaybackTimeSettingsView(accountID: videoTimelineScope, canEdit: canEditVideoTimeline,
+                                                          supportsStoryboardPreviews: true)
                         } label: {
                             Label("Video Timeline", systemImage: "slider.horizontal.3")
                         }

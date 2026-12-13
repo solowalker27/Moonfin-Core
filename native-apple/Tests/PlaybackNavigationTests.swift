@@ -274,4 +274,37 @@ final class PlaybackNavigationTests: XCTestCase {
         XCTAssertEqual(restored.layout(for: "second"), prefs.layout(for: "second"))
         XCTAssertTrue(String(decoding: prefs.data, as: UTF8.self).contains("futurePosition"))
     }
+
+    func testPauseWhileScrubbingDefaultsOnAndIsLocalToTheEditedTimelineProfile() {
+        let previous = Data("""
+        {"family":{"enabled":"true","aboveCenter":"time","futureField":"preserve"},
+         "guest":{"enabled":"true","pauseWhileScrubbing":"unknown"}}
+        """.utf8)
+        var preferences = VideoPlaybackTimePreferences(data: previous)
+        let original = preferences.layout(for: "family")
+        XCTAssertTrue(original.pauseWhileScrubbing)
+        XCTAssertTrue(preferences.layout(for: "guest").pauseWhileScrubbing)
+        XCTAssertTrue(preferences.layout(for: nil).pauseWhileScrubbing)
+
+        var changed = original
+        changed.pauseWhileScrubbing = false
+        XCTAssertEqual(MoonbaseVideoTimeChoices(layout: changed), MoonbaseVideoTimeChoices(layout: original))
+        preferences.set(changed, for: "family")
+        var restored = VideoPlaybackTimePreferences(data: preferences.data)
+        var updated = restored.layout(for: "family")
+        XCTAssertFalse(updated.pauseWhileScrubbing)
+        XCTAssertTrue(updated.isEnabled)
+        XCTAssertEqual(updated[.aboveCenter], .time)
+        XCTAssertTrue(restored.layout(for: "guest").pauseWhileScrubbing)
+        XCTAssertTrue(String(decoding: restored.data, as: UTF8.self).contains("futureField"))
+
+        updated.isEnabled = false
+        restored.set(updated, for: "family")
+        var reopened = VideoPlaybackTimePreferences(data: restored.data).layout(for: "family")
+        XCTAssertFalse(reopened.pauseWhileScrubbing)
+        reopened.isEnabled = true
+        restored.set(reopened, for: "family")
+        XCTAssertFalse(VideoPlaybackTimePreferences(data: restored.data).layout(for: "family").pauseWhileScrubbing)
+    }
+
 }
