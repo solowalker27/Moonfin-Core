@@ -1874,6 +1874,25 @@ final class SiloPlaybackTests: XCTestCase {
     }
     #endif
 
+    #if os(iOS)
+    func testSiloTimelineScrubHoldRestoresOnlyItsOriginalPlayingIntent() throws {
+        let original = UUID()
+        let unrelated = UUID()
+        XCTAssertNil(SiloTimelineScrubHold(planID: original, wasPlaying: false))
+
+        var hold = try XCTUnwrap(SiloTimelineScrubHold(planID: original, wasPlaying: true))
+        let owner = hold.id
+        XCTAssertTrue(hold.canResume(id: owner, displayedPlanID: original))
+        XCTAssertFalse(hold.canResume(id: UUID(), displayedPlanID: original))
+        XCTAssertFalse(hold.canResume(id: owner, displayedPlanID: unrelated))
+        XCTAssertFalse(hold.adopt(unrelated, replacing: original, id: UUID()))
+        XCTAssertFalse(hold.adopt(unrelated, replacing: unrelated, id: owner))
+        XCTAssertTrue(hold.adopt(unrelated, replacing: original, id: owner))
+        XCTAssertFalse(hold.canResume(id: owner, displayedPlanID: original))
+        XCTAssertTrue(hold.canResume(id: owner, displayedPlanID: unrelated))
+    }
+    #endif
+
     private func makeClient(transport: @escaping SiloClient.Transport) -> SiloClient {
         SiloClient(baseURL: URL(string: "https://silo.example/moon")!, deviceID: "fixture-1", transport: transport)
     }

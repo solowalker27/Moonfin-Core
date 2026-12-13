@@ -42,10 +42,11 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
                                       for index, (file_id, _) in enumerate(self.server.captures)])
             capture_prefix = "/fixture/storyboards/captures/"
             if self.server.capture_device and route.path.startswith(capture_prefix):
-                index = route.path.removeprefix(capture_prefix)
+                index, _, sample = route.path.removeprefix(capture_prefix).partition("/")
                 with self.server.state_lock:
-                    if index.isdecimal() and int(index) < len(self.server.captures):
-                        return self.response(200, self.server.captures[int(index)][1], "image/png")
+                    if index.isdecimal() and int(index) < len(self.server.captures) and sample in ("", "later"):
+                        frames = self.server.captures[int(index)][1]
+                        return self.response(200, frames[1 if sample == "later" else 0], "image/png")
                 return self.json({"code": "missing_capture"}, 404)
             if route.path == "/fixture/storyboards":
                 with self.server.state_lock:
@@ -111,19 +112,21 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
             Thread(target=self.capture_storyboard_drag, args=(file_id, capture_epoch), daemon=True).start()
 
     def capture_storyboard_drag(self, file_id, epoch):
-        sleep(0.65)
+        frames = []
         with TemporaryDirectory(prefix="moonfin-inline-storyboard-") as directory:
-            frame = Path(directory) / "held-drag.png"
-            result = subprocess.run(
-                ["xcrun", "simctl", "io", self.server.capture_device, "screenshot", "--type=png", str(frame)],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=4,
-            )
-            if result.returncode != 0 or not frame.is_file():
-                return
-            pixels = frame.read_bytes()
+            for index, delay in enumerate((0.65, 1.35)):
+                sleep(delay)
+                frame = Path(directory) / f"held-drag-{index}.png"
+                result = subprocess.run(
+                    ["xcrun", "simctl", "io", self.server.capture_device, "screenshot", "--type=png", str(frame)],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=4,
+                )
+                if result.returncode != 0 or not frame.is_file():
+                    return
+                frames.append(frame.read_bytes())
         with self.server.state_lock:
             if epoch == self.server.capture_epoch and len(self.server.captures) < 8:
-                self.server.captures.append((file_id, pixels))
+                self.server.captures.append((file_id, frames))
 
     def do_POST(self):
         path = urlsplit(self.path).path
@@ -133,11 +136,21 @@ class ChapterFixture(EMBEDDED["EmbeddedFixture"]):
         if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
             return self.json({"code": "profile_required"}, 403)
         body = self.body()
+        if path.endswith("/progress"):
+            position = body.get("position")
+            with self.server.state_lock:
+                revision = self.server.chapter_revision
+                delayed = self.server.capture_device and revision == 0 and 105 <= (position or 0) < 135
+                progress = {"revision": revision, "position": position, "paused": body.get("is_paused"),
+                            "responsePending": bool(delayed)}
+                self.server.chapter_progress.append(progress)
+            if delayed:
+                sleep(12)
+                with self.server.state_lock:
+                    progress["responsePending"] = False
+            return self.response(204)
         with self.server.state_lock:
             revision = self.server.chapter_revision
-            if path.endswith("/progress"):
-                self.server.chapter_progress.append({"revision": revision, "position": body.get("position")})
-                return self.response(204)
             if path.endswith("/start"):
                 if body.get("file_id") != "fixture-file" or body.get("protocol_version") != 3:
                     return self.json({"code": "wrong_file"}, 422)
@@ -298,14 +311,19 @@ def main():
     mode.add_argument("--storyboards", action="store_true")
     mode.add_argument("--local-reanchor", action="store_true")
     parser.add_argument("--capture-device", help="Simulator to capture during a held inline storyboard drag")
-    parser.add_argument("--media", type=Path, default=HERE.parent / "Resources" / "Demo.mp4")
+    parser.add_argument("--media", type=Path)
     arguments = parser.parse_args()
     if arguments.capture_device and not arguments.storyboards:
         parser.error("--capture-device requires --storyboards")
     with TemporaryDirectory(prefix="silo-chapters-") as directory:
         hls = Path(directory)
+        media = arguments.media or HERE.parent / "Resources" / "Demo.mp4"
+        source = ["-stream_loop", "-1", "-i", str(media.resolve())]
+        if arguments.capture_device and arguments.media is None:
+            # Distinct brightness samples expose whether real video frames advance during a drag.
+            source = ["-f", "lavfi", "-i", "nullsrc=s=320x180:r=24,geq=lum='40+mod(2*N,135)':cb=108:cr=153"]
         subprocess.run([
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-stream_loop", "-1", "-i", str(arguments.media.resolve()),
+            "ffmpeg", "-hide_banner", "-loglevel", "error", *source,
             "-f", "lavfi", "-i", "sine=frequency=600:sample_rate=48000", "-t", "60", "-map", "0:v:0", "-map", "1:a:0",
             "-c:v", "libx264", "-preset", "ultrafast", "-vf", "scale=320:-2", "-force_key_frames", "expr:gte(t,n_forced*4)",
             "-c:a", "aac", "-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod",

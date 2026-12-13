@@ -50,6 +50,26 @@ struct SiloPlaybackCover: View {
 }
 
 #if os(iOS)
+struct SiloTimelineScrubHold {
+    let id = UUID()
+    private(set) var planID: UUID
+
+    init?(planID: UUID, wasPlaying: Bool) {
+        guard wasPlaying else { return nil }
+        self.planID = planID
+    }
+
+    func canResume(id: UUID, displayedPlanID: UUID?) -> Bool {
+        self.id == id && planID == displayedPlanID
+    }
+
+    mutating func adopt(_ replacement: UUID, replacing original: UUID, id: UUID) -> Bool {
+        guard canResume(id: id, displayedPlanID: original) else { return false }
+        planID = replacement
+        return true
+    }
+}
+
 @MainActor
 private final class SiloLocalSeekPreparation {
     private(set) var player: AVPlayer?
@@ -290,6 +310,7 @@ private struct SiloPlayerView: View {
     @State private var actionChrome = PlaybackChromeVisibility()
     @State private var transportStatus: AVPlayer.TimeControlStatus = .paused
     @State private var isTimelineDragging = false
+    @State private var timelineScrub: (intent: SiloTimelineScrubHold, item: AVPlayerItem, isHolding: Bool)?
     @State private var chapterChoices: (planID: UUID, chapters: [PlaybackChapter])?
     @State private var chapterSelection: ChapterSelection?
     @State private var localSeekError: String?
@@ -741,7 +762,10 @@ private struct SiloPlayerView: View {
             Text(localSeekError ?? "")
         }
         .task(id: activePlan?.subtitleRevision) { await loadChapterChoices() }
-        .onChange(of: activePlan?.subtitleRevision) { _, _ in chapterSelection = nil }
+        .onChange(of: activePlan?.subtitleRevision) { _, current in
+            chapterSelection = nil
+            if let timelineScrub, timelineScrub.intent.planID != current { self.timelineScrub = nil }
+        }
         .onChange(of: canAdjustPrimarySubtitleDelay) { _, available in
             if !available { showsPrimarySubtitleDelay = false }
         }
@@ -980,7 +1004,7 @@ private struct SiloPlayerView: View {
         VideoPlaybackTimelineOverlay(accountID: automationScope,
                                      isVisible: showsPlayerActions && canUseVideoTimeline && !showsPrimarySubtitleDelay,
                                      sample: { videoTimelineSample() }, seek: seekFromVideoTimeline,
-                                     storyboard: inlineStoryboardSource) { interaction in
+                                     storyboard: inlineStoryboardSource, scrubActions: timelineScrubActions) { interaction in
             if case .drag(let active) = interaction { isTimelineDragging = active }
             actionChrome.reveal()
         }
@@ -1005,21 +1029,65 @@ private struct SiloPlayerView: View {
                                   seekableRanges: ranges, rate: Double(videoSpeed.rawValue))
     }
 
+    private var timelineScrubActions: VideoTimelineScrubActions {
+        VideoTimelineScrubActions(begin: beginTimelineScrub, previewReady: holdTimelineScrub,
+                                  seek: seekTimelineScrub, cancel: { id in
+            Task { await finishTimelineScrub(id) }
+        })
+    }
+
+    private func beginTimelineScrub() -> UUID? {
+        guard case .catalog = presentation, canUseVideoTimeline, timelineScrub == nil,
+              automationScope != nil, let plan = activePlan, let item = player.currentItem,
+              let intent = SiloTimelineScrubHold(planID: plan.subtitleRevision,
+                                                wasPlaying: player.timeControlStatus == .playing) else { return nil }
+        timelineScrub = (intent, item, false)
+        return intent.id
+    }
+
+    private func holdsTimelineScrub(_ id: UUID) -> Bool {
+        guard !didClose, let timelineScrub, timelineScrub.item === player.currentItem else { return false }
+        return timelineScrub.intent.canResume(id: id, displayedPlanID: activePlan?.subtitleRevision)
+    }
+
+    private func holdTimelineScrub(_ id: UUID) {
+        guard isTimelineDragging, canUseVideoTimeline, holdsTimelineScrub(id),
+              timelineScrub?.isHolding == false, player.timeControlStatus == .playing else { return }
+        timelineScrub?.isHolding = true
+        player.pause()
+    }
+
+    private func seekTimelineScrub(_ id: UUID, _ position: Double) async {
+        if holdsTimelineScrub(id) {
+            await seekInVideoTimeline(position, for: activePlan?.subtitleRevision, scrubID: id)
+        }
+        await finishTimelineScrub(id)
+    }
+
+    private func finishTimelineScrub(_ id: UUID) async {
+        guard timelineScrub?.intent.id == id else { return }
+        defer { if timelineScrub?.intent.id == id { timelineScrub = nil } }
+        guard isHoldingTimelineScrub, holdsTimelineScrub(id), !Task.isCancelled,
+              let playback, let scope = automationScope, await playback.automationScope() == scope,
+              !Task.isCancelled, holdsTimelineScrub(id) else { return }
+        player.play()
+    }
+
     private func seekFromVideoTimeline(_ sourceSeconds: Double) async {
         await seekInVideoTimeline(sourceSeconds, for: activePlan?.subtitleRevision)
     }
 
-    private func seekInVideoTimeline(_ sourceSeconds: Double, for planID: UUID?) async {
+    private func seekInVideoTimeline(_ sourceSeconds: Double, for planID: UUID?, scrubID: UUID? = nil) async {
         guard let playback, let scope = automationScope, let plan = activePlan,
               plan.subtitleRevision == planID, let item = player.currentItem,
               await playback.automationScope() == scope,
               !Task.isCancelled, canUseVideoTimeline, activePlan?.subtitleRevision == plan.subtitleRevision,
-              player.currentItem === item else { return }
+              player.currentItem === item, scrubID.map(holdsTimelineScrub) ?? true else { return }
         guard let clock = videoTimelineSample(includingReanchor: false),
               let position = plan.videoTimelineSeek(sourceSeconds, in: clock) else {
             guard let duration = plan.ordinaryReanchorDuration, sourceSeconds.isFinite,
                   sourceSeconds >= 0, sourceSeconds < duration else { return }
-            await reanchorVideo(to: sourceSeconds, for: plan, item: item, playback: playback)
+            await reanchorVideo(to: sourceSeconds, for: plan, item: item, playback: playback, scrubID: scrubID)
             return
         }
         let sought = await player.seek(to: CMTime(seconds: position, preferredTimescale: 1_000),
@@ -1028,12 +1096,23 @@ private struct SiloPlayerView: View {
               player.currentItem === item else { return }
         let landed = player.currentTime().seconds
         if landed.isFinite {
-            await reportProgress(playback, playerSeconds: landed, paused: player.timeControlStatus == .paused)
+            await reportTimelineLanding(landed, for: plan, playback: playback, scrubID: scrubID)
         }
     }
 
+    private func reportTimelineLanding(_ position: Double, for plan: SiloPlaybackPlan,
+                                       playback: SiloPlaybackSession, scrubID: UUID?) async {
+        let item = player.currentItem
+        let paused = player.timeControlStatus == .paused && !isHoldingTimelineScrub
+        // The transport should restore its local play intent before waiting on telemetry or HLS renewal.
+        if let scrubID { await finishTimelineScrub(scrubID) }
+        guard !Task.isCancelled, !didClose, activePlan?.subtitleRevision == plan.subtitleRevision,
+              player.currentItem === item else { return }
+        await reportProgress(playback, playerSeconds: position, paused: paused)
+    }
+
     private func reanchorVideo(to position: Double, for original: SiloPlaybackPlan, item: AVPlayerItem,
-                               playback: SiloPlaybackSession) async {
+                               playback: SiloPlaybackSession, scrubID: UUID?) async {
         let preparation = SiloLocalSeekPreparation()
         let selectedSubtitle = subtitle
         let operation = Task {
@@ -1045,12 +1124,17 @@ private struct SiloPlayerView: View {
                 guard !Task.isCancelled, !didClose, activePlan?.subtitleRevision == original.subtitleRevision,
                       player.currentItem === item, let replacement = preparation.player else { return }
                 let autoPlay = player.timeControlStatus != .paused
+                if let scrubID, var scrub = timelineScrub, let nextItem = replacement.currentItem,
+                   scrub.intent.adopt(plan.subtitleRevision, replacing: original.subtitleRevision, id: scrubID) {
+                    scrub.item = nextItem
+                    timelineScrub = scrub
+                }
                 await install(plan, autoPlay: autoPlay, subtitle: preferredSubtitle(for: plan), preparedPlayer: replacement)
                 guard !Task.isCancelled, !didClose, activePlan?.subtitleRevision == plan.subtitleRevision,
                       player === replacement else { return }
                 let landed = player.currentTime().seconds
                 if landed.isFinite, abs(plan.sourcePosition(landed) - position) < 0.4 {
-                    await reportProgress(playback, playerSeconds: landed, paused: player.timeControlStatus == .paused)
+                    await reportTimelineLanding(landed, for: plan, playback: playback, scrubID: scrubID)
                 }
             } catch is CancellationError {
                 return
@@ -1142,7 +1226,7 @@ private struct SiloPlayerView: View {
                     hasPlayed = true
                     if let occurrence = watchingOccurrence { stillWatching.enter(occurrence, viewerSelected: viewerSelected) }
                 }
-                if status == .paused, hasPlayed {
+                if status == .paused, observed.timeControlStatus == .paused, hasPlayed, !isHoldingTimelineScrub {
                     let position = player.currentTime().seconds
                     if !isPreparing, let occurrence = watchingOccurrence,
                        let duration = player.currentItem?.duration.seconds, duration.isFinite, position < duration - 0.1 {
@@ -1162,6 +1246,13 @@ private struct SiloPlayerView: View {
         previewObserver = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
+    }
+
+    private var isHoldingTimelineScrub: Bool {
+        #if os(iOS)
+        if let timelineScrub { return timelineScrub.isHolding && holdsTimelineScrub(timelineScrub.intent.id) }
+        #endif
+        return false
     }
 
     private var isChangingPlaybackPlan: Bool {
@@ -1518,8 +1609,8 @@ private struct SiloPlayerView: View {
     }
 
     private func updateMarkerPrompt() {
-        guard !didClose, finishedEpisode == nil, !isPreparing, !isChangingPlaybackPlan, markerSeek == nil, let plan = activePlan,
-              let response = markerResponse, response.fileID == plan.fileID else {
+        guard !didClose, finishedEpisode == nil, !isPreparing, !isChangingPlaybackPlan, !isHoldingTimelineScrub,
+              markerSeek == nil, let plan = activePlan, let response = markerResponse, response.fileID == plan.fileID else {
             if markerPrompt != nil { markerPrompt = nil }
             return
         }
@@ -1857,6 +1948,7 @@ private struct SiloPlayerView: View {
         credentialRenewal?.cancel()
         #if os(iOS)
         chapterSelection = nil
+        timelineScrub = nil
         #endif
         remoteSubtitles = nil
         showEpisodes = false

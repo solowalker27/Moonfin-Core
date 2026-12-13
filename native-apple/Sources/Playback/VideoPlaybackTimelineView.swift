@@ -21,6 +21,13 @@ struct VideoTimelineStoryboardSource {
     let thumbnail: (Double) async -> CGImage?
 }
 
+struct VideoTimelineScrubActions {
+    let begin: () -> UUID?
+    let previewReady: (UUID) -> Void
+    let seek: (UUID, Double) async -> Void
+    let cancel: (UUID) -> Void
+}
+
 struct VideoPlaybackTimelineOverlay: View {
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var data = Data()
     let accountID: String?
@@ -28,6 +35,7 @@ struct VideoPlaybackTimelineOverlay: View {
     let sample: () -> VideoPlaybackTimelineSample?
     let seek: (Double) async -> Void
     var storyboard: VideoTimelineStoryboardSource? = nil
+    var scrubActions: VideoTimelineScrubActions? = nil
     let onInteraction: (PlaybackSurfaceInteraction) -> Void
 
     var body: some View {
@@ -39,7 +47,7 @@ struct VideoPlaybackTimelineOverlay: View {
                 let sideLane = (geometry.size.width - 390) / 2
                 let width = isWide ? max(144, sideLane - 16) : geometry.size.width - 32
                 VideoPlaybackTimelineView(layout: layout, sample: sample, seek: seek, storyboard: storyboard,
-                                          onInteraction: onInteraction)
+                                          scrubActions: scrubActions, onInteraction: onInteraction)
                     .frame(width: max(1, min(width, 460)))
                     .frame(maxWidth: .infinity, alignment: isWide ? .leading : .center)
                     .padding(.leading, isWide ? 16 : 0)
@@ -54,12 +62,14 @@ private struct VideoPlaybackTimelineView: View {
     @State private var target: Double?
     @State private var isEditing = false
     @State private var isSeeking = false
+    @State private var scrubID: UUID?
     @State private var storyboardFrame: (request: VideoTimelineStoryboardRequest, image: CGImage)?
 
     let layout: VideoPlaybackTimeLayout
     let sample: () -> VideoPlaybackTimelineSample?
     let seek: (Double) async -> Void
     let storyboard: VideoTimelineStoryboardSource?
+    let scrubActions: VideoTimelineScrubActions?
     let onInteraction: (PlaybackSurfaceInteraction) -> Void
 
     var body: some View {
@@ -76,8 +86,9 @@ private struct VideoPlaybackTimelineView: View {
                         }
                         do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
                         let image = await storyboard.thumbnail(request.position)
-                        guard !Task.isCancelled else { return }
+                        guard !Task.isCancelled, isEditing else { return }
                         storyboardFrame = image.map { (request, $0) }
+                        if image != nil, let scrubID { scrubActions?.previewReady(scrubID) }
                     }
                     .onDisappear {
                         storyboardFrame = nil
@@ -85,6 +96,7 @@ private struct VideoPlaybackTimelineView: View {
                             isEditing = false
                             target = nil
                             onInteraction(.drag(false))
+                            cancelScrub()
                         }
                     }
             }
@@ -162,12 +174,21 @@ private struct VideoPlaybackTimelineView: View {
     }
 
     private func edit(_ active: Bool) {
+        guard active != isEditing else { return }
         isEditing = active
         onInteraction(.drag(active))
-        if !active {
+        if active {
+            scrubID = scrubActions?.begin()
+        } else {
             storyboardFrame = nil
-            seekToTarget()
+            if target == nil { cancelScrub() }
+            else { seekToTarget() }
         }
+    }
+
+    private func cancelScrub() {
+        if let scrubID { scrubActions?.cancel(scrubID) }
+        scrubID = nil
     }
 
     private func updateTarget(_ position: Double) {
@@ -179,8 +200,11 @@ private struct VideoPlaybackTimelineView: View {
         guard let target, !isSeeking else { return }
         isSeeking = true
         onInteraction(.controls)
+        let scrub = scrubID
+        scrubID = nil
         Task {
-            await seek(target)
+            if let scrub, let scrubActions { await scrubActions.seek(scrub, target) }
+            else { await seek(target) }
             self.target = nil
             isSeeking = false
         }
