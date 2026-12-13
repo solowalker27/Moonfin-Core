@@ -1202,6 +1202,99 @@ final class AchievementBadgeTests: XCTestCase {
         }
     }
 
+    func testGroupRemovalRolesMatchThePinnedOwnerAndDelegatedAdminRules() throws {
+        let owner = String(repeating: "a", count: 32)
+        let admin = String(repeating: "b", count: 32)
+        let otherAdmin = String(repeating: "c", count: 32)
+        let person = String(repeating: "d", count: 32)
+        let group = try decode(AchievementMessageConversation.self, """
+            {"id":"22222222222222222222222222222222","type":"group","title":"Film Club",
+             "participantIds":["\(owner)","\(admin)","\(otherAdmin)","\(person)"],"createdByUserId":"\(owner)",
+             "adminIds":["\(admin)","\(otherAdmin)"]}
+            """)
+        XCTAssertTrue(group.canRemoveMember(admin, by: owner))
+        XCTAssertTrue(group.canRemoveMember(person, by: admin))
+        XCTAssertFalse(group.canRemoveMember(owner, by: admin))
+        XCTAssertFalse(group.canRemoveMember(otherAdmin, by: admin))
+        XCTAssertFalse(group.canRemoveMember(person, by: person))
+        XCTAssertFalse(group.canRemoveMember(admin, by: person))
+        XCTAssertFalse(group.canRemoveMember("outside", by: owner))
+    }
+
+    @MainActor
+    func testGroupRemovalUsesExactDeleteAndContinuesWithTheVerifiedRoster() async throws {
+        let fixture = GroupRemovalTransport(mode: .survives)
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let state = AchievementGroupInfoState()
+        let (messages, inbox, group) = try await groupInfoFixture(jellyfin)
+        let target = GroupRemovalTransport.target
+        let outcome = await state.removeMember(target, from: group, in: inbox.id, expectsDissolution: false, client: jellyfin,
+                                               messages: messages, whileCurrent: { true })
+        guard case .roster(let update)? = outcome else { return XCTFail("Expected the same group with the smaller roster.") }
+        XCTAssertEqual(update.thread.id, group.id)
+        XCTAssertEqual(Set(update.thread.participantIDs), Set(group.participantIDs).subtracting([target]))
+        XCTAssertEqual(state.removalNotice(for: group.id), .removed)
+        let writes = await fixture.deletes
+        XCTAssertEqual(writes, 1)
+        let request = try jellyfin.request(.removeMessageGroupMember(group.id, person: target))
+        XCTAssertEqual(request.httpMethod, "DELETE")
+        XCTAssertNil(request.httpBody)
+        XCTAssertThrowsError(try jellyfin.request(.removeMessageGroupMember(group.id, person: "../other")))
+        XCTAssertThrowsError(try jellyfin.request(.removeMessageGroupMember(group.id, person: "user1")))
+        XCTAssertThrowsError(try client(.plex).request(.removeMessageGroupMember(group.id, person: target)))
+    }
+
+    @MainActor
+    func testGroupRemovalRevalidatesPermissionRosterProfileAndExplicitDissolution() async throws {
+        for mode in [GroupRemovalTransport.Mode.roleLost, .rosterChanged, .survives, .dissolves] {
+            let fixture = GroupRemovalTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.reply(to: $0) }
+            let state = AchievementGroupInfoState()
+            let (messages, inbox, group) = try await groupInfoFixture(jellyfin)
+            var scopeChecks = 0
+            let outcome = await state.removeMember(GroupRemovalTransport.target, from: group, in: inbox.id,
+                                                   expectsDissolution: false, client: jellyfin, messages: messages,
+                                                   whileCurrent: { scopeChecks += 1; return mode != .survives || scopeChecks < 3 })
+            XCTAssertNil(outcome)
+            XCTAssertFalse(state.hasPendingRemoval(for: group.id))
+            let count = await fixture.deletes
+            XCTAssertEqual(count, 0)
+        }
+    }
+
+    @MainActor
+    func testMissingGroupMustBeConfirmedByBothInboxAndScopedMetadataWithoutRepeatingDelete() async throws {
+        for mode in [GroupRemovalTransport.Mode.dissolves, .ambiguousDenial, .staleInbox] {
+            let fixture = GroupRemovalTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.reply(to: $0) }
+            let state = AchievementGroupInfoState()
+            let (messages, inbox, group) = try await groupInfoFixture(jellyfin)
+            let result = await state.removeMember(GroupRemovalTransport.target, from: group, in: inbox.id,
+                                                  expectsDissolution: true, client: jellyfin, messages: messages,
+                                                  whileCurrent: { true })
+            XCTAssertNil(result)
+            XCTAssertTrue(state.hasPendingRemoval(for: group.id))
+            let retry = await state.removeMember(GroupRemovalTransport.target, from: group, in: inbox.id,
+                                                 expectsDissolution: true, client: jellyfin, messages: messages,
+                                                 whileCurrent: { true })
+            XCTAssertNil(retry)
+            let checked = await state.checkRemoval(in: group, inboxID: inbox.id, client: jellyfin, messages: messages,
+                                                   whileCurrent: { true })
+            if mode == .dissolves {
+                guard case .closed(let latest)? = checked else { return XCTFail("Expected verified room exit.") }
+                XCTAssertFalse(latest.threads.contains { $0.id == group.id })
+            } else {
+                XCTAssertNil(checked)
+            }
+            XCTAssertEqual(state.hasPendingRemoval(for: group.id), mode != .dissolves)
+            let count = await fixture.deletes
+            XCTAssertEqual(count, 1)
+        }
+    }
+
     fileprivate static let messageThreadsJSON = """
         {"Threads":[{"conversationId":"11111111111111111111111111111111","type":"dm",
          "otherUserId":"dddddddddddddddddddddddddddddddd","otherUserName":"Untrusted Name",
@@ -2575,6 +2668,65 @@ private actor GroupAdditionTransport {
             XCTAssertEqual(request.httpMethod, "POST")
             posts += 1
             if mode == .lostReceipt { throw MediaServerError.http(503) }
+            return Data(#"{"Success":true}"#.utf8)
+        default:
+            XCTFail("Unexpected route: \(path)")
+            throw MediaServerError.http(404)
+        }
+    }
+}
+
+
+private actor GroupRemovalTransport {
+    enum Mode { case survives, roleLost, rosterChanged, dissolves, ambiguousDenial, staleInbox }
+
+    static let target = String(repeating: "d", count: 32)
+    private let other = String(repeating: "a", count: 32)
+    private let groupID = String(repeating: "2", count: 32)
+    private let prefix = "/media/Plugins/AchievementBadges/users/user1"
+    private let mode: Mode
+    private(set) var deletes = 0
+    private var closes: Bool { [.dissolves, .ambiguousDenial, .staleInbox].contains(mode) }
+
+    init(mode: Mode) { self.mode = mode }
+
+    func reply(to request: URLRequest) throws -> Data {
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        XCTAssertNil(request.url?.query)
+        XCTAssertNil(request.httpBody)
+        let path = try XCTUnwrap(request.url?.path)
+        let target = Self.target
+        let peers = closes ? [target] : [target, other]
+        let current = deletes == 0 ? peers : peers.filter { $0 != target }
+        if path != prefix + "/conversations/" + groupID + "/members/" + target { XCTAssertEqual(request.httpMethod, "GET") }
+        switch path {
+        case prefix + "/messages/threads":
+            let summaries: [[String: Any]]
+            if closes && deletes > 0 && mode != .staleInbox {
+                summaries = []
+            } else {
+                let listed = mode == .staleInbox ? peers : current
+                summaries = [["conversationId": groupID, "type": "group", "title": "Film Club",
+                              "participants": listed.map { ["userId": $0] }]]
+            }
+            return try JSONSerialization.data(withJSONObject: ["Threads": summaries])
+        case prefix + "/directory":
+            return Data("[]".utf8)
+        case prefix + "/blocked":
+            return Data(#"{"Blocked":[]}"#.utf8)
+        case prefix + "/conversations/" + groupID:
+            if closes && deletes > 0 {
+                return mode == .ambiguousDenial ? Data(#"{"Success":false}"#.utf8)
+                    : Data(#"{"Success":false,"Message":"Not found or not a participant."}"#.utf8)
+            }
+            let participants = mode == .rosterChanged ? Array(current.dropFirst()) : current
+            return try JSONSerialization.data(withJSONObject: ["Success": true, "Conversation": ["id": groupID,
+                "type": "group", "title": "Film Club", "participantIds": ["user1"] + participants,
+                "createdByUserId": mode == .roleLost ? other : "user1", "adminIds": [target]]])
+        case prefix + "/conversations/" + groupID + "/members/" + target:
+            XCTAssertEqual(request.httpMethod, "DELETE")
+            deletes += 1
+            if closes { throw MediaServerError.http(503) }
             return Data(#"{"Success":true}"#.utf8)
         default:
             XCTFail("Unexpected route: \(path)")

@@ -59,6 +59,8 @@ final class AchievementFriendsUITests: XCTestCase {
         var groupPosts: [GroupPost]
         var groupRenames: [[String: String]]
         var groupAdds: [String]
+        var groupRemovals: [String]
+        var groupHistoryCount: Int
         var writes: [String]
     }
 
@@ -102,6 +104,72 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
         XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
         XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    func testGroupOwnerConfirmsRemovingAnotherAdminAndKeepsTheSameHistory() async throws {
+        let root = try fixture("GROUPREMOVE")
+        let app = openAchievements(at: root.absoluteString)
+        try openGroupInfo(in: app)
+        let targetID = String(repeating: "d", count: 32)
+        let remove = app.buttons["achievements.messages.groupRemove." + targetID].firstMatch
+        XCTAssertFalse(app.buttons["achievements.messages.groupRemove.viewer"].exists)
+        try XCTUnwrap(remove.waitForExistence(timeout: 8) ? remove : nil, "Missing native Remove from Group action").tap()
+        let confirmation = app.alerts["Remove from Group?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8))
+        XCTAssertTrue(confirmation.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Grace")).firstMatch.exists)
+        confirmation.buttons["Cancel"].tap()
+        let cancelled = try await receipt(at: root)
+        XCTAssertTrue(cancelled.groupRemovals.isEmpty)
+        remove.tap()
+        confirmation.buttons["Remove"].tap()
+        XCTAssertTrue(app.staticTexts["Group Member Removed"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Grace"].exists)
+        back("Film Club", in: app)
+        XCTAssertTrue(app.navigationBars["Film Club"].waitForExistence(timeout: 8))
+        try openHistory(in: app)
+        XCTAssertTrue(app.staticTexts["Kept group fixture history"].waitForExistence(timeout: 8))
+        let verified = try await receipt(at: root)
+        XCTAssertEqual(verified.groupRemovals, [expectedGroupRemoval(targetID)])
+        XCTAssertEqual(verified.historyLimits, [200])
+        XCTAssertEqual(verified.groupHistoryCount, cancelled.groupHistoryCount)
+        XCTAssertTrue(verified.genericUserReads.isEmpty)
+        XCTAssertTrue(verified.writes.isEmpty)
+    }
+
+    func testGroupDissolutionIsExplicitAndLostResponseExitsOnlyAfterReadback() async throws {
+        let root = try fixture("GROUPDISSOLVE")
+        let app = openAchievements(at: root.absoluteString)
+        try openGroupInfo(in: app)
+        let targetID = String(repeating: "a", count: 32)
+        let remove = app.buttons["achievements.messages.groupRemove." + targetID].firstMatch
+        try XCTUnwrap(remove.waitForExistence(timeout: 8) ? remove : nil, "Missing native Remove from Group action").tap()
+        let confirmation = app.alerts["Remove from Group?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8))
+        XCTAssertTrue(confirmation.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "message history")).firstMatch.exists)
+        let before = try await receipt(at: root)
+        XCTAssertEqual(before.groupHistoryCount, 1)
+        XCTAssertTrue(before.groupRemovals.isEmpty)
+        confirmation.buttons["Remove"].tap()
+        XCTAssertTrue(app.staticTexts["Group Removal Unconfirmed"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(remove.isEnabled)
+        let uncertain = try await receipt(at: root)
+        XCTAssertEqual(uncertain.groupRemovals, [expectedGroupRemoval(targetID)])
+        XCTAssertEqual(uncertain.groupHistoryCount, 0)
+        app.buttons["achievements.messages.checkParticipantsAfterRemoval"].tap()
+        XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 8), app.debugDescription)
+        let groupRow = app.buttons["achievements.messages.thread." + String(repeating: "2", count: 32)]
+        XCTAssertFalse(groupRow.exists)
+        let verified = try await receipt(at: root)
+        XCTAssertEqual(verified.groupRemovals, uncertain.groupRemovals)
+        XCTAssertGreaterThan(verified.threadReads.count, uncertain.threadReads.count)
+        XCTAssertTrue(verified.historyLimits.isEmpty)
+        XCTAssertTrue(verified.genericUserReads.isEmpty)
+        XCTAssertTrue(verified.writes.isEmpty)
+    }
+
+    private func expectedGroupRemoval(_ person: String) -> String {
+        "DELETE /Plugins/AchievementBadges/users/viewer/conversations/" + String(repeating: "2", count: 32)
+            + "/members/" + person
     }
 
     func testGroupMemberConfirmsAddingAnAcceptedFriendAndKeepsTheSameHistory() async throws {

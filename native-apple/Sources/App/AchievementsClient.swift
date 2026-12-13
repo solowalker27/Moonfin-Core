@@ -34,6 +34,7 @@ struct AchievementsClient: Sendable {
         case messageThreads, messageConversation(String), messageHistory(String, limit: Int)
         case messageSend(String, text: String), startDirectConversation(String), createMessageGroup(AchievementGroupDraft)
         case renameMessageGroup(String, title: String), addMessageGroupMember(String, person: String)
+        case removeMessageGroupMember(String, person: String)
         case friends, acceptFriend(String), friendDirectory, sendFriend(String), friendCard(String), removeFriend(String)
         case shopCatalog, powerUpInventory, purchasePowerUp(String), activatePowerUp(AchievementPowerUp)
     }
@@ -105,13 +106,13 @@ struct AchievementsClient: Sendable {
             path = user + ["conversations", id, "rename"]
             method = "POST"
             body = try JSONEncoder().encode(["Title": title])
-        case .addMessageGroupMember(let id, let person):
+        case .addMessageGroupMember(let id, let person), .removeMessageGroupMember(let id, let person):
             guard AchievementDirectoryPerson.isValid(id), AchievementDirectoryPerson.isValid(person),
                   AchievementFriendRequest.key(for: person) != AchievementFriendRequest.key(for: session.userID) else {
                 throw MediaServerError.invalidURL
             }
             path = user + ["conversations", id, "members", person]
-            method = "POST"
+            if case .removeMessageGroupMember = endpoint { method = "DELETE" } else { method = "POST" }
         case .messageSend(let id, let draft):
             guard AchievementDirectoryPerson.isValid(id), let text = AchievementPlainText.normalized(draft) else {
                 throw MediaServerError.invalidURL
@@ -254,6 +255,10 @@ struct AchievementsClient: Sendable {
         await groupMutation(.addMessageGroupMember(id, person: person))
     }
 
+    func removeMessageGroupMember(_ id: String, person: String) async -> AchievementGroupMutationReceipt {
+        await groupMutation(.removeMessageGroupMember(id, person: person))
+    }
+
     private func groupMutation(_ endpoint: Endpoint) async -> AchievementGroupMutationReceipt {
         struct Reply: Decodable {
             let success: Bool
@@ -274,14 +279,26 @@ struct AchievementsClient: Sendable {
         await read(.messageThreads, as: AchievementMessageThreadList.self)
     }
 
+    enum MessageConversationStatus {
+        case available(AchievementMessageConversation), notAccessible, unavailable
+    }
+
     func messageConversation(_ id: String) async -> AchievementMessageConversation? {
+        guard case .available(let conversation) = await messageConversationStatus(id) else { return nil }
+        return conversation
+    }
+
+    func messageConversationStatus(_ id: String) async -> MessageConversationStatus {
         struct Reply: Decodable {
             let success: Bool
             let conversation: AchievementMessageConversation?
-            enum CodingKeys: String, CodingKey { case success = "Success", conversation = "Conversation" }
+            let message: String?
+            enum CodingKeys: String, CodingKey { case success = "Success", conversation = "Conversation", message = "Message" }
         }
-        guard let reply = await read(.messageConversation(id), as: Reply.self), reply.success else { return nil }
-        return reply.conversation
+        guard let reply = await read(.messageConversation(id), as: Reply.self) else { return .unavailable }
+        if reply.success, let conversation = reply.conversation { return .available(conversation) }
+        if !reply.success, reply.message == "Not found or not a participant." { return .notAccessible }
+        return .unavailable
     }
 
     // This route marks the selected conversation's inbound messages read.

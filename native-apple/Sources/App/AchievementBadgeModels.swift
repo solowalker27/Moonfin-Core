@@ -321,6 +321,16 @@ struct AchievementMessageConversation: Decodable, Sendable {
     let createdByUserId: String?
     let adminIds: [String]?
 
+    func canRemoveMember(_ target: String, by viewer: String) -> Bool {
+        guard type == .group, let owner = createdByUserId.map(AchievementFriendRequest.key(for:)) else { return false }
+        let viewer = AchievementFriendRequest.key(for: viewer)
+        let target = AchievementFriendRequest.key(for: target)
+        let participants = Set(participantIds.map(AchievementFriendRequest.key(for:)))
+        let admins = Set((adminIds ?? []).map(AchievementFriendRequest.key(for:)))
+        guard viewer != target, owner != target, participants.contains(viewer), participants.contains(target) else { return false }
+        return viewer == owner || (admins.contains(viewer) && !admins.contains(target))
+    }
+
     func matches(_ thread: AchievementMessageThread, viewer: String) -> Bool {
         let viewer = AchievementFriendRequest.key(for: viewer)
         let members = Set(participantIds.map(AchievementFriendRequest.key(for:)))

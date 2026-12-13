@@ -237,11 +237,13 @@ struct AchievementMessageDetailsView: View {
     let delivery: AchievementMessageDeliveryState
     var groupInfo: AchievementGroupInfoState? = nil
     @Environment(Accounts.self) private var accounts
+    @Environment(\.dismiss) private var dismiss
     @State private var state = AchievementMessageDetailsState()
     @State private var confirmsHistory = false
     @State private var opensHistory = false
     @State private var adoptedThread: AchievementMessageThread?
     @State private var opensGroupInfo = false
+    @State private var leavesClosedGroup = false
 
     private var selectedThread: AchievementMessageThread { adoptedThread ?? thread }
 
@@ -299,6 +301,12 @@ struct AchievementMessageDetailsView: View {
         }
         .navigationTitle(title)
         .task { await load() }
+        .onAppear {
+            if leavesClosedGroup {
+                leavesClosedGroup = false
+                dismiss()
+            }
+        }
         .alert("Open history and mark as read?", isPresented: $confirmsHistory) {
             Button("Open History") { if allowsThread, state.conversation != nil { opensHistory = true } }
             Button("Cancel", role: .cancel) {}
@@ -311,6 +319,9 @@ struct AchievementMessageDetailsView: View {
                                          thread: selectedThread, inboxID: inbox.id, messages: messages, groupInfo: groupInfo) { verified, updatedThread in
                     if let updatedThread { adoptedThread = updatedThread }
                     state.adopt(verified, for: updatedThread ?? selectedThread, viewer: profileScope.session.userID)
+                } closeGroup: {
+                    leavesClosedGroup = true
+                    opensGroupInfo = false
                 }
             }
         }
