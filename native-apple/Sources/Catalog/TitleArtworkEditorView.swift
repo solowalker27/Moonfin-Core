@@ -38,38 +38,40 @@ struct TitleArtworkEditorView: View {
                         }
                         .accessibilityIdentifier("artwork.remote.browse")
                     }
-                    #if os(iOS)
-                    Section("Upload Artwork") {
-                        Picker("Image Type", selection: $destination) {
-                            ForEach(TitleArtworkClient.Kind.uploads) { kind in Text(kind.name).tag(kind) }
-                        }
-                        PhotosPicker(selection: $selection, matching: .images) {
-                            Label(prepared == nil ? "Choose Photo" : "Choose Another Photo", systemImage: "photo.on.rectangle")
-                        }
-                        if let prepared {
-                            Button("Upload Selected Photo", systemImage: "arrow.up.circle") {
-                                let kind = destination
-                                let format = format
-                                prepareChange {
-                                    try await client.upload(itemID: itemID, type: kind, bytes: prepared, format: format, isCurrent: isCurrent)
-                                    selection = nil
-                                    self.prepared = nil
+                    if client.supportsLocalEditing {
+                        #if os(iOS)
+                        Section("Upload Artwork") {
+                            Picker("Image Type", selection: $destination) {
+                                ForEach(TitleArtworkClient.Kind.uploads) { kind in Text(kind.name).tag(kind) }
+                            }
+                            PhotosPicker(selection: $selection, matching: .images) {
+                                Label(prepared == nil ? "Choose Photo" : "Choose Another Photo", systemImage: "photo.on.rectangle")
+                            }
+                            if let prepared {
+                                Button("Upload Selected Photo", systemImage: "arrow.up.circle") {
+                                    let kind = destination
+                                    let format = format
+                                    prepareChange {
+                                        try await client.upload(itemID: itemID, type: kind, bytes: prepared, format: format, isCurrent: isCurrent)
+                                        selection = nil
+                                        self.prepared = nil
+                                    }
                                 }
                             }
                         }
-                    }
-                    #endif
-                    Section("Current Artwork") {
-                        if let images, images.isEmpty {
-                            ContentUnavailableView("No Artwork", systemImage: "photo")
-                        } else if let images {
-                            ForEach(images, content: artwork)
-                        } else if failure == nil {
-                            ProgressView("Loading Artwork")
-                        }
-                        if let failure {
-                            Label(failure, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
-                            Button("Refresh Artwork", systemImage: "arrow.clockwise") { Task { await load() } }
+                        #endif
+                        Section("Current Artwork") {
+                            if let images, images.isEmpty {
+                                ContentUnavailableView("No Artwork", systemImage: "photo")
+                            } else if let images {
+                                ForEach(images, content: artwork)
+                            } else if failure == nil {
+                                ProgressView("Loading Artwork")
+                            }
+                            if let failure {
+                                Label(failure, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
+                                Button("Refresh Artwork", systemImage: "arrow.clockwise") { Task { await load() } }
+                            }
                         }
                     }
                 }
@@ -134,7 +136,7 @@ struct TitleArtworkEditorView: View {
     }
 
     private func load() async {
-        guard !kidsModePolicy.enabled, isCurrent() else { return }
+        guard client.supportsLocalEditing, !kidsModePolicy.enabled, isCurrent() else { return }
         failure = nil
         do {
             let result = try await client.images(itemID: itemID, isCurrent: isCurrent)
@@ -222,7 +224,7 @@ private struct RemoteTitleArtworkBrowser: View {
             if isCurrent() {
                 Section {
                     Picker("Image Type", selection: $category) {
-                        ForEach(TitleArtworkClient.Kind.remote(for: itemType)) { kind in Text(kind.name).tag(kind) }
+                        ForEach(client.remoteKinds(for: itemType)) { kind in Text(kind.name).tag(kind) }
                     }
                     .pickerStyle(.menu)
                     .accessibilityIdentifier("artwork.remote.category")

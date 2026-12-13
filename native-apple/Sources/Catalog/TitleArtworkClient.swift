@@ -21,6 +21,15 @@ struct TitleArtworkClient: Sendable {
         var id: Self { self }
         var name: String { self == .thumbnail ? "Thumbnail" : rawValue }
 
+        fileprivate var plexRoutes: (list: String, pick: String)? {
+            switch self {
+            case .primary: ("posters", "poster")
+            case .backdrop: ("arts", "art")
+            case .logo: ("clearLogos", "clearLogo")
+            default: nil
+            }
+        }
+
         static let uploads: [Self] = [.primary, .backdrop, .logo, .thumbnail, .banner]
 
         static func remote(for itemType: String) -> [Self] {
@@ -152,13 +161,28 @@ struct TitleArtworkClient: Sendable {
         return URLSession(configuration: settings)
     }()
     private static let maximumPreviewBytes = 16 * 1_048_576
+    private static let plexItemTypes = [
+        "movie": "movie", "series": "show", "season": "season", "episode": "episode",
+        "musicartist": "artist", "musicalbum": "album", "audio": "track", "boxset": "collection",
+    ]
 
     private let session: ServerSession
     private let administration: ServerAdministrationClient
+    private let itemType: String?
 
-    init(session: ServerSession, administration: ServerAdministrationClient? = nil) {
+    init(session: ServerSession, administration: ServerAdministrationClient? = nil, itemType: String? = nil) {
         self.session = session
         self.administration = administration ?? ServerAdministrationClient(session: session)
+        self.itemType = itemType
+    }
+
+    var supportsLocalEditing: Bool { session.kind != .plex }
+
+    static func supportsPlexArtwork(itemType: String) -> Bool { plexItemTypes[itemType.lowercased()] != nil }
+
+    func remoteKinds(for itemType: String) -> [Kind] {
+        let kinds = Kind.remote(for: itemType)
+        return session.kind == .plex ? kinds.filter { $0.plexRoutes != nil } : kinds
     }
 
     func images(itemID: String, isCurrent: ServerAdministrationClient.CurrentScope? = nil) async throws -> [Entry] {
@@ -198,6 +222,7 @@ struct TitleArtworkClient: Sendable {
     }
 
     func remoteImages(itemID: String, type: Kind, isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws -> RemoteChoices {
+        if session.kind == .plex { return try await plexRemoteImages(itemID: itemID, type: type, isCurrent: isCurrent) }
         let item = try await administration.titleMetadataItem(id: itemID, isCurrent: isCurrent)
         guard let itemType = item["Type"] as? String, Kind.remote(for: itemType).contains(type) else {
             throw TitleArtworkError.unavailableCategory
@@ -224,14 +249,102 @@ struct TitleArtworkClient: Sendable {
         guard image.id.itemID == itemID else { throw TitleArtworkError.changed }
         let available = try await remoteImages(itemID: itemID, type: image.type, isCurrent: isCurrent)
         guard available.images.contains(where: { $0.id == image.id }) else { throw TitleArtworkError.changed }
+        if session.kind == .plex, let routes = image.type.plexRoutes {
+            _ = try await administration.plexArtworkRequest(PlexCatalog.Route(
+                path: "/library/metadata/\(itemID)/\(routes.pick)",
+                query: [.init(name: "url", value: image.id.url)], method: "PUT"), isCurrent: isCurrent)
+            return
+        }
         _ = try await administration.administrationRequest(path: ["Items", itemID, "RemoteImages", "Download"], query: [
             .init(name: "Type", value: image.type.rawValue), .init(name: "ImageUrl", value: image.id.url),
         ], method: "POST", isCurrent: isCurrent)
     }
 
+    private func plexRemoteImages(itemID: String, type: Kind,
+                                  isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws -> RemoteChoices {
+        guard !itemID.isEmpty, itemID.utf8.allSatisfy({ (48...57).contains($0) }),
+              let itemType, let canonicalType = Self.plexItemTypes[itemType.lowercased()],
+              let routes = type.plexRoutes, remoteKinds(for: itemType).contains(type) else {
+            throw TitleArtworkError.unavailableCategory
+        }
+        let path = "/library/metadata/\(itemID)"
+        let item = try await administration.plexArtworkRequest(PlexCatalog.Route(path: path), isCurrent: isCurrent)
+        let entries = try plexRows(item)
+        guard entries.count == 1, let current = entries.first as? [String: Any], current["ratingKey"] as? String == itemID,
+              current["type"] as? String == canonicalType else { throw TitleArtworkError.changed }
+
+        let data = try await administration.plexArtworkRequest(PlexCatalog.Route(path: path + "/" + routes.list), isCurrent: isCurrent)
+        var seen = Set<RemoteImage.ID>()
+        let images = try plexRows(data).compactMap { value -> RemoteImage? in
+            guard let row = value as? [String: Any], let key = row["ratingKey"] as? String,
+                  plexPublicURL(key) != nil || isPlexArtworkKey(key) else { return nil }
+            let thumbnail = row["thumb"] as? String
+            let id = RemoteImage.ID(itemID: itemID, type: type, provider: row["provider"] as? String ?? "", url: key)
+            guard plexPreviewURL(id: id, raw: thumbnail, thumbnail: true) != nil,
+                  seen.insert(id).inserted else { return nil }
+            return RemoteImage(id: id, thumbnailURL: thumbnail, width: row["width"] as? Int, height: row["height"] as? Int,
+                               language: row["language"] as? String, communityRating: nil, voteCount: nil)
+        }
+        var providers = Set<String>()
+        return RemoteChoices(providers: images.map(\.provider).filter { !$0.isEmpty && providers.insert($0).inserted }, images: images)
+    }
+
+    private func plexRows(_ data: Data) throws -> [Any] {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let container = root["MediaContainer"] as? [String: Any] else { throw MediaServerError.invalidResponse }
+        if let rows = container["Metadata"] {
+            guard let entries = rows as? [Any] else { throw MediaServerError.invalidResponse }
+            return entries
+        }
+        return []
+    }
+
+    private func isPlexArtworkKey(_ value: String) -> Bool {
+        guard value == value.trimmingCharacters(in: .whitespacesAndNewlines),
+              let key = URLComponents(string: value), key.scheme == "metadata", key.host?.isEmpty == false,
+              key.user == nil, key.password == nil, key.port == nil, key.fragment == nil, key.query == nil else { return false }
+        return !key.path.isEmpty && key.path != "/" && !key.path.split(separator: "/").contains { $0 == "." || $0 == ".." }
+    }
+
+    private func plexPublicURL(_ raw: String) -> URL? {
+        guard let address = URLComponents(string: raw), address.scheme != nil, address.fragment == nil,
+              let url = approvedURL(raw), !PlaybackHTTP.sameOrigin(url, session.baseURL) else { return nil }
+        let misleading = ["x-plex-token", "x-plex-client-identifier", "authorization", "cookie"]
+        guard address.queryItems?.contains(where: { misleading.contains($0.name.lowercased()) }) != true else { return nil }
+        return url
+    }
+
+    private func plexPreviewURL(id: RemoteImage.ID, raw: String?, thumbnail: Bool) -> URL? {
+        if let raw, let external = plexPublicURL(raw) { return external }
+        if let original = plexPublicURL(id.url) { return original }
+        guard let raw, isPlexArtworkKey(id.url), !id.itemID.isEmpty, id.itemID.utf8.allSatisfy({ (48...57).contains($0) }),
+              let address = URLComponents(string: raw),
+              (try? PlexCatalog.url(base: session.baseURL, path: raw)) != nil else { return nil }
+        let itemPath = "/library/metadata/\(id.itemID)"
+        if address.path == itemPath + "/file" {
+            guard address.queryItems == [.init(name: "url", value: id.url)] else { return nil }
+        } else {
+            guard address.query == nil, ["thumb", "art", "clearLogo"].contains(where: { kind in
+                let path = itemPath + "/" + kind
+                return address.path == path || address.path.hasPrefix(path + "/")
+            }) else { return nil }
+        }
+        let width = thumbnail ? 300 : 1_200
+        return try? PlexCatalog.url(base: session.baseURL, path: "/photo/:/transcode", query: [
+            .init(name: "url", value: raw), .init(name: "width", value: String(width)),
+            .init(name: "height", value: String(width * 4)),
+        ])
+    }
+
     func remotePreviewRequest(for image: RemoteImage, thumbnail: Bool) -> RemotePreviewRequest? {
-        let preferred = thumbnail ? image.thumbnailURL.flatMap(approvedURL) : nil
-        guard let url = preferred ?? approvedURL(image.id.url) else { return nil }
+        let preview: URL?
+        if session.kind == .plex {
+            preview = plexPreviewURL(id: image.id, raw: image.thumbnailURL, thumbnail: thumbnail)
+        } else {
+            let preferred = thumbnail ? image.thumbnailURL.flatMap(approvedURL) : nil
+            preview = preferred ?? approvedURL(image.id.url)
+        }
+        guard let url = preview else { return nil }
         let authorized = isServerURL(url)
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpShouldHandleCookies = false
@@ -246,6 +359,10 @@ struct TitleArtworkClient: Sendable {
         let body: URLSession.AsyncBytes
         let response: URLResponse
         if preview.requiresServerAuthorization {
+            if session.kind == .plex {
+                guard await administration.hasPlexArtworkAccess(isCurrent: isCurrent) else { throw MediaServerError.http(403) }
+                guard await isCurrent(), !Task.isCancelled else { throw CancellationError() }
+            }
             let authenticated = try await MediaServer.stream(for: preview.request)
             body = authenticated.0
             response = authenticated.1

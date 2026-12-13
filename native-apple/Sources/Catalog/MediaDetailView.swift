@@ -30,6 +30,7 @@ struct MediaDetailView: View {
     @State private var editingMetadata = false
     @State private var editingArtwork: ArtworkSelection?
     @State private var metadataAccountID: String?
+    @State private var confirmedPlexArtwork: PlexArtworkScope?
     @State private var playbackPreparation: Task<Void, Never>?
     @State private var showsMinimalistDetails = false
     @State private var titleSectionSelection = NativeTitleSectionSelection()
@@ -63,6 +64,13 @@ struct MediaDetailView: View {
         let itemID: String
         let itemType: String
         let session: ServerSession
+        let profileRevision: UUID
+    }
+
+    private struct PlexArtworkScope: Equatable {
+        let session: ServerSession
+        let itemID: String
+        let itemType: String
         let profileRevision: UUID
     }
 
@@ -120,6 +128,19 @@ struct MediaDetailView: View {
         metadataAccountID != nil && metadataAccountID == metadataSession?.accountID
     }
 
+    private var plexArtworkScope: PlexArtworkScope? {
+        guard let accounts, let session = catalog.server?.session, session.kind == .plex, accounts.active == session,
+              !kidsModePolicy.enabled, TitleArtworkClient.supportsPlexArtwork(itemType: current.type) else { return nil }
+        return PlexArtworkScope(session: session, itemID: current.id, itemType: current.type,
+                                profileRevision: accounts.activeProfileRevision)
+    }
+
+    private var artworkSession: ServerSession? {
+        if canEditMetadata { return metadataSession }
+        guard let scope = plexArtworkScope, scope == confirmedPlexArtwork else { return nil }
+        return scope.session
+    }
+
     private var reviewQuery: TitleReviewQuery? {
         guard !kidsModePolicy.enabled, let server = catalog.server, server.session.kind != .plex else { return nil }
         return TitleReviewQuery(item: current, language: locale.identifier(.bcp47))
@@ -159,6 +180,14 @@ struct MediaDetailView: View {
                   !Task.isCancelled, metadataSession == session else { return }
             metadataAccountID = session.accountID
         }
+        .task(id: plexArtworkScope) {
+            confirmedPlexArtwork = nil
+            guard let scope = plexArtworkScope else { return }
+            let client = ServerAdministrationClient(session: scope.session)
+            guard await client.hasPlexArtworkAccess(isCurrent: { plexArtworkScope == scope }),
+                  !Task.isCancelled, plexArtworkScope == scope else { return }
+            confirmedPlexArtwork = scope
+        }
         .task(id: reviewQuery) {
             reviews = []
             guard let reviewQuery, let server = catalog.server else { return }
@@ -189,7 +218,7 @@ struct MediaDetailView: View {
             }
         }
         .sheet(item: $editingArtwork) { selection in
-            TitleArtworkEditorView(client: TitleArtworkClient(session: selection.session), itemID: selection.itemID,
+            TitleArtworkEditorView(client: TitleArtworkClient(session: selection.session, itemType: selection.itemType), itemID: selection.itemID,
                                    itemType: selection.itemType, isCurrent: { artworkIsCurrent(selection) }) {
                 Task {
                     guard artworkIsCurrent(selection) else { return }
@@ -211,7 +240,7 @@ struct MediaDetailView: View {
     }
 
     private func beginArtworkEditing() {
-        guard let accounts, let session = metadataSession, accounts.active == session, canEditMetadata else { return }
+        guard let accounts, let session = artworkSession, accounts.active == session else { return }
         editingArtwork = ArtworkSelection(itemID: current.id, itemType: current.type,
                                           session: session, profileRevision: accounts.activeProfileRevision)
     }
@@ -219,7 +248,7 @@ struct MediaDetailView: View {
     private func artworkIsCurrent(_ selection: ArtworkSelection) -> Bool {
         guard let accounts else { return false }
         return accounts.active == selection.session && accounts.activeProfileRevision == selection.profileRevision
-            && !accounts.kidsMode.isEnabled && metadataSession == selection.session
+            && !accounts.kidsMode.isEnabled && artworkSession == selection.session
             && current.id == selection.itemID && current.type == selection.itemType
     }
 
@@ -965,7 +994,7 @@ struct MediaDetailView: View {
             .accessibilityIdentifier("detail.download")
         }
         if kidsModePolicy.allows(.editLibrary),
-           current.isPlayable || canEditMetadata || catalog.server != nil && CatalogListActions.canManage(current) {
+           current.isPlayable || canEditMetadata || artworkSession != nil || catalog.server != nil && CatalogListActions.canManage(current) {
             let played = current.userData?.played == true
             Menu {
                 if kidsModePolicy.allows(.markWatched), current.isPlayable {
@@ -988,6 +1017,8 @@ struct MediaDetailView: View {
                 }
                 if canEditMetadata {
                     Button("Edit Metadata", systemImage: "square.and.pencil") { editingMetadata = true }
+                }
+                if artworkSession != nil {
                     Button("Edit Artwork", systemImage: "photo.on.rectangle", action: beginArtworkEditing)
                 }
                 if catalog.server != nil {

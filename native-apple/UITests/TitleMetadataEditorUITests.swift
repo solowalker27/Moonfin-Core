@@ -4,6 +4,89 @@ import XCTest
 #if os(iOS)
 final class TitleMetadataEditorUITests: XCTestCase {
     @MainActor
+    func testPlexOwnerPreviewsAndAppliesOnlyTheFreshArtworkKey() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_PLEX_ARTWORK"] == "1",
+              let input = ProcessInfo.processInfo.environment["MOONFIN_PLEX_HOME_ACTIVITY_URL"],
+              let fixture = URL(string: input), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the seeded Plex artwork owner fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let seededProfile = "plex|\(fixture.absoluteString)|plex-activity-viewer"
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", seededProfile, "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-mergeOpenServerLibraries", "NO"]
+        app.launch()
+        let movie = app.buttons["catalog.item.41"].firstMatch
+        XCTAssertTrue(movie.waitForExistence(timeout: 14), app.debugDescription)
+        tap(movie)
+        tap(app.buttons["detail.moreActions"])
+        let edit = app.buttons["Edit Artwork"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 8), "A confirmed Plex owner needs an artwork editor for this title.")
+        XCTAssertFalse(app.buttons["Edit Metadata"].exists)
+        tap(edit)
+        tap(app.buttons["artwork.remote.browse"])
+        tap(app.buttons["artwork.remote.category"])
+        XCTAssertFalse(app.buttons["Banner"].exists)
+        tap(app.buttons["Backdrop"])
+
+        struct Receipt: Decodable {
+            struct Choice: Decodable, Equatable {
+                let category: String
+                let url: String
+            }
+            let expectedURL: String
+            let applied: [Choice]
+            let publicPreviews: [String]
+            let credentialed: [String]
+            let localPreviews: [String]
+            let unexpectedWrites: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: fixture.appendingPathComponent("fixture/plex-artwork"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func changeFixture(_ path: String) async throws {
+            _ = try await URLSession.shared.data(from: fixture.appendingPathComponent("fixture/\(path)"))
+        }
+
+        tap(remoteOption("Local Store", in: app))
+        XCTAssertTrue(app.images["artwork.remote.preview"].waitForExistence(timeout: 10), app.debugDescription)
+        tap(app.buttons["artwork.remote.cancel"])
+
+        tap(remoteOption("Old Provider", in: app))
+        XCTAssertTrue(app.images["artwork.remote.preview"].waitForExistence(timeout: 10), app.debugDescription)
+        try await changeFixture("replace-artwork")
+        tap(app.buttons["artwork.remote.apply"])
+        XCTAssertTrue(app.staticTexts["The artwork changed on the server. Refresh the list and review the image again."].waitForExistence(timeout: 10))
+        let stale = try await receipt()
+        XCTAssertTrue(stale.applied.isEmpty)
+        tap(app.alerts.buttons["OK"])
+        tap(app.buttons["artwork.remote.cancel"])
+        tap(app.buttons["artwork.remote.refresh"])
+
+        tap(remoteOption("New Provider", in: app))
+        XCTAssertTrue(app.images["artwork.remote.preview"].waitForExistence(timeout: 10), app.debugDescription)
+        try await changeFixture("deny-artwork-owner")
+        tap(app.buttons["artwork.remote.apply"])
+        XCTAssertTrue(app.alerts["Couldn’t Apply Artwork"].waitForExistence(timeout: 10))
+        let denied = try await receipt()
+        XCTAssertTrue(denied.applied.isEmpty)
+        tap(app.alerts.buttons["OK"])
+        try await changeFixture("restore-artwork-owner")
+        tap(app.buttons["artwork.remote.apply"])
+        XCTAssertTrue(app.navigationBars["Edit Artwork"].waitForExistence(timeout: 10))
+
+        let applied = try await receipt()
+        XCTAssertEqual(applied.applied, [.init(category: "Backdrop", url: applied.expectedURL)])
+        XCTAssertTrue(applied.publicPreviews.contains("/old.png"))
+        XCTAssertTrue(applied.publicPreviews.contains("/new.png"))
+        XCTAssertTrue(applied.localPreviews.contains("/library/metadata/41/file?url=metadata://art/fixture-local"))
+        XCTAssertTrue(applied.credentialed.isEmpty)
+        XCTAssertTrue(applied.unexpectedWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinRemoteArtworkRejectsAStaleChoiceAndAppliesTheExactNewImage() async throws {
         let fixture = try remoteFixture(provider: "Jellyfin")
         let app = openArtworkFixture(fixture, provider: "Jellyfin")

@@ -26,6 +26,10 @@ struct ServerAdministrationClient: Sendable {
         (try? await isAdministrator()) == true
     }
 
+    func hasPlexArtworkAccess(isCurrent: @escaping CurrentScope) async -> Bool {
+        (try? await confirmPlexArtworkOwner(isCurrent)) != nil
+    }
+
     var isEmby: Bool { server.session.kind == .emby }
     var currentDeviceID: String { server.session.deviceID }
     var currentUserID: String { server.session.userID }
@@ -63,6 +67,34 @@ struct ServerAdministrationClient: Sendable {
         }
         try await checkScope(isCurrent)
         return data
+    }
+
+    func plexArtworkRequest(_ route: PlexCatalog.Route, isCurrent: @escaping CurrentScope) async throws -> Data {
+        try await confirmPlexArtworkOwner(isCurrent)
+        let request = try plexArtworkHTTP(requesting: route)
+        try await checkScope(isCurrent)
+        let data = try await send(request)
+        try await checkScope(isCurrent)
+        return data
+    }
+
+    private func confirmPlexArtworkOwner(_ isCurrent: @escaping CurrentScope) async throws {
+        try await checkScope(isCurrent)
+        guard providerKind == .plex, !server.session.token.isEmpty else { throw MediaServerError.http(403) }
+        // Plex keeps its account-status route private to the actual server owner's token.
+        let data = try await send(plexArtworkHTTP(requesting: PlexCatalog.Route(path: "/myplex/account")))
+        try await checkScope(isCurrent)
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let account = root["MyPlex"] as? [String: Any], let state = account["signInState"] as? String,
+              !state.isEmpty else { throw MediaServerError.invalidResponse }
+    }
+
+    private func plexArtworkHTTP(requesting route: PlexCatalog.Route) throws -> URLRequest {
+        let url = try PlexCatalog.url(base: server.session.baseURL, path: route.path, query: route.query)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.httpMethod = route.method
+        server.authorize(&request)
+        return request
     }
 
     private func checkScope(_ isCurrent: CurrentScope?) async throws {

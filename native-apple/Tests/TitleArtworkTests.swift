@@ -3,6 +3,137 @@ import XCTest
 @testable import MoonfinNative
 
 final class TitleArtworkTests: XCTestCase {
+    func testPlexReauthorizesTheExactArtworkKeyAndSeparatesPublicPreviewCredentials() async throws {
+        let session = account(kind: .plex)
+        let trace = Requests()
+        let admin = ServerAdministrationClient(session: session) { request in
+            await trace.append(request)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "X-Plex-Token"), "fixture-token")
+            XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+            switch request.url?.path {
+            case "/base/myplex/account": return Self.plexOwner
+            case "/base/library/metadata/41": return Self.plexItem
+            case "/base/library/metadata/41/arts": return Self.plexChoices
+            case "/base/library/metadata/41/art": return Data()
+            default: throw URLError(.unsupportedURL)
+            }
+        }
+        let client = TitleArtworkClient(session: session, administration: admin, itemType: "Movie")
+        let choices = try await client.remoteImages(itemID: "41", type: .backdrop, isCurrent: { true })
+        XCTAssertEqual(choices.providers, ["Local", "Gallery"])
+        let local = try XCTUnwrap(choices.images.first)
+        let publicChoice = try XCTUnwrap(choices.images.last)
+        XCTAssertEqual(local.id.url, "metadata://art/exact-local")
+        XCTAssertEqual(publicChoice.id.url, Self.plexSelection)
+        let inside = try XCTUnwrap(client.remotePreviewRequest(for: local, thumbnail: false))
+        XCTAssertTrue(inside.requiresServerAuthorization)
+        XCTAssertEqual(inside.request.url?.path, "/base/photo/:/transcode")
+        XCTAssertEqual(inside.request.value(forHTTPHeaderField: "X-Plex-Token"), "fixture-token")
+        XCTAssertEqual(Self.query(inside.request)["url"], "/library/metadata/41/file?url=metadata://art/exact-local")
+        let outside = try XCTUnwrap(client.remotePreviewRequest(for: publicChoice, thumbnail: false))
+        XCTAssertFalse(outside.requiresServerAuthorization)
+        XCTAssertNil(outside.request.value(forHTTPHeaderField: "X-Plex-Token"))
+        XCTAssertNil(outside.request.value(forHTTPHeaderField: "X-Plex-Client-Identifier"))
+        XCTAssertEqual(outside.request.url?.absoluteString, Self.plexSelection)
+        try await client.useRemoteImage(itemID: "41", image: publicChoice, isCurrent: { true })
+
+        let requests = await trace.recorded
+        let read = ["/base/myplex/account", "/base/library/metadata/41", "/base/myplex/account", "/base/library/metadata/41/arts"]
+        XCTAssertEqual(requests.map { $0.url?.path }, read + read + ["/base/myplex/account", "/base/library/metadata/41/art"])
+        let put = try XCTUnwrap(requests.last)
+        XCTAssertEqual(put.httpMethod, "PUT")
+        XCTAssertNil(put.httpBody)
+        XCTAssertEqual(Self.query(put), ["url": Self.plexSelection])
+    }
+
+    func testPlexRefusesAChangedCanonicalTitleBeforeListingArtwork() async throws {
+        for (id, type) in [("42", "movie"), ("41", "show")] {
+            let session = account(kind: .plex)
+            let admin = ServerAdministrationClient(session: session) { request in
+                if request.url?.path == "/base/myplex/account" { return Self.plexOwner }
+                XCTAssertEqual(request.url?.path, "/base/library/metadata/41")
+                return Data("{\"MediaContainer\":{\"Metadata\":[{\"ratingKey\":\"\(id)\",\"type\":\"\(type)\"}]}}".utf8)
+            }
+            let client = TitleArtworkClient(session: session, administration: admin, itemType: "Movie")
+            do {
+                _ = try await client.remoteImages(itemID: "41", type: .backdrop, isCurrent: { true })
+                XCTFail("Plex must confirm the selected title ID and type before listing artwork.")
+            } catch TitleArtworkError.changed {}
+        }
+    }
+
+    func testPlexUsesItsPosterAndClearLogoRoutes() async throws {
+        let mappings: [(TitleArtworkClient.Kind, String, String)] = [
+            (.primary, "posters", "poster"), (.logo, "clearLogos", "clearLogo"),
+        ]
+        for (kind, list, pick) in mappings {
+            let session = account(kind: .plex)
+            let trace = Requests()
+            let admin = ServerAdministrationClient(session: session) { request in
+                await trace.append(request)
+                switch request.url?.path {
+                case "/base/myplex/account": return Self.plexOwner
+                case "/base/library/metadata/41": return Self.plexItem
+                case "/base/library/metadata/41/\(list)": return Self.plexChoices
+                case "/base/library/metadata/41/\(pick)": return Data()
+                default: throw URLError(.unsupportedURL)
+                }
+            }
+            let client = TitleArtworkClient(session: session, administration: admin, itemType: "Movie")
+            XCTAssertEqual(client.remoteKinds(for: "Movie"), [.primary, .backdrop, .logo])
+            let choices = try await client.remoteImages(itemID: "41", type: kind, isCurrent: { true })
+            let chosen = try XCTUnwrap(choices.images.first)
+            XCTAssertEqual(chosen.type, kind)
+            try await client.useRemoteImage(itemID: "41", image: chosen, isCurrent: { true })
+            let requests = await trace.recorded
+            let applied = try XCTUnwrap(requests.last)
+            XCTAssertEqual(applied.url?.path, "/base/library/metadata/41/\(pick)")
+            XCTAssertEqual(applied.httpMethod, "PUT")
+            XCTAssertEqual(Self.query(applied), ["url": "metadata://art/exact-local"])
+        }
+    }
+
+    func testPlexRepeatsOwnershipAfterRelistingAndBeforeApplying() async throws {
+        let session = account(kind: .plex)
+        let trace = Requests()
+        let admin = ServerAdministrationClient(session: session) { request in
+            await trace.append(request)
+            switch request.url?.path {
+            case "/base/myplex/account":
+                let ownerChecks = await trace.recorded.filter { $0.url?.path == "/base/myplex/account" }.count
+                if ownerChecks == 5 { throw MediaServerError.http(403) }
+                return Self.plexOwner
+            case "/base/library/metadata/41": return Self.plexItem
+            case "/base/library/metadata/41/arts": return Self.plexChoices
+            default:
+                XCTFail("Plex denied ownership before the selected artwork could be applied.")
+                throw URLError(.unsupportedURL)
+            }
+        }
+        let client = TitleArtworkClient(session: session, administration: admin, itemType: "Movie")
+        let choices = try await client.remoteImages(itemID: "41", type: .backdrop, isCurrent: { true })
+        let chosen = try XCTUnwrap(choices.images.last)
+        do {
+            try await client.useRemoteImage(itemID: "41", image: chosen, isCurrent: { true })
+            XCTFail("A server that no longer affirms this Plex account is the owner must receive no artwork mutation.")
+        } catch MediaServerError.http(403) {}
+        let requests = await trace.recorded
+        XCTAssertFalse(requests.contains { $0.httpMethod == "PUT" })
+    }
+
+    private static let plexOwner = Data(#"{"MyPlex":{"signInState":"ok"}}"#.utf8)
+    private static let plexItem = Data(#"{"MediaContainer":{"Metadata":[{"ratingKey":"41","type":"movie"}]}}"#.utf8)
+    private static let plexSelection = "https://images.example.invalid/cover.png?sig=sample%2Braw+tail"
+    private static let plexChoices = Data(#"""
+    {"MediaContainer":{"Metadata":[
+      {"ratingKey":"metadata://art/exact-local","thumb":"/library/metadata/41/file?url=metadata://art/exact-local","provider":"Local"},
+      {"ratingKey":"https://images.example.invalid/cover.png?sig=sample%2Braw+tail","provider":"Gallery"},
+      {"ratingKey":"metadata://art/other-title","thumb":"/library/metadata/42/file?url=metadata://art/other-title","provider":"Other"},
+      {"ratingKey":"https://images.example.invalid/private.png?X-Plex-Token=fixture-token","provider":"Other"},
+      {"ratingKey":"file:///unrelated.png","provider":"Other"}
+    ]}}
+    """#.utf8)
+
     // Ports the Flutter artwork upload body and provider-specific deletion index contracts.
     func testArtworkUploadUsesBase64AndTheNativeImageMIMEType() async throws {
         let session = account(kind: .jellyfin)
