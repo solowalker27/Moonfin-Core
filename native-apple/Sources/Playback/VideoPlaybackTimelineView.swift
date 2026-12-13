@@ -128,6 +128,7 @@ private struct VideoPlaybackTimelineView: View {
 struct VideoPlaybackTimeSettingsView: View {
     let accountID: String
     let canEdit: () -> Bool
+    var moonbaseSync: VideoPlaybackTimeSyncView? = nil
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var data = Data()
 
     var body: some View {
@@ -143,6 +144,16 @@ struct VideoPlaybackTimeSettingsView: View {
             }
             Section("Below the progress bar") {
                 pickers(VideoPlaybackTimeLayout.Position.below)
+            }
+            if let moonbaseSync {
+                Section {
+                    NavigationLink {
+                        moonbaseSync
+                    } label: {
+                        Label("Video Timeline Sync", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .accessibilityIdentifier("settings.videoTimeline.sync")
+                }
             }
         }
         .disabled(!canEdit())

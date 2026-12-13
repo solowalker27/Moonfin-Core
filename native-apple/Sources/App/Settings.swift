@@ -644,9 +644,12 @@ struct MoonfinSettingsView: View {
     #if os(iOS)
     private func videoTimelineSettings(for accountID: String) -> VideoPlaybackTimeSettingsView {
         let revision = accounts.activeProfileRevision
-        return VideoPlaybackTimeSettingsView(accountID: accountID) {
+        let context = kidsModePolicy.enabled ? nil : accounts.featureMoonbaseContext(for: accounts.active)
+        return VideoPlaybackTimeSettingsView(accountID: accountID, canEdit: {
             accounts.activeProfileRevision == revision && (accounts.active?.accountID ?? "demo") == accountID
-        }
+        }, moonbaseSync: context.map {
+            VideoPlaybackTimeSyncView(accounts: accounts, context: $0, profileRevision: revision)
+        })
     }
     #endif
 

@@ -245,6 +245,7 @@ struct MoonbaseHomeSettingsClient {
         case publishRatingSources(MoonbaseHomeDeviceProfile, [NativeMediaBarRatingSource])
         case publishSeasonalPreferences(MoonbaseHomeDeviceProfile, MoonbaseSeasonalPreferences, MoonbaseHomeSections?)
         case publishMusicPlaybackTime(MoonbaseHomeDeviceProfile, MusicPlaybackTimeDisplay)
+        case publishVideoPlaybackTime(MoonbaseVideoTimeChoices)
     }
 
     struct Receipt {
@@ -283,6 +284,9 @@ struct MoonbaseHomeSettingsClient {
             request = try profileRequest(profile, fields: fields)
         case .publishMusicPlaybackTime(let profile, let mode):
             request = try profileRequest(profile, fields: [Self.musicTimeField: mode.rawValue])
+        case .publishVideoPlaybackTime(let choices):
+            guard !choices.slots.isEmpty else { throw MediaServerError.invalidResponse }
+            request = try profileRequest(.mobile, fields: choices.wire)
         }
         if let authorization = request.value(forHTTPHeaderField: "Authorization"), authorization.hasPrefix("Emby ") {
             request.setValue("MediaBrowser " + authorization.dropFirst("Emby ".count), forHTTPHeaderField: "Authorization")
@@ -295,8 +299,8 @@ struct MoonbaseHomeSettingsClient {
         return try connection.request(path: ["Moonfin", "Settings", "Profile", profile.rawValue], method: "POST", body: body)
     }
 
-    func supportsMusicPlaybackTimeSync() async throws -> Bool {
-        let status = try await musicSettings(.ping)
+    func supportsPlaybackTimeSync() async throws -> Bool {
+        let status = try await settingsJSON(.ping)
         let installed = MoonbaseHomeJSON.boolean("installed", in: status)
         let enabled = MoonbaseHomeJSON.boolean("settingsSyncEnabled", in: status) == true
         return enabled && installed != false && (server.session.kind != .plex || installed == true)
@@ -304,32 +308,32 @@ struct MoonbaseHomeSettingsClient {
 
     @MainActor
     func readMusicPlaybackTime(canSync: () -> Bool) async throws -> MusicPlaybackTimeDisplay? {
-        try checkMusicScope(canSync)
-        let resolved = try await musicSettings(.resolved(.mobile))
-        try checkMusicScope(canSync)
+        try checkPlaybackTimeScope(canSync)
+        let resolved = try await settingsJSON(.resolved(.mobile))
+        try checkPlaybackTimeScope(canSync)
         return MoonbaseHomeJSON.value(Self.musicTimeField, in: resolved).flatMap { $0 as? String }
             .flatMap(MusicPlaybackTimeDisplay.init)
     }
 
     @MainActor
     func publishMusicPlaybackTime(_ mode: MusicPlaybackTimeDisplay, canSync: () -> Bool) async throws {
-        try checkMusicScope(canSync)
+        try checkPlaybackTimeScope(canSync)
         let initial = try await musicTimeSnapshot()
-        try checkMusicScope(canSync)
+        try checkPlaybackTimeScope(canSync)
         if initial.value == mode.rawValue { return }
         guard initial == (try await musicTimeSnapshot()) else { throw MoonbaseMusicTimeSyncError.changed }
-        try checkMusicScope(canSync)
+        try checkPlaybackTimeScope(canSync)
 
-        let reply = try await musicSettings(.publishMusicPlaybackTime(.mobile, mode))
+        let reply = try await settingsJSON(.publishMusicPlaybackTime(.mobile, mode))
         guard MoonbaseHomeJSON.boolean("success", in: reply) == true else { throw MediaServerError.invalidResponse }
-        try checkMusicScope(canSync)
+        try checkPlaybackTimeScope(canSync)
         let written = try await musicTimeSnapshot()
-        try checkMusicScope(canSync)
+        try checkPlaybackTimeScope(canSync)
         guard written.value == mode.rawValue else { throw MoonbaseMusicTimeSyncError.unconfirmed }
     }
 
     @MainActor
-    private func checkMusicScope(_ canSync: () -> Bool) throws {
+    func checkPlaybackTimeScope(_ canSync: () -> Bool) throws {
         try Task.checkCancellation()
         guard canSync() else { throw CancellationError() }
     }
@@ -341,17 +345,15 @@ struct MoonbaseHomeSettingsClient {
     }
 
     private func musicTimeSnapshot() async throws -> MusicTimeSnapshot {
-        let settings = try await musicSettings(.settings)
-        guard let number = MoonbaseHomeJSON.value("lastUpdated", in: settings) as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID(),
-              let revision = number as? Int64, revision > 0 else { throw MoonbaseMusicTimeSyncError.missingRevision }
+        let settings = try await settingsJSON(.settings)
+        guard let revision = MoonbaseHomeJSON.positiveRevision(in: settings) else { throw MoonbaseMusicTimeSyncError.missingRevision }
         let profile = MoonbaseHomeJSON.value("mobile", in: settings) as? [String: Any]
         let value = profile.flatMap { MoonbaseHomeJSON.value(Self.musicTimeField, in: $0) }
         guard value == nil || value is NSNull || value is String else { throw MediaServerError.invalidResponse }
         return MusicTimeSnapshot(revision: revision, hasProfile: profile != nil, value: value as? String)
     }
 
-    private func musicSettings(_ endpoint: Endpoint) async throws -> [String: Any] {
+    func settingsJSON(_ endpoint: Endpoint) async throws -> [String: Any] {
         let request = try request(endpoint)
         let data: Data
         if let transport { data = try await transport(request) }
@@ -551,6 +553,13 @@ enum MoonbaseHomeJSON {
         guard let token = value(key, in: object) as? String else { return nil }
         let stripped = token.trimmingCharacters(in: .whitespacesAndNewlines)
         return stripped.isEmpty ? nil : stripped
+    }
+
+    static func positiveRevision(in object: [String: Any]) -> Int64? {
+        guard let number = value("lastUpdated", in: object) as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let revision = number as? Int64, revision > 0 else { return nil }
+        return revision
     }
 
     static func boolean(_ key: String, in object: [String: Any]) -> Bool? {

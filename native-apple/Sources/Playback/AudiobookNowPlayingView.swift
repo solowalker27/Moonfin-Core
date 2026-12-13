@@ -364,7 +364,7 @@ struct MusicPlaybackTimeSyncView: View {
         .task(id: isCurrent ? probe : nil) {
             guard isCurrent else { return }
             available = nil
-            let supported = (try? await client.supportsMusicPlaybackTimeSync()) == true
+            let supported = (try? await client.supportsPlaybackTimeSync()) == true
             guard !Task.isCancelled, isCurrent else { return }
             available = supported
         }

@@ -74,6 +74,113 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
         XCTAssertTrue(final.preserved)
     }
 
+    @MainActor
+    func testVideoTimelineSyncImportsLabelsAndPublishesOnlyConfirmedDifferences() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_VIDEO_TIME_SYNC_URL"],
+              let base = URL(string: address), base.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the signed Video Timeline sync fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+
+        func tap(_ control: XCUIElement, scrolling: Bool = false) {
+            if scrolling {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.76))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.47))
+                for _ in 0..<10 where !control.isHittable { start.press(forDuration: 0.08, thenDragTo: end) }
+            }
+            XCTAssertTrue(control.waitForExistence(timeout: 8), app.debugDescription)
+            control.tap()
+        }
+
+        func enable(_ toggle: XCUIElement) {
+            XCTAssertTrue(toggle.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(toggle.value as? String, "0")
+            let inner = toggle.switches.firstMatch
+            if inner.exists && inner.isHittable { inner.tap() }
+            else { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
+            let on = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: toggle)
+            XCTAssertEqual(XCTWaiter.wait(for: [on], timeout: 5), .completed, app.debugDescription)
+        }
+
+        func fixtureState() async throws -> VideoSyncState {
+            let (data, response) = try await URLSession.shared.data(from: base.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(VideoSyncState.self, from: data)
+        }
+
+        signIn(to: address, in: app)
+        tap(app.tabBars.buttons["Settings"].firstMatch)
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText("video timeline")
+        tap(app.buttons["settings.search.result.video-timeline"].firstMatch)
+        let overlay = app.switches["settings.videoTimeline.enabled"]
+        enable(overlay)
+        let sync = app.buttons["settings.videoTimeline.sync"].firstMatch
+        tap(sync, scrolling: true)
+        let initial = try await fixtureState()
+        XCTAssertEqual(initial.resolvedReads, 0)
+        XCTAssertTrue(initial.writes.isEmpty)
+
+        enable(app.switches["settings.videoTimeline.sync.enabled"])
+        let optedIn = try await fixtureState()
+        XCTAssertEqual(optedIn.resolvedReads, 0)
+        tap(app.buttons["settings.videoTimeline.sync.import"])
+        XCTAssertTrue(app.staticTexts["Imported from Moonbase."].waitForExistence(timeout: 8), app.debugDescription)
+        tap(app.navigationBars["Video Timeline Sync"].buttons.firstMatch)
+        for _ in 0..<5 where !overlay.isHittable { app.swipeDown() }
+        XCTAssertEqual(overlay.value as? String, "1")
+        let center = app.buttons["settings.videoTimeline.aboveCenter"]
+        let right = app.buttons["settings.videoTimeline.belowRight"]
+        XCTAssertTrue(center.staticTexts["Time"].exists)
+        for _ in 0..<5 where !right.isHittable { app.swipeUp() }
+        XCTAssertTrue(right.staticTexts["Time remaining"].exists, app.debugDescription)
+        tap(right)
+        tap(app.buttons["Ends at"].firstMatch)
+        XCTAssertTrue(right.staticTexts["Ends at"].exists)
+        tap(sync, scrolling: true)
+
+        let publish = app.buttons["settings.videoTimeline.sync.publish"]
+        let confirmation = app.alerts["Publish Video Timeline Labels?"].firstMatch
+        tap(publish)
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(confirmation.staticTexts["Below bar, right · Ends at"].exists, app.debugDescription)
+        let unconfirmed = try await fixtureState()
+        XCTAssertTrue(unconfirmed.writes.isEmpty)
+        let (_, armed) = try await URLSession.shared.data(from: base.appending(path: "fixture/arm-stale"))
+        XCTAssertEqual((armed as? HTTPURLResponse)?.statusCode, 200)
+        tap(confirmation.buttons["Publish"])
+        let conflict = app.alerts["Couldn’t Sync Video Timeline Labels"].firstMatch
+        XCTAssertTrue(conflict.waitForExistence(timeout: 8), app.debugDescription)
+        let stale = try await fixtureState()
+        XCTAssertTrue(stale.stale)
+        XCTAssertTrue(stale.writes.isEmpty)
+        tap(conflict.buttons["OK"])
+        tap(publish)
+        tap(confirmation.buttons["Publish"])
+        XCTAssertTrue(app.staticTexts["Published to Moonbase."].waitForExistence(timeout: 8), app.debugDescription)
+        let final = try await fixtureState()
+        XCTAssertEqual(final.writes, [["playbackTimeBelowRight": "endsAt"]])
+        XCTAssertTrue(final.preserved)
+
+        tap(publish)
+        XCTAssertTrue(app.staticTexts["No supported label changes to publish."].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(confirmation.exists)
+        let repeated = try await fixtureState()
+        XCTAssertEqual(repeated.writes, final.writes)
+    }
+
+    private struct VideoSyncState: Decodable {
+        let resolvedReads: Int
+        let stale: Bool
+        let writes: [[String: String]]
+        let preserved: Bool
+    }
+
     private struct MusicSyncState: Decodable {
         let imports: Int
         let stale: Bool
@@ -364,7 +471,9 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
         let origin = app.coordinate(withNormalizedOffset: .zero)
         for _ in 0..<24 {
             let keyboard = app.keyboards.firstMatch
-            let bottom = keyboard.exists ? keyboard.frame.minY - 12 : screen.maxY - 50
+            let keyboardContainer = app.otherElements["inputView"].firstMatch
+            let keyboardTop = [keyboard, keyboardContainer].filter(\.exists).map { $0.frame.minY }.min()
+            let bottom = keyboardTop.map { $0 - 12 } ?? screen.maxY - 50
             let top = screen.minY + 180
             let frame = element.exists ? element.frame : .null
             if !frame.isNull, frame.midY >= top, frame.midY <= bottom, element.isHittable {

@@ -3,6 +3,144 @@ import XCTest
 @testable import MoonfinNative
 
 final class MoonbaseHomeSettingsTests: XCTestCase {
+    func testVideoTimelinePublicationOnlyUsesExactFlutterFieldsAndMobileAuthorization() throws {
+        let choices = MoonbaseVideoTimeChoices(slots: [
+            .aboveLeft: .none, .aboveCenter: .elapsed, .aboveRight: .totalDuration,
+            .belowLeft: .timeRemaining, .belowCenter: .endsAt, .belowRight: .time
+        ])
+        for kind in [ServerKind.jellyfin, .emby, .plex] {
+            let companion = kind == .plex ? try PlexMoonbaseEndpoint("https://moonbase.example.test") : nil
+            let client = MoonbaseHomeSettingsClient(server: MediaServer(session: session(kind)), companion: companion)
+            let request = try client.request(.publishVideoPlaybackTime(choices))
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertTrue(request.url?.path.hasSuffix("/Moonfin/Settings/Profile/mobile") == true)
+            let body = try MoonbaseHomeJSON.object(XCTUnwrap(request.httpBody))
+            XCTAssertEqual(body["profile"] as? [String: String], [
+                "playbackTimeAboveLeft": "none", "playbackTimeAboveCenter": "elapsed", "playbackTimeAboveRight": "totalDuration",
+                "playbackTimeBelowLeft": "timeRemaining", "playbackTimeBelowCenter": "endsAt", "playbackTimeBelowRight": "time"
+            ])
+            if kind == .plex {
+                XCTAssertEqual(request.url?.host, "moonbase.example.test")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "X-Plex-Token"), "fixture-plex")
+            } else {
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("MediaBrowser ") == true)
+            }
+        }
+    }
+
+    @MainActor
+    func testVideoTimelineImportKeepsTheLocalOverlayToggleAndUnrecognizedChoices() async throws {
+        var current = true
+        var retire = false
+        let client = MoonbaseHomeSettingsClient(server: MediaServer(session: session(.jellyfin)), transport: { request in
+            XCTAssertEqual(request.url?.path, "/root/Moonfin/Settings/Resolved/mobile")
+            if retire { current = false }
+            return Data(#"{"playbackTimeAboveCenter":"time","playbackTimeBelowLeft":"totalDuration","playbackTimeAboveLeft":"future","isEnabled":false}"#.utf8)
+        })
+        let imported = try await client.readVideoPlaybackTime(canSync: { current })
+        var local = VideoPlaybackTimeLayout()
+        local.isEnabled = true
+        local[.aboveLeft] = .timeRemaining
+        imported.apply(to: &local)
+        XCTAssertTrue(local.isEnabled)
+        XCTAssertEqual(local[.aboveLeft], .timeRemaining)
+        XCTAssertEqual(local[.aboveCenter], .time)
+        XCTAssertEqual(local[.belowLeft], .totalDuration)
+        XCTAssertEqual(local[.belowRight], .totalDuration)
+
+        retire = true
+        do {
+            _ = try await client.readVideoPlaybackTime(canSync: { current })
+            XCTFail("The retired profile received imported settings")
+        } catch is CancellationError {}
+    }
+
+    @MainActor
+    func testVideoTimelinePublicationRevalidatesResolvedChoicesRevisionAndExactCompanion() async throws {
+        let server = MediaServer(session: session(.plex))
+        let first = try PlexMoonbaseEndpoint("https://first.example.test")
+        let second = try PlexMoonbaseEndpoint("https://second.example.test")
+        var revision = 100
+        var current = true
+        var reads = 0
+        var writes = 0
+        var inherited = "time"
+        var stored = "timeRemaining"
+        var loseReceipt = false
+        var local = VideoPlaybackTimeLayout()
+        local.isEnabled = true
+        local[.aboveLeft] = .elapsed
+        local[.aboveCenter] = .time
+        local[.belowRight] = .endsAt
+        let client = MoonbaseHomeSettingsClient(server: server, companion: first, transport: { request in
+            reads += 1
+            XCTAssertEqual(request.url?.host, "first.example.test")
+            if request.httpMethod == "POST" {
+                let body = try MoonbaseHomeJSON.object(XCTUnwrap(request.httpBody))
+                XCTAssertEqual(body["profile"] as? [String: String], ["playbackTimeBelowRight": "endsAt"])
+                stored = "endsAt"
+                revision += 1
+                writes += 1
+                loseReceipt = true
+                return Data(#"{"Success":true}"#.utf8)
+            }
+            if loseReceipt {
+                loseReceipt = false
+                throw MediaServerError.http(503)
+            }
+            let slots = ["playbackTimeAboveLeft": "future", "playbackTimeBelowRight": stored]
+            if request.url?.path.hasSuffix("/Resolved/mobile") == true {
+                return try JSONSerialization.data(withJSONObject: slots.merging(["playbackTimeAboveCenter": inherited]) { $1 })
+            }
+            return try JSONSerialization.data(withJSONObject: ["lastUpdated": revision, "mobile": slots,
+                                                               "tv": ["playbackTimeBelowRight": "none"]])
+        })
+        let initial = try await client.prepareVideoPlaybackTime(local, canSync: { current })
+        XCTAssertEqual(initial.changes.wire, ["playbackTimeBelowRight": "endsAt"])
+        XCTAssertEqual(writes, 0)
+        let other = MoonbaseHomeSettingsClient(server: server, companion: second, transport: { _ in
+            XCTFail("An approval for the first companion sent a request to the replacement")
+            return Data()
+        })
+        do { try await other.publishVideoPlaybackTime(initial, canSync: { true }); XCTFail("Accepted another companion") }
+        catch is CancellationError {}
+
+        inherited = "elapsed"
+        do { try await client.publishVideoPlaybackTime(initial, canSync: { current }); XCTFail("Accepted changed inherited fields") }
+        catch {}
+        inherited = "time"
+        revision += 1
+        do { try await client.publishVideoPlaybackTime(initial, canSync: { current }); XCTFail("Accepted a changed revision") }
+        catch {}
+
+        let retry = try await client.prepareVideoPlaybackTime(local, canSync: { current })
+        let readsBeforeRetirement = reads
+        current = false
+        do { try await client.publishVideoPlaybackTime(retry, canSync: { current }); XCTFail("Accepted a retired profile") }
+        catch is CancellationError {}
+        XCTAssertEqual(reads, readsBeforeRetirement)
+        XCTAssertEqual(writes, 0)
+        current = true
+        do { try await client.publishVideoPlaybackTime(retry, canSync: { current }); XCTFail("Expected a lost confirmation") }
+        catch {}
+        XCTAssertEqual(writes, 1)
+        let reconciled = try await client.prepareVideoPlaybackTime(local, canSync: { current })
+        XCTAssertTrue(reconciled.changes.wire.isEmpty)
+        try await client.publishVideoPlaybackTime(reconciled, canSync: { current })
+        XCTAssertEqual(writes, 1)
+    }
+
+    func testVideoTimelineSyncOptInIsScopedToTheExactCompanion() throws {
+        let plex = session(.plex)
+        let first = try XCTUnwrap(MoonbaseFeatureContext(session: plex, companion: PlexMoonbaseEndpoint("https://first.example.test")))
+        let second = try XCTUnwrap(MoonbaseFeatureContext(session: plex, companion: PlexMoonbaseEndpoint("https://second.example.test")))
+        var choices = VideoTimelineSyncPreferences(data: Data())
+        XCTAssertFalse(choices.isEnabled(for: first))
+        choices.setEnabled(true, for: first)
+        XCTAssertTrue(VideoTimelineSyncPreferences(data: choices.data).isEnabled(for: first))
+        XCTAssertFalse(choices.isEnabled(for: second))
+    }
+
     func testMusicPublicationUsesOnlyTheFlutterEnumFieldInTheMobileProfile() throws {
         let companion = try PlexMoonbaseEndpoint("https://moonbase.example.test")
         for kind in [ServerKind.jellyfin, .emby, .plex] {
