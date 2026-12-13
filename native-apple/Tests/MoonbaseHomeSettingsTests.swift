@@ -1054,6 +1054,113 @@ final class MoonbaseHomeSettingsTests: XCTestCase {
         return try JSONSerialization.data(withJSONObject: raw)
     }
 
+    @MainActor
+    func testMixedOrderUsesConcreteGenresAndCanReconcileAnAlreadyAppliedOrder() async throws {
+        let baseline = try mixedOrderEnvelope()
+        let session = session(.jellyfin)
+        let owned = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: baseline, profile: .mobile).sections)
+        var layout = HomeLayout()
+        XCTAssertEqual(layout.importMoonbaseRows(try owned.importedRows(owning: owned), accountID: session.accountID), 2)
+        let alpha = try XCTUnwrap(layout.linkedExternalRowOrder(accountID: session.accountID).first)
+        let order = [HomeLayout.genres, HomeLayout.studios, alpha.row.chart.homeRowID]
+
+        let original = try MoonbaseHomeJSON.object(baseline)
+        let global = try XCTUnwrap(original["global"] as? [String: Any])
+        let mobile = try XCTUnwrap(original["mobile"] as? [String: Any])
+        let originalRows = try XCTUnwrap(mobile["homeSections"] as? [[String: Any]])
+        var wanted = originalRows
+        wanted.swapAt(1, 3)
+        wanted[1]["order"] = originalRows[1]["order"]
+        wanted[3]["order"] = originalRows[3]["order"]
+        var stored = baseline
+        var writes = 0
+        let client = MoonbaseHomeSettingsClient(server: MediaServer(session: session), transport: { request in
+            switch request.url?.lastPathComponent {
+            case "Ping":
+                return Data(#"{"installed":true,"settingsSyncEnabled":true}"#.utf8)
+            case "Settings":
+                return stored
+            case "mobile" where request.httpMethod == "POST":
+                writes += 1
+                let body = try MoonbaseHomeJSON.object(XCTUnwrap(request.httpBody))
+                let profile = try XCTUnwrap(body["profile"] as? [String: Any])
+                XCTAssertEqual(Set(body.keys), ["profile", "clientId"])
+                XCTAssertEqual(Set(profile.keys), ["homeSections"])
+                XCTAssertEqual(profile["homeSections"] as? [NSDictionary], wanted.map { $0 as NSDictionary })
+                stored = try JSONSerialization.data(withJSONObject: ["lastUpdated": 91, "global": global, "mobile": profile])
+                return Data(#"{"success":true}"#.utf8)
+            default:
+                throw MediaServerError.invalidResponse
+            }
+        })
+
+        let firstPreview = try await client.prepareMixedHomeOrder(homeOrder: order, linked: [alpha]) { true }
+        let proposed = try XCTUnwrap(firstPreview)
+        XCTAssertEqual(proposed.map(\.title), ["Genres", alpha.row.title])
+        XCTAssertEqual(writes, 0)
+        let result = try await client.saveMixedHomeOrder(proposed) { true }
+        XCTAssertEqual(Set(result.keys), [alpha.row.moonbaseSectionID.lowercased()])
+        XCTAssertEqual(writes, 1)
+
+        let refreshed = try await client.prepareMixedHomeOrder(homeOrder: order, linked: [alpha]) { true }
+        let retry = try XCTUnwrap(refreshed)
+        let reconciled = try await client.saveMixedHomeOrder(retry) { true }
+        XCTAssertEqual(result, reconciled)
+        XCTAssertEqual(writes, 1)
+    }
+
+    @MainActor
+    func testMixedOrderRejectsAmbiguousBuiltinsAndAChangeToTheApprovedSlot() async throws {
+        let baseline = try mixedOrderEnvelope()
+        let owned = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: baseline, profile: .mobile).sections)
+        let linked = try XCTUnwrap(owned.importedRows(owning: owned).first)
+        let proof = try XCTUnwrap(linked.receipt)
+        let choice = MoonbaseLinkedRowOrderEntry(row: linked.row, receipt: proof)
+        let order = [HomeLayout.genres, HomeLayout.studios, choice.row.chart.homeRowID]
+        let duplicate = try mixedOrderEnvelope(duplicateGenres: true)
+        let changed = try mixedOrderEnvelope(changedGenres: true)
+        let malformed = try mixedOrderEnvelope(malformedGenres: true)
+        var current = duplicate
+        var writes = 0
+        let client = MoonbaseHomeSettingsClient(server: MediaServer(session: session(.jellyfin)), transport: { request in
+            if request.httpMethod == "POST" { writes += 1 }
+            if request.url?.lastPathComponent == "Ping" {
+                return Data(#"{"installed":true,"settingsSyncEnabled":true}"#.utf8)
+            }
+            return current
+        })
+
+        let ambiguous = try await client.prepareMixedHomeOrder(homeOrder: order, linked: [choice]) { true }
+        XCTAssertNil(ambiguous)
+        current = malformed
+        let unrecognized = try await client.prepareMixedHomeOrder(homeOrder: order, linked: [choice]) { true }
+        XCTAssertNil(unrecognized, "Flutter treats a malformed built-in wire name as unknown.")
+        current = baseline
+        let preview = try await client.prepareMixedHomeOrder(homeOrder: order, linked: [choice]) { true }
+        let proposed = try XCTUnwrap(preview)
+        current = changed
+        do {
+            _ = try await client.saveMixedHomeOrder(proposed) { true }
+            XCTFail("A changed owned built-in should not be moved under a stale preview.")
+        } catch { }
+        XCTAssertEqual(writes, 0)
+    }
+
+    private func mixedOrderEnvelope(duplicateGenres: Bool = false, changedGenres: Bool = false,
+                                    malformedGenres: Bool = false) throws -> Data {
+        var raw = try MoonbaseHomeJSON.object(orderEnvelope())
+        var profile = try XCTUnwrap(raw["mobile"] as? [String: Any])
+        var rows = try XCTUnwrap(profile["homeSections"] as? [[String: Any]])
+        rows[3] = ["type": malformedGenres ? " Genres " : "genres", "enabled": true, "order": 19,
+                   "opaque": ["sentinel": changedGenres ? "changed" : "original"]]
+        if duplicateGenres { rows.append(["kind": "builtin", "type": "genres", "enabled": true, "order": 25]) }
+        profile["homeSections"] = rows
+        raw["mobile"] = profile
+        raw["global"] = ["homeSections": [["type": "studios", "enabled": true, "order": 1]]]
+        raw["lastUpdated"] = changedGenres ? 90 : 89
+        return try JSONSerialization.data(withJSONObject: raw)
+    }
+
     private func sectionsAfterAppendingDuplicate(to data: Data) throws -> MoonbaseHomeSections {
         try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: duplicateEnvelope(data), profile: .mobile).sections)
     }

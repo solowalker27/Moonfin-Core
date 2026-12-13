@@ -1503,7 +1503,7 @@ struct HomeLayoutEditor: View {
                 if externalRowsFeature?.kinds.isEmpty == false || !externalRows.isEmpty {
                     Section {
                         NavigationLink {
-                            ExternalHomeRowsEditor(accountID: accountID, feature: externalRowsFeature)
+                            ExternalHomeRowsEditor(accountID: accountID, feature: externalRowsFeature, homeOrderDefaults: defaults)
                         } label: {
                             Label("External Rows", systemImage: "list.bullet.rectangle")
                         }

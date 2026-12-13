@@ -39,6 +39,53 @@ struct MoonbaseLinkedRowOrderEntry: Equatable {
     let receipt: Data
 }
 
+enum MoonbaseHomeOrderBuiltin: String, CaseIterable {
+    case genres, studios, seasonal
+    case recentlyReleased = "recentlyreleased"
+
+    var homeRowID: String {
+        switch self {
+        case .genres: HomeLayout.genres
+        case .studios: HomeLayout.studios
+        case .seasonal: HomeLayout.seasonal
+        case .recentlyReleased: HomeLayout.recentlyReleased
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .genres: String(localized: "Genres")
+        case .studios: String(localized: "Studios")
+        case .seasonal: String(localized: "Seasonal Row")
+        case .recentlyReleased: String(localized: "Recently Released")
+        }
+    }
+}
+
+struct MoonbaseHomeOrderEntry: Equatable {
+    enum Target: Equatable {
+        case linked(ExternalHomeRow)
+        case builtin(MoonbaseHomeOrderBuiltin)
+
+        var key: String {
+            switch self {
+            case .linked(let row): "linked:" + row.moonbaseSectionID.lowercased()
+            case .builtin(let row): "builtin:" + row.rawValue
+            }
+        }
+    }
+
+    let target: Target
+    let receipt: Data
+
+    var title: String {
+        switch target {
+        case .linked(let row): row.title
+        case .builtin(let row): row.title
+        }
+    }
+}
+
 struct MoonbaseHomeSections: Equatable, Sendable {
     struct ImportedRow {
         let row: ExternalHomeRow
@@ -182,31 +229,102 @@ struct MoonbaseHomeSections: Equatable, Sendable {
     }
 
     static func reorderRank(_ data: Data, matching row: ExternalHomeRow) -> Int? {
-        guard receipt(data, matches: row), let raw = try? MoonbaseHomeJSON.object(data) else { return nil }
+        orderRank(MoonbaseHomeOrderEntry(target: .linked(row), receipt: data))
+    }
+
+    private static func orderRank(_ entry: MoonbaseHomeOrderEntry) -> Int? {
+        guard let raw = try? MoonbaseHomeJSON.object(entry.receipt) else { return nil }
+        switch entry.target {
+        case .linked(let row):
+            guard receipt(entry.receipt, matches: row) else { return nil }
+        case .builtin(let row):
+            let pluginFields = ["pluginSection", "pluginSource", "serverId"]
+            guard orderBuiltin(raw) == row, pluginFields.allSatisfy({ key in
+                let value = MoonbaseHomeJSON.value(key, in: raw)
+                return value == nil || value is NSNull || (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) == ""
+            }) else { return nil }
+        }
         let enabled = MoonbaseHomeJSON.value("enabled", in: raw)
         guard enabled == nil || enabled is NSNull || MoonbaseHomeJSON.boolean("enabled", in: raw) == true else { return nil }
         return MoonbaseHomeJSON.integer("order", in: raw)
     }
 
-    fileprivate func reordering(_ proposed: [MoonbaseLinkedRowOrderEntry]) throws -> (layout: Self, receipt: [String: Data]) {
-        let ids = proposed.map { $0.row.moonbaseSectionID.lowercased() }
-        let ranks = proposed.compactMap { Self.reorderRank($0.receipt, matching: $0.row) }.sorted()
+    private static func orderBuiltin(_ section: [String: Any]) -> MoonbaseHomeOrderBuiltin? {
+        let keys = section.keys.map { $0.lowercased() }
+        let kind = MoonbaseHomeJSON.value("kind", in: section)
+        guard keys.filter({ $0 == "kind" }).count < 2, keys.filter({ $0 == "type" }).count == 1,
+              kind == nil || kind is NSNull || (kind as? String) == "builtin",
+              let type = MoonbaseHomeJSON.value("type", in: section) as? String else { return nil }
+        return MoonbaseHomeOrderBuiltin(rawValue: type)
+    }
+
+    private static func orderIndex(of target: MoonbaseHomeOrderEntry.Target, in sections: [[String: Any]]) -> Int? {
+        let matches = sections.indices.filter { index in
+            switch target {
+            case .linked(let row):
+                MoonbaseHomeJSON.text("pluginSection", in: sections[index])?.caseInsensitiveCompare(row.moonbaseSectionID) == .orderedSame
+            case .builtin(let row):
+                orderBuiltin(sections[index]) == row
+            }
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    fileprivate func mixedOrderPreview(homeOrder: [String], linked: [MoonbaseLinkedRowOrderEntry]) throws -> [MoonbaseHomeOrderEntry]? {
+        guard Set(homeOrder).count == homeOrder.count else { throw MoonbaseHomeSyncError.linkedOrderChanged }
+        let sections = try items()
+        let linkedByID = Dictionary(grouping: linked, by: \.row.chart.homeRowID)
+        let builtins = Dictionary(uniqueKeysWithValues: MoonbaseHomeOrderBuiltin.allCases.map { ($0.homeRowID, $0) })
+        var proposed: [MoonbaseHomeOrderEntry] = []
+        var builtinCount = 0
+        var linkedRankChanged = false
+        for id in homeOrder {
+            if let matches = linkedByID[id] {
+                guard matches.count == 1, let prior = matches.first, let rank = Self.reorderRank(prior.receipt, matching: prior.row),
+                      let index = Self.orderIndex(of: .linked(prior.row), in: sections) else {
+                    throw MoonbaseHomeSyncError.linkedOrderChanged
+                }
+                let actual = try Self.receipt(for: sections[index])
+                if actual != prior.receipt {
+                    var unchanged = sections[index]
+                    try MoonbaseHomeJSON.set("order", to: rank, in: &unchanged)
+                    guard try Self.receipt(for: unchanged) == prior.receipt else { throw MoonbaseHomeSyncError.linkedOrderChanged }
+                    linkedRankChanged = true
+                }
+                proposed.append(MoonbaseHomeOrderEntry(target: .linked(prior.row), receipt: actual))
+            } else if let builtin = builtins[id], let index = Self.orderIndex(of: .builtin(builtin), in: sections) {
+                let entry = MoonbaseHomeOrderEntry(target: .builtin(builtin), receipt: try Self.receipt(for: sections[index]))
+                if Self.orderRank(entry) != nil {
+                    proposed.append(entry)
+                    builtinCount += 1
+                }
+            }
+        }
+        guard builtinCount > 0, proposed.count > builtinCount else { return nil }
+        let ranks = proposed.compactMap(Self.orderRank)
+        guard ranks.count == proposed.count, Set(ranks).count == ranks.count,
+              !linkedRankChanged || ranks == ranks.sorted() else { throw MoonbaseHomeSyncError.linkedOrderChanged }
+        return proposed
+    }
+
+    fileprivate func reordering(_ proposed: [MoonbaseHomeOrderEntry]) throws -> (layout: Self, receipt: [String: Data]) {
+        let ids = proposed.map(\.target.key)
+        let ranks = proposed.compactMap(Self.orderRank).sorted()
         guard ids.count > 1, Set(ids).count == ids.count, ranks.count == ids.count, Set(ranks).count == ranks.count else {
             throw MoonbaseHomeSyncError.linkedOrderChanged
         }
 
-        let named = Dictionary(grouping: try namedItems(), by: \.id)
-        let slots = try ids.map { id -> (index: Int, rank: Int, receipt: Data) in
-            guard let matches = named[id], matches.count == 1, let entry = matches.first,
-                  let rank = MoonbaseHomeJSON.integer("order", in: entry.section) else {
+        var sections = try items()
+        let slots = try proposed.map { entry -> (index: Int, rank: Int, receipt: Data) in
+            guard let index = Self.orderIndex(of: entry.target, in: sections),
+                  let rank = MoonbaseHomeJSON.integer("order", in: sections[index]) else {
                 throw MoonbaseHomeSyncError.linkedOrderChanged
             }
-            return (entry.index, rank, try Self.receipt(for: entry.section))
+            return (index, rank, try Self.receipt(for: sections[index]))
         }
         let rankedSlots = slots.sorted { $0.rank < $1.rank }
         guard rankedSlots.map(\.rank) == ranks else { throw MoonbaseHomeSyncError.linkedOrderChanged }
 
-        var sections = try items()
         let indices = Set(slots.map(\.index))
         for (index, section) in sections.enumerated() where !indices.contains(index) {
             // Flutter defaults a missing order to zero, while native imports
@@ -219,11 +337,10 @@ struct MoonbaseHomeSections: Equatable, Sendable {
 
         var updated: [String: Data] = [:]
         for (entry, slot) in zip(proposed, rankedSlots) {
-            let id = entry.row.moonbaseSectionID.lowercased()
             var section = try MoonbaseHomeJSON.object(entry.receipt)
             try MoonbaseHomeJSON.set("order", to: slot.rank, in: &section)
             sections[slot.index] = section
-            updated[id] = try Self.receipt(for: section)
+            updated[entry.target.key] = try Self.receipt(for: section)
         }
 
         let actual = Dictionary(uniqueKeysWithValues: zip(ids, slots.map(\.receipt)))
@@ -659,7 +776,35 @@ struct MoonbaseHomeSettingsClient {
     @MainActor
     func saveLinkedRowOrder(_ proposed: [MoonbaseLinkedRowOrderEntry],
                             profile: MoonbaseHomeDeviceProfile = .current, canPublish: () -> Bool) async throws -> [String: Data] {
-        try await saveLinkedChange(profile: profile, canPublish: canPublish) { try $0.reordering(proposed) }
+        let rows = proposed.map { MoonbaseHomeOrderEntry(target: .linked($0.row), receipt: $0.receipt) }
+        return try await saveMixedHomeOrder(rows, profile: profile, canPublish: canPublish)
+    }
+
+    @MainActor
+    func prepareMixedHomeOrder(homeOrder: [String], linked: [MoonbaseLinkedRowOrderEntry],
+                               profile: MoonbaseHomeDeviceProfile = .current, canPublish: () -> Bool)
+        async throws -> [MoonbaseHomeOrderEntry]? {
+        try Task.checkCancellation()
+        guard canPublish() else { throw CancellationError() }
+        guard try await supportsSettingsSync() else { throw MediaServerError.http(403) }
+        try Task.checkCancellation()
+        guard canPublish() else { throw CancellationError() }
+        let initial = try await snapshot(profile)
+        try Task.checkCancellation()
+        guard canPublish() else { throw CancellationError() }
+        guard let initial, initial.revision != nil, let sections = initial.sections else { return nil }
+        return try sections.mixedOrderPreview(homeOrder: homeOrder, linked: linked)
+    }
+
+    @MainActor
+    func saveMixedHomeOrder(_ proposed: [MoonbaseHomeOrderEntry], profile: MoonbaseHomeDeviceProfile = .current,
+                            canPublish: () -> Bool) async throws -> [String: Data] {
+        let confirmed = try await saveLinkedChange(profile: profile, canPublish: canPublish) { try $0.reordering(proposed) }
+        var linked: [String: Data] = [:]
+        for entry in proposed {
+            if case .linked(let row) = entry.target { linked[row.moonbaseSectionID.lowercased()] = confirmed[entry.target.key] }
+        }
+        return linked
     }
 
     @MainActor

@@ -14,8 +14,14 @@ struct ExternalHomeRowsFeature {
 }
 
 struct ExternalHomeRowsEditor: View {
+    private struct MixedOrderPreview {
+        let rows: [MoonbaseHomeOrderEntry]
+        let startingLayout: Data
+    }
+
     let accountID: String
     let feature: ExternalHomeRowsFeature?
+    let homeOrderDefaults: [String]
     @Environment(Accounts.self) private var accounts
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
@@ -25,6 +31,8 @@ struct ExternalHomeRowsEditor: View {
     @State private var confirmsCancelRemovals = false
     @State private var orderConfirmation: [MoonbaseLinkedRowOrderEntry]?
     @State private var orderError: String?
+    @State private var mixedOrderConfirmation: MixedOrderPreview?
+    @State private var mixedOrderError: String?
 
     private var layout: HomeLayout { HomeLayout(data: layoutData) }
     private var rows: [ExternalHomeRow] { layout.externalRows(accountID: accountID) }
@@ -53,6 +61,12 @@ struct ExternalHomeRowsEditor: View {
                                 orderConfirmation = linkedOrder(using: feature)
                             }
                             .accessibilityIdentifier("home.external-rows.order.publish")
+                        }
+                        if !mixedHomeOrder(using: feature).isEmpty {
+                            Button("Publish Home Row Order", systemImage: "arrow.up.arrow.down.circle") {
+                                syncTask = Task { await prepareMixedOrder(using: feature) }
+                            }
+                            .accessibilityIdentifier("home.external-rows.mixed-order.publish")
                         }
                         if syncTask != nil {
                             ProgressView("Syncing External Rows")
@@ -109,6 +123,23 @@ struct ExternalHomeRowsEditor: View {
         } message: {
             Text(orderError ?? "")
         }
+        .alert("Publish Home Row Order?", isPresented: Binding(get: { mixedOrderConfirmation != nil }, set: {
+            if !$0 { mixedOrderConfirmation = nil }
+        }), presenting: mixedOrderConfirmation) { proposed in
+            Button("Cancel", role: .cancel) {}
+            if let feature {
+                Button("Publish") { syncTask = Task { await publishMixedOrder(proposed, using: feature) } }
+            }
+        } message: { proposed in
+            Text(proposed.rows.map(\.title).joined(separator: "\n"))
+        }
+        .alert("Couldn’t Publish Home Row Order", isPresented: Binding(get: { mixedOrderError != nil }, set: {
+            if !$0 { mixedOrderError = nil }
+        })) {
+            Button("OK", role: .cancel) { mixedOrderError = nil }
+        } message: {
+            Text(mixedOrderError ?? "")
+        }
         .confirmationDialog("Stop retrying Moonbase removals?", isPresented: $confirmsCancelRemovals, titleVisibility: .visible) {
             Button("Stop Retrying") {
                 guard accounts.active?.accountID == accountID, kidsModePolicy.allows(.requests) else { return }
@@ -127,6 +158,75 @@ struct ExternalHomeRowsEditor: View {
         return layout.linkedExternalRowOrder(accountID: accountID, companionURL: feature.client.companion?.baseURL)
     }
 
+    private func mixedHomeOrder(using feature: ExternalHomeRowsFeature) -> [String] {
+        let linked = linkedOrder(using: feature).map(\.row.chart.homeRowID)
+        let builtins = MoonbaseHomeOrderBuiltin.allCases.map(\.homeRowID).filter {
+            homeOrderDefaults.contains($0) && layout.isEnabled(row: $0, accountID: accountID)
+        }
+        guard !linked.isEmpty, !builtins.isEmpty else { return [] }
+        let eligible = Set(linked + builtins)
+        return layout.rows(defaults: homeOrderDefaults + linked, accountID: accountID).filter(eligible.contains)
+    }
+
+    private func isCurrent(_ starting: Data, using feature: ExternalHomeRowsFeature) -> Bool {
+        !Task.isCancelled && kidsModePolicy.allows(.requests) && feature.isCurrent(in: accounts, accountID: accountID) &&
+            layoutData == starting
+    }
+
+    private func prepareMixedOrder(using feature: ExternalHomeRowsFeature) async {
+        defer { syncTask = nil }
+        let ordered = mixedHomeOrder(using: feature)
+        guard !ordered.isEmpty else { return }
+        let starting = layoutData
+        syncResult = nil
+        let client = MoonbaseHomeSettingsClient(server: feature.client.server, companion: feature.client.companion)
+        do {
+            let proposed = try await client.prepareMixedHomeOrder(homeOrder: ordered, linked: linkedOrder(using: feature)) {
+                isCurrent(starting, using: feature)
+            }
+            guard isCurrent(starting, using: feature) else { return }
+            if let proposed {
+                mixedOrderConfirmation = MixedOrderPreview(rows: proposed, startingLayout: starting)
+            } else {
+                mixedOrderError = String(localized: "The current Moonbase device profile has no eligible mixed row order.")
+            }
+        } catch where !(error is CancellationError) && isCurrent(starting, using: feature) {
+            mixedOrderError = error.localizedDescription
+        } catch {}
+    }
+
+    private func publishMixedOrder(_ preview: MixedOrderPreview, using feature: ExternalHomeRowsFeature) async {
+        defer { syncTask = nil }
+        let starting = preview.startingLayout
+        guard isCurrent(starting, using: feature) else { return }
+        let client = MoonbaseHomeSettingsClient(server: feature.client.server, companion: feature.client.companion)
+        do {
+            let confirmed = try await client.saveMixedHomeOrder(preview.rows) { isCurrent(starting, using: feature) }
+            guard isCurrent(starting, using: feature) else { return }
+            let linked = preview.rows.compactMap { entry -> ExternalHomeRow? in
+                if case .linked(let row) = entry.target { return row }
+                return nil
+            }
+            try storeOrderReceipts(confirmed, for: linked, starting: starting, using: feature)
+            syncResult = String(localized: "Home row order published to Moonbase.")
+        } catch where !(error is CancellationError) && isCurrent(starting, using: feature) {
+            mixedOrderError = error.localizedDescription
+        } catch {}
+    }
+
+    private func storeOrderReceipts(_ confirmed: [String: Data], for rows: [ExternalHomeRow], starting: Data,
+                                    using feature: ExternalHomeRowsFeature) throws {
+        var layout = HomeLayout(data: starting)
+        for row in rows {
+            guard let receipt = confirmed[row.moonbaseSectionID.lowercased()],
+                  layout.confirmLinkedExternalRow(row, replacing: row, receipt: receipt, accountID: accountID,
+                                                  companionURL: feature.client.companion?.baseURL) else {
+                throw ExternalHomeRow.ValidationError.modified
+            }
+        }
+        layoutData = layout.data
+    }
+
     private func publishOrder(_ proposed: [MoonbaseLinkedRowOrderEntry], using feature: ExternalHomeRowsFeature) async {
         defer { syncTask = nil }
         guard proposed.count > 1, linkedOrder(using: feature) == proposed else { return }
@@ -139,15 +239,7 @@ struct ExternalHomeRowsEditor: View {
             }
             guard !Task.isCancelled, kidsModePolicy.allows(.requests), feature.isCurrent(in: accounts, accountID: accountID),
                   layoutData == starting else { return }
-            var layout = HomeLayout(data: starting)
-            for entry in proposed {
-                guard let receipt = confirmed[entry.row.moonbaseSectionID.lowercased()],
-                      layout.confirmLinkedExternalRow(entry.row, replacing: entry.row, receipt: receipt, accountID: accountID,
-                                                      companionURL: feature.client.companion?.baseURL) else {
-                    throw ExternalHomeRow.ValidationError.modified
-                }
-            }
-            layoutData = layout.data
+            try storeOrderReceipts(confirmed, for: proposed.map(\.row), starting: starting, using: feature)
             syncResult = String(localized: "Linked row order published to Moonbase.")
         } catch where !Task.isCancelled && !(error is CancellationError) && feature.isCurrent(in: accounts, accountID: accountID) {
             orderError = error.localizedDescription
