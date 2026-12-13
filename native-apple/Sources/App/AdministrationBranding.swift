@@ -116,6 +116,7 @@ struct AdministrationBrandingView: View {
     @State private var notice: LocalizedStringResource?
     @State private var issue: Issue?
     @State private var task: Task<Void, Never>?
+    @State private var splashAssetBusy = false
     @State private var revision = 0
     @State private var discardAction: DiscardAction?
 
@@ -175,7 +176,7 @@ struct AdministrationBrandingView: View {
             if original != nil {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save(webEdits, notice: "Branding Saved") }
-                        .disabled(task != nil || webEdits.changes.isEmpty || !isCurrent())
+                        .disabled(task != nil || splashAssetBusy || webEdits.changes.isEmpty || !isCurrent())
                         .accessibilityIdentifier("admin.branding.save")
                 }
             }
@@ -211,10 +212,15 @@ struct AdministrationBrandingView: View {
     private var splashSection: some View {
         Section("Splash screen") {
             Toggle("Enable splash screen", isOn: $splashEnabled)
+                .disabled(splashAssetBusy)
                 .accessibilityIdentifier("admin.branding.splash.enabled")
             Button("Save Splash Screen Setting") { save(.splash(enabled: splashEnabled), notice: "Splash Screen Setting Saved") }
-                .disabled(!splashEdited)
+                .disabled(!splashEdited || splashAssetBusy)
                 .accessibilityIdentifier("admin.branding.splash.save")
+            if original?.splashEnabled == true {
+                AdministrationBrandingSplashEditor(client: client, isCurrent: isCurrent, busy: $splashAssetBusy)
+                    .disabled(splashEdited)
+            }
         }
         .disabled(task != nil)
     }
@@ -273,7 +279,7 @@ struct AdministrationBrandingView: View {
     }
 
     private func save(_ edits: AdministrationBrandingEdits, notice: LocalizedStringResource) {
-        guard task == nil, let original, isCurrent(), !edits.changes.isEmpty else { return }
+        guard task == nil, !splashAssetBusy, let original, isCurrent(), !edits.changes.isEmpty else { return }
         var pending = Set(webEdits.changes.keys)
         if splashEdited { pending.insert(.splash) }
         let remaining = pending.subtracting(edits.changes.keys)

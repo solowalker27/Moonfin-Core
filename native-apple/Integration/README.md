@@ -472,6 +472,12 @@ Pass `--aggregate-media-types` for `AdministrationMediaSummaryUITests/testConten
 
 Run `python3 native-apple/Integration/run-admin-branding-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_BRANDING_FIXTURE_URL` to the printed loopback URL for `AdministrationMediaSummaryUITests/testBrandingRequiresExplicitSavesAndPreservesFreshConfiguration`. Start a fresh fixture with `--emby` for the same case on Emby. The fixture verifies distinct saves for Jellyfin’s splash setting and web-client text, fresh server configuration, and a revoked administrator before the next write.
 
+Run `python3 native-apple/Integration/run-admin-splash-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_SPLASH_FIXTURE_URL` to the printed loopback URL for `AdministrationMediaSummaryUITests/testJellyfinSplashRendersImportsAndRemovesOnlyTheConfirmedImage`. Open Files once on the disposable iPhone simulator and seed the named PNG with the command below. The fixture verifies decoded server previews, locally staged Files selection, a revoked administrator before upload, the exact base64 image and MIME, confirmed removal, and refusal to follow a redirect.
+
+```sh
+python3 native-apple/Integration/seed-admin-splash-fixture.py "$DISPOSABLE_MOONFIN_SIMULATOR" native-apple/Integration/run-admin-splash-fixture.py
+```
+
 Run `python3 native-apple/Integration/run-admin-backups-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_BACKUPS_FIXTURE_URL` to the printed URL for `MoonfinNativeUITests/AdministrationBackupsUITests`. Start with a clean iPhone simulator and a fresh fixture for each case. The fixture records authorized Jellyfin list and manifest reads, serves absent and deleted archives, and can hold a manifest while the app leaves the administrator profile.
 
 Pass `--create` and set `TEST_RUNNER_MOONFIN_ADMIN_BACKUP_CREATE=1` for the backup creation test. The disposable fixture checks the mandatory database, optional contents, cancellation before submission, the scheduled task warning, a retry after a server refusal, and a delayed response followed by an updated inventory.

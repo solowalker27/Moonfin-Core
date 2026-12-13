@@ -46,6 +46,9 @@ class BrandingFixture:
                 return self.reply(self.configuration)
         if path.startswith("/Branding/"):
             with self.lock:
+                if path == "/Branding/Splashscreen" and not self.prefix and not target.query and self.is_admin() \
+                        and not self.revoked and self.configuration.get("SplashscreenEnabled") is True:
+                    return self.reply({}, 404)
                 self.rejected.append("Unexpected splash or public configuration request")
             return self.reply({}, 404)
         super().do_GET()

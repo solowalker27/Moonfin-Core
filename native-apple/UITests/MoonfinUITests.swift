@@ -1969,6 +1969,127 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinSplashRendersImportsAndRemovesOnlyTheConfirmedImage() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_SPLASH_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Jellyfin splash image fixture.")
+        }
+        struct SplashReceipt: Decodable {
+            struct Write: Decodable {
+                let method: String
+                let path: String
+                let mime: String?
+                let digest: String?
+            }
+            struct ConfigurationWrite: Decodable {}
+            struct RedirectHit: Decodable { let method: String; let authorization: Bool }
+
+            let reads: [String?]
+            let writes: [Write]
+            let rejected: [String]
+            let configurationWrites: [ConfigurationWrite]
+            let otherWrites: [Receipt.Write]
+            let redirectHits: [RedirectHit]
+        }
+        func control(_ path: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent(path))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> SplashReceipt {
+            try JSONDecoder().decode(SplashReceipt.self, from: try await control("splash-fixture/state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["admin.branding.open"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Branding"].waitForExistence(timeout: 10))
+        let preview = app.images["admin.branding.splash.preview"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 8), "Branding must render the authorized server splash image.")
+        XCTAssertEqual(preview.value as? String, "96 by 54 pixels")
+
+        let choose = app.buttons["admin.branding.splash.choose"].firstMatch
+        let pending = app.images["admin.branding.splash.pending"].firstMatch
+        let save = app.buttons["admin.branding.splash.upload"].firstMatch
+        let refresh = app.buttons["admin.branding.splash.refresh"].firstMatch
+        func importImage() {
+            tap(choose, in: app)
+            let named = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "MoonfinSplashFixture")).firstMatch
+            if !named.exists {
+                let browse = app.buttons["Browse"].firstMatch
+                if browse.waitForExistence(timeout: 5) { browse.tap() }
+                let local = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "On My iPhone")).firstMatch
+                if local.waitForExistence(timeout: 5) { local.tap() }
+                let folder = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Moonfin Test Attachments")).firstMatch
+                if folder.waitForExistence(timeout: 5) { folder.tap() }
+            }
+            XCTAssertTrue(named.waitForExistence(timeout: 10), "The synthetic PNG must be seeded in local Files. \(app.debugDescription)")
+            named.tap()
+            XCTAssertTrue(pending.waitForExistence(timeout: 10))
+            XCTAssertEqual(pending.value as? String, "160 by 90 pixels")
+        }
+
+        importImage()
+        let staged = try await state()
+        XCTAssertEqual(staged.reads.count, 1)
+        XCTAssertTrue(staged.writes.isEmpty)
+        _ = try await control("branding-fixture/revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(pending.exists)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.reads, staged.reads)
+        XCTAssertTrue(revoked.writes.isEmpty)
+        _ = try await control("branding-fixture/restore")
+        tap(refresh, in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        importImage()
+        tap(save, in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        XCTAssertEqual(preview.value as? String, "160 by 90 pixels")
+        let uploaded = try await state()
+        XCTAssertEqual(uploaded.writes.map(\.method), ["POST"])
+        XCTAssertEqual(uploaded.writes.first?.mime, "image/png")
+        XCTAssertEqual(uploaded.reads.last ?? nil, uploaded.writes.first?.digest)
+
+        let remove = app.buttons["admin.branding.splash.remove"].firstMatch
+        let prompt = app.alerts["Remove Splash Image?"].firstMatch
+        let confirm = prompt.buttons["Remove Splash Image"].firstMatch
+        tap(remove, in: app)
+        let cancel = prompt.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 6))
+        cancel.tap()
+        let canceled = try await state()
+        XCTAssertEqual(canceled.writes.map(\.method), ["POST"])
+        tap(remove, in: app)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 6))
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["No custom splashscreen"].waitForExistence(timeout: 8))
+        XCTAssertFalse(preview.exists)
+        let removed = try await state()
+        XCTAssertEqual(removed.writes.map(\.method), ["POST", "DELETE"])
+        XCTAssertTrue(removed.writes.allSatisfy { $0.path == "/Branding/Splashscreen" })
+        XCTAssertGreaterThan(removed.reads.count, uploaded.reads.count)
+        XCTAssertNil(removed.reads.last ?? nil)
+
+        _ = try await control("splash-fixture/redirect")
+        tap(refresh, in: app)
+        XCTAssertTrue(app.staticTexts["Couldn’t Load Splash Image"].waitForExistence(timeout: 8))
+        let final = try await state()
+        XCTAssertEqual(final.writes.map(\.method), ["POST", "DELETE"])
+        XCTAssertTrue(final.redirectHits.isEmpty)
+        XCTAssertTrue(final.rejected.isEmpty)
+        XCTAssertTrue(final.configurationWrites.isEmpty)
+        XCTAssertTrue(final.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testBrandingRequiresExplicitSavesAndPreservesFreshConfiguration() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_BRANDING_FIXTURE_URL"],
               let fixture = URL(string: input), fixture.host == "127.0.0.1" else {
@@ -2033,6 +2154,10 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         XCTAssertFalse(save.isEnabled)
         XCTAssertEqual(splash.exists, !emby)
         XCTAssertEqual(saveSplash.exists, !emby)
+        if emby {
+            XCTAssertFalse(app.buttons["admin.branding.splash.choose"].exists)
+            XCTAssertFalse(app.buttons["admin.branding.splash.remove"].exists)
+        }
         tap(disclaimer, in: app)
         disclaimer.typeText(" from Moonfin")
         let editedDisclaimer = try XCTUnwrap(disclaimer.value as? String)
@@ -2057,6 +2182,7 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
             XCTAssertEqual(independent.posts.first?.disclaimer, "Hello")
             XCTAssertNil(independent.posts.first?.css)
             XCTAssertEqual(independent.posts.first?.splash, true)
+            XCTAssertTrue(app.staticTexts["No custom splashscreen"].waitForExistence(timeout: 8))
             XCTAssertTrue(save.isEnabled, "Saving the splash setting must leave the web draft pending.")
         }
 

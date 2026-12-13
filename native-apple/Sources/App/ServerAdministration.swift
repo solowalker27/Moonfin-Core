@@ -41,16 +41,7 @@ struct ServerAdministrationClient: Sendable {
         accept: String = "application/json", contentType: String? = nil, isCurrent: CurrentScope? = nil,
         notFoundError: (any Error)? = nil, timeout: TimeInterval? = nil, includeServerMessage: Bool = false
     ) async throws -> Data {
-        try await checkScope(isCurrent)
-        let authorized: Bool
-        do {
-            authorized = try await isAdministrator()
-        } catch {
-            try await checkScope(isCurrent)
-            throw error
-        }
-        try await checkScope(isCurrent)
-        guard authorized else { throw MediaServerError.http(403) }
+        try await confirmAdministrator(isCurrent)
         var request = try server.request(path: path, query: query, method: method, body: body)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         if let timeout { request.timeoutInterval = timeout }
@@ -67,6 +58,61 @@ struct ServerAdministrationClient: Sendable {
         }
         try await checkScope(isCurrent)
         return data
+    }
+
+    func jellyfinSplashRequest(_ operation: JellyfinSplashOperation,
+                               isCurrent: @escaping CurrentScope) async throws -> JellyfinSplashPicture? {
+        guard providerKind == .jellyfin else { throw AdministrationBrandingError.unsupported }
+        let branding = try await brandingConfiguration(isCurrent: isCurrent)
+        guard branding.splashEnabled else { throw JellyfinSplashError.disabled }
+        try await confirmAdministrator(isCurrent)
+
+        let upload = operation.upload
+        var request = try server.request(path: ["Branding", "Splashscreen"], method: operation.method,
+                                         body: upload?.bytes.base64EncodedData())
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.httpShouldHandleCookies = false
+        request.timeoutInterval = 20
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        request.setValue(JellyfinSplashFormat.acceptedMIMEs, forHTTPHeaderField: "Accept")
+        if let upload { request.setValue(upload.format.rawValue, forHTTPHeaderField: "Content-Type") }
+
+        let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+        defer { bytes.task.cancel() }
+        try await checkScope(isCurrent)
+        guard response.url == request.url else { throw MediaServerError.invalidResponse }
+        guard case .preview = operation else {
+            guard response.statusCode == 204 else { throw MediaServerError.http(response.statusCode) }
+            return nil
+        }
+        if response.statusCode == 404 {
+            try await confirmAdministrator(isCurrent)
+            return nil
+        }
+        guard response.statusCode == 200 else { throw MediaServerError.http(response.statusCode) }
+        let declaredMIME = response.value(forHTTPHeaderField: "Content-Type")
+        guard JellyfinSplashFormat(contentType: declaredMIME) != nil else { throw JellyfinSplashError.invalidImage }
+        let data = try await withTaskCancellationHandler {
+            try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
+                                                  limit: JellyfinSplashPicture.maximumBytes, oversizedError: JellyfinSplashError.invalidImage)
+        } onCancel: {
+            bytes.task.cancel()
+        }
+        try await confirmAdministrator(isCurrent)
+        return try JellyfinSplashPicture(data, declaredMIME: declaredMIME)
+    }
+
+    private func confirmAdministrator(_ isCurrent: CurrentScope?) async throws {
+        try await checkScope(isCurrent)
+        let authorized: Bool
+        do {
+            authorized = try await isAdministrator()
+        } catch {
+            try await checkScope(isCurrent)
+            throw error
+        }
+        try await checkScope(isCurrent)
+        guard authorized else { throw MediaServerError.http(403) }
     }
 
     func plexArtworkRequest(_ route: PlexCatalog.Route, isCurrent: @escaping CurrentScope) async throws -> Data {

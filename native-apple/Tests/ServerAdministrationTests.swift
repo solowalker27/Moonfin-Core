@@ -1448,6 +1448,59 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testJellyfinSplashValidatesImageDeclarationsAndPreservesExactUploadBytes() throws {
+        let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAGAAAAA2CAIAAAC3LQuFAAAAbUlEQVR4nO3QMQ0AIADAMMQgDnGIxAEPBzuaTMDSMdfWpfH9IB4gQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQIDCAQL01gEqpa9puvo76gAAAABJRU5ErkJggg=="))
+        let upload = try JellyfinSplashUpload.prepare(png, fileName: "Fixture.PNG")
+        XCTAssertEqual(upload.bytes, png)
+        XCTAssertEqual(upload.format, .png)
+        XCTAssertEqual(upload.picture.width, 96)
+        XCTAssertEqual(upload.picture.height, 54)
+        XCTAssertEqual(upload.picture.image.width, 96)
+        XCTAssertEqual(try JellyfinSplashPicture(png, declaredMIME: "image/png; charset=utf-8").identity, upload.picture.identity)
+        for unsupported in [nil, "application/octet-stream", "image/jpeg", "image/svg+xml"] as [String?] {
+            XCTAssertThrowsError(try JellyfinSplashPicture(png, declaredMIME: unsupported))
+        }
+        for fileName in ["Fixture", "Fixture.svg", "Fixture.jpg", "Fixture.bmp"] {
+            XCTAssertThrowsError(try JellyfinSplashUpload.prepare(png, fileName: fileName))
+        }
+        let source = ["jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "gif": "image/gif",
+                      "webp": "image/webp", "bmp": "image/bmp"]
+        for (extensionName, mime) in source {
+            XCTAssertEqual(JellyfinSplashFormat(fileExtension: extensionName)?.rawValue, mime)
+        }
+        let oversize = Data(repeating: 0, count: JellyfinSplashPicture.maximumBytes + 1)
+        XCTAssertThrowsError(try JellyfinSplashUpload.prepare(oversize, fileName: "Fixture.png"))
+        XCTAssertThrowsError(try JellyfinSplashUpload.prepare(png.prefix(20), fileName: "Truncated.png"))
+    }
+
+    func testJellyfinSplashRequiresAnEnabledAuthorizedConfigurationBeforeAssetTraffic() async throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let trace = MediaSummaryTrace()
+            let client = makeClient(kind: kind) { request in
+                try Self.assertReadRequest(request)
+                await trace.record(request)
+                switch request.url?.path {
+                case "/media/Users/Me": return Self.adminPolicy
+                case "/media/System/Configuration/branding":
+                    return Data(#"{"SplashscreenEnabled":false,"SplashscreenLocation":"https://untrusted.test/image.png"}"#.utf8)
+                default:
+                    XCTFail("A disabled or non-Jellyfin provider must not request an asset.")
+                    throw MediaServerError.invalidResponse
+                }
+            }
+            do {
+                _ = try await client.jellyfinSplashPreview(isCurrent: { true })
+                XCTFail("An unsupported or disabled provider cannot read the asset.")
+            } catch JellyfinSplashError.disabled {
+                XCTAssertEqual(kind, .jellyfin)
+            } catch AdministrationBrandingError.unsupported {
+                XCTAssertEqual(kind, .emby)
+            }
+            let paths = await trace.requests.compactMap(\.path)
+            XCTAssertEqual(paths, kind == .jellyfin ? ["/media/Users/Me", "/media/System/Configuration/branding"] : [])
+        }
+    }
+
     private static let adminPolicy = Data(#"{"Policy":{"IsAdministrator":true,"IsDisabled":false}}"#.utf8)
     private static let bookCountQuery = [
         "IncludeItemTypes": "Book", "Recursive": "true", "Limit": "1", "EnableTotalRecordCount": "true",
