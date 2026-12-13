@@ -14,7 +14,17 @@ enum TitleArtworkError: LocalizedError {
     }
 }
 
-struct TitleArtworkClient: Sendable {
+protocol RemoteTitleArtworkSource: Sendable {
+    func remoteKinds(for itemType: String) -> [TitleArtworkClient.Kind]
+    func remoteImages(itemID: String, type: TitleArtworkClient.Kind,
+                      isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws -> TitleArtworkClient.RemoteChoices
+    func useRemoteImage(itemID: String, image: TitleArtworkClient.RemoteImage,
+                        isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws
+    func remotePreview(for image: TitleArtworkClient.RemoteImage, thumbnail: Bool,
+                       isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws -> CGImage
+}
+
+struct TitleArtworkClient: RemoteTitleArtworkSource {
     enum Kind: String, CaseIterable, Decodable, Identifiable, Sendable {
         case primary = "Primary", backdrop = "Backdrop", logo = "Logo", thumbnail = "Thumb", banner = "Banner"
         case art = "Art", disc = "Disc"
@@ -77,17 +87,29 @@ struct TitleArtworkClient: Sendable {
             let type: Kind
             let provider: String
             let url: String
+            let originalKey: String?
+
+            init(itemID: String, type: Kind, provider: String, url: String, originalKey: String? = nil) {
+                self.itemID = itemID
+                self.type = type
+                self.provider = provider
+                self.url = url
+                self.originalKey = originalKey
+            }
 
             static func == (lhs: Self, rhs: Self) -> Bool {
-                lhs.itemID == rhs.itemID && lhs.type == rhs.type && lhs.provider == rhs.provider
+                lhs.itemID == rhs.itemID && lhs.type == rhs.type
+                    && lhs.provider.utf8.elementsEqual(rhs.provider.utf8)
                     && lhs.url.utf8.elementsEqual(rhs.url.utf8)
+                    && lhs.originalKey.map { Data($0.utf8) } == rhs.originalKey.map { Data($0.utf8) }
             }
 
             func hash(into hasher: inout Hasher) {
                 hasher.combine(itemID)
                 hasher.combine(type)
-                hasher.combine(provider)
+                hasher.combine(Data(provider.utf8))
                 hasher.combine(Data(url.utf8))
+                hasher.combine(originalKey.map { Data($0.utf8) })
             }
         }
 
@@ -98,9 +120,10 @@ struct TitleArtworkClient: Sendable {
         let language: String?
         let communityRating: Double?
         let voteCount: Int?
+        var providerLabel: String? = nil
 
         var type: Kind { id.type }
-        var provider: String { id.provider }
+        var provider: String { providerLabel ?? id.provider }
         var dimensions: String? {
             guard let width, let height, width > 0, height > 0 else { return nil }
             return "\(width) × \(height)"
@@ -356,18 +379,31 @@ struct TitleArtworkClient: Sendable {
                        isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws -> CGImage {
         guard await isCurrent(), !Task.isCancelled else { throw CancellationError() }
         guard let preview = remotePreviewRequest(for: image, thumbnail: thumbnail) else { throw TitleArtworkError.invalidImage }
+        if preview.requiresServerAuthorization, session.kind == .plex {
+            guard await administration.hasPlexArtworkAccess(isCurrent: isCurrent) else { throw MediaServerError.http(403) }
+        }
+        return try await Self.readRemotePreview(preview, thumbnail: thumbnail, isCurrent: isCurrent)
+    }
+
+    private final class NoPreviewRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    static func readRemotePreview(_ preview: RemotePreviewRequest, thumbnail: Bool, allowPublicRedirects: Bool = true,
+                                  isCurrent: @escaping @Sendable () async -> Bool) async throws -> CGImage {
+        guard await isCurrent(), !Task.isCancelled else { throw CancellationError() }
         let body: URLSession.AsyncBytes
         let response: URLResponse
         if preview.requiresServerAuthorization {
-            if session.kind == .plex {
-                guard await administration.hasPlexArtworkAccess(isCurrent: isCurrent) else { throw MediaServerError.http(403) }
-                guard await isCurrent(), !Task.isCancelled else { throw CancellationError() }
-            }
             let authenticated = try await MediaServer.stream(for: preview.request)
             body = authenticated.0
             response = authenticated.1
         } else {
-            (body, response) = try await Self.publicImages.bytes(for: preview.request)
+            let delegate = allowPublicRedirects ? nil : NoPreviewRedirects()
+            (body, response) = try await publicImages.bytes(for: preview.request, delegate: delegate)
         }
         defer { body.task.cancel() }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {

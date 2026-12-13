@@ -415,8 +415,9 @@ actor SiloClient {
         try await detail(id: item.id, forProfile: profile)
     }
 
-    func detail(id: String, forProfile profile: ProfileIdentity? = nil) async throws -> SiloTitle {
-        try await decoded(["catalog", "items", id], query: [URLQueryItem(name: "image_size", value: "large")], forProfile: profile)
+    func detail(id: String, fresh: Bool = false, forProfile profile: ProfileIdentity? = nil) async throws -> SiloTitle {
+        try await decoded(["catalog", "items", id], query: [URLQueryItem(name: "image_size", value: "large")],
+                          fresh: fresh, forProfile: profile)
     }
 
     func children(of item: SiloTitle, forProfile profile: ProfileIdentity? = nil) async throws -> [SiloTitle] {
@@ -466,6 +467,48 @@ actor SiloClient {
         profile.map { ProfileIdentity(id: $0.id, selection: profileSelection) }
     }
 
+    func requireArtworkAccess(forProfile expected: ProfileIdentity) async throws {
+        struct ArtworkAccount: Decodable {
+            let id: String
+            let role: String
+            let passwordChangeRequired: Bool
+
+            enum CodingKeys: String, CodingKey {
+                case id, role
+                case passwordChangeRequired = "password_change_required"
+            }
+
+            init(from decoder: Decoder) throws {
+                let values = try decoder.container(keyedBy: CodingKeys.self)
+                id = try values.identifier(forKey: .id)
+                role = try values.decode(String.self, forKey: .role)
+                passwordChangeRequired = try values.decode(Bool.self, forKey: .passwordChangeRequired)
+            }
+        }
+
+        let account: ArtworkAccount = try await decoded(["account", "me"], scope: .account, fresh: true, forProfile: expected)
+        guard activeProfile == expected else { throw CancellationError() }
+        guard account.role == "admin", !account.passwordChangeRequired,
+              persistence.map({ $0.0.accountID == account.id }) ?? true else { throw SiloClientError.http(403) }
+        let profiles: SiloItems<SiloProfile> = try await decoded(["profiles"], fresh: true, forProfile: expected)
+        let primary = profiles.items.filter(\.isPrimary)
+        guard primary.count == 1, let selected = primary.first, selected.id == expected.id, !selected.isChild,
+              !selected.hasPIN || profile?.proof?.isEmpty == false else { throw SiloClientError.http(403) }
+    }
+
+    func publicArtworkPreviewURL(_ raw: String, forProfile expected: ProfileIdentity) -> URL? {
+        guard activeProfile == expected, let tokens, (1...8_192).contains(raw.utf8.count),
+              raw == raw.trimmingCharacters(in: .whitespacesAndNewlines),
+              let url = URL(string: raw, encodingInvalidCharacters: false),
+              ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+              url.host?.isEmpty == false, url.user == nil, url.password == nil, url.fragment == nil else { return nil }
+        // A provider URL can contain its own signature. Exclude any URL carrying an active Silo credential.
+        let decoded = raw.removingPercentEncoding ?? raw
+        let credentials = [tokens.access, tokens.refresh, profile?.proof].compactMap { $0 }.filter { !$0.isEmpty }
+        guard credentials.allSatisfy({ !raw.contains($0) && !decoded.contains($0) }) else { return nil }
+        return url
+    }
+
     func bindPlaybackAutomationScope(_ scope: String, toProfileID id: String) throws {
         guard let profile = activeProfile, profile.id == id else { throw CancellationError() }
         playbackAutomation = (profile, scope)
@@ -508,9 +551,10 @@ actor SiloClient {
     }
 
     func decoded<Value: Decodable>(_ path: [String], query: [URLQueryItem] = [], method: String = "GET",
-                                   body: Data? = nil, scope: Scope = .profile,
+                                   body: Data? = nil, scope: Scope = .profile, fresh: Bool = false,
                                    forProfile expectedProfile: ProfileIdentity? = nil) async throws -> Value {
-        let data = try await send(path, query: query, method: method, body: body, scope: scope, forProfile: expectedProfile)
+        let data = try await send(path, query: query, method: method, body: body, scope: scope, fresh: fresh,
+                                  forProfile: expectedProfile)
         do {
             return try JSONDecoder().decode(Value.self, from: data)
         } catch {
@@ -521,10 +565,15 @@ actor SiloClient {
     @discardableResult
     func send(_ path: [String], query: [URLQueryItem] = [], method: String = "GET",
               body: Data? = nil, scope: Scope = .profile, retryUnauthorized: Bool = true,
-              timeout: TimeInterval? = nil, forProfile expectedProfile: ProfileIdentity? = nil) async throws -> Data {
+              timeout: TimeInterval? = nil, fresh: Bool = false,
+              forProfile expectedProfile: ProfileIdentity? = nil) async throws -> Data {
         try await send(scope: scope, retryUnauthorized: retryUnauthorized, forProfile: expectedProfile) { access, profile in
             var request = try request(path, query: query, method: method, body: body, access: access, profile: profile)
             if let timeout { request.timeoutInterval = timeout }
+            if fresh {
+                request.cachePolicy = .reloadIgnoringLocalCacheData
+                request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            }
             return request
         }
     }

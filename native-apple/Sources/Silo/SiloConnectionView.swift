@@ -1527,6 +1527,9 @@ struct SiloTitleView: View {
     @State private var trackSelection = PlaybackTrackSelection()
     @State private var updating = false
     @State private var updateError: String?
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @State private var artworkAccess: TitleSectionRequest?
+    @State private var showingArtwork = false
     @State private var showingAddToCollection = false
 
     private var titleSectionRequest: TitleSectionRequest? {
@@ -1539,6 +1542,10 @@ struct SiloTitleView: View {
         guard let trackPickerScope, trackPickerScope == titleSectionRequest else { return nil }
         let id = selectedFileID ?? defaultTrackFileID
         return versions.first { $0.id == id }
+    }
+
+    private var artworkRequest: TitleSectionRequest? {
+        kidsModePolicy.enabled ? nil : titleSectionRequest
     }
 
     private var seriesEpisodeRequest: TitleSectionRequest? {
@@ -1572,6 +1579,12 @@ struct SiloTitleView: View {
                 }
                 if title.kind != .unknown {
                     actions(for: title)
+                }
+                if let artworkAccess, artworkAccess == artworkRequest {
+                    Button("Edit Artwork", systemImage: "photo.on.rectangle.angled") {
+                        showingArtwork = true
+                    }
+                    .accessibilityIdentifier("silo.artwork.edit")
                 }
                 collectionMembershipSection
                 if let detail, let detailsProfile, !detail.credits.isEmpty {
@@ -1626,6 +1639,32 @@ struct SiloTitleView: View {
                     membershipRevision += 1
                 }
             }
+        }
+        .sheet(isPresented: $showingArtwork) {
+            if let request = artworkAccess, request == artworkRequest, let detail {
+                NavigationStack {
+                    let source = SiloTitleArtworkSource(server: client, profile: request.profile,
+                                                        itemID: request.titleID, kind: detail.kind)
+                    RemoteTitleArtworkBrowser(client: source, itemID: request.titleID, itemType: detail.kind.rawValue,
+                                              isCurrent: { request == artworkRequest }) {
+                        Task { await load() }
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { showingArtwork = false }
+                        }
+                    }
+                }
+            }
+        }
+        .task(id: artworkRequest) {
+            artworkAccess = nil
+            guard let request = artworkRequest else { return }
+            do {
+                try await client.requireArtworkAccess(forProfile: request.profile)
+                guard !Task.isCancelled, artworkRequest == request else { return }
+                artworkAccess = request
+            } catch {}
         }
         .fullScreenCover(item: $presentation, onDismiss: { Task { await load() } }) { selected in
             SiloPlaybackCover(client: client, presentation: selected, onSessionError: onSessionError)

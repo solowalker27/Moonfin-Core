@@ -169,7 +169,7 @@ struct TitleArtworkEditorView: View {
     }
 }
 
-private struct RemoteTitleArtworkBrowser: View {
+struct RemoteTitleArtworkBrowser: View {
     private enum Resolution: String, CaseIterable, Identifiable {
         case any = "All Sizes", high = "1080p or Higher", medium = "720p to 1079p", low = "Below 720p"
         var id: Self { self }
@@ -190,7 +190,7 @@ private struct RemoteTitleArtworkBrowser: View {
         let revision: Int
     }
 
-    let client: TitleArtworkClient
+    let client: any RemoteTitleArtworkSource
     let itemID: String
     let itemType: String
     let isCurrent: ServerAdministrationClient.CurrentScope
@@ -313,7 +313,7 @@ private struct RemoteTitleArtworkBrowser: View {
 }
 
 private struct RemoteTitleArtworkPreview: View {
-    let client: TitleArtworkClient
+    let client: any RemoteTitleArtworkSource
     let itemID: String
     let artwork: TitleArtworkClient.RemoteImage
     let isCurrent: ServerAdministrationClient.CurrentScope
@@ -377,7 +377,7 @@ private struct RemoteTitleArtworkPreview: View {
 }
 
 private struct RemoteTitleArtworkImage: View {
-    let client: TitleArtworkClient
+    let client: any RemoteTitleArtworkSource
     let artwork: TitleArtworkClient.RemoteImage
     let thumbnail: Bool
     let isCurrent: ServerAdministrationClient.CurrentScope

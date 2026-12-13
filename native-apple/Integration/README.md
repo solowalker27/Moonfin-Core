@@ -133,6 +133,8 @@ The signed tests seek across Plex parts on the whole-title clock, distinguish pa
 
 ## Silo contract fixtures
 
+Run `python3 native-apple/Integration/run-silo-artwork-fixture.py --port 0` and set `TEST_RUNNER_MOONFIN_SILO_ARTWORK_FIXTURE_URL` to its printed address for `SiloPlaybackUITests/testSiloPrimaryAdministratorAppliesOnlyFreshCanonicalArtwork`. The disposable fixture verifies the primary profile’s PIN scope, a paginated exact provider choice, credential-free preview, and zero writes after cancellation, artwork replacement, role revocation, or a canonical title-type change.
+
 Run `python3 native-apple/Integration/run-silo-fixture.py` to serve the local account and MP4 playback fixture. Set `TEST_RUNNER_MOONFIN_SILO_FIXTURE_URL` to the printed address when running `MoonfinNativeUITests/SiloPlaybackUITests`. The scenarios cover password and household PIN sign-in, device approval, byte-range playback, progress reporting, and switching quality at the current source position.
 
 Pass `--subtitles` and use the same environment variable for `SiloPlaybackUITests/testSelectsSiloSidecarsOnTheSourceClockAndAcrossPlansAndProfiles`. The signed in-player test verifies that the PIN-protected profile can select a text sidecar, that a quality replan retains the requested caption on the source timeline, that Off clears it, and that switching profiles opens the newly authorized file and its captions. `SiloPlaybackSubtitleTests` checks the published URL scope and rejects responses from a retired plan or profile.

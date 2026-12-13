@@ -7,6 +7,81 @@ import UIKit
 
 final class SiloPlaybackUITests: XCTestCase {
     @MainActor
+    func testSiloPrimaryAdministratorAppliesOnlyFreshCanonicalArtwork() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_ARTWORK_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Silo artwork fixture.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        let edit = app.buttons["silo.artwork.edit"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 12), "The primary Silo administrator needs an artwork picker.")
+        tap(edit)
+        tap(app.buttons["artwork.remote.category"])
+        XCTAssertFalse(app.buttons["Banner"].exists)
+        tap(app.buttons["Backdrop"])
+        let choice = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@",
+            "artwork.remote.option", "TheMovieDb")).firstMatch
+
+        struct Receipt: Decodable {
+            let applied: [[String: String]]
+            let writes: [[String: String]]
+            let previews: [String]
+            let rejected: [String]
+            let routes: [String]
+            let profiles: [String]
+            let accountReads: Int
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/silo-artwork"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func change(_ state: String) async throws {
+            let (_, response) = try await URLSession.shared.data(
+                from: address.appendingPathComponent("fixture/artwork-state/\(state)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+        func expectRejected(_ state: String, expecting explanation: String? = nil) async throws {
+            try await change(state)
+            tap(app.buttons["artwork.remote.apply"])
+            XCTAssertTrue(app.alerts["Couldn’t Apply Artwork"].waitForExistence(timeout: 10))
+            if let explanation { XCTAssertTrue(app.staticTexts[explanation].exists) }
+            let refused = try await receipt()
+            XCTAssertTrue(refused.writes.isEmpty, "A stale choice or unauthorized profile must fail before sending POST.")
+            tap(app.alerts.buttons["OK"])
+        }
+
+        tap(choice)
+        XCTAssertTrue(app.images["artwork.remote.preview"].waitForExistence(timeout: 10))
+        tap(app.buttons["artwork.remote.cancel"])
+        let cancelled = try await receipt()
+        XCTAssertTrue(cancelled.writes.isEmpty)
+        tap(choice)
+        try await expectRejected("replace",
+            expecting: "The artwork changed on the server. Refresh the list and review the image again.")
+        tap(app.buttons["artwork.remote.cancel"])
+        tap(app.buttons["artwork.remote.refresh"])
+        tap(choice)
+        try await expectRejected("denied")
+        try await expectRejected("wrong-kind")
+        try await change("true-kind")
+        tap(app.buttons["artwork.remote.apply"])
+        XCTAssertTrue(edit.waitForExistence(timeout: 12))
+
+        let saved = try await receipt()
+        XCTAssertEqual(saved.applied, [["original_url": "tmdb://backdrop/1%2Bstill", "type": "backdrop",
+                                       "provider_id": "tmdb"]])
+        XCTAssertEqual(saved.writes, saved.applied)
+        XCTAssertTrue(saved.previews.contains("/backdrop.png?sig=test%2Braw+tail"))
+        XCTAssertTrue(saved.rejected.isEmpty)
+        XCTAssertTrue(saved.routes.contains("/api/v2/admin/items/movie-fixture/images?limit=200&cursor=page-two"))
+        XCTAssertEqual(Set(saved.profiles), ["fixture-family"])
+        XCTAssertGreaterThan(saved.accountReads, 4)
+    }
+
+    @MainActor
     func testSiloChromecastOwnsItsSourceClockAndPlaybackLease() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_CHROMECAST_FIXTURE_URL"],
               let address = URL(string: input), address.host() == "127.0.0.1" else {

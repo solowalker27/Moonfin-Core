@@ -342,6 +342,7 @@
 		3D66117D6ADC6B4FC73D9E2A /* DownloadActivityUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8924F7E4830290E6E31B3FD3 /* DownloadActivityUITests.swift */; };
 		3DA03083ADBD510AE6F00C88 /* PlexRemoteSubtitleDownloadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BACCA36C29E09CDF1168B05 /* PlexRemoteSubtitleDownloadTests.swift */; };
 		3DE1EC13C624D6C061B1E1F5 /* DownloadQueueUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE630B1799159FB5F69202EB /* DownloadQueueUITests.swift */; };
+		3E5AD5D2F1BD417A46837484 /* SiloTitleArtworkSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = D25AF03F140F471522DBC636 /* SiloTitleArtworkSource.swift */; };
 		3E6AC2009F3EBDCD9397192E /* ReaderContentsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD63C0962122B2E76E5B5B1C /* ReaderContentsSheet.swift */; };
 		3ECDADC9502F87650CC06034 /* PlaybackChromeVisibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2540FE73096AF2F3F9DD41B1 /* PlaybackChromeVisibility.swift */; };
 		3ED1D65B9BB4F5F5CBF90A8F /* NativeThemeTypographyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 016860180EDC9F58AE0A3E54 /* NativeThemeTypographyTests.swift */; };
@@ -888,6 +889,7 @@
 		9F1CB5EF1A10619D939F122C /* SeerrRequestManagement.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6239FB001BCB9401AA90764 /* SeerrRequestManagement.swift */; };
 		9F4CABCFBA8ADD4ED9A4EF41 /* MoonbaseLiveTVConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E82D6C3D917C3241EBBE5F3 /* MoonbaseLiveTVConnection.swift */; };
 		9F6281752FA6EEFADF3DA425 /* MoonbaseMessageEvents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 689FC3506F36FD704965B573 /* MoonbaseMessageEvents.swift */; };
+		9F7160DC92F27755F158C34E /* SiloTitleArtworkSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = D25AF03F140F471522DBC636 /* SiloTitleArtworkSource.swift */; };
 		9F80BA1DE88F5BE1DFBDA931 /* DownloadCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57A1B8AD3B799DAE54046848 /* DownloadCatalogTests.swift */; };
 		9F8800C3EC95C6F42427F173 /* NativeGameAnalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71D945198E967FC127E7880E /* NativeGameAnalogTests.swift */; };
 		9F9264D3073419A7FA60DA2F /* BookProgress.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3857A520F7B848C209C22AB4 /* BookProgress.swift */; };
@@ -2168,6 +2170,7 @@
 		D092E7100FB8DB00AA9F4E53 /* LibraryFacetFilterMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryFacetFilterMenu.swift; sourceTree = "<group>"; };
 		D1D3E475ADE040E921183168 /* ReleaseCalendarActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReleaseCalendarActions.swift; sourceTree = "<group>"; };
 		D232E359D677460A00310A98 /* DownloadTransferProgress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadTransferProgress.swift; sourceTree = "<group>"; };
+		D25AF03F140F471522DBC636 /* SiloTitleArtworkSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiloTitleArtworkSource.swift; sourceTree = "<group>"; };
 		D284CE29BD6327CCD1C7848B /* AdministrationDeviceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdministrationDeviceTests.swift; sourceTree = "<group>"; };
 		D2BDBD21C2650727D5A18246 /* MoonfinNativeTVTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MoonfinNativeTVTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		D393007E1D5D3EECF8CF4620 /* DownloadVolumeStorageUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadVolumeStorageUITests.swift; sourceTree = "<group>"; };
@@ -2997,6 +3000,7 @@
 				699B576B4B77420ECEA3CC76 /* SiloSimilarTitlesView.swift */,
 				8A8F79676212FE627A493DED /* SiloStartup.swift */,
 				8390CEBD09C961C975218B16 /* SiloStillWatchingState.swift */,
+				D25AF03F140F471522DBC636 /* SiloTitleArtworkSource.swift */,
 			);
 			path = Silo;
 			sourceTree = "<group>";
@@ -4263,6 +4267,7 @@
 				49ACD081542A14810F79AA3A /* SiloSimilarTitlesView.swift in Sources */,
 				1CBDDE9344C6A5D76CF64C2E /* SiloStartup.swift in Sources */,
 				12ED899ED2A4ABFD892C78E3 /* SiloStillWatchingState.swift in Sources */,
+				9F7160DC92F27755F158C34E /* SiloTitleArtworkSource.swift in Sources */,
 				F08927F3A917C1BEA2F1ADAB /* SmartDownloads.swift in Sources */,
 				A083D39E6BA4F6FBD3A1EEC3 /* StillWatching.swift in Sources */,
 				100D1123559DDE2E90F2D233 /* StreamingQuality.swift in Sources */,
@@ -4701,6 +4706,7 @@
 				E30EB3391BE2B2D5278CD88B /* SiloSimilarTitlesView.swift in Sources */,
 				FBAEA2C29451CC2628A54E97 /* SiloStartup.swift in Sources */,
 				9978C5366CA78116C20A4A81 /* SiloStillWatchingState.swift in Sources */,
+				3E5AD5D2F1BD417A46837484 /* SiloTitleArtworkSource.swift in Sources */,
 				7EA341A9D56A92BED918DB0E /* SmartDownloads.swift in Sources */,
 				93060F012FD2B66082B2E476 /* StillWatching.swift in Sources */,
 				583493447ED22D761B1166CE /* StreamingQuality.swift in Sources */,
