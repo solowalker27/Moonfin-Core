@@ -33,7 +33,7 @@ struct AchievementsClient: Sendable {
         case blockedUsers, blockUser(String), unblockUser(String)
         case messageThreads, messageConversation(String), messageHistory(String, limit: Int)
         case messageSend(String, text: String), startDirectConversation(String), createMessageGroup(AchievementGroupDraft)
-        case renameMessageGroup(String, title: String)
+        case renameMessageGroup(String, title: String), addMessageGroupMember(String, person: String)
         case friends, acceptFriend(String), friendDirectory, sendFriend(String), friendCard(String), removeFriend(String)
         case shopCatalog, powerUpInventory, purchasePowerUp(String), activatePowerUp(AchievementPowerUp)
     }
@@ -105,6 +105,13 @@ struct AchievementsClient: Sendable {
             path = user + ["conversations", id, "rename"]
             method = "POST"
             body = try JSONEncoder().encode(["Title": title])
+        case .addMessageGroupMember(let id, let person):
+            guard AchievementDirectoryPerson.isValid(id), AchievementDirectoryPerson.isValid(person),
+                  AchievementFriendRequest.key(for: person) != AchievementFriendRequest.key(for: session.userID) else {
+                throw MediaServerError.invalidURL
+            }
+            path = user + ["conversations", id, "members", person]
+            method = "POST"
         case .messageSend(let id, let draft):
             guard AchievementDirectoryPerson.isValid(id), let text = AchievementPlainText.normalized(draft) else {
                 throw MediaServerError.invalidURL
@@ -239,12 +246,20 @@ struct AchievementsClient: Sendable {
         }
     }
 
-    func renameMessageGroup(_ id: String, title: String) async -> AchievementGroupRenameReceipt {
+    func renameMessageGroup(_ id: String, title: String) async -> AchievementGroupMutationReceipt {
+        await groupMutation(.renameMessageGroup(id, title: title))
+    }
+
+    func addMessageGroupMember(_ id: String, person: String) async -> AchievementGroupMutationReceipt {
+        await groupMutation(.addMessageGroupMember(id, person: person))
+    }
+
+    private func groupMutation(_ endpoint: Endpoint) async -> AchievementGroupMutationReceipt {
         struct Reply: Decodable {
             let success: Bool
             enum CodingKeys: String, CodingKey { case success = "Success" }
         }
-        guard !Task.isCancelled, let request = try? request(.renameMessageGroup(id, title: title)) else { return .declined }
+        guard !Task.isCancelled, let request = try? request(endpoint) else { return .declined }
         do {
             let body = try await transport(request)
             return try JSONDecoder().decode(Reply.self, from: body).success ? .accepted : .declined

@@ -1,7 +1,8 @@
 import SwiftUI
 
 struct AchievementGroupDraft: Encodable, Equatable, Sendable {
-    static let memberLimit = 19
+    static let participantLimit = 20
+    static let memberLimit = participantLimit - 1
     static let titleLimit = 100
 
     let title: String?
@@ -72,7 +73,7 @@ final class AchievementGroupCreationState {
     private(set) var isWorking = false
     var isUnconfirmed: Bool { pending != nil }
 
-    func eligible(client: AchievementsClient, configuration: AchievementConfiguration) async -> Eligibility? {
+    static func eligible(client: AchievementsClient, configuration: AchievementConfiguration) async -> Eligibility? {
         guard configuration.showsFriends, !Task.isCancelled else { return nil }
         async let friends = client.friends(simpleMode: configuration.friendsAreSimple)
         async let blocked = client.blockedUsers()
@@ -91,7 +92,7 @@ final class AchievementGroupCreationState {
         issue = nil
         defer { isWorking = false }
 
-        guard let eligibility = await eligible(client: client, configuration: configuration), whileCurrent(),
+        guard let eligibility = await Self.eligible(client: client, configuration: configuration), whileCurrent(),
               !Task.isCancelled, eligibility.allows(draft),
               let inbox = await client.messageThreads(), whileCurrent(), !Task.isCancelled, inbox.isComplete else {
             if whileCurrent() && !Task.isCancelled { issue = .eligibilityChanged }
@@ -128,7 +129,7 @@ final class AchievementGroupCreationState {
 
     private func verifyPending(client: AchievementsClient, configuration: AchievementConfiguration,
                                whileCurrent: () -> Bool) async -> Destination? {
-        guard let pending, let eligibility = await eligible(client: client, configuration: configuration),
+        guard let pending, let eligibility = await Self.eligible(client: client, configuration: configuration),
               whileCurrent(), !Task.isCancelled, eligibility.allows(pending.draft),
               let latest = await client.messageThreads(), whileCurrent(), !Task.isCancelled, latest.isComplete else { return nil }
         let candidates = latest.threads.filter { thread in
@@ -257,7 +258,7 @@ struct AchievementNewGroupView: View {
     private var draft: AchievementGroupDraft? { AchievementGroupDraft(title: title, members: members) }
 
     private func load() async {
-        let latest = await creation.eligible(client: client, configuration: configuration)
+        let latest = await AchievementGroupCreationState.eligible(client: client, configuration: configuration)
         guard isCurrent, !Task.isCancelled else { return }
         eligibility = latest
         loaded = true

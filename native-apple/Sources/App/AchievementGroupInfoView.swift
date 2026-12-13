@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum AchievementGroupRenameReceipt: Sendable {
+enum AchievementGroupMutationReceipt: Sendable {
     case accepted, declined, uncertain
 }
 
@@ -8,6 +8,7 @@ enum AchievementGroupRenameReceipt: Sendable {
 @Observable
 final class AchievementGroupInfoState {
     enum Notice { case updated, changedElsewhere, unavailable, declined, checkingUnconfirmed }
+    enum AdditionNotice { case added, unavailable, declined, checkingUnconfirmed }
 
     struct Snapshot {
         let conversation: AchievementMessageConversation
@@ -15,12 +16,28 @@ final class AchievementGroupInfoState {
         var title: String { conversation.title ?? "" }
     }
 
+    struct MembershipUpdate {
+        let thread: AchievementMessageThread
+        let snapshot: Snapshot
+        let latest: AchievementMessageThreadList
+    }
+
+    private struct PendingAddition {
+        let original: Set<String>
+        let target: String
+        var expected: Set<String> { original.union([target]) }
+    }
+
     private var pendingTitles: [String: String] = [:]
+    private var pendingMembers: [String: PendingAddition] = [:]
     private var notices: [String: Notice] = [:]
+    private var additions: [String: AdditionNotice] = [:]
     private(set) var isWorking = false
 
     func hasPendingRename(for id: String) -> Bool { pendingTitles[id] != nil }
     func notice(for id: String) -> Notice? { notices[id] }
+    func hasPendingAddition(for id: String) -> Bool { pendingMembers[id] != nil }
+    func additionNotice(for id: String) -> AdditionNotice? { additions[id] }
 
     nonisolated static func normalized(_ title: String) -> String? {
         guard title.count <= AchievementGroupDraft.titleLimit else { return nil }
@@ -34,19 +51,14 @@ final class AchievementGroupInfoState {
         let viewer = client.server.session.userID
         guard let group = await client.messageConversation(thread.id), whileCurrent(), !Task.isCancelled,
               group.matches(thread, viewer: viewer), group.participantIds.count == thread.participantIDs.count + 1 else { return nil }
-        async let directory = client.friendDirectory()
-        async let blocked = client.blockedUsers()
-        let (people, blockList) = await (directory, blocked)
-        guard whileCurrent(), !Task.isCancelled, messages.inbox?.id == inboxID,
-              messages.inbox?.stillContains(thread) == true else { return nil }
-        let names = AchievementMessagesInbox.names(from: people, excluding: viewer)
-        return Snapshot(conversation: group,
-                        visibility: AchievementMessagesInbox(id: inboxID, threads: [thread], names: names, blocked: blockList))
+        return await snapshot(for: group, thread: thread, in: inboxID, client: client, whileCurrent: {
+            whileCurrent() && messages.inbox?.id == inboxID && messages.inbox?.stillContains(thread) == true
+        })
     }
 
     func rename(_ thread: AchievementMessageThread, in inboxID: UUID, from original: String, to draft: String,
                 client: AchievementsClient, messages: AchievementMessagesState, whileCurrent: () -> Bool) async -> Snapshot? {
-        guard !isWorking, !hasPendingRename(for: thread.id), whileCurrent(), !Task.isCancelled,
+        guard !isWorking, !hasPendingRename(for: thread.id), !hasPendingAddition(for: thread.id), whileCurrent(), !Task.isCancelled,
               let title = Self.normalized(draft), title != original else { return nil }
         isWorking = true
         notices[thread.id] = nil
@@ -85,6 +97,85 @@ final class AchievementGroupInfoState {
         return result
     }
 
+    func candidates(for thread: AchievementMessageThread, in inboxID: UUID, client: AchievementsClient,
+                    configuration: AchievementConfiguration, messages: AchievementMessagesState,
+                    whileCurrent: () -> Bool) async -> [AchievementFriendRequest]? {
+        guard let group = await load(thread, in: inboxID, client: client, messages: messages, whileCurrent: whileCurrent),
+              group.conversation.participantIds.count < AchievementGroupDraft.participantLimit,
+              let eligible = await AchievementGroupCreationState.eligible(client: client, configuration: configuration),
+              whileCurrent(), !Task.isCancelled else { return nil }
+        let present = Set(group.conversation.participantIds.map(AchievementFriendRequest.key(for:)))
+        return eligible.friends.filter { !present.contains($0.id) }
+    }
+
+    func addMember(_ person: AchievementFriendRequest, to thread: AchievementMessageThread, in inboxID: UUID,
+                   client: AchievementsClient, configuration: AchievementConfiguration, messages: AchievementMessagesState,
+                   whileCurrent: () -> Bool) async -> MembershipUpdate? {
+        guard !isWorking, !hasPendingRename(for: thread.id), !hasPendingAddition(for: thread.id), whileCurrent(),
+              !Task.isCancelled, AchievementDirectoryPerson.isValid(person.userID) else { return nil }
+        isWorking = true
+        additions[thread.id] = nil
+        defer { isWorking = false }
+
+        guard let candidates = await candidates(for: thread, in: inboxID, client: client, configuration: configuration,
+                                                 messages: messages, whileCurrent: whileCurrent),
+              candidates.contains(person), whileCurrent(), !Task.isCancelled else {
+            if whileCurrent() && !Task.isCancelled { additions[thread.id] = .unavailable }
+            return nil
+        }
+        pendingMembers[thread.id] = PendingAddition(original: Set(thread.participantIDs), target: person.id)
+        switch await client.addMessageGroupMember(thread.id, person: person.userID) {
+        case .declined:
+            pendingMembers[thread.id] = nil
+            if whileCurrent() && !Task.isCancelled { additions[thread.id] = .declined }
+            return nil
+        case .uncertain:
+            return nil
+        case .accepted:
+            guard whileCurrent(), !Task.isCancelled else { return nil }
+            return await verifyMember(in: thread, inboxID: inboxID, client: client, messages: messages, whileCurrent: whileCurrent)
+        }
+    }
+
+    func checkMember(in thread: AchievementMessageThread, inboxID: UUID, client: AchievementsClient,
+                     messages: AchievementMessagesState, whileCurrent: () -> Bool) async -> MembershipUpdate? {
+        guard !isWorking, hasPendingAddition(for: thread.id), whileCurrent(), !Task.isCancelled else { return nil }
+        isWorking = true
+        defer { isWorking = false }
+        let verified = await verifyMember(in: thread, inboxID: inboxID, client: client, messages: messages, whileCurrent: whileCurrent)
+        if verified == nil, whileCurrent(), !Task.isCancelled { additions[thread.id] = .checkingUnconfirmed }
+        return verified
+    }
+
+    private func verifyMember(in thread: AchievementMessageThread, inboxID: UUID, client: AchievementsClient,
+                              messages: AchievementMessagesState, whileCurrent: () -> Bool) async -> MembershipUpdate? {
+        let visible = Set(thread.participantIDs)
+        let viewer = client.server.session.userID
+        guard let pending = pendingMembers[thread.id], visible == pending.original || visible == pending.expected,
+              let latest = await client.messageThreads(), whileCurrent(), !Task.isCancelled, latest.isComplete,
+              let row = latest.threads.first(where: { $0.id == thread.id && $0.kind == .group && $0.knowsParticipants }),
+              Set(row.participantIDs) == pending.expected, let group = await client.messageConversation(thread.id),
+              whileCurrent(), !Task.isCancelled, group.matches(row, viewer: viewer),
+              group.participantIds.count == row.participantIDs.count + 1,
+              let updated = await snapshot(for: group, thread: row, in: inboxID, client: client, whileCurrent: {
+                  whileCurrent() && messages.inbox?.id == inboxID && messages.inbox?.stillContains(thread) == true
+              }) else { return nil }
+        pendingMembers[thread.id] = nil
+        additions[thread.id] = .added
+        return MembershipUpdate(thread: row, snapshot: updated, latest: latest)
+    }
+
+    private func snapshot(for group: AchievementMessageConversation, thread: AchievementMessageThread, in inboxID: UUID,
+                          client: AchievementsClient, whileCurrent: () -> Bool) async -> Snapshot? {
+        async let directory = client.friendDirectory()
+        async let blocked = client.blockedUsers()
+        let (people, blockList) = await (directory, blocked)
+        guard whileCurrent(), !Task.isCancelled else { return nil }
+        let names = AchievementMessagesInbox.names(from: people, excluding: client.server.session.userID)
+        return Snapshot(conversation: group,
+                        visibility: AchievementMessagesInbox(id: inboxID, threads: [thread], names: names, blocked: blockList))
+    }
+
     private func verify(_ thread: AchievementMessageThread, in inboxID: UUID, client: AchievementsClient,
                         messages: AchievementMessagesState, whileCurrent: () -> Bool) async -> Snapshot? {
         guard let title = pendingTitles[thread.id],
@@ -107,7 +198,7 @@ struct AchievementGroupInfoView: View {
     let inboxID: UUID
     let messages: AchievementMessagesState
     let groupInfo: AchievementGroupInfoState
-    let didConfirm: (AchievementMessageConversation) -> Void
+    let didConfirm: (AchievementMessageConversation, AchievementMessageThread?) -> Void
 
     private struct Rename {
         let original: String
@@ -121,6 +212,14 @@ struct AchievementGroupInfoView: View {
     @State private var open = true
     @State private var confirmsRename = false
     @State private var selection: Rename?
+    @State private var adoptedThread: AchievementMessageThread?
+    @State private var candidates: [AchievementFriendRequest] = []
+    @State private var loadsPicker = false
+    @State private var pickerUnavailable = false
+    @State private var presentsPicker = false
+    @State private var confirmedCandidate: AchievementFriendRequest?
+
+    private var selectedThread: AchievementMessageThread { adoptedThread ?? thread }
 
     var body: some View {
         Group {
@@ -128,7 +227,7 @@ struct AchievementGroupInfoView: View {
                 Form {
                     Section {
                         TextField("Group Name", text: $draft)
-                            .disabled(groupInfo.isWorking || hasPendingRename)
+                            .disabled(groupInfo.isWorking || hasPendingRename || hasPendingAddition)
                             .accessibilityIdentifier("achievements.messages.groupInfoTitle")
                         if draft.count > AchievementGroupDraft.titleLimit {
                             Text("Use up to 100 characters.").foregroundStyle(.secondary)
@@ -141,6 +240,14 @@ struct AchievementGroupInfoView: View {
                         .disabled(!canRename(snapshot))
                         .accessibilityIdentifier("achievements.messages.groupRename")
                         renameStatus
+                    }
+                    Section {
+                        Button("Add People", systemImage: "person.badge.plus") {
+                            Task { await pickPerson() }
+                        }
+                        .disabled(!canAdd(to: snapshot))
+                        .accessibilityIdentifier("achievements.messages.addPeople")
+                        additionStatus
                     }
                     Section("Participants") {
                         ForEach(snapshot.conversation.participantIds, id: \.self) { member in
@@ -177,6 +284,40 @@ struct AchievementGroupInfoView: View {
                 Text("Change the group name to \(selected.title) for everyone in this chat?")
             }
         }
+        .sheet(isPresented: $presentsPicker, onDismiss: submitConfirmedCandidate) {
+            NavigationStack {
+                GroupMemberPicker(candidates: candidates) { person in
+                    confirmedCandidate = person
+                    presentsPicker = false
+                }
+            }
+        }
+        .alert("Couldn’t Load Friends", isPresented: $pickerUnavailable) {
+            Button("OK", role: .cancel) {}
+        }
+    }
+
+    @ViewBuilder
+    private var additionStatus: some View {
+        if loadsPicker {
+            ProgressView("Loading Friends")
+        } else if hasPendingAddition {
+            Text("Group Addition Unconfirmed").font(.headline)
+            Text(groupInfo.additionNotice(for: selectedThread.id) == .checkingUnconfirmed
+                 ? "The updated participants haven’t been confirmed yet."
+                 : "Check Participants to verify the addition.")
+                .foregroundStyle(.secondary)
+            Button("Check Participants") { Task { await checkAddition() } }
+                .disabled(groupInfo.isWorking)
+                .accessibilityIdentifier("achievements.messages.checkParticipants")
+        } else if let notice = groupInfo.additionNotice(for: selectedThread.id) {
+            switch notice {
+            case .added: Text("Group Member Added").foregroundStyle(.secondary)
+            case .unavailable: Text("The friend or group is no longer available.")
+            case .declined: Text("Jellyfin declined the addition.")
+            case .checkingUnconfirmed: EmptyView()
+            }
+        }
     }
 
     @ViewBuilder
@@ -185,13 +326,13 @@ struct AchievementGroupInfoView: View {
             ProgressView()
         } else if hasPendingRename {
             Text("Group Rename Unconfirmed").font(.headline)
-            Text(groupInfo.notice(for: thread.id) == .checkingUnconfirmed
+            Text(groupInfo.notice(for: selectedThread.id) == .checkingUnconfirmed
                  ? "The requested name hasn’t been confirmed yet."
                  : "Check Group Name to verify the change.")
                 .foregroundStyle(.secondary)
             Button("Check Group Name") { Task { await check() } }
                 .accessibilityIdentifier("achievements.messages.groupCheckTitle")
-        } else if let notice = groupInfo.notice(for: thread.id) {
+        } else if let notice = groupInfo.notice(for: selectedThread.id) {
             switch notice {
             case .updated: Text("Group Name Updated").foregroundStyle(.secondary)
             case .changedElsewhere: Text("The group name changed. Review it before saving again.")
@@ -204,14 +345,20 @@ struct AchievementGroupInfoView: View {
 
     private var allowsGroup: Bool {
         configuration.showsFriends && profileScope.allows(in: accounts)
-            && messages.inbox?.id == inboxID && messages.inbox?.stillContains(thread) == true
+            && messages.inbox?.id == inboxID && messages.inbox?.stillContains(selectedThread) == true
     }
 
     private var isCurrent: Bool { open && allowsGroup }
-    private var hasPendingRename: Bool { groupInfo.hasPendingRename(for: thread.id) }
+    private var hasPendingRename: Bool { groupInfo.hasPendingRename(for: selectedThread.id) }
+    private var hasPendingAddition: Bool { groupInfo.hasPendingAddition(for: selectedThread.id) }
+
+    private func canAdd(to snapshot: AchievementGroupInfoState.Snapshot) -> Bool {
+        !groupInfo.isWorking && !loadsPicker && !hasPendingRename && !hasPendingAddition
+            && snapshot.conversation.participantIds.count < AchievementGroupDraft.participantLimit
+    }
 
     private func canRename(_ snapshot: AchievementGroupInfoState.Snapshot) -> Bool {
-        guard !groupInfo.isWorking, !hasPendingRename, let normalized = AchievementGroupInfoState.normalized(draft) else { return false }
+        guard !groupInfo.isWorking, !hasPendingRename, !hasPendingAddition, let normalized = AchievementGroupInfoState.normalized(draft) else { return false }
         return normalized != snapshot.title
     }
 
@@ -241,27 +388,107 @@ struct AchievementGroupInfoView: View {
     }
 
     private func load() async {
-        let result = await groupInfo.load(thread, in: inboxID, client: client, messages: messages, whileCurrent: { isCurrent })
+        let result = await groupInfo.load(selectedThread, in: inboxID, client: client, messages: messages, whileCurrent: { isCurrent })
         guard isCurrent, !Task.isCancelled else { return }
         loaded = true
         adopt(result)
     }
 
     private func rename(_ selected: Rename) async {
-        let result = await groupInfo.rename(thread, in: inboxID, from: selected.original, to: selected.title,
+        let result = await groupInfo.rename(selectedThread, in: inboxID, from: selected.original, to: selected.title,
                                            client: client, messages: messages, whileCurrent: { isCurrent })
         adopt(result)
     }
 
     private func check() async {
-        let result = await groupInfo.check(thread, in: inboxID, client: client, messages: messages, whileCurrent: { isCurrent })
+        let result = await groupInfo.check(selectedThread, in: inboxID, client: client, messages: messages, whileCurrent: { isCurrent })
         adopt(result)
+    }
+
+    private func pickPerson() async {
+        guard let snapshot, canAdd(to: snapshot), isCurrent else { return }
+        loadsPicker = true
+        defer { loadsPicker = false }
+        let available = await groupInfo.candidates(for: selectedThread, in: inboxID, client: client, configuration: configuration,
+                                                   messages: messages, whileCurrent: { isCurrent })
+        guard isCurrent, !Task.isCancelled else { return }
+        guard let available else {
+            pickerUnavailable = true
+            return
+        }
+        candidates = available
+        confirmedCandidate = nil
+        presentsPicker = true
+    }
+
+    private func submitConfirmedCandidate() {
+        guard let person = confirmedCandidate else { return }
+        confirmedCandidate = nil
+        Task { await add(person) }
+    }
+
+    private func add(_ person: AchievementFriendRequest) async {
+        let result = await groupInfo.addMember(person, to: selectedThread, in: inboxID, client: client,
+                                               configuration: configuration, messages: messages, whileCurrent: { isCurrent })
+        adopt(result)
+    }
+
+    private func checkAddition() async {
+        let result = await groupInfo.checkMember(in: selectedThread, inboxID: inboxID, client: client,
+                                                messages: messages, whileCurrent: { isCurrent })
+        adopt(result)
+    }
+
+    private func adopt(_ update: AchievementGroupInfoState.MembershipUpdate?) {
+        guard isCurrent, !Task.isCancelled, let update else { return }
+        adoptedThread = update.thread
+        snapshot = update.snapshot
+        draft = update.snapshot.title
+        didConfirm(update.snapshot.conversation, update.thread)
+        messages.updateSummaries(from: update.latest, for: inboxID, visibility: update.snapshot.visibility)
     }
 
     private func adopt(_ result: AchievementGroupInfoState.Snapshot?) {
         guard isCurrent, !Task.isCancelled, let result else { return }
         snapshot = result
         draft = result.title
-        if groupInfo.notice(for: thread.id) == .updated { didConfirm(result.conversation) }
+        if groupInfo.notice(for: selectedThread.id) == .updated { didConfirm(result.conversation, nil) }
+    }
+}
+
+
+private struct GroupMemberPicker: View {
+    let candidates: [AchievementFriendRequest]
+    let confirm: (AchievementFriendRequest) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var candidate: AchievementFriendRequest?
+    @State private var confirmsAddition = false
+
+    var body: some View {
+        Group {
+            if candidates.isEmpty {
+                ContentUnavailableView("No one left to add.", systemImage: "person.2")
+            } else {
+                List(candidates) { person in
+                    Button(person.name) {
+                        candidate = person
+                        confirmsAddition = true
+                    }
+                        .accessibilityIdentifier("achievements.messages.groupCandidate.\(person.id)")
+                }
+            }
+        }
+        .navigationTitle("Add People")
+        .alert("Add to Group?", isPresented: $confirmsAddition, presenting: candidate) { person in
+            Button("Add Person") { confirm(person) }
+            Button("Cancel", role: .cancel) { candidate = nil }
+        } message: { person in
+            Text("Add \(person.name) to this group chat?")
+        }
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel", role: .cancel) { dismiss() }
+            }
+        }
     }
 }

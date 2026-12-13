@@ -240,11 +240,15 @@ struct AchievementMessageDetailsView: View {
     @State private var state = AchievementMessageDetailsState()
     @State private var confirmsHistory = false
     @State private var opensHistory = false
+    @State private var adoptedThread: AchievementMessageThread?
+    @State private var opensGroupInfo = false
+
+    private var selectedThread: AchievementMessageThread { adoptedThread ?? thread }
 
     var body: some View {
         Group {
             if let currentInbox, state.conversation != nil {
-                let latestThread = currentInbox.threads.first { $0.id == thread.id } ?? thread
+                let latestThread = currentInbox.threads.first { $0.id == selectedThread.id } ?? selectedThread
                 List {
                     Section {
                         LabeledContent("Unread", value: unreadCount.formatted())
@@ -258,23 +262,18 @@ struct AchievementMessageDetailsView: View {
                         Button("Open History and Mark as Read") { confirmsHistory = true }
                             .accessibilityIdentifier("achievements.messages.openHistory")
                     }
-                    if thread.kind == .group, let groupInfo {
+                    if selectedThread.kind == .group, groupInfo != nil {
                         Section {
-                            NavigationLink("Group Info") {
-                                AchievementGroupInfoView(client: client, configuration: configuration, profileScope: profileScope,
-                                                         thread: thread, inboxID: inbox.id, messages: messages, groupInfo: groupInfo) { verified in
-                                    state.adopt(verified, for: thread, viewer: profileScope.session.userID)
-                                }
-                            }
-                            .accessibilityIdentifier("achievements.messages.groupInfo")
+                            Button("Group Info") { opensGroupInfo = true }
+                                .accessibilityIdentifier("achievements.messages.groupInfo")
                         }
                     }
                     if currentInbox.showsPreview(for: latestThread), let preview = latestThread.preview {
                         Section("Latest Preview") { preview }
                     }
-                    if !thread.participantIDs.isEmpty {
+                    if !selectedThread.participantIDs.isEmpty {
                         Section("Participants") {
-                            ForEach(thread.participantIDs, id: \.self) { id in
+                            ForEach(selectedThread.participantIDs, id: \.self) { id in
                                 if let name = currentInbox.name(for: id) {
                                     Text(name)
                                 } else if currentInbox.blocked?.contains(id) == true {
@@ -306,8 +305,17 @@ struct AchievementMessageDetailsView: View {
         } message: {
             Text("Jellyfin marks unread messages in this conversation as read when you open the history.")
         }
+        .navigationDestination(isPresented: $opensGroupInfo) {
+            if let groupInfo {
+                AchievementGroupInfoView(client: client, configuration: configuration, profileScope: profileScope,
+                                         thread: selectedThread, inboxID: inbox.id, messages: messages, groupInfo: groupInfo) { verified, updatedThread in
+                    if let updatedThread { adoptedThread = updatedThread }
+                    state.adopt(verified, for: updatedThread ?? selectedThread, viewer: profileScope.session.userID)
+                }
+            }
+        }
         .navigationDestination(isPresented: $opensHistory) {
-            AchievementConversationHistoryView(thread: thread, inboxID: inbox.id, client: client,
+            AchievementConversationHistoryView(thread: selectedThread, inboxID: inbox.id, client: client,
                                                configuration: configuration, profileScope: profileScope, messages: messages,
                                                delivery: delivery)
         }
@@ -315,30 +323,30 @@ struct AchievementMessageDetailsView: View {
 
     private var title: Text {
         guard let currentInbox else { return Text("Messages") }
-        if thread.kind == .group, let conversation = state.conversation {
+        if selectedThread.kind == .group, let conversation = state.conversation {
             if let title = conversation.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
                 return Text(title)
             }
             return Text("Group chat")
         }
-        return currentInbox.title(of: thread)
+        return currentInbox.title(of: selectedThread)
     }
 
     private func load() async {
-        await state.load(thread, viewer: profileScope.session.userID, whileCurrent: { allowsThread }) {
-            await client.messageConversation(thread.id)
+        await state.load(selectedThread, viewer: profileScope.session.userID, whileCurrent: { allowsThread }) {
+            await client.messageConversation(selectedThread.id)
         }
     }
 
     private var unreadCount: Int {
-        messages.inbox?.threads.first { $0.id == thread.id }?.unreadCount ?? thread.unreadCount
+        messages.inbox?.threads.first { $0.id == selectedThread.id }?.unreadCount ?? selectedThread.unreadCount
     }
 
     private var allowsThread: Bool { currentInbox != nil }
 
     private var currentInbox: AchievementMessagesInbox? {
         guard configuration.showsFriends, profileScope.allows(in: accounts), let latest = messages.inbox,
-              latest.id == inbox.id, latest.stillContains(thread), latest.canOpen(thread) else { return nil }
+              latest.id == inbox.id, latest.stillContains(selectedThread), latest.canOpen(selectedThread) else { return nil }
         return latest
     }
 }

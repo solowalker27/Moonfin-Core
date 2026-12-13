@@ -20,6 +20,7 @@ CREATED_DM = "5" * 32
 CREATED_GROUP = "6" * 32
 GROUP_MODES = ("groupnew", "grouplost")
 GROUP_INFO_MODES = ("groupinfo", "grouprenamelost")
+GROUP_ADD_MODES = ("groupadd", "groupaddlost")
 THREAD_PEOPLE = {DIRECT_THREAD: [GRACE_ID], GROUP_THREAD: [GRACE_ID, ADA_ID],
                  BLOCKED_THREAD: [BLOCKED_ID], HIDDEN_THREAD: [HIDDEN_ID]}
 BLOCKED_PATH = USER_PATH + "/blocked"
@@ -161,6 +162,7 @@ class Fixture(BaseHTTPRequestHandler):
     direct_requests = []
     group_posts = []
     group_renames = []
+    group_adds = []
     thread_release = Event()
     thread_finished = Event()
     card_media_reads = []
@@ -207,6 +209,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.save_privacy(route.query)
         elif path in BLOCK_PATHS and self.server.friends_mode == "blocking":
             self.change_block(path, route.query)
+        elif path == CONVERSATIONS_PATH + GROUP_THREAD + "/members/" + BARBARA and self.server.friends_mode in GROUP_ADD_MODES:
+            self.add_group_member(route.query)
         elif path == CONVERSATIONS_PATH + GROUP_THREAD + "/rename" and self.server.friends_mode in GROUP_INFO_MODES:
             self.rename_group(route.query)
         elif path == CONVERSATIONS_PATH.rstrip("/") and self.server.friends_mode in GROUP_MODES:
@@ -255,7 +259,8 @@ class Fixture(BaseHTTPRequestHandler):
                             "inboxReads": self.inbox_reads, "threadReads": self.thread_reads, "messageReads": self.message_reads,
                             "threadFinished": self.thread_finished.is_set(), "historyLimits": self.history_limits,
                             "messagePosts": self.message_posts, "directRequests": self.direct_requests,
-                            "groupPosts": self.group_posts, "groupRenames": self.group_renames})
+                            "groupPosts": self.group_posts, "groupRenames": self.group_renames,
+                            "groupAdds": self.group_adds})
         elif url.path == "/fixture/release-thread":
             self.thread_release.set()
             self.reply({})
@@ -314,10 +319,12 @@ class Fixture(BaseHTTPRequestHandler):
             tail = url.path.removeprefix(CONVERSATIONS_PATH)
             if tail == CREATED_GROUP and self.server.group_created:
                 self.created_group(url.query)
-            elif tail in THREAD_PEOPLE and self.server.friends_mode in ("inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES):
+            elif tail in THREAD_PEOPLE and self.server.friends_mode in ("inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES, *GROUP_ADD_MODES):
                 self.thread(tail, url.query)
             elif tail == GROUP_THREAD + "/messages" and self.server.friends_mode == "history":
                 self.history(url.query)
+            elif tail == GROUP_THREAD + "/messages" and self.server.friends_mode in GROUP_ADD_MODES:
+                self.group_add_history(url.query)
             elif tail == DIRECT_THREAD + "/messages" and self.server.friends_mode == "sending":
                 self.sent_history(url.query)
             elif tail == CREATED_DM and self.server.direct_created:
@@ -353,7 +360,7 @@ class Fixture(BaseHTTPRequestHandler):
         with self.lock:
             self.friend_reads.append(f"GET {FRIENDS_PATH}")
             if query or self.server.friends_mode not in ("ready", "simple", "directory", "directory404", "cards", "manage", "privacy",
-                                                        "privacy404", "blocking", "inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES):
+                                                        "privacy404", "blocking", "inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES, *GROUP_ADD_MODES):
                 return self.reply({}, 404)
             payload = {**FRIENDS, "SimpleMode": self.server.friends_mode == "simple"}
             if self.friend_accepts:
@@ -368,9 +375,11 @@ class Fixture(BaseHTTPRequestHandler):
                 payload["Friends"] = [{**row, "UserId": CARD_IDS[row["UserId"]]} for row in FRIENDS["Friends"]]
                 payload["Friends"][0]["NowPlaying"] = {**payload["Friends"][0]["NowPlaying"], "Id": CARD_ITEM}
                 payload["Friends"].append({"UserId": CARD_IDS["delayed"], "UserName": "Delayed Friend", "Online": False})
-            if self.server.friends_mode in GROUP_MODES:
+            if self.server.friends_mode in (*GROUP_MODES, *GROUP_ADD_MODES):
                 payload["Friends"] = [{**row, "UserId": CARD_IDS[row["UserId"]]} for row in FRIENDS["Friends"]]
                 payload["Friends"].append({"UserId": BLOCKED_ID, "UserName": "Blocked Identity", "Online": False})
+            if self.server.friends_mode in GROUP_ADD_MODES:
+                payload["Friends"].append({"UserId": BARBARA, "UserName": "Barbara", "Online": True})
             if self.server.friends_mode == "manage":
                 for group in ("Friends", "Incoming", "Outgoing"):
                     payload[group] = [{**row, "UserId": MANAGE_IDS[row["UserId"]]} for row in FRIENDS[group]
@@ -382,10 +391,10 @@ class Fixture(BaseHTTPRequestHandler):
     def inbox(self, query):
         with self.lock:
             self.inbox_reads.append(f"GET {THREADS_PATH}")
-            if query or self.server.friends_mode not in ("inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES):
+            if query or self.server.friends_mode not in ("inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES, *GROUP_ADD_MODES):
                 return self.reply({}, 404)
             names = {GRACE_ID: "Untrusted Grace Name", ADA_ID: "Untrusted Ada Name",
-                     BLOCKED_ID: "Blocked Identity", HIDDEN_ID: "Hidden Identity"}
+                     BLOCKED_ID: "Blocked Identity", HIDDEN_ID: "Hidden Identity", BARBARA: "Untrusted Barbara Name"}
             snippets = {DIRECT_THREAD: "Bring popcorn", GROUP_THREAD: "[image]", BLOCKED_THREAD: "Blocked preview",
                         HIDDEN_THREAD: "Hidden preview"}
             summaries = []
@@ -393,8 +402,8 @@ class Fixture(BaseHTTPRequestHandler):
                 if identifier == DIRECT_THREAD and self.server.friends_mode == "dmnew":
                     continue
                 is_group = identifier == GROUP_THREAD
-                if is_group and self.server.friends_mode in ("history", *GROUP_INFO_MODES):
-                    people = [*people, HIDDEN_ID, BLOCKED_ID]
+                if is_group and self.server.friends_mode in ("history", *GROUP_INFO_MODES, *GROUP_ADD_MODES):
+                    people = self.group_roster(people)
                 unread = 2 if identifier == DIRECT_THREAD else 0
                 if is_group and self.server.friends_mode == "history":
                     unread = 1 if self.history_limits else 4
@@ -427,8 +436,8 @@ class Fixture(BaseHTTPRequestHandler):
         if query:
             return self.reply({"Success": False}, 404)
         people = THREAD_PEOPLE[identifier]
-        if self.server.friends_mode in ("history", *GROUP_INFO_MODES) and identifier == GROUP_THREAD:
-            people = [*people, HIDDEN_ID, BLOCKED_ID]
+        if self.server.friends_mode in ("history", *GROUP_INFO_MODES, *GROUP_ADD_MODES) and identifier == GROUP_THREAD:
+            people = self.group_roster(people)
         self.reply({"Success": True, "Conversation": {"id": identifier,
                     "type": "group" if identifier == GROUP_THREAD else "dm",
                     "title": "Late thread" if held else self.server.group_title if identifier == GROUP_THREAD else None,
@@ -436,6 +445,26 @@ class Fixture(BaseHTTPRequestHandler):
                     "createdByUserId": GRACE_ID, "adminIds": [ADA_ID]}})
         if held:
             self.thread_finished.set()
+
+    def group_roster(self, people):
+        return [*people, HIDDEN_ID, BLOCKED_ID, *([BARBARA] if self.server.group_member_added else [])]
+
+    def add_group_member(self, query):
+        if query or not self.authorized() or int(self.headers.get("Content-Length", "0")) != 0:
+            return self.record_write()
+        with self.lock:
+            self.group_adds.append(f"POST {CONVERSATIONS_PATH}{GROUP_THREAD}/members/{BARBARA}")
+            self.server.group_member_added = True
+            if self.server.friends_mode == "groupaddlost":
+                return self.reply({}, 503)
+        self.reply({"Success": True})
+
+    def group_add_history(self, query):
+        if parse_qs(query) != {"limit": ["200"]}:
+            return self.reply({}, 400)
+        with self.lock:
+            self.history_limits.append(200)
+        self.reply({"Messages": []})
 
     def rename_group(self, query):
         if query or not self.authorized():
@@ -543,7 +572,7 @@ class Fixture(BaseHTTPRequestHandler):
     def blocked_users(self, query):
         with self.lock:
             self.block_reads.append(f"GET {BLOCKED_PATH}")
-            if query or self.server.friends_mode not in ("blocking", "inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES):
+            if query or self.server.friends_mode not in ("blocking", "inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES, *GROUP_ADD_MODES):
                 return self.reply({}, 404)
             self.reply({"Blocked": self.server.blocked_users})
 
@@ -608,7 +637,7 @@ class Fixture(BaseHTTPRequestHandler):
     def directory(self, query):
         with self.lock:
             self.directory_reads.append(f"GET {DIRECTORY_PATH}")
-            if query or self.server.friends_mode not in ("directory", "blocking", "inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES):
+            if query or self.server.friends_mode not in ("directory", "blocking", "inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES, *GROUP_ADD_MODES):
                 return self.reply({}, 404)
             self.reply(DIRECTORY)
 
@@ -788,7 +817,7 @@ if __name__ == "__main__":
     scenario.add_argument("--quests", choices=("ready", "held", "disabled", "reroll", "reroll404"))
     scenario.add_argument("--stats", choices=("ready", "held", "privacy", "empty"))
     scenario.add_argument("--shop", choices=("ready", "missing", "activation"))
-    scenario.add_argument("--friends", choices=("ready", "simple", "restricted", "off", "directory", "directory404", "cards", "manage", "privacy", "privacy404", "blocking", "inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES))
+    scenario.add_argument("--friends", choices=("ready", "simple", "restricted", "off", "directory", "directory404", "cards", "manage", "privacy", "privacy404", "blocking", "inbox", "inboxheld", "history", "sending", "dmnew", "dmexisting", *GROUP_MODES, *GROUP_INFO_MODES, *GROUP_ADD_MODES))
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.quests_mode = args.quests
@@ -801,6 +830,7 @@ if __name__ == "__main__":
         server.direct_created = False
         server.group_created = False
         server.group_title = "Film Club"
+        server.group_member_added = False
         server.activation_stock = {"XpBoost": 2, "DoubleCredit": 2, "StreakFreeze": 1}
         server.xp_boost_until = None
         server.double_credit_pending = False

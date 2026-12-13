@@ -20,6 +20,7 @@ TRANSLATION_KEYS = {
     "Start Fresh": "startOver",
     "Group Info": "chatGroupInfo",
     "Group Name": "chatGroupName",
+    "Add People": "chatAddMember",
 }
 INTERPOLATED_TRANSLATION_KEYS = {
     "Ends at %@": ("endsAt", "{time}"),

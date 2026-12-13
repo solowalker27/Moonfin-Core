@@ -473,6 +473,8 @@ The live Jellyfin runner also tests moving to HLS while paused in an EDL mute an
 
 Run `python3 native-apple/Integration/run-achievement-recap-fixture.py` and pass its printed URL as `TEST_RUNNER_MOONFIN_ACHIEVEMENT_RECAP_FIXTURE_URL` to `MoonfinNativeUITests/AchievementRecapUITests`. The signed iPhone test checks the authorized month, week and year reads, their statistics and top lists, and ignores a late Week response after the Year result.
 
+For group membership, run the same fixture with `--friends groupadd` and set `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_GROUPADD_FIXTURE_URL` for `AchievementFriendsUITests/testGroupMemberConfirmsAddingAnAcceptedFriendAndKeepsTheSameHistory`. Use a fresh fixture with `--friends groupaddlost` and `TEST_RUNNER_MOONFIN_ACHIEVEMENT_FRIENDS_GROUPADDLOST_FIXTURE_URL` for `testUncertainGroupMemberAdditionChecksParticipantsWithoutASecondPost`.
+
 For `MoonfinNativeUITests/AchievementStatsUITests`, start independent fixtures with `--stats ready`, `--stats privacy`, `--stats empty`, and `--stats held`. Pass the printed variables with the `TEST_RUNNER_` prefix. The tests check the individual records, hourly chart, permitted aggregates, optional and missing routes, and reopening while a previous record response is held.
 
 For `MoonfinNativeUITests/AchievementShopUITests`, use separate `--shop ready` and `--shop missing` fixtures and prefix their printed variables with `TEST_RUNNER_`. The first serves a disposable score bank and holds one exact power-up purchase until released. The second proves that a missing catalog keeps the loadout available.

@@ -58,6 +58,7 @@ final class AchievementFriendsUITests: XCTestCase {
         var directRequests: [String]
         var groupPosts: [GroupPost]
         var groupRenames: [[String: String]]
+        var groupAdds: [String]
         var writes: [String]
     }
 
@@ -101,6 +102,74 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
         XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
         XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    func testGroupMemberConfirmsAddingAnAcceptedFriendAndKeepsTheSameHistory() async throws {
+        let root = try fixture("GROUPADD")
+        let app = openAchievements(at: root.absoluteString)
+        try openGroupInfo(in: app)
+        try chooseGroupCandidate(in: app)
+        let alert = app.alerts["Add to Group?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8))
+        alert.buttons["Cancel"].tap()
+        let cancelled = try await receipt(at: root)
+        XCTAssertTrue(cancelled.groupAdds.isEmpty)
+        try chooseGroupCandidate(in: app)
+        alert.buttons["Add Person"].tap()
+        XCTAssertTrue(app.staticTexts["Group Member Added"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Barbara"].exists)
+        back("Film Club", in: app)
+        XCTAssertTrue(app.navigationBars["Film Club"].waitForExistence(timeout: 8))
+        try openHistory(in: app)
+        XCTAssertTrue(app.staticTexts["No messages yet."].waitForExistence(timeout: 8))
+        let verified = try await receipt(at: root)
+        XCTAssertEqual(verified.groupAdds, [expectedGroupAddition])
+        XCTAssertEqual(verified.historyLimits, [200])
+        XCTAssertTrue(verified.genericUserReads.isEmpty)
+        XCTAssertTrue(verified.messagePosts.isEmpty)
+        XCTAssertTrue(verified.writes.isEmpty)
+    }
+
+    func testUncertainGroupMemberAdditionChecksParticipantsWithoutASecondPost() async throws {
+        let root = try fixture("GROUPADDLOST")
+        let app = openAchievements(at: root.absoluteString)
+        try openGroupInfo(in: app)
+        try chooseGroupCandidate(in: app)
+        let alert = app.alerts["Add to Group?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8))
+        alert.buttons["Add Person"].tap()
+        XCTAssertTrue(app.staticTexts["Group Addition Unconfirmed"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons["achievements.messages.addPeople"].isEnabled)
+        let before = try await receipt(at: root)
+        XCTAssertEqual(before.groupAdds, [expectedGroupAddition])
+        app.buttons["achievements.messages.checkParticipants"].tap()
+        XCTAssertTrue(app.staticTexts["Group Member Added"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Barbara"].exists)
+        let verified = try await receipt(at: root)
+        XCTAssertEqual(verified.groupAdds, before.groupAdds)
+        XCTAssertTrue(verified.historyLimits.isEmpty)
+        XCTAssertTrue(verified.genericUserReads.isEmpty)
+        XCTAssertTrue(verified.messagePosts.isEmpty)
+        XCTAssertTrue(verified.writes.isEmpty)
+    }
+
+    private var expectedGroupAddition: String {
+        "POST /Plugins/AchievementBadges/users/viewer/conversations/" + String(repeating: "2", count: 32)
+            + "/members/" + String(repeating: "b", count: 32)
+    }
+
+    private func chooseGroupCandidate(in app: XCUIApplication) throws {
+        let picker = app.navigationBars["Add People"]
+        if !picker.exists {
+            let add = app.buttons["achievements.messages.addPeople"].firstMatch
+            try XCTUnwrap(add.waitForExistence(timeout: 8) ? add : nil, "Missing native Add People action").tap()
+        }
+        XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
+        let barbara = app.buttons["achievements.messages.groupCandidate." + String(repeating: "b", count: 32)].firstMatch
+        XCTAssertFalse(app.buttons["achievements.messages.groupCandidate." + String(repeating: "d", count: 32)].exists)
+        XCTAssertFalse(app.buttons["achievements.messages.groupCandidate." + String(repeating: "8", count: 32)].exists)
+        XCTAssertFalse(app.buttons["achievements.messages.groupCandidate." + String(repeating: "c", count: 32)].exists)
+        try XCTUnwrap(barbara.waitForExistence(timeout: 8) ? barbara : nil, "Missing accepted candidate").tap()
     }
 
     func testGroupInfoMasksUnknownParticipantsAndRenamesForAnOrdinaryMember() async throws {

@@ -1129,6 +1129,79 @@ final class AchievementBadgeTests: XCTestCase {
         return (state, inbox, try XCTUnwrap(inbox.threads.first))
     }
 
+    @MainActor
+    func testGroupMemberAdditionVerifiesExactRosterForAnOrdinaryParticipant() async throws {
+        let fixture = GroupAdditionTransport(mode: .added)
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let state = AchievementGroupInfoState()
+        let (messages, inbox, group) = try await groupInfoFixture(jellyfin)
+        let candidate = try GroupAdditionTransport.candidate()
+        let updated = await state.addMember(candidate, to: group, in: inbox.id, client: jellyfin,
+                                            configuration: config, messages: messages, whileCurrent: { true })
+        XCTAssertEqual(updated?.thread.id, group.id)
+        XCTAssertEqual(Set(updated?.thread.participantIDs ?? []), Set(group.participantIDs + [candidate.id]))
+        let confirmation = try XCTUnwrap(updated)
+        XCTAssertTrue(confirmation.snapshot.conversation.matches(confirmation.thread, viewer: "user1"))
+        let writes = await fixture.posts
+        XCTAssertEqual(writes, 1)
+        let request = try jellyfin.request(.addMessageGroupMember(group.id, person: candidate.id))
+        XCTAssertNil(request.httpBody)
+        XCTAssertThrowsError(try jellyfin.request(.addMessageGroupMember(group.id, person: "../other")))
+        XCTAssertThrowsError(try client(.plex).request(.addMessageGroupMember(group.id, person: candidate.id)))
+        XCTAssertThrowsError(try client(.jellyfin, userID: candidate.id).request(.addMessageGroupMember(group.id, person: candidate.id)))
+    }
+
+    @MainActor
+    func testGroupMemberAdditionRejectsBlockedLostFriendStaleRosterAndRetiredProfileBeforeWriting() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let candidate = try GroupAdditionTransport.candidate()
+        for mode in [GroupAdditionTransport.Mode.blocked, .lostFriend, .staleRoster, .added] {
+            let fixture = GroupAdditionTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.reply(to: $0) }
+            let state = AchievementGroupInfoState()
+            let (messages, inbox, group) = try await groupInfoFixture(jellyfin)
+            var scopeChecks = 0
+            let updated = await state.addMember(candidate, to: group, in: inbox.id, client: jellyfin,
+                                                configuration: config, messages: messages, whileCurrent: {
+                scopeChecks += 1
+                return mode != .added || scopeChecks < 3
+            })
+            XCTAssertNil(updated)
+            XCTAssertFalse(state.hasPendingAddition(for: group.id))
+            let writes = await fixture.posts
+            XCTAssertEqual(writes, 0)
+        }
+    }
+
+    @MainActor
+    func testUncertainGroupAdditionNeverRepeatsThePostAndRequiresExactUpdatedMembership() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let candidate = try GroupAdditionTransport.candidate()
+        for mode in [GroupAdditionTransport.Mode.lostReceipt, .differentRoster] {
+            let fixture = GroupAdditionTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.reply(to: $0) }
+            let state = AchievementGroupInfoState()
+            let (messages, inbox, group) = try await groupInfoFixture(jellyfin)
+            let update = await state.addMember(candidate, to: group, in: inbox.id, client: jellyfin,
+                                               configuration: config, messages: messages, whileCurrent: { true })
+            XCTAssertNil(update)
+            XCTAssertTrue(state.hasPendingAddition(for: group.id))
+            let retry = await state.addMember(candidate, to: group, in: inbox.id, client: jellyfin,
+                                              configuration: config, messages: messages, whileCurrent: { true })
+            XCTAssertNil(retry)
+            let checked = await state.checkMember(in: group, inboxID: inbox.id, client: jellyfin,
+                                                  messages: messages, whileCurrent: { true })
+            XCTAssertEqual(checked?.thread.id, mode == .lostReceipt ? group.id : nil)
+            XCTAssertEqual(state.hasPendingAddition(for: group.id), mode == .differentRoster)
+            let writes = await fixture.posts
+            XCTAssertEqual(writes, 1)
+        }
+    }
+
     fileprivate static let messageThreadsJSON = """
         {"Threads":[{"conversationId":"11111111111111111111111111111111","type":"dm",
          "otherUserId":"dddddddddddddddddddddddddddddddd","otherUserName":"Untrusted Name",
@@ -2448,6 +2521,60 @@ private actor GroupRenameTransport {
             XCTAssertEqual(try JSONSerialization.jsonObject(with: body) as? [String: String], ["Title": "Weekend Club"])
             posts += 1
             if mode == .uncertain { throw MediaServerError.http(503) }
+            return Data(#"{"Success":true}"#.utf8)
+        default:
+            XCTFail("Unexpected route: \(path)")
+            throw MediaServerError.http(404)
+        }
+    }
+}
+
+
+private actor GroupAdditionTransport {
+    enum Mode { case added, blocked, lostFriend, staleRoster, lostReceipt, differentRoster }
+    private let mode: Mode
+    private let prefix = "/media/Plugins/AchievementBadges/users/user1"
+    private let groupID = String(repeating: "2", count: 32)
+    private let original = ["a", "d"].map { String(repeating: $0, count: 32) }
+    private(set) var posts = 0
+
+    static let candidateID = String(repeating: "b", count: 32)
+
+    init(mode: Mode) { self.mode = mode }
+
+    static func candidate() throws -> AchievementFriendRequest {
+        let json = try JSONSerialization.data(withJSONObject: ["UserId": candidateID, "UserName": "Barbara"])
+        return try JSONDecoder().decode(AchievementFriendRequest.self, from: json)
+    }
+
+    func reply(to request: URLRequest) throws -> Data {
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        XCTAssertNil(request.url?.query)
+        XCTAssertNil(request.httpBody)
+        let path = try XCTUnwrap(request.url?.path)
+        let target = Self.candidateID
+        let updated = posts > 0
+        let members = original + (updated ? [target] : [])
+        if path != prefix + "/conversations/" + groupID + "/members/" + target { XCTAssertEqual(request.httpMethod, "GET") }
+        switch path {
+        case prefix + "/messages/threads":
+            return try JSONSerialization.data(withJSONObject: ["Threads": [["conversationId": groupID, "type": "group",
+                "title": "Film Club", "participants": members.map { ["userId": $0] }]]])
+        case prefix + "/directory":
+            return try JSONSerialization.data(withJSONObject: [["Id": target, "Name": "Barbara"]])
+        case prefix + "/blocked":
+            return try JSONSerialization.data(withJSONObject: ["Blocked": mode == .blocked ? [target] : []])
+        case prefix + "/friends":
+            return try JSONSerialization.data(withJSONObject: ["Friends": mode == .lostFriend ? [] : [["UserId": target, "UserName": "Barbara"]],
+                                                               "Incoming": [], "Outgoing": []])
+        case prefix + "/conversations/" + groupID:
+            let actual = mode == .staleRoster || (updated && mode == .differentRoster) ? Array(members.dropFirst()) : members
+            return try JSONSerialization.data(withJSONObject: ["Success": true, "Conversation": ["id": groupID,
+                "type": "group", "title": "Film Club", "participantIds": ["user1"] + actual, "createdByUserId": original[0]]])
+        case prefix + "/conversations/" + groupID + "/members/" + target:
+            XCTAssertEqual(request.httpMethod, "POST")
+            posts += 1
+            if mode == .lostReceipt { throw MediaServerError.http(503) }
             return Data(#"{"Success":true}"#.utf8)
         default:
             XCTFail("Unexpected route: \(path)")
