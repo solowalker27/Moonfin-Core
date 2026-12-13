@@ -38,10 +38,11 @@ struct SiloWatchTogetherRoom: Decodable, Sendable {
         let isSelf: Bool
         let connected: Bool
         let isLobbyReady: Bool
+        let isPlaybackReady: Bool
 
         enum CodingKeys: String, CodingKey {
             case id = "profile_id", name = "display_name", isHost = "is_host", isSelf = "is_self"
-            case connected, isLobbyReady = "lobby_ready"
+            case connected, isLobbyReady = "lobby_ready", isPlaybackReady = "is_ready"
         }
 
         init(from decoder: Decoder) throws {
@@ -52,6 +53,7 @@ struct SiloWatchTogetherRoom: Decodable, Sendable {
             isSelf = try container.decode(Bool.self, forKey: .isSelf)
             connected = try container.decode(Bool.self, forKey: .connected)
             isLobbyReady = try container.decodeIfPresent(Bool.self, forKey: .isLobbyReady) ?? false
+            isPlaybackReady = try container.decodeIfPresent(Bool.self, forKey: .isPlaybackReady) ?? false
         }
     }
 
@@ -77,6 +79,8 @@ struct SiloWatchTogetherRoom: Decodable, Sendable {
     let generation: Int
     let selectionMode: SelectionMode
     let selectionRevision: Int
+    let attachedSessionID: String?
+    let anchorPosition: Double?
     private let selectedContentID: String?
     private let selectedFileID: FileID?
     let invitePath: String?
@@ -86,6 +90,7 @@ struct SiloWatchTogetherRoom: Decodable, Sendable {
         case id = "room_id", playback = "playback_state", role = "self_role", canEnd = "self_can_manage_room"
         case invitePath = "invite_path", selectionMode = "selection_mode", selectionRevision = "selection_revision"
         case selectedContentID = "selected_content_id", selectedFileID = "selected_file_id"
+        case attachedSessionID = "attached_session_id", anchorPosition = "anchor_position_seconds"
         case code, phase, generation, members
     }
 
@@ -211,6 +216,28 @@ struct SiloWatchTogetherClient: Sendable {
         return accepted
     }
 
+    func start(_ room: SiloWatchTogetherRoom,
+               isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws -> Access {
+        guard room.mayStage, let selection = room.selection, let fileID = selection.fileID, await isCurrent(),
+              try await silo.supportsWatchTogetherPlayback(forProfile: profile) else {
+            throw SiloClientError.playbackUnavailable
+        }
+        let title = try await silo.detail(id: selection.contentID, fresh: true, forProfile: profile)
+        guard title.id.utf8.elementsEqual(selection.contentID.utf8), [.movie, .episode].contains(title.kind),
+              try await silo.playbackVersions(title, fresh: true, forProfile: profile)
+                .filter({ $0.id.utf8.elementsEqual(fileID.utf8) }).count == 1 else {
+            throw SiloWatchTogetherError.selectionChanged
+        }
+        guard await isCurrent(), await self.isCurrent(), !Task.isCancelled else { throw CancellationError() }
+        let path = Self.root + ["rooms", room.id.uuidString.lowercased(), "playback", "start"]
+        let reply = try await silo.send(path, method: "POST", retryUnauthorized: false, expectingStatus: 200, forProfile: profile)
+        let result = try decodeAccess(reply)
+        guard result.room.id == room.id, result.room.role == room.role, result.room.generation >= room.generation else {
+            throw SiloClientError.invalidResponse
+        }
+        return result
+    }
+
     func selectionLabel(_ selection: SiloWatchTogetherRoom.Selection) async throws -> String {
         let detail = try await silo.detail(id: selection.contentID, forProfile: profile)
         guard detail.id.utf8.elementsEqual(selection.contentID.utf8),
@@ -315,6 +342,15 @@ struct SiloWatchTogetherSocket: Sendable {
         let type: String
         let room: SiloWatchTogetherRoom?
         let code: String?
+        let command: SiloRoomTransportCommand?
+        let clientSent: String?
+        let serverReceived: String?
+        let serverSent: String?
+
+        enum CodingKeys: String, CodingKey {
+            case type, room, code, command
+            case clientSent = "client_sent_at", serverReceived = "server_received_at", serverSent = "server_sent_at"
+        }
     }
 
     private final class Redirects: NSObject, URLSessionTaskDelegate, Sendable {
@@ -353,8 +389,87 @@ struct SiloWatchTogetherSocket: Sendable {
         try await task.send(.string(String(decoding: body, as: UTF8.self)))
     }
 
+    func sendPlayback(_ frame: SiloRoomPlaybackFrame) async throws {
+        let body = try JSONEncoder().encode(frame)
+        try await task.send(.string(String(decoding: body, as: UTF8.self)))
+    }
+
     func close() {
         task.cancel(with: .normalClosure, reason: nil)
         session.finishTasksAndInvalidate()
+    }
+}
+
+struct SiloRoomTransportCommand: Decodable, Sendable {
+    enum Action: String, Decodable, Sendable { case play, pause, seek }
+
+    let id: String
+    let sessionID: String?
+    let selectionRevision: Int
+    let action: Action
+    let position: Double
+    let executeAt: String
+    let playbackState: SiloWatchTogetherRoom.Playback
+
+    enum CodingKeys: String, CodingKey {
+        case id = "command_id", sessionID = "session_id", selectionRevision = "selection_revision"
+        case action, position = "position_seconds", executeAt = "execute_at", playbackState = "playback_state"
+    }
+
+    var date: Date? { SiloRoomClock.parse(executeAt) }
+}
+
+struct SiloRoomClock {
+    private var sent: (wire: String, date: Date)?
+    private(set) var offset: TimeInterval = 0
+
+    mutating func request(at now: Date = Date()) -> String {
+        let wire = now.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+        sent = (wire, now)
+        return wire
+    }
+
+    mutating func receive(clientSent: String?, serverReceived: String?, serverSent: String?, at now: Date = Date()) {
+        guard let sent, sent.wire == clientSent, let serverReceived = serverReceived.flatMap(Self.parse),
+              let serverSent = serverSent.flatMap(Self.parse) else { return }
+        let travel = now.timeIntervalSince(sent.date) - serverSent.timeIntervalSince(serverReceived)
+        guard (0...3).contains(travel) else { return }
+        offset = (serverReceived.timeIntervalSince(sent.date) + serverSent.timeIntervalSince(now)) / 2
+        self.sent = nil
+    }
+
+    static func parse(_ value: String) -> Date? {
+        (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value))
+            ?? (try? Date.ISO8601FormatStyle().parse(value))
+    }
+}
+
+enum SiloRoomPlaybackFrame: Encodable, Sendable {
+    case ping(String)
+    case attach(String)
+    case report(session: String, command: String, position: Double, paused: Bool, ready: Bool)
+
+    private enum Keys: String, CodingKey {
+        case type, clientSent = "client_sent_at", session = "session_id", command = "command_id"
+        case position = "position_seconds", paused = "is_paused", ready = "is_ready"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: Keys.self)
+        switch self {
+        case .ping(let timestamp):
+            try values.encode("ping", forKey: .type)
+            try values.encode(timestamp, forKey: .clientSent)
+        case .attach(let session):
+            try values.encode("attach_session", forKey: .type)
+            try values.encode(session, forKey: .session)
+        case .report(let session, let command, let position, let paused, let ready):
+            try values.encode("state_report", forKey: .type)
+            try values.encode(session, forKey: .session)
+            try values.encode(command, forKey: .command)
+            try values.encode(position, forKey: .position)
+            try values.encode(paused, forKey: .paused)
+            if ready { try values.encode(true, forKey: .ready) }
+        }
     }
 }

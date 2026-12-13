@@ -7,6 +7,111 @@ import UIKit
 
 final class SiloPlaybackUITests: XCTestCase {
     @MainActor
+    func testSiloWatchTogetherHostStartsFixedHLSAndAcknowledgesTheAuthoritativeSourceClock() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_WATCH_TOGETHER_PLAYBACK_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the local HLS Silo Watch Together playback fixture.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address)
+        let open = app.buttons["silo.watchTogether.open"]
+        let start = app.buttons["silo.watchTogether.start"]
+        let room = app.navigationBars["Watch Together"]
+        let title = app.navigationBars["Fixture Movie"]
+        let library = app.navigationBars["Movies"]
+        struct Receipt: Decodable {
+            struct Start: Decodable, Equatable { let file: String; let profile: String; let position: Double }
+            struct Sample: Decodable {
+                let sessionID: String
+                let position: Double
+                let command: String
+                enum CodingKeys: String, CodingKey {
+                    case sessionID = "session_id", position = "position_seconds", command = "command_id"
+                }
+            }
+            let hostID: String
+            let roomStarts: [String]
+            let playbackStarts: [Start]
+            let attached: [String]
+            let readySample: Sample?
+            let progressSample: Sample?
+            let stopSamples: [Double?]
+            let media: [String]
+            let rejected: [String]
+            let foreignCommand: Bool
+            let clockSamples: Int
+        }
+        func receipt() async throws -> Receipt {
+            let path = address.appendingPathComponent("fixture/watch-together-playback")
+            let (data, _) = try await URLSession.shared.data(from: path)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        tap(open)
+        tap(app.buttons["silo.watchTogether.create"])
+        XCTAssertTrue(app.staticTexts["Remote Guest"].waitForExistence(timeout: 15))
+        tap(room.buttons["Done"])
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        tap(app.buttons["silo.watchTogether.stage"])
+        tap(app.buttons["silo.watchTogether.stage.edition"])
+        tap(app.buttons["Premiere"])
+        tap(app.buttons["silo.watchTogether.stage.confirm"])
+        XCTAssertTrue(title.waitForExistence(timeout: 12))
+        tap(title.buttons.firstMatch)
+        if library.exists { tap(library.buttons.firstMatch) }
+        tap(open)
+        XCTAssertTrue(start.waitForExistence(timeout: 15), "The connected host needs an explicit room Start after staging.")
+        tap(start)
+        tap(app.alerts["Start Room Playback?"].buttons["Start"])
+        let closePlayer = app.buttons["silo.watchTogether.player.close"]
+        XCTAssertTrue(closePlayer.waitForExistence(timeout: 20), app.debugDescription)
+
+        var playing = try await receipt()
+        for _ in 0..<54 where playing.progressSample == nil {
+            try await Task.sleep(for: .milliseconds(300))
+            playing = try await receipt()
+        }
+        let ready = try XCTUnwrap(playing.readySample, "The actual HLS seek must complete before acknowledging readiness.")
+        let progress = try XCTUnwrap(playing.progressSample, "The room’s play command must advance the HLS timebase.")
+        XCTAssertEqual(playing.roomStarts, [playing.hostID])
+        XCTAssertEqual(playing.playbackStarts, [.init(file: "edition-premiere", profile: "fixture-family", position: 0)])
+        XCTAssertEqual(playing.attached, ["room-profile-playback"])
+        XCTAssertEqual(ready.sessionID, playing.attached.first)
+        XCTAssertEqual(ready.command, "initial-seek")
+        XCTAssertEqual(ready.position, 45, accuracy: 0.4)
+        XCTAssertEqual(progress.command, "authoritative-play")
+        XCTAssertGreaterThan(progress.position, 45.35)
+        XCTAssertTrue(playing.foreignCommand)
+        XCTAssertGreaterThan(playing.clockSamples, 0)
+        XCTAssertFalse(playing.media.isEmpty)
+        XCTAssertTrue(playing.rejected.isEmpty)
+
+        tap(closePlayer)
+        var stopped = try await receipt()
+        for _ in 0..<28 where stopped.stopSamples.isEmpty {
+            try await Task.sleep(for: .milliseconds(250))
+            stopped = try await receipt()
+        }
+        XCTAssertEqual(stopped.stopSamples.count, 1, "Closing must release exactly the accepted profile playback session.")
+        let finalPosition = try XCTUnwrap(stopped.stopSamples.first ?? nil)
+        XCTAssertGreaterThanOrEqual(finalPosition, 45)
+        if !room.exists { tap(open) }
+        tap(app.buttons["silo.watchTogether.end"])
+        tap(app.alerts["End Room?"].buttons["End Room"])
+        let join = app.buttons["silo.watchTogether.join"]
+        XCTAssertTrue(join.waitForExistence(timeout: 12))
+        type("JOIN1234", into: app.textFields["silo.watchTogether.code"])
+        tap(join)
+        XCTAssertTrue(app.staticTexts["Remote Host"].waitForExistence(timeout: 15))
+        XCTAssertFalse(start.exists, "A staged guest room must have no host Start action.")
+        let guest = try await receipt()
+        XCTAssertEqual(guest.roomStarts, [guest.hostID])
+        XCTAssertEqual(guest.playbackStarts.count, 1)
+        XCTAssertTrue(guest.rejected.isEmpty)
+    }
+
+    @MainActor
     func testSiloWatchTogetherStagesTheConfirmedEditionAndAcknowledgesSameRoomReadiness() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_WATCH_TOGETHER_STAGE_FIXTURE_URL"],
               let address = URL(string: input), address.host() == "127.0.0.1" else {

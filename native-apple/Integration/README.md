@@ -137,6 +137,8 @@ The signed tests seek across Plex parts on the whole-title clock, distinguish pa
 
 ## Silo contract fixtures
 
+Run `python3 native-apple/Integration/run-silo-watch-together-playback-fixture.py --port 0` and set `TEST_RUNNER_MOONFIN_SILO_WATCH_TOGETHER_PLAYBACK_FIXTURE_URL` to the printed address for `SiloPlaybackUITests/testSiloWatchTogetherHostStartsFixedHLSAndAcknowledgesTheAuthoritativeSourceClock`. A disposable room negotiates fixed-file HLS, a profile-bound attachment, a source seek with a positive timeline offset, readiness and an authoritative play command. The fixture checks actual segment requests, source-time advancement, release of the accepted session, and host-only room start.
+
 Run `python3 native-apple/Integration/run-silo-watch-together-stage-fixture.py --port 0` and use its printed address for `TEST_RUNNER_MOONFIN_SILO_WATCH_TOGETHER_STAGE_FIXTURE_URL` in `SiloPlaybackUITests/testSiloWatchTogetherStagesTheConfirmedEditionAndAcknowledgesSameRoomReadiness`. The disposable fixture checks a freshly authorized edition, the same-room readiness frame and snapshot echo for host and guest, rejection of stale editions, and zero playback-start requests.
 
 Run `python3 native-apple/Integration/run-silo-watch-together-fixture.py --port 0` and set `TEST_RUNNER_MOONFIN_SILO_WATCH_TOGETHER_FIXTURE_URL` to the printed address for `SiloPlaybackUITests/testSiloWatchTogetherConnectsAuthoritativeMembersAndDistinguishesEndFromLeave`. The disposable server verifies the active profile and PIN on HTTP, one-use proof on the room socket, authoritative membership snapshots, a confirmed host DELETE, and a guest's normal socket departure.

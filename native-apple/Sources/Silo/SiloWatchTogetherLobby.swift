@@ -28,6 +28,7 @@ final class SiloWatchTogetherLobby {
     let client: SiloWatchTogetherClient
     let features: SiloWatchTogetherClient.Features
     private(set) var room: SiloWatchTogetherRoom?
+    private(set) var playback: SiloWatchTogetherPlayback?
     private(set) var connection = Connection.disconnected
     private(set) var busy = false
     private(set) var requestedReadiness: Bool?
@@ -41,6 +42,10 @@ final class SiloWatchTogetherLobby {
     @ObservationIgnored private var socketID: UUID?
     @ObservationIgnored private var readinessID: UUID?
     @ObservationIgnored private var readinessTimeout: Task<Void, Never>?
+    @ObservationIgnored private var dismissedPlayback: SiloWatchTogetherPlayback.Epoch?
+    @ObservationIgnored private var hostStart: (room: UUID, selection: SiloWatchTogetherRoom.Selection, priorRevision: Int,
+                                                acceptedRevision: Int?)?
+    @ObservationIgnored private var clock = SiloRoomClock()
 
     init(client: SiloWatchTogetherClient, features: SiloWatchTogetherClient.Features) {
         self.client = client
@@ -50,6 +55,10 @@ final class SiloWatchTogetherLobby {
     var stagingContext: StageContext? {
         guard features.stagedSelection, connection == .connected, let room, room.mayStage, let socketID else { return nil }
         return StageContext(room: room.id, generation: room.generation, revision: room.selectionRevision, socket: socketID)
+    }
+
+    var mayStartPlayback: Bool {
+        stagingContext != nil && room?.selection?.fileID?.isEmpty == false
     }
 
     var ownReadiness: Bool? {
@@ -119,6 +128,39 @@ final class SiloWatchTogetherLobby {
               actual.selection?.matches(contentID: title.id, fileID: fileID) == true else {
             throw SiloWatchTogetherError.selectionChanged
         }
+    }
+
+    func startPlayback() {
+        guard !busy, mayStartPlayback, let context = stagingContext, let room, let selection = room.selection else { return }
+        hostStart = (room.id, selection, room.selectionRevision, nil)
+        run { [weak self, client] in
+            do {
+                let result = try await client.start(room, isCurrent: { [weak self] in self?.stagingContext == context })
+                guard let self, !Task.isCancelled, self.socketID == context.socket,
+                      let observed = self.room, observed.id == context.room else { return }
+                if result.room.generation >= observed.generation {
+                    self.access = result
+                    if result.room.generation > observed.generation {
+                        self.room = result.room
+                        self.clearReadiness()
+                    }
+                }
+                guard let active = self.room, active.phase == .playing, active.selection == selection,
+                      active.selectionRevision > room.selectionRevision else {
+                    throw SiloWatchTogetherError.selectionChanged
+                }
+                self.followRoomPlayback(active)
+            } catch {
+                if self?.socketID == context.socket, self?.room?.phase != .playing { self?.hostStart = nil }
+                throw error
+            }
+        }
+    }
+
+    func dismissPlayback(_ id: UUID) {
+        guard let playback, playback.id == id else { return }
+        dismissedPlayback = playback.epoch
+        stopPlayback()
     }
 
     func toggleReadiness() {
@@ -244,6 +286,7 @@ final class SiloWatchTogetherLobby {
             guard let snapshot = event.room, snapshot.id == room.id, snapshot.role == room.role,
                   snapshot.generation >= room.generation else { return true }
             if snapshot.phase == .ended { return departed("Silo ended this room.") }
+            if room.phase == .playing && snapshot.phase != .playing { hostStart = nil }
             self.room = snapshot
             let own = ownMember(in: snapshot)
             connection = own == nil ? .connecting : .connected
@@ -251,6 +294,11 @@ final class SiloWatchTogetherLobby {
                snapshot.generation != room.generation || snapshot.phase != .lobby || own?.isLobbyReady == waiting {
                 clearReadiness()
             }
+            followRoomPlayback(snapshot)
+        case "transport_command":
+            if let command = event.command { playback?.receive(command, clockOffset: clock.offset) }
+        case "pong":
+            clock.receive(clientSent: event.clientSent, serverReceived: event.serverReceived, serverSent: event.serverSent)
         case "room_closed":
             return departed("Silo ended this room.")
         case "removed":
@@ -265,6 +313,49 @@ final class SiloWatchTogetherLobby {
             break
         }
         return true
+    }
+
+    private func followRoomPlayback(_ room: SiloWatchTogetherRoom) {
+        guard connection == .connected, let epoch = SiloWatchTogetherPlayback.Epoch(room), let socketID else {
+            if room.phase != .playing { dismissedPlayback = nil }
+            stopPlayback()
+            return
+        }
+        if room.role == .host {
+            guard let hostStart, hostStart.room == room.id, hostStart.selection == room.selection,
+                  room.selectionRevision > hostStart.priorRevision,
+                  hostStart.acceptedRevision == nil || hostStart.acceptedRevision == room.selectionRevision else {
+                stopPlayback()
+                return
+            }
+            self.hostStart?.acceptedRevision = room.selectionRevision
+        }
+        if let playback, playback.epoch == epoch {
+            playback.update(room)
+            return
+        }
+        stopPlayback()
+        guard dismissedPlayback != epoch else { return }
+
+        let player = SiloWatchTogetherPlayback(epoch: epoch, room: room, client: client) { [weak self] frame in
+            guard let self, self.socketID == socketID, let socket = self.socket,
+                  self.room.flatMap(SiloWatchTogetherPlayback.Epoch.init) == epoch,
+                  self.connection == .connected, await self.client.isCurrent(),
+                  self.socketID == socketID, self.room.flatMap(SiloWatchTogetherPlayback.Epoch.init) == epoch,
+                  !Task.isCancelled else { throw CancellationError() }
+            try await socket.sendPlayback(frame)
+        }
+        playback = player
+        if let socket {
+            let timestamp = clock.request()
+            Task { try? await socket.sendPlayback(.ping(timestamp)) }
+        }
+        player.begin()
+    }
+
+    private func stopPlayback() {
+        playback?.stop()
+        playback = nil
     }
 
     private func ownMember(in snapshot: SiloWatchTogetherRoom) -> SiloWatchTogetherRoom.Member? {
@@ -310,12 +401,16 @@ final class SiloWatchTogetherLobby {
 
     private func clearRoom() {
         stopSocket()
+        dismissedPlayback = nil
+        hostStart = nil
         access = nil
         room = nil
     }
 
     private func stopSocket() {
         clearReadiness()
+        stopPlayback()
+        clock = SiloRoomClock()
         socketID = nil
         socket?.close()
         socket = nil
@@ -330,6 +425,7 @@ struct SiloWatchTogetherLobbyView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var invitation = ""
     @State private var confirmsEnd = false
+    @State private var confirmsPlayback = false
     @State private var stagedLabel: (selection: SiloWatchTogetherRoom.Selection, title: String)?
     @FocusState private var editingInvitation: Bool
 
@@ -370,6 +466,12 @@ struct SiloWatchTogetherLobbyView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
                 }
+            }
+            .alert("Start Room Playback?", isPresented: $confirmsPlayback) {
+                Button("Start") { lobby.startPlayback() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Start the staged edition for the room.")
             }
             .alert("End Room?", isPresented: $confirmsEnd) {
                 Button("End Room", role: .destructive) { lobby.end() }
@@ -447,6 +549,10 @@ struct SiloWatchTogetherLobbyView: View {
                 }
                 .disabled(lobby.requestedReadiness != nil)
                 .accessibilityIdentifier("silo.watchTogether.ready")
+            }
+            if lobby.mayStartPlayback {
+                Button("Start Room Playback", systemImage: "play.fill") { confirmsPlayback = true }
+                    .accessibilityIdentifier("silo.watchTogether.start")
             }
             if lobby.connection == .disconnected {
                 Button("Reconnect", systemImage: "arrow.clockwise") { lobby.reconnect() }

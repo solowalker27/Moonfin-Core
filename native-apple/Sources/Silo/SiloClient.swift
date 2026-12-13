@@ -611,6 +611,35 @@ actor SiloClient {
         }
     }
 
+    struct RoomPlaybackAuthority: Sendable {
+        let open: @Sendable () async throws -> Data
+        let release: @Sendable (String, Data) async throws -> Void
+    }
+
+    /// Holds only the request authority needed to open and later release this exact old-profile lease.
+    func roomPlaybackAuthority(body: Data, forProfile expected: ProfileIdentity) async throws -> RoomPlaybackAuthority {
+        guard activeProfile == expected, let selected = profile, let tokens else { throw CancellationError() }
+        let generation = loginGeneration
+        if let expires = selected.expires, expires <= Date() { throw SiloClientError.pinRequired }
+        let credentials = try await refreshed(after: tokens, generation: generation, force: false)
+        guard generation == loginGeneration, activeProfile == expected, !Task.isCancelled else { throw CancellationError() }
+        let open = try request(["playback", "start"], query: [], method: "POST", body: body,
+                               access: credentials.access, profile: selected)
+        let transport = self.transport
+        return RoomPlaybackAuthority(open: {
+            // Let a dispatched start return its receipt even after the presenting task is cancelled.
+            let dispatched = Task { try await transport(open) }
+            let (data, status) = try await dispatched.value
+            guard (200..<300).contains(status) else { throw SiloClientError.http(status) }
+            return data
+        }, release: { [self] id, body in
+            let stop = try await request(["playback", id], query: [], method: "DELETE", body: body,
+                                         access: credentials.access, profile: selected)
+            let (_, status) = try await transport(stop)
+            guard (200..<300).contains(status) else { throw SiloClientError.http(status) }
+        })
+    }
+
     func watchTogetherRoomRequest(_ room: UUID, proof: String, issueTicket: Bool,
                                   forProfile expected: ProfileIdentity) async throws -> Data {
         guard (1...8_192).contains(proof.utf8.count), proof.utf8.allSatisfy({ (33...126).contains($0) }) else {

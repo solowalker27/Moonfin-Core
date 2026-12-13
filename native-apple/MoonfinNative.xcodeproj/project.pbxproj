@@ -305,6 +305,7 @@
 		36FB34C02DAD6896A59CC4F0 /* LiveTVTimeShiftControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC403A40B1F5080D1D9DAE7D /* LiveTVTimeShiftControls.swift */; };
 		375B3F1C5B0F219A29A71AC0 /* NativeSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4140D4683D3AD86006DDDE2 /* NativeSearch.swift */; };
 		378C8FCA4AAEFE67EB607E5F /* CatalogItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B3D2F2E52F1508F8156E964 /* CatalogItem.swift */; };
+		3790DA454075085A61F017CE /* SiloWatchTogetherPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED89D759335A09B61D8E5D48 /* SiloWatchTogetherPlayback.swift */; };
 		37983E23F56463265EEDAEDD /* PlaybackKeyboardFocusUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15F5294F16A9BF7A3998F6BF /* PlaybackKeyboardFocusUITests.swift */; };
 		37A49ACDDF2E008EB78F792B /* NativeGameDiskTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 600D0A54BBC48E4BBBDCB5FD /* NativeGameDiskTests.swift */; };
 		37A66A1C96AE3C3FD3BC20AB /* MoonbaseWatchPartyConversationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22280CDC5532AED8B42196F9 /* MoonbaseWatchPartyConversationTests.swift */; };
@@ -355,6 +356,7 @@
 		3F8B00EDA6234EB92EBFBAAA /* HomeStudioViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F3369E5A5C1D4FF3207C322 /* HomeStudioViews.swift */; };
 		3F961BB89B1CD080B5AA6FFA /* ClientCertificateUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D54A0ECA0AC5CCE5AE35E47 /* ClientCertificateUITests.swift */; };
 		3FC4334D90E43CF7B16C7486 /* LiveRemoteSubtitleDownloadTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2FD8281F23436E0977135DA /* LiveRemoteSubtitleDownloadTests.swift */; };
+		3FE778CECD7E56E8B4C18E53 /* SiloWatchTogetherPlayback.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED89D759335A09B61D8E5D48 /* SiloWatchTogetherPlayback.swift */; };
 		3FEA4049321EF7E447416991 /* NativePlayerSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BCC31515C0078E8694E6080 /* NativePlayerSession.swift */; };
 		404B145153405D1CAE5447AC /* ExternalChartsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1169368F6DF5A4ED0008D2A5 /* ExternalChartsUITests.swift */; };
 		4079151B5C3DE91789221C3D /* ServerClientCertificateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E088324B2216A6CEBD74512 /* ServerClientCertificateView.swift */; };
@@ -2291,6 +2293,7 @@
 		ED0B43D2E6E7B54152C05FC4 /* LiveTVCurrentAiringRecordingButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTVCurrentAiringRecordingButton.swift; sourceTree = "<group>"; };
 		ED2E538CD891FE2365807314 /* PlaybackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackTests.swift; sourceTree = "<group>"; };
 		ED634FEF8F78912676F3003B /* PlaybackEpisodeBrowserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackEpisodeBrowserTests.swift; sourceTree = "<group>"; };
+		ED89D759335A09B61D8E5D48 /* SiloWatchTogetherPlayback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiloWatchTogetherPlayback.swift; sourceTree = "<group>"; };
 		EE32BE74421E3BE144D6C1DB /* PlexMoonbaseTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlexMoonbaseTests.swift; sourceTree = "<group>"; };
 		EE45BA07AEA5394E3128AC7C /* NativeMediaBarPreviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMediaBarPreviewTests.swift; sourceTree = "<group>"; };
 		EE4631806AF7144DD67CAAC7 /* NativeTouchGameControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeTouchGameControls.swift; sourceTree = "<group>"; };
@@ -3037,6 +3040,7 @@
 				D25AF03F140F471522DBC636 /* SiloTitleArtworkSource.swift */,
 				38728F6BC584FC8E4E967C4E /* SiloWatchTogetherClient.swift */,
 				DEFC5F576C32A7450E3DA1CA /* SiloWatchTogetherLobby.swift */,
+				ED89D759335A09B61D8E5D48 /* SiloWatchTogetherPlayback.swift */,
 				59F1B9454DB1403716C1941C /* SiloRequests.swift */,
 				E2C15ED86792F7565A0523AF /* SiloRequestsView.swift */,
 			);
@@ -4315,6 +4319,7 @@
 				9F7160DC92F27755F158C34E /* SiloTitleArtworkSource.swift in Sources */,
 				A8BCD05F777F701060744BFF /* SiloWatchTogetherClient.swift in Sources */,
 				DD6138C4BA12AC3EEDA8D0C7 /* SiloWatchTogetherLobby.swift in Sources */,
+				3790DA454075085A61F017CE /* SiloWatchTogetherPlayback.swift in Sources */,
 				F08927F3A917C1BEA2F1ADAB /* SmartDownloads.swift in Sources */,
 				A083D39E6BA4F6FBD3A1EEC3 /* StillWatching.swift in Sources */,
 				100D1123559DDE2E90F2D233 /* StreamingQuality.swift in Sources */,
@@ -4763,6 +4768,7 @@
 				3E5AD5D2F1BD417A46837484 /* SiloTitleArtworkSource.swift in Sources */,
 				B14B029D97F11E5235B5F03A /* SiloWatchTogetherClient.swift in Sources */,
 				526B7C2F4050AC077136583F /* SiloWatchTogetherLobby.swift in Sources */,
+				3FE778CECD7E56E8B4C18E53 /* SiloWatchTogetherPlayback.swift in Sources */,
 				7EA341A9D56A92BED918DB0E /* SmartDownloads.swift in Sources */,
 				93060F012FD2B66082B2E476 /* StillWatching.swift in Sources */,
 				583493447ED22D761B1166CE /* StreamingQuality.swift in Sources */,

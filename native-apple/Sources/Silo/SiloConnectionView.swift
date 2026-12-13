@@ -26,6 +26,7 @@ struct SiloConnectionView: View {
     @State private var showsApproval = false
     @State private var showsWatchTogether = false
     @State private var watchTogether: SiloWatchTogetherLobby?
+    @State private var watchTogetherPlayer: SiloWatchTogetherPlayback?
     @State private var account: SiloAccount?
     @State private var changingPassword = false
     @State private var profiles: [SiloProfile]?
@@ -99,8 +100,25 @@ struct SiloConnectionView: View {
         .task { restoreSavedAccount() }
         .task(id: pendingDevice?.challenge.id) { await waitForDeviceSignIn() }
         .task(id: watchTogetherScope) { await prepareWatchTogether() }
-        .sheet(isPresented: $showsWatchTogether) {
+        .sheet(isPresented: $showsWatchTogether, onDismiss: {
+            if let playback = watchTogether?.playback { watchTogetherPlayer = playback }
+        }) {
             if let watchTogether { SiloWatchTogetherLobbyView(lobby: watchTogether) }
+        }
+        .onChange(of: watchTogether?.playback?.id) { _, _ in
+            if let playback = watchTogether?.playback {
+                if showsWatchTogether { showsWatchTogether = false }
+                else { watchTogetherPlayer = playback }
+            } else {
+                watchTogetherPlayer = nil
+            }
+        }
+        .fullScreenCover(item: $watchTogetherPlayer) { playback in
+            SiloWatchTogetherPlaybackView(playback: playback) {
+                watchTogether?.dismissPlayback(playback.id)
+                watchTogetherPlayer = nil
+            }
+            .onDisappear { watchTogether?.dismissPlayback(playback.id) }
         }
         .sheet(isPresented: $showsApproval) {
             if let client { SiloApproveDeviceView(client: client) }
@@ -476,6 +494,7 @@ struct SiloConnectionView: View {
         watchTogether?.retire()
         watchTogether = nil
         showsWatchTogether = false
+        watchTogetherPlayer = nil
     }
 
     private func switchProfile() {

@@ -71,6 +71,72 @@ final class SiloPlaybackTests: XCTestCase {
         XCTAssertEqual(applied, 1)
     }
 
+    func testRoomPlaybackReleasesAnIssuedLeaseUnderItsOriginalProfileWhenRetired() async throws {
+        actor Lease {
+            var dispatched = false
+            var proceed: CheckedContinuation<Void, Never>?
+            var retiredProfiles: [String] = []
+
+            func awaitReleaseOfResponse() async {
+                dispatched = true
+                await withCheckedContinuation { proceed = $0 }
+            }
+
+            func finishResponse() {
+                proceed?.resume()
+                proceed = nil
+            }
+
+            func recordStop(_ profile: String) { retiredProfiles.append(profile) }
+        }
+        let lease = Lease()
+        let client = makeClient { request in
+            switch request.url?.path {
+            case "/moon/api/v2/auth/login":
+                return Self.authentication
+            case "/moon/api/v2/playback/capabilities":
+                return Self.json("""
+                {"allowed":true,"protocol_versions":[3],"installation_id":"install-1",
+                 "features":["fixed_media_file_v1","watch_party_coordinator_v1"]}
+                """)
+            case "/moon/api/v2/playback/start":
+                let body = try Self.body(request)
+                XCTAssertEqual(body["profile_id"] as? String, "family")
+                XCTAssertEqual(body["allow_alternate_versions"] as? Bool, false)
+                await lease.awaitReleaseOfResponse()
+                return Self.plan(url: "/api/v2/playback/transcode/session-1/master.m3u8", effectiveFile: "4598")
+            case "/moon/api/v2/playback/session-1":
+                XCTAssertEqual(request.httpMethod, "DELETE")
+                await lease.recordStop(request.value(forHTTPHeaderField: "X-Profile-Id") ?? "")
+                return (Data(), 204)
+            default:
+                return try Self.unexpected(request)
+            }
+        }
+        try await open(client)
+        let expected = await client.activeProfile
+        let profile = try XCTUnwrap(expected)
+        let item = try item()
+        let opened = Task {
+            try await client.startPlayback(item, startSeconds: 600, selectedFileID: "4598", forProfile: profile,
+                                           watchTogether: true)
+        }
+        for _ in 0..<45 {
+            if await lease.dispatched { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard await lease.dispatched else { return XCTFail("The scoped playback request was never issued.") }
+        try await client.selectProfile(SiloProfile(id: "other", name: "Other", hasPIN: false, isPrimary: false, isChild: false))
+        opened.cancel()
+        await lease.finishResponse()
+        do {
+            _ = try await opened.value
+            XCTFail("A retired candidate must never be exposed for attachment.")
+        } catch is CancellationError {}
+        let retired = await lease.retiredProfiles
+        XCTAssertEqual(retired, ["family"])
+    }
+
     // Translates the Silo v3 start, stream-auth, progress and stop tests for AVPlayer.
     func testNativePlanPreservesSignedHLSQueryAndReportsSourceTimeline() async throws {
         let requests = PlaybackRequests()

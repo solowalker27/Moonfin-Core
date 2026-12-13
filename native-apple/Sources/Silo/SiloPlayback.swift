@@ -22,17 +22,23 @@ extension SiloClient {
         return capabilities
     }
 
+    func supportsWatchTogetherPlayback(forProfile profile: ProfileIdentity) async throws -> Bool {
+        let capabilities = try await playbackCapabilities(forProfile: profile)
+        return capabilities.canPinFile && capabilities.canCoordinateRoomPlayback
+    }
+
     func startPlayback(_ item: SiloTitle, startSeconds: Double, selectedFileID: String? = nil,
                        formFactor: String = "phone", forProfile expected: ProfileIdentity? = nil,
-                       chromecast: Bool = false, trackSelection: PlaybackTrackSelection? = nil) async throws -> SiloPlaybackSession {
+                       chromecast: Bool = false, trackSelection: PlaybackTrackSelection? = nil,
+                       watchTogether: Bool = false) async throws -> SiloPlaybackSession {
         guard let profile = expected ?? activeProfile else { throw SiloClientError.profileRequired }
         guard activeProfile == profile else { throw CancellationError() }
-        if chromecast {
+        if chromecast || watchTogether {
             guard item.kind == .movie || item.kind == .episode, selectedFileID != nil else {
                 throw SiloClientError.playbackUnavailable
             }
         }
-        let versions = try await playbackVersions(item, forProfile: profile)
+        let versions = try await playbackVersions(item, fresh: watchTogether, forProfile: profile)
         guard let defaultVersion = versions.first else { throw SiloClientError.playbackUnavailable }
         let version: SiloFileVersion
         if let selectedFileID {
@@ -57,7 +63,7 @@ extension SiloClient {
                                         selectedEdition: version.id != defaultVersion.id)
         return try await beginPlayback(source, startSeconds: startSeconds, formFactor: formFactor, forProfile: profile,
                                        chromecast: chromecast, tracks: trackSelection,
-                                       subtitles: version.indexedSubtitleTracks)
+                                       subtitles: version.indexedSubtitleTracks, watchTogether: watchTogether)
     }
 
     func startExtraPlayback(_ extraID: String, parent: SiloTitle, forProfile profile: ProfileIdentity,
@@ -71,21 +77,43 @@ extension SiloClient {
 
     private func beginPlayback(_ source: SiloPlaybackSource, startSeconds: Double, formFactor: String,
                                forProfile profile: ProfileIdentity, chromecast: Bool = false,
-                               tracks: PlaybackTrackSelection? = nil, subtitles: [SiloPreplaySubtitle] = []) async throws -> SiloPlaybackSession {
+                               tracks: PlaybackTrackSelection? = nil, subtitles: [SiloPreplaySubtitle] = [],
+                               watchTogether: Bool = false) async throws -> SiloPlaybackSession {
         let capabilities = try await playbackCapabilities(forProfile: profile)
         guard tracks == nil || capabilities.canPinFile else { throw SiloClientError.playbackUnavailable }
-        let pinsEdition = (source.selectedEdition || chromecast || tracks != nil) && capabilities.canPinFile
+        if watchTogether, !(capabilities.canPinFile && capabilities.canCoordinateRoomPlayback) {
+            throw SiloClientError.playbackUnavailable
+        }
+        let pinsEdition = (source.selectedEdition || chromecast || tracks != nil || watchTogether) && capabilities.canPinFile
         let fixedFileID = pinsEdition || chromecast || source.catalogTitleID == nil ? source.fileID : nil
         let body = try SiloPlaybackRequest.body(installationID: capabilities.installationID, fileID: source.fileID,
                                                 profileID: profile.id, start: startSeconds, formFactor: formFactor,
                                                 fixedFile: pinsEdition, chromecast: chromecast, tracks: tracks)
-        let response: SiloPlaybackDecision = try await decoded(["playback", "start"], method: "POST", body: body, forProfile: profile)
-        guard response.outcome == "playable", let plan = response.plan, let id = response.id ?? plan.id, !id.isEmpty else {
-            throw SiloClientError.playbackUnavailable
+        let roomAuthority = watchTogether ? try await roomPlaybackAuthority(body: body, forProfile: profile) : nil
+        let response: SiloPlaybackDecision
+        if let roomAuthority {
+            guard activeProfile == profile, !Task.isCancelled else { throw CancellationError() }
+            let data = try await roomAuthority.open()
+            do {
+                response = try JSONDecoder().decode(SiloPlaybackDecision.self, from: data)
+            } catch {
+                let record = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                let plan = record?["playback_plan"] as? [String: Any]
+                if let id = (record?["session_id"] ?? plan?["session_id"]) as? String, !id.isEmpty {
+                    await Self.releaseRoomCandidate(id, installationID: capabilities.installationID, authority: roomAuthority)
+                }
+                throw SiloClientError.invalidResponse
+            }
+        } else {
+            response = try await decoded(["playback", "start"], method: "POST", body: body, forProfile: profile)
+            guard response.outcome == "playable", response.plan != nil else { throw SiloClientError.playbackUnavailable }
         }
+        guard let id = response.id ?? response.plan?.id, !id.isEmpty else { throw SiloClientError.playbackUnavailable }
 
         do {
-            if chromecast, plan.effectiveFileID != source.fileID { throw SiloClientError.playbackUnavailable }
+            if watchTogether, activeProfile != profile || Task.isCancelled { throw CancellationError() }
+            guard response.outcome == "playable", let plan = response.plan else { throw SiloClientError.playbackUnavailable }
+            if chromecast || watchTogether, plan.effectiveFileID != source.fileID { throw SiloClientError.playbackUnavailable }
             if let fixedFileID, let effective = plan.effectiveFileID, effective != fixedFileID {
                 throw SiloClientError.playbackUnavailable
             }
@@ -97,15 +125,25 @@ extension SiloClient {
                                        installationID: capabilities.installationID, profile: profile,
                                        titleID: source.catalogTitleID, seriesID: source.seriesID, creditTitleID: source.creditTitleID,
                                        versions: source.versions,
-                                       fixedFileID: fixedFileID)
+                                       fixedFileID: fixedFileID, releaseRoomLease: roomAuthority?.release)
         } catch {
-            let body = try? JSONSerialization.data(withJSONObject: ["installation_id": capabilities.installationID,
-                                                                  "stop_id": UUID().uuidString.lowercased()])
-            if let body {
+            if let roomAuthority {
+                await Self.releaseRoomCandidate(id, installationID: capabilities.installationID, authority: roomAuthority)
+            } else if let body = try? JSONSerialization.data(withJSONObject: [
+                "installation_id": capabilities.installationID, "stop_id": UUID().uuidString.lowercased(),
+            ]) {
                 _ = try? await send(["playback", id], method: "DELETE", body: body, forProfile: profile)
             }
             throw error
         }
+    }
+
+    private static func releaseRoomCandidate(_ id: String, installationID: String, authority: RoomPlaybackAuthority) async {
+        guard let body = try? JSONSerialization.data(withJSONObject: [
+            "installation_id": installationID, "stop_id": UUID().uuidString.lowercased(),
+        ]) else { return }
+        let release = Task { try? await authority.release(id, body) }
+        await release.value
     }
 
     private func verifyPreplayTracks(_ selection: PlaybackTrackSelection, fileID: String, subtitles: [SiloPreplaySubtitle],
@@ -255,6 +293,7 @@ actor SiloPlaybackSession {
     private let seriesID: String?
     private let creditTitleID: String?
     private let fixedFileID: String?
+    private let releaseRoomLease: (@Sendable (String, Data) async throws -> Void)?
     private let start: Data
     private var audioByFileID: [String: [SiloAudioTrack]]
     private var markersByFileID: [String: SiloMarkerResponse] = [:]
@@ -276,6 +315,12 @@ actor SiloPlaybackSession {
         await client.playbackAutomationScope(for: profile)
     }
 
+    func roomAttachmentID(forProfile expected: SiloClient.ProfileIdentity) async throws -> String {
+        guard releaseRoomLease != nil, profile == expected, stopping == nil,
+              await client.activeProfile == expected, !Task.isCancelled else { throw CancellationError() }
+        return sessionID
+    }
+
     func receiverProfile() -> SiloClient.ProfileIdentity { profile }
 
     func authorizesReceiverPlayback() async -> Bool {
@@ -287,7 +332,8 @@ actor SiloPlaybackSession {
     fileprivate init(client: SiloClient, plan: SiloPlaybackPlan, decision: SiloPlaybackDecision.Plan, start: Data,
                      sessionID: String, installationID: String, profile: SiloClient.ProfileIdentity,
                      titleID: String?, seriesID: String?, creditTitleID: String?,
-                     versions: [SiloFileVersion], fixedFileID: String?) {
+                     versions: [SiloFileVersion], fixedFileID: String?,
+                     releaseRoomLease: (@Sendable (String, Data) async throws -> Void)? = nil) {
         self.client = client
         self.plan = plan
         currentPlan = plan
@@ -300,6 +346,7 @@ actor SiloPlaybackSession {
         self.seriesID = seriesID
         self.creditTitleID = creditTitleID
         self.fixedFileID = fixedFileID
+        self.releaseRoomLease = releaseRoomLease
         audioByFileID = versions.reduce(into: [:]) { choices, version in
             choices[version.id] = choices[version.id] ?? version.indexedAudioTracks
         }
@@ -561,10 +608,15 @@ actor SiloPlaybackSession {
         let client = client
         let sessionID = sessionID
         let profile = profile
+        let releaseRoomLease = releaseRoomLease
         let task = Task {
             for attempt in 0...2 {
                 do {
-                    try await client.send(["playback", sessionID], method: "DELETE", body: body, forProfile: profile)
+                    if let releaseRoomLease {
+                        try await releaseRoomLease(sessionID, body)
+                    } else {
+                        try await client.send(["playback", sessionID], method: "DELETE", body: body, forProfile: profile)
+                    }
                     return
                 } catch SiloClientError.http(let status) where !requireConfirmedStop && (status == 404 || status == 410) {
                     return
@@ -601,6 +653,7 @@ private struct SiloPlaybackCapabilities: Decodable {
     let allowed: Bool
     let features: [String]?
     var canPinFile: Bool { features?.contains("fixed_media_file_v1") == true }
+    var canCoordinateRoomPlayback: Bool { features?.contains("watch_party_coordinator_v1") == true }
 
     enum CodingKeys: String, CodingKey {
         case installationID = "installation_id"
