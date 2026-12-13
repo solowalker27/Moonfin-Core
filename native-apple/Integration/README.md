@@ -438,6 +438,8 @@ Pass `--technical-drilldown` for `AdministrationMediaSummaryUITests/testContentA
 
 Pass `--all-libraries` for `AdministrationMediaSummaryUITests/testContentAnalyticsAllLibrariesPublishesOnlyCompleteAuthorizedTechnicalTotals`. The signed iPhone combines technical counts from two libraries and counts an item returned by both libraries once. Separate tracks on the same item still count. The fixture verifies that incomplete pages and revoked access withhold the entire report.
 
+Pass `--aggregate-drilldown` for `AdministrationMediaSummaryUITests/testContentAnalyticsAllLibrariesOpensDistinctTitlesThroughVerifiedOrigins`. The signed iPhone lists each matching title once, verifies its original library before opening the editor, and requires an explicit refresh after a move to a different library. The fixture records read-only editor requests.
+
 ## Administrator Backups fixture
 
 Run `python3 native-apple/Integration/run-admin-backups-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_BACKUPS_FIXTURE_URL` to the printed URL for `MoonfinNativeUITests/AdministrationBackupsUITests`. Start with a clean iPhone simulator and a fresh fixture for each case. The fixture records authorized Jellyfin list and manifest reads, serves absent and deleted archives, and can hold a manifest while the app leaves the administrator profile.

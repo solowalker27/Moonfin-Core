@@ -234,12 +234,43 @@ class AggregateFixture(Fixture):
             return self.reply({"Items": rows, "TotalRecordCount": 301})
 
 
+class AggregateDrilldownFixture(CodecFixture, AggregateFixture):
+    @property
+    def counts(self):
+        return {**AggregateFixture.counts, ("m2", "Movie"): 4 if self.moved.is_set() else 3}
+
+    def editor_items(self):
+        return {"film-shared": "Shared Film", "film-archive": "Archive Audio", "film-tail": "Moved Film"}
+
+    def insights_page(self, parent, start):
+        shared = self.item("film-shared", "mkv", "h264", "aac")
+        tail = self.item("film-tail", "mp4", "hevc", "aac", "AAC")
+        archive = self.item("film-archive", "mkv", "hevc", "aac")
+        container = self.item("film-container", "aac", "h264", "ac3")
+        names = {**self.editor_items(), "film-container": "Container Only"}
+        for item in (shared, tail, archive, container):
+            item["Name"] = names[item["Id"]]
+        if parent == "m2":
+            items = [shared, archive, container]
+            if self.moved.is_set():
+                items.append(tail)
+            return self.reply({"Items": items, "TotalRecordCount": len(items)})
+        if start == 0:
+            items = [shared, *({"Id": f"untagged-{index}", "Type": "Movie"} for index in range(299))]
+        elif self.moved.is_set():
+            items = [{"Id": "stand-in", "Type": "Movie"}]
+        else:
+            items = [tail]
+        return self.reply({"Items": items, "TotalRecordCount": 301})
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--codec-drilldown", dest="handler", action="store_const", const=CodecFixture)
     mode.add_argument("--technical-drilldown", dest="handler", action="store_const", const=TechnicalFixture)
     mode.add_argument("--all-libraries", dest="handler", action="store_const", const=AggregateFixture)
+    mode.add_argument("--aggregate-drilldown", dest="handler", action="store_const", const=AggregateDrilldownFixture)
     parser.set_defaults(handler=Fixture)
     options = parser.parse_args()
     with BASE["ThreadingHTTPServer"](("127.0.0.1", 0), options.handler) as server:

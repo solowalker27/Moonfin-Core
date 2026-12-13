@@ -51,14 +51,19 @@ struct AdministrationLibraryAnalytics: Identifiable, Sendable {
 }
 
 struct AdministrationAnalyticsCategoryItem: Identifiable, Equatable, Sendable {
+    fileprivate struct Origin: Equatable, Sendable {
+        let libraryID: String
+        let offset: Int
+    }
+
     let id: String
     let name: String
     let year: Int?
     let parentName: String?
     fileprivate let type: String
-    fileprivate let offset: Int
+    fileprivate var origins: [Origin]
 
-    fileprivate init?(item: AdministrationAnalyticsItem, offset: Int) {
+    fileprivate init?(item: AdministrationAnalyticsItem, origins: [Origin]) {
         guard let name = item.name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !item.id.isEmpty, item.id == item.id.trimmingCharacters(in: .whitespacesAndNewlines),
               !item.id.contains("/"), !item.id.contains("\\"), ![".", ".."].contains(item.id) else { return nil }
@@ -67,15 +72,20 @@ struct AdministrationAnalyticsCategoryItem: Identifiable, Equatable, Sendable {
         year = item.year
         parentName = item.seriesName ?? item.albumArtist
         type = item.type
-        self.offset = offset
+        self.origins = origins
     }
 }
 
 struct AdministrationAnalyticsCategory: Sendable {
+    fileprivate enum Scope: Sendable {
+        case library(AdministrationLibraryAnalytics)
+        case allLibraries([AdministrationLibraryAnalytics])
+    }
+
     let dimension: AdministrationLibraryInsights.Dimension
     let key: String
     let items: [AdministrationAnalyticsCategoryItem]
-    fileprivate let library: AdministrationLibraryAnalytics
+    fileprivate let scope: Scope
     fileprivate let accountID: String
 
     var accessibilityID: String {
@@ -119,7 +129,8 @@ struct AdministrationLibraryInsights: Sendable {
 
     func category(_ dimension: Dimension, key: String) -> AdministrationAnalyticsCategory? {
         guard let items = matchingItems[dimension]?[key], !items.isEmpty else { return nil }
-        return AdministrationAnalyticsCategory(dimension: dimension, key: key, items: items, library: library, accountID: accountID)
+        return AdministrationAnalyticsCategory(dimension: dimension, key: key, items: items,
+                                               scope: .library(library), accountID: accountID)
     }
 
     fileprivate mutating func add(_ item: AdministrationAnalyticsItem, offset: Int) {
@@ -137,7 +148,7 @@ struct AdministrationLibraryInsights: Sendable {
             add(authors.compactMap(\.name), to: .contributors, oncePerItem: true)
         }
 
-        let row = AdministrationAnalyticsCategoryItem(item: item, offset: offset)
+        let row = AdministrationAnalyticsCategoryItem(item: item, origins: [.init(libraryID: library.id, offset: offset)])
         for dimension in Dimension.technical {
             let values = item.technicalValues(in: dimension, isBook: kind == "books")
             add(values, to: dimension)
@@ -300,25 +311,45 @@ extension ServerAdministrationClient {
     }
 
     func allLibraryTechnicalProfile(for surfaced: [AdministrationLibraryAnalytics],
-                                    isCurrent: @escaping CurrentScope = { true }) async throws -> [AdministrationLibraryInsights.Dimension: [String: Int]] {
+                                    isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationAllLibraryTechnicalProfile {
+        struct Entry {
+            let sample: AdministrationTechnicalSample
+            var origins: [AdministrationAnalyticsCategoryItem.Origin]
+            var row: AdministrationAnalyticsCategoryItem?
+        }
+
         let libraries = try await matchedTechnicalLibraries(for: surfaced, isCurrent: isCurrent)
         var totals: [AdministrationLibraryInsights.Dimension: [String: Int]] = [:]
-        var samples: [String: AdministrationTechnicalSample] = [:]
+        var entries: [String: Entry] = [:]
+        var orderedIDs: [String] = []
         for library in libraries {
-            try await enumerateAnalyticsItems(in: library, isCurrent: isCurrent) { item, _ in
+            try await enumerateAnalyticsItems(in: library, isCurrent: isCurrent) { item, offset in
                 let sample = AdministrationTechnicalSample(item: item, isBook: library.kind == "books")
-                if let previous = samples[item.id] {
+                let origins: [AdministrationAnalyticsCategoryItem.Origin] = sample.values.isEmpty ? [] : [.init(libraryID: library.id, offset: offset)]
+                let row = origins.isEmpty ? nil : AdministrationAnalyticsCategoryItem(item: item, origins: [])
+                if var previous = entries[item.id] {
                     // Overlapping folders can return the same item. A changing copy cannot certify a complete total.
-                    guard previous == sample else { throw MediaServerError.invalidResponse }
+                    guard previous.sample == sample else { throw MediaServerError.invalidResponse }
+                    previous.origins.append(contentsOf: origins)
+                    if previous.row == nil { previous.row = row }
+                    entries[item.id] = previous
                     return
                 }
-                samples[item.id] = sample
+                entries[item.id] = Entry(sample: sample, origins: origins, row: row)
+                if !origins.isEmpty { orderedIDs.append(item.id) }
                 for value in sample.values { totals[value.dimension, default: [:]][value.key, default: 0] += 1 }
             }
         }
         // A role or inventory change during the final page must also stop publication.
         _ = try await matchedTechnicalLibraries(for: surfaced, isCurrent: isCurrent)
-        return totals
+        var matchingItems: [AdministrationLibraryInsights.Dimension: [String: [AdministrationAnalyticsCategoryItem]]] = [:]
+        for id in orderedIDs {
+            guard let entry = entries[id], var row = entry.row else { continue }
+            row.origins = entry.origins
+            for value in Set(entry.sample.values) { matchingItems[value.dimension, default: [:]][value.key, default: []].append(row) }
+        }
+        return AdministrationAllLibraryTechnicalProfile(counts: totals, matchingItems: matchingItems,
+                                                        libraries: libraries, accountID: currentAccountID)
     }
 
     private func matchedTechnicalLibraries(for surfaced: [AdministrationLibraryAnalytics],
@@ -360,28 +391,59 @@ extension ServerAdministrationClient {
     }
 
     func authorizeAnalyticsCategory(_ category: AdministrationAnalyticsCategory,
-                                isCurrent: @escaping CurrentScope = { true }) async throws {
+                                    isCurrent: @escaping CurrentScope = { true }) async throws {
+        _ = try await analyticsCategoryLibraries(category, isCurrent: isCurrent)
+    }
+
+    func refreshAnalyticsCategory(_ category: AdministrationAnalyticsCategory,
+                                  isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationAnalyticsCategory? {
         guard category.accountID == currentAccountID else { throw CancellationError() }
-        _ = try await analyticsLibrary(category.library, isCurrent: isCurrent)
+        switch category.scope {
+        case .library(let library):
+            let insights = try await libraryAnalyticsInsights(for: library, isCurrent: isCurrent)
+            return insights.category(category.dimension, key: category.key)
+        case .allLibraries(let libraries):
+            let profile = try await allLibraryTechnicalProfile(for: libraries, isCurrent: isCurrent)
+            return profile.category(category.dimension, key: category.key)
+        }
     }
 
     func verifyAnalyticsEditorItem(_ item: AdministrationAnalyticsCategoryItem, in category: AdministrationAnalyticsCategory,
-                               isCurrent: @escaping CurrentScope = { true }) async throws {
+                                   isCurrent: @escaping CurrentScope = { true }) async throws {
         guard category.accountID == currentAccountID else { throw CancellationError() }
         guard category.items.contains(item), TitleMetadataDraft.canEdit(kind: providerKind, itemType: item.type, kidsMode: false)
         else { throw AdministrationAnalyticsCategoryError.changed }
 
-        let library = try await analyticsLibrary(category.library, isCurrent: isCurrent)
-        let page = try await analyticsPage(for: library, startingAt: item.offset, isCurrent: isCurrent)
-        // The scoped page proves current membership even when a provider treats an explicit IDs filter separately.
-        guard page.total >= item.offset else { throw AdministrationAnalyticsCategoryError.changed }
-        guard page.items.count == min(AdministrationAnalyticsPage.size, page.total - item.offset) else {
-            throw MediaServerError.invalidResponse
+        let libraries = try await analyticsCategoryLibraries(category, isCurrent: isCurrent)
+        for origin in item.origins {
+            guard let library = libraries.first(where: { $0.id.utf8.elementsEqual(origin.libraryID.utf8) }) else {
+                throw AdministrationAnalyticsCategoryError.changed
+            }
+            let page = try await analyticsPage(for: library, startingAt: origin.offset, isCurrent: isCurrent)
+            // Only pages that actually supplied the title to this snapshot can confirm its category membership.
+            if page.total < origin.offset { continue }
+            guard page.items.count == min(AdministrationAnalyticsPage.size, page.total - origin.offset) else {
+                throw MediaServerError.invalidResponse
+            }
+            let matches = page.items.filter { $0.id.utf8.elementsEqual(item.id.utf8) }
+            if matches.isEmpty { continue }
+            guard matches.count == 1, let latest = matches.first, latest.type == item.type,
+                  latest.technicalValues(in: category.dimension, isBook: library.kind == "books").contains(category.key)
+            else { throw AdministrationAnalyticsCategoryError.changed }
+            return
         }
-        let matches = page.items.filter { $0.id.utf8.elementsEqual(item.id.utf8) }
-        guard matches.count == 1, let latest = matches.first, latest.type == item.type,
-              latest.technicalValues(in: category.dimension, isBook: library.kind == "books").contains(category.key)
-        else { throw AdministrationAnalyticsCategoryError.changed }
+        throw AdministrationAnalyticsCategoryError.changed
+    }
+
+    private func analyticsCategoryLibraries(_ category: AdministrationAnalyticsCategory,
+                                            isCurrent: @escaping CurrentScope) async throws -> [AdministrationLibraryAnalytics] {
+        guard category.accountID == currentAccountID else { throw CancellationError() }
+        switch category.scope {
+        case .library(let library):
+            return [try await analyticsLibrary(library, isCurrent: isCurrent)]
+        case .allLibraries(let libraries):
+            return try await matchedTechnicalLibraries(for: libraries, isCurrent: isCurrent)
+        }
     }
 
     private func analyticsLibrary(_ library: AdministrationLibraryAnalytics,
@@ -431,8 +493,21 @@ extension ServerAdministrationClient {
     }
 }
 
+struct AdministrationAllLibraryTechnicalProfile: Sendable {
+    let counts: [AdministrationLibraryInsights.Dimension: [String: Int]]
+    fileprivate let matchingItems: [AdministrationLibraryInsights.Dimension: [String: [AdministrationAnalyticsCategoryItem]]]
+    fileprivate let libraries: [AdministrationLibraryAnalytics]
+    fileprivate let accountID: String
+
+    func category(_ dimension: AdministrationLibraryInsights.Dimension, key: String) -> AdministrationAnalyticsCategory? {
+        guard let items = matchingItems[dimension]?[key], !items.isEmpty else { return nil }
+        return AdministrationAnalyticsCategory(dimension: dimension, key: key, items: items,
+                                               scope: .allLibraries(libraries), accountID: accountID)
+    }
+}
+
 private struct AdministrationTechnicalSample: Equatable {
-    struct Value: Equatable {
+    struct Value: Hashable {
         let dimension: AdministrationLibraryInsights.Dimension
         let key: String
     }
@@ -533,7 +608,7 @@ private struct AdministrationAllLibraryAnalyticsView: View {
     let libraries: [AdministrationLibraryAnalytics]
     let isCurrent: ServerAdministrationClient.CurrentScope
 
-    @State private var profile: [AdministrationLibraryInsights.Dimension: [String: Int]]?
+    @State private var profile: AdministrationAllLibraryTechnicalProfile?
     @State private var issue: AdministrationAnalyticsIssue?
     @State private var revision = 0
 
@@ -543,22 +618,32 @@ private struct AdministrationAllLibraryAnalyticsView: View {
                 if let issue {
                     issue.content { revision += 1 }
                 } else if let profile {
-                    if profile.isEmpty {
+                    if profile.counts.isEmpty {
                         ContentUnavailableView("No Library Insights", systemImage: "chart.bar")
                     }
                     ForEach(AdministrationLibraryInsights.Dimension.technical) { dimension in
-                        if let counts = profile[dimension], !counts.isEmpty {
+                        if let counts = profile.counts[dimension], !counts.isEmpty {
                             Section {
                                 ForEach(counts.keys.sorted { lhs, rhs in
                                     if counts[lhs] != counts[rhs] { return (counts[lhs] ?? 0) > (counts[rhs] ?? 0) }
                                     return lhs.localizedStandardCompare(rhs) == .orderedAscending
                                 }, id: \.self) { key in
                                     let count = (counts[key] ?? 0).formatted()
-                                    LabeledContent(key, value: count)
-                                        .accessibilityElement(children: .ignore)
-                                        .accessibilityLabel(Text(key))
-                                        .accessibilityValue(Text(count))
-                                        .accessibilityIdentifier("admin.analytics.all.\(dimension.rawValue).\(key)")
+                                    Group {
+                                        if let category = profile.category(dimension, key: key) {
+                                            NavigationLink { [isCurrent] in
+                                                AdministrationAnalyticsCategoryView(client: client, selection: category,
+                                                                                   isCurrent: { @MainActor @Sendable in isCurrent() })
+                                            } label: {
+                                                LabeledContent(key, value: count)
+                                            }
+                                        } else {
+                                            LabeledContent(key, value: count).accessibilityElement(children: .ignore)
+                                        }
+                                    }
+                                    .accessibilityLabel(Text(key))
+                                    .accessibilityValue(Text(count))
+                                    .accessibilityIdentifier("admin.analytics.all.\(dimension.rawValue).\(key)")
                                 }
                             } header: {
                                 Text(dimension.title)
@@ -742,7 +827,7 @@ private struct AdministrationAnalyticsCategoryView: View {
             Button("OK", role: .cancel) {}
             Button("Refresh", action: refresh)
         } message: {
-            Text("Refresh the results to see the current titles in this library.")
+            Text("Refresh the results to see the current matching titles.")
         }
         .sheet(item: $editing) { item in
             TitleMetadataEditorView(client: client, itemID: item.id, expectedType: item.type,
@@ -764,8 +849,7 @@ private struct AdministrationAnalyticsCategoryView: View {
         do {
             let result: AdministrationAnalyticsCategory?
             if refreshing {
-                let insights = try await client.libraryAnalyticsInsights(for: selection.library, isCurrent: isCurrent)
-                result = insights.category(selection.dimension, key: selection.key)
+                result = try await client.refreshAnalyticsCategory(selection, isCurrent: isCurrent)
             } else {
                 let existing = category ?? selection
                 try await client.authorizeAnalyticsCategory(existing, isCurrent: isCurrent)
@@ -780,7 +864,11 @@ private struct AdministrationAnalyticsCategoryView: View {
             return
         } catch {
             guard !Task.isCancelled, isCurrent(), self.revision == revision else { return }
-            issue = AdministrationAnalyticsIssue(error)
+            if case AdministrationAnalyticsCategoryError.changed = error, case .allLibraries = selection.scope {
+                issue = .librariesChanged
+            } else {
+                issue = AdministrationAnalyticsIssue(error)
+            }
         }
     }
 

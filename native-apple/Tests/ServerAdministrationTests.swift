@@ -610,9 +610,9 @@ final class ServerAdministrationTests: XCTestCase {
             let before = await trace.requests.compactMap { $0.query["StartIndex"] }
             XCTAssertTrue(before.isEmpty)
             let profile = try await client.allLibraryTechnicalProfile(for: surfaced)
-            XCTAssertEqual(profile[.containers], ["MKV": 2, "MP4": 1])
-            XCTAssertEqual(profile[.videoCodecs], ["H264": 1, "HEVC": 2])
-            XCTAssertEqual(profile[.audioCodecs], ["AAC": 3, "AC3": 1])
+            XCTAssertEqual(profile.counts[.containers], ["MKV": 2, "MP4": 1])
+            XCTAssertEqual(profile.counts[.videoCodecs], ["H264": 1, "HEVC": 2])
+            XCTAssertEqual(profile.counts[.audioCodecs], ["AAC": 3, "AC3": 1])
             let requests = await trace.requests
             XCTAssertEqual(requests.filter { $0.query["StartIndex"] != nil }.map(\.query), [("m1", 0), ("m1", 300), ("m2", 0)].map {
                 Self.analyticsQuery(parent: $0.0, types: "Movie", start: $0.1, emby: kind == .emby)
@@ -694,6 +694,107 @@ final class ServerAdministrationTests: XCTestCase {
         case ("m1", 300): items = partial ? [] : [item("film-tail", "mp4", "hevc", ["aac", "AAC"])]
         case ("m2", 0): items = [shared, item("archive-only", "MKV", "HEVC", ["ac3"])]
         default: items = []
+        }
+        return try JSONSerialization.data(withJSONObject: ["Items": items, "TotalRecordCount": total])
+    }
+
+    func testContentAnalyticsAggregateCategoriesUseOnlyVerifiedOriginsAndTypedMatches() async throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let trace = MediaSummaryTrace()
+            let client = makeClient(kind: kind) { request in
+                try Self.assertReadRequest(request)
+                await trace.record(request)
+                switch request.url?.path {
+                case kind == .emby ? "/media/Users/current" : "/media/Users/Me":
+                    let archivePages = await trace.requests.filter { $0.query["ParentId"] == "m2" && $0.query["StartIndex"] == "0" }.count
+                    if archivePages == 4 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case kind == .emby ? "/media/Library/VirtualFolders/Query" : "/media/Library/VirtualFolders":
+                    return Self.aggregateInventory(kind: kind)
+                case "/media/Items":
+                    let query = await trace.requests.last?.query ?? [:]
+                    let parent = try XCTUnwrap(query["ParentId"])
+                    let offset = query["StartIndex"]
+                    let reads = await trace.requests.filter { $0.query["ParentId"] == parent && $0.query["StartIndex"] == offset }.count
+                    return try Self.aggregateCategoryPage(parent: parent, offset: offset, reads: reads)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let surfaced = try await client.libraryAnalyticsCounts()
+            let profile = try await client.allLibraryTechnicalProfile(for: surfaced)
+            XCTAssertEqual(profile.counts[.audioCodecs]?["AAC"], 4)
+            XCTAssertEqual(profile.counts[.containers]?["AAC"], 1)
+            let audio = try XCTUnwrap(profile.category(.audioCodecs, key: "AAC"))
+            let containers = try XCTUnwrap(profile.category(.containers, key: "AAC"))
+            XCTAssertEqual(audio.dimension, .audioCodecs)
+            XCTAssertEqual(containers.dimension, .containers)
+            XCTAssertEqual(audio.items.map(\.id), ["film-shared", "film-tail", "film-archive"])
+            XCTAssertEqual(containers.items.map(\.id), ["film-container"])
+            try await client.authorizeAnalyticsCategory(audio)
+            do {
+                try await client.verifyAnalyticsEditorItem(containers.items[0], in: audio)
+                XCTFail("A container with the same name cannot authorize a different title in audio results.")
+            } catch AdministrationAnalyticsCategoryError.changed {}
+            let initial = await Self.aggregateCategoryTrace(trace)
+            XCTAssertEqual(initial, ["m1:0", "m1:300", "m2:0"])
+
+            try await client.verifyAnalyticsEditorItem(audio.items[0], in: audio)
+            let fallback = await Self.aggregateCategoryTrace(trace)
+            XCTAssertEqual(fallback, initial + ["m1:0", "m2:0"], "A missing item may use another already recorded origin.")
+            do {
+                try await client.verifyAnalyticsEditorItem(audio.items[1], in: audio)
+                XCTFail("The old origin has AAC only in its container and cannot open the audio result.")
+            } catch AdministrationAnalyticsCategoryError.changed {}
+            let stale = await Self.aggregateCategoryTrace(trace)
+            XCTAssertEqual(stale, fallback + ["m1:300"], "An unknown origin must wait for an explicit refresh.")
+
+            let refreshed = try await client.refreshAnalyticsCategory(audio)
+            let current = try XCTUnwrap(refreshed)
+            XCTAssertEqual(current.dimension, .audioCodecs)
+            XCTAssertEqual(current.key, "AAC")
+            let moved = try XCTUnwrap(current.items.first { $0.id == "film-tail" })
+            try await client.verifyAnalyticsEditorItem(moved, in: current)
+            let final = await Self.aggregateCategoryTrace(trace)
+            XCTAssertEqual(final, stale + ["m1:0", "m1:300", "m2:0", "m2:0"])
+            do {
+                try await client.verifyAnalyticsEditorItem(moved, in: current)
+                XCTFail("A retired administrator cannot read even a known originating page.")
+            } catch MediaServerError.http(403) {}
+            let revoked = await Self.aggregateCategoryTrace(trace)
+            XCTAssertEqual(revoked, final)
+        }
+    }
+
+    private static func aggregateCategoryTrace(_ trace: MediaSummaryTrace) async -> [String] {
+        await trace.requests.compactMap { entry in
+            guard let parent = entry.query["ParentId"], let offset = entry.query["StartIndex"] else { return nil }
+            return "\(parent):\(offset)"
+        }
+    }
+
+    private static func aggregateCategoryPage(parent: String, offset: String?, reads: Int) throws -> Data {
+        func item(_ id: String, container: String = "mkv", audio: [String] = ["aac"]) -> [String: Any] {
+            return ["Id": id, "Name": id, "Type": "Movie", "MediaSources": [["Container": container,
+                     "MediaStreams": audio.map { ["Type": "Audio", "Codec": $0] }]]]
+        }
+        let shared = item("film-shared")
+        let tail = item("film-tail", container: "mp4", audio: ["AAC", "aac"])
+        var total = ["m1": 301, "m2": 3, "h1": 4][parent] ?? 0
+        let items: [[String: Any]]
+        switch (parent, offset) {
+        case ("m1", "0"):
+            let first = reads == 1 ? shared : ["Id": "removed-from-films", "Type": "Movie"]
+            items = [first] + (0..<299).map { ["Id": "untagged-\($0)", "Type": "Movie"] }
+        case ("m1", "300"):
+            if reads == 1 { items = [tail] }
+            else if reads == 2 { items = [item("film-tail", container: "AAC", audio: ["ac3"])] }
+            else { items = [["Id": "replacement", "Type": "Movie"]] }
+        case ("m2", "0"):
+            let archive = [shared, item("film-archive"), item("film-container", container: "AAC", audio: ["ac3"])]
+            items = reads >= 3 ? archive + [tail] : archive
+            total = items.count
+        default:
+            items = []
         }
         return try JSONSerialization.data(withJSONObject: ["Items": items, "TotalRecordCount": total])
     }

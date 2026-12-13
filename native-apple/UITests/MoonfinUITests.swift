@@ -1341,6 +1341,109 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testContentAnalyticsAllLibrariesOpensDistinctTitlesThroughVerifiedOrigins() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_LIBRARY_ANALYTICS_FIXTURE_URL"],
+              let fixture = URL(string: input), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated aggregate technical category fixture.")
+        }
+        let app = openFixtureAnalytics(fixture)
+        tap(app.buttons["admin.analytics.all.open"], in: app)
+        XCTAssertTrue(app.navigationBars["All Libraries"].waitForExistence(timeout: 10))
+        let typedID = "admin.analytics.all.audioCodecs.AAC"
+        let total = app.descendants(matching: .any)[typedID].firstMatch
+        for _ in 0..<5 where !total.exists { app.swipeUp() }
+        XCTAssertTrue(total.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertEqual(total.value as? String, "4", "An overlapping title counts once and its peers’ separate tracks still count.")
+        let audio = app.buttons[typedID].firstMatch
+        XCTAssertTrue(audio.waitForExistence(timeout: 6), "All Libraries should open the titles for the selected technical category.")
+        tap(audio, in: app)
+
+        struct DrilldownReceipt: Decodable {
+            struct Read: Decodable { let path: String; let query: [String: [String]] }
+            let reads: [Read]
+            let metadataReads: [String]
+            let writes: [Receipt.Write]
+            let rejected: [String]
+            var pages: [String] {
+                reads.compactMap { read in
+                    guard let parent = read.query["ParentId"]?.first, let offset = read.query["StartIndex"]?.first else { return nil }
+                    return "\(parent):\(offset)"
+                }
+            }
+        }
+        func call(_ command: String) async throws -> Data {
+            let url = fixture.appendingPathComponent("codec-fixture/\(command)")
+            let (data, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> DrilldownReceipt {
+            try JSONDecoder().decode(DrilldownReceipt.self, from: try await call("state"))
+        }
+        let category = app.navigationBars["AAC"]
+        let shared = app.buttons["admin.analytics.item.film-shared"].firstMatch
+        let archive = app.buttons["admin.analytics.item.film-archive"].firstMatch
+        let tail = app.buttons["admin.analytics.item.film-tail"].firstMatch
+        let editor = app.navigationBars["Edit Metadata"]
+        let title = app.textFields["metadata.field.Name"]
+        func openAndClose(_ row: XCUIElement, name: String) {
+            tap(row, in: app)
+            XCTAssertTrue(editor.waitForExistence(timeout: 12))
+            XCTAssertTrue(title.waitForExistence(timeout: 10))
+            XCTAssertEqual(title.value as? String, name)
+            XCTAssertFalse(app.buttons["metadata.save"].isEnabled)
+            tap(editor.buttons["Cancel"], in: app)
+            XCTAssertTrue(category.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts["Audio Codecs"].exists)
+            XCTAssertTrue(row.exists)
+        }
+
+        XCTAssertTrue(category.waitForExistence(timeout: 10))
+        XCTAssertTrue(shared.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons.matching(identifier: "admin.analytics.item.film-shared").count, 1)
+        XCTAssertTrue(archive.exists)
+        XCTAssertTrue(tail.exists)
+        XCTAssertFalse(app.buttons["admin.analytics.item.film-container"].exists)
+        let initial = try await state()
+        XCTAssertEqual(initial.pages, ["m1:0", "m1:300", "m2:0"], "Opening the typed list reuses the authorized report.")
+        openAndClose(shared, name: "Shared Film")
+        let first = try await state()
+        XCTAssertEqual(first.pages, initial.pages + ["m1:0"])
+        XCTAssertEqual(first.metadataReads, ["/Users/admin/Items/film-shared", "/Items/film-shared/MetadataEditor"])
+
+        _ = try await call("revoke")
+        tap(tail, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(tail.exists)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.pages, first.pages)
+        XCTAssertEqual(revoked.metadataReads, first.metadataReads)
+        _ = try await call("restore")
+        tap(app.buttons["Retry"], in: app)
+        openAndClose(archive, name: "Archive Audio")
+        let second = try await state()
+        XCTAssertEqual(second.pages, first.pages + ["m2:0"])
+        XCTAssertEqual(second.metadataReads, first.metadataReads + ["/Users/admin/Items/film-archive", "/Items/film-archive/MetadataEditor"])
+
+        _ = try await call("move-title")
+        tap(tail, in: app)
+        let moved = app.alerts["Title No Longer Matches"]
+        XCTAssertTrue(moved.waitForExistence(timeout: 10))
+        let stale = try await state()
+        XCTAssertEqual(stale.pages, second.pages + ["m1:300"])
+        XCTAssertEqual(stale.metadataReads, second.metadataReads)
+        tap(moved.buttons["Refresh"], in: app)
+        XCTAssertTrue(tail.waitForExistence(timeout: 12))
+        openAndClose(tail, name: "Moved Film")
+        let final = try await state()
+        XCTAssertEqual(final.pages, stale.pages + ["m1:0", "m1:300", "m2:0", "m2:0"])
+        XCTAssertEqual(final.metadataReads, second.metadataReads + ["/Users/admin/Items/film-tail", "/Items/film-tail/MetadataEditor"])
+        XCTAssertTrue(final.reads.allSatisfy { $0.path == "/Items" && $0.query["ParentId"]?.count == 1 })
+        XCTAssertTrue(final.rejected.isEmpty)
+        XCTAssertTrue(final.writes.isEmpty)
+    }
+
+    @MainActor
     private func openFixtureAnalytics(_ fixture: URL) -> XCUIApplication {
         let app = launch()
         let address = app.textFields["login.address"]
