@@ -423,6 +423,8 @@ Run `python3 native-apple/Integration/run-achievement-recap-fixture.py` and pass
 
 For `MoonfinNativeUITests/AchievementQuestUITests`, start three independent fixtures with `--quests ready`, `--quests held`, and `--quests disabled`. Pass their printed variables to Xcode with the `TEST_RUNNER_` prefix. The tests check the daily and weekly rows, delayed responses after reopening Achievements, and the absence of quest requests when the server disables them.
 
+For the confirmed Quest reroll UI tests, start disposable fixtures with `--quests reroll` and `--quests reroll404`. Neither mode reaches a real server. The first fixture holds the daily POST for assertions, returns a replacement daily list, and refuses a weekly POST with HTTP 429. The second returns HTTP 404 while preserving the loaded quests.
+
 ## Native localization catalog
 
 Run `python3 native-apple/Integration/update-native-localizations.py` after changing SwiftUI labels or updating Flutter translations. The script imports exact English literal matches into the native string catalog. Pass `--check` to verify the checked-in catalog.

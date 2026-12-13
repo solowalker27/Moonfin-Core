@@ -32,6 +32,7 @@ struct MoonfinSettingsView: View {
     @State private var showKidsModeSetup = false
     @State private var achievementScope: AchievementProfileScope?
     @State private var achievementConfiguration: AchievementConfiguration?
+    @State private var achievementQuestState: (revision: UUID, state: AchievementQuestState)?
     @State private var calendarEntitlement: (context: MoonbaseFeatureContext, supportsReminders: Bool)?
     @State private var gamesAvailability: (identity: MoonbaseGamesClient.Identity, libraries: [MoonbaseGameLibrary])?
 
@@ -271,10 +272,12 @@ struct MoonfinSettingsView: View {
                     if let gamesClient, let gamesAvailability, gamesAvailability.identity == gamesClient.identity {
                         MoonbaseGamesLink(client: gamesClient, libraries: gamesAvailability.libraries)
                     }
-                    if let achievementScope, achievementScope.allows(in: accounts), let achievementConfiguration {
+                    if let achievementScope, achievementScope.allows(in: accounts), let achievementConfiguration,
+                       let achievementQuestState, achievementQuestState.revision == achievementScope.revision {
                         NavigationLink {
                             AchievementsView(client: AchievementsClient(server: MediaServer(session: account)),
-                                             configuration: achievementConfiguration, profileScope: achievementScope)
+                                             configuration: achievementConfiguration, profileScope: achievementScope,
+                                             questState: achievementQuestState.state)
                                 .id(achievementScope.revision)
                         } label: {
                             Label("Achievements", systemImage: "trophy")
@@ -638,6 +641,9 @@ struct MoonfinSettingsView: View {
             guard scope.allows(in: accounts) else { return }
             let client = AchievementsClient(server: MediaServer(session: account))
             guard let configuration = await client.configuration(), !Task.isCancelled, scope.allows(in: accounts) else { return }
+            if achievementQuestState?.revision != scope.revision {
+                achievementQuestState = (scope.revision, AchievementQuestState())
+            }
             achievementConfiguration = configuration
             achievementScope = scope
             await client.recordLogin()

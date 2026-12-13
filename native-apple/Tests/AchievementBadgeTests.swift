@@ -131,6 +131,122 @@ final class AchievementBadgeTests: XCTestCase {
         XCTAssertTrue(try decode(AchievementQuests.self, #"{"Daily":null}"#).isEmpty)
     }
 
+    // The Flutter service sends an empty POST, keeps the two allowances
+    // independent, and uses the replacement list returned by the server.
+    func testQuestRerollUsesTheAuthorizedPeriodRouteAndDecodesReplacement() async throws {
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/media/Plugins/AchievementBadges/users/user1/quests/daily/reroll")
+            XCTAssertNil(request.url?.query)
+            XCTAssertNil(request.httpBody)
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+            return Data(#"{"RerollsRemaining":0,"Quests":[{"Id":"fresh","Title":"A fresh day","Current":0,"Target":3}]}"#.utf8)
+        }
+        let result = await jellyfin.rerollQuests(for: .daily)
+        guard case .rerolled(let response) = result else { return XCTFail("Expected replacement quests.") }
+        XCTAssertEqual(response.quests.map(\.title), ["A fresh day"])
+        XCTAssertEqual(response.rerollsRemaining, 0)
+        let weekly = try jellyfin.request(.rerollQuests(.weekly))
+        XCTAssertEqual(weekly.url?.path, "/media/Plugins/AchievementBadges/users/user1/quests/weekly/reroll")
+        XCTAssertThrowsError(try client(.emby).request(.rerollQuests(.daily)))
+        XCTAssertThrowsError(try client(.plex).request(.rerollQuests(.daily)))
+        XCTAssertThrowsError(try client(.jellyfin, userID: "").request(.rerollQuests(.daily)))
+        XCTAssertThrowsError(try client(.jellyfin, token: "").request(.rerollQuests(.daily)))
+    }
+
+    func testQuestRerollMapsSpentMissingAndMalformedResponsesIndependently() async {
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { _ in throw MediaServerError.http(429) }
+        if case .alreadyUsed = await jellyfin.rerollQuests(for: .weekly) {} else { XCTFail("Expected a spent allowance.") }
+        jellyfin.transport = { _ in throw MediaServerError.http(404) }
+        if case .unavailable = await jellyfin.rerollQuests(for: .weekly) {} else { XCTFail("Expected a missing route.") }
+        jellyfin.transport = { _ in throw MediaServerError.http(503) }
+        if case .failed = await jellyfin.rerollQuests(for: .weekly) {} else { XCTFail("Expected a retryable failure.") }
+        for body in [#"{"RerollsRemaining":0}"#, #"{"RerollsRemaining":0,"Quests":[null]}"#] {
+            jellyfin.transport = { _ in Data(body.utf8) }
+            if case .failed = await jellyfin.rerollQuests(for: .weekly) {} else { XCTFail("A malformed reply cannot clear the current list.") }
+        }
+    }
+
+    @MainActor
+    func testQuestRerollPreservesOtherPeriodsAndBlocksDuplicateOrStaleWrites() async throws {
+        let quests = try questRerollFixture()
+        let state = AchievementQuestState()
+        state.acceptOverview(quests, revision: state.revision)
+        let oldReadRevision = state.revision
+        let replacement = try decode(AchievementQuestRerollReply.self,
+                                     #"{"RerollsRemaining":0,"Quests":[{"Id":"fresh","Title":"A fresh day"}]}"#)
+        let receipts = AsyncStream<Void>.makeStream()
+        let reply = AsyncStream<AchievementQuestRerollResult>.makeStream()
+        var current = true
+        let pending = Task {
+            await state.reroll(.daily, isCurrent: { current }) { _ in
+                receipts.continuation.yield(())
+                return await reply.stream.first(where: { _ in true }) ?? .failed
+            }
+        }
+        for await _ in receipts.stream { break }
+        XCTAssertEqual(state.pending, .daily)
+        await state.reroll(.weekly, isCurrent: { current }) { _ in
+            XCTFail("A second period cannot post during a reroll.")
+            return .failed
+        }
+        state.acceptOverview(nil, revision: oldReadRevision)
+        XCTAssertEqual(state.quests?.daily.map(\.title), ["Old daily"])
+        current = false
+        reply.continuation.yield(.rerolled(replacement))
+        reply.continuation.finish()
+        receipts.continuation.finish()
+        await pending.value
+        XCTAssertEqual(state.quests?.daily.map(\.title), ["Old daily"])
+        XCTAssertEqual(state.status(for: .daily), .available)
+
+        current = true
+        await state.reroll(.daily, isCurrent: { current }) { _ in .rerolled(replacement) }
+        state.acceptOverview(quests, revision: oldReadRevision)
+        XCTAssertEqual(state.quests?.daily.map(\.title), ["A fresh day"])
+        XCTAssertEqual(state.quests?.weekly.map(\.title), ["Old weekly"])
+        XCTAssertEqual(state.status(for: .daily), .used)
+        XCTAssertEqual(state.status(for: .weekly), .available)
+        await state.reroll(.daily, isCurrent: { true }) { _ in
+            XCTFail("A spent period cannot post again.")
+            return .failed
+        }
+    }
+
+    @MainActor
+    func testQuestRerollFailureAndMissingRouteKeepTheListAndServerBudget() async throws {
+        let state = AchievementQuestState()
+        state.acceptOverview(try questRerollFixture(), revision: state.revision)
+        await state.reroll(.daily, isCurrent: { false }) { _ in
+            XCTFail("A retired profile cannot post.")
+            return .failed
+        }
+        await state.reroll(.daily, isCurrent: { true }) { _ in .failed }
+        XCTAssertTrue(state.failed)
+        XCTAssertEqual(state.quests?.daily.map(\.title), ["Old daily"])
+        XCTAssertEqual(state.status(for: .daily), .available)
+
+        await state.reroll(.daily, isCurrent: { true }) { _ in .unavailable }
+        XCTAssertFalse(state.failed)
+        XCTAssertEqual(state.quests?.daily.map(\.title), ["Old daily"])
+        XCTAssertEqual(state.status(for: .daily), .unavailable)
+        await state.reroll(.weekly, isCurrent: { true }) { _ in .alreadyUsed }
+        XCTAssertEqual(state.quests?.weekly.map(\.title), ["Old weekly"])
+        XCTAssertEqual(state.status(for: .weekly), .used)
+        state.acceptOverview(try questRerollFixture(), revision: state.revision)
+        XCTAssertEqual(state.status(for: .weekly), .available, "A fresh server allowance reopens the weekly action.")
+        XCTAssertNil(try decode(AchievementQuests.self, #"{"Daily":[]}"#).rerollsRemaining(for: .daily))
+    }
+
+    private func questRerollFixture() throws -> AchievementQuests {
+        try decode(AchievementQuests.self, """
+            {"Daily":[{"Id":"daily","Title":"Old daily"}],"DailyRerollsRemaining":1,
+             "Weekly":[{"Id":"weekly","Title":"Old weekly"}],"WeeklyRerollsRemaining":1}
+            """)
+    }
+
     @MainActor
     func testTheSameProfileMustCreateAFreshAchievementScopeWhenReopened() throws {
         let domain = "org.moonfin.native.test.achievement-scope.\(UUID().uuidString)"

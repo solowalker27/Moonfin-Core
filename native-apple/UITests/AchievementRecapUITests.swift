@@ -94,6 +94,70 @@ final class AchievementQuestUITests: XCTestCase {
         XCTAssertTrue(receipt.writes.isEmpty)
     }
 
+    // Translated from Flutter's confirm, cancel, and already-spent quest cases.
+    func testConfirmedQuestRerollReplacesOnlyThatPeriodAndPreservesItsSpentState() async throws {
+        let root = try fixture("REROLL")
+        continueAfterFailure = false
+        let app = openAchievements(at: root.absoluteString)
+        openQuestList(in: app)
+        let daily = app.buttons["achievements.quests.reroll.daily"].firstMatch
+        reveal(daily, in: app)
+        XCTAssertTrue(daily.exists, "The server grants this profile a daily reroll.")
+        daily.tap()
+        let cancel = app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), app.debugDescription)
+        cancel.tap()
+        _ = try await waitForWrites([], at: root)
+        XCTAssertTrue(app.staticTexts["Watch two stories"].exists)
+
+        confirmReroll(daily, in: app)
+        let dailyWrite = "POST /Plugins/AchievementBadges/users/viewer/quests/daily/reroll"
+        _ = try await waitForWrites([dailyWrite], at: root)
+        XCTAssertFalse(daily.isEnabled, "A pending server write must block a duplicate action.")
+        let (_, response) = try await URLSession.shared.data(from: root.appending(path: "fixture/release-reroll"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let fresh = app.staticTexts["A fresh day"]
+        XCTAssertTrue(fresh.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Watch two stories"].exists)
+        XCTAssertTrue(app.staticTexts["Used today, comes back at midnight UTC"].exists)
+        XCTAssertFalse(daily.exists)
+        let dailyReceipt = try await waitForWrites([dailyWrite], at: root)
+        XCTAssertEqual(dailyReceipt.questReads.map(\.method), ["GET"], "The reroll response provides the new quest set directly.")
+
+        let back = app.navigationBars["Quests"].buttons.firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5), app.debugDescription)
+        back.tap()
+        openQuestList(in: app, expecting: "A fresh day")
+        XCTAssertTrue(fresh.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(daily.exists)
+        let weekly = app.buttons["achievements.quests.reroll.weekly"].firstMatch
+        reveal(weekly, in: app)
+        XCTAssertTrue(weekly.exists)
+        confirmReroll(weekly, in: app)
+        let weeklyWrite = "POST /Plugins/AchievementBadges/users/viewer/quests/weekly/reroll"
+        _ = try await waitForWrites([dailyWrite, weeklyWrite], at: root)
+        let spent = app.staticTexts["Used this week, comes back Monday UTC"]
+        reveal(spent, in: app)
+        XCTAssertTrue(spent.exists)
+        XCTAssertTrue(app.staticTexts["Try a weekly series"].exists)
+        XCTAssertFalse(weekly.exists)
+    }
+
+    func testMissingQuestRerollRoutePreservesTheOriginalQuests() async throws {
+        let root = try fixture("REROLL404")
+        continueAfterFailure = false
+        let app = openAchievements(at: root.absoluteString)
+        openQuestList(in: app)
+        let daily = app.buttons["achievements.quests.reroll.daily"].firstMatch
+        reveal(daily, in: app)
+        XCTAssertTrue(daily.exists)
+        confirmReroll(daily, in: app)
+        _ = try await waitForWrites(["POST /Plugins/AchievementBadges/users/viewer/quests/daily/reroll"], at: root)
+        XCTAssertTrue(app.staticTexts["Quest rerolling is unavailable on this server."].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Watch two stories"].exists)
+        XCTAssertFalse(daily.exists)
+    }
+
     private struct Receipt: Decodable {
         struct Read: Decodable {
             let profile: String
@@ -122,6 +186,35 @@ final class AchievementQuestUITests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
         } while ContinuousClock.now < deadline
         throw URLError(.timedOut)
+    }
+
+    private func waitForWrites(_ writes: [String], at root: URL) async throws -> Receipt {
+        let deadline = ContinuousClock.now + .seconds(8)
+        repeat {
+            let (data, _) = try await URLSession.shared.data(from: root.appending(path: "fixture/state"))
+            let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+            if receipt.writes == writes { return receipt }
+            try await Task.sleep(for: .milliseconds(100))
+        } while ContinuousClock.now < deadline
+        throw URLError(.timedOut)
+    }
+
+    private func openQuestList(in app: XCUIApplication, expecting title: String = "Watch two stories") {
+        let row = app.buttons["achievements.quests"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+        row.tap()
+        XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<4 where !element.isHittable { app.swipeUp() }
+    }
+
+    private func confirmReroll(_ button: XCUIElement, in app: XCUIApplication) {
+        button.tap()
+        let confirm = app.buttons["Confirm"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5), app.debugDescription)
+        confirm.tap()
     }
 
     private func assertQuestValue(_ field: String, quest: String, contains value: String, in app: XCUIApplication) {

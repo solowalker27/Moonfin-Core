@@ -14,6 +14,7 @@ struct AchievementsView: View {
     let client: AchievementsClient
     let configuration: AchievementConfiguration
     let profileScope: AchievementProfileScope
+    let questState: AchievementQuestState
     @Environment(Accounts.self) private var accounts
     @State private var overview: AchievementsOverview?
     @State private var loading = false
@@ -81,9 +82,9 @@ struct AchievementsView: View {
                 }
                 .accessibilityIdentifier("achievements.badges")
 
-                if let quests = overview.quests, !quests.isEmpty {
+                if let quests = questState.quests, !quests.isEmpty {
                     NavigationLink {
-                        AchievementQuestList(quests: quests, profileScope: profileScope)
+                        AchievementQuestList(state: questState, client: client, profileScope: profileScope)
                     } label: {
                         Label {
                             VStack(alignment: .leading, spacing: 3) {
@@ -169,27 +170,84 @@ struct AchievementsView: View {
         guard !loading, profileScope.allows(in: accounts) else { return }
         loading = true
         defer { loading = false }
+        let questRevision = questState.revision
         let updated = await client.overview(configuration: configuration)
         guard !Task.isCancelled, profileScope.allows(in: accounts) else { return }
-        if let updated { overview = updated }
+        if let updated {
+            overview = updated
+            questState.acceptOverview(updated.quests, revision: questRevision)
+        }
         attempted = true
     }
 }
 
+@MainActor @Observable
+final class AchievementQuestState {
+    enum RerollStatus { case available, used, unavailable }
+
+    private(set) var quests: AchievementQuests?
+    private(set) var pending: AchievementQuestPeriod?
+    private(set) var revision = UUID()
+    private(set) var failed = false
+    private var unavailable: Set<AchievementQuestPeriod> = []
+
+    func acceptOverview(_ quests: AchievementQuests?, revision: UUID) {
+        guard pending == nil, self.revision == revision else { return }
+        self.quests = quests
+        unavailable = []
+    }
+
+    func status(for period: AchievementQuestPeriod) -> RerollStatus? {
+        guard let quests, !quests.quests(for: period).isEmpty, let remaining = quests.rerollsRemaining(for: period) else { return nil }
+        if unavailable.contains(period) { return .unavailable }
+        return remaining > 0 ? .available : .used
+    }
+
+    func dismissFailure() { failed = false }
+
+    func reroll(
+        _ period: AchievementQuestPeriod, isCurrent: () -> Bool,
+        write: (AchievementQuestPeriod) async -> AchievementQuestRerollResult
+    ) async {
+        guard pending == nil, status(for: period) == .available, !Task.isCancelled, isCurrent() else { return }
+        pending = period
+        failed = false
+        defer { pending = nil }
+        let result = await write(period)
+        guard !Task.isCancelled, isCurrent() else { return }
+        revision = UUID()
+        switch result {
+        case .rerolled(let replacement): quests?.replace(period, with: replacement)
+        case .alreadyUsed: quests?.markUsed(period)
+        case .unavailable: unavailable.insert(period)
+        case .failed: failed = true
+        }
+    }
+}
+
 private struct AchievementQuestList: View {
-    let quests: AchievementQuests
+    let state: AchievementQuestState
+    let client: AchievementsClient
     let profileScope: AchievementProfileScope
     @Environment(Accounts.self) private var accounts
+    @State private var selectedPeriod: AchievementQuestPeriod?
+
+    private var isCurrent: Bool { profileScope.allows(in: accounts) }
 
     var body: some View {
         Group {
-            if profileScope.allows(in: accounts) {
+            if isCurrent, let quests = state.quests {
                 List {
-                    if !quests.daily.isEmpty {
-                        Section("Daily") { ForEach(quests.daily, content: row) }
-                    }
-                    if !quests.weekly.isEmpty {
-                        Section("Weekly") { ForEach(quests.weekly, content: row) }
+                    ForEach(AchievementQuestPeriod.allCases) { period in
+                        let entries = quests.quests(for: period)
+                        if !entries.isEmpty {
+                            Section {
+                                ForEach(entries, content: row)
+                                rerollRow(for: period)
+                            } header: {
+                                period == .daily ? Text("Daily") : Text("Weekly")
+                            }
+                        }
                     }
                 }
             } else {
@@ -197,6 +255,60 @@ private struct AchievementQuestList: View {
             }
         }
         .navigationTitle("Quests")
+        .alert("Reroll these quests?", isPresented: Binding(
+            get: { isCurrent && selectedPeriod != nil }, set: { if !$0 { selectedPeriod = nil } }
+        ), presenting: selectedPeriod) { period in
+            Button("Confirm", role: .destructive) {
+                Task { await state.reroll(period, isCurrent: { isCurrent }, write: client.rerollQuests(for:)) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("You get one daily and one weekly reroll, and this spends it.")
+        }
+        .alert("Could not reroll those quests.", isPresented: Binding(
+            get: { isCurrent && state.failed }, set: { if !$0 { state.dismissFailure() } }
+        )) {
+            Button("OK", role: .cancel) {}
+        }
+    }
+
+    @ViewBuilder private func rerollRow(for period: AchievementQuestPeriod) -> some View {
+        if let status = state.status(for: period) {
+            switch status {
+            case .available:
+                Button {
+                    if isCurrent, state.pending == nil { selectedPeriod = period }
+                } label: {
+                    HStack {
+                        rerollLabel(for: period, subtitle: Text("Swap this set for a different one"))
+                        if state.pending == period {
+                            Spacer()
+                            ProgressView()
+                                .accessibilityLabel("Rerolling quests")
+                        }
+                    }
+                }
+                .disabled(state.pending != nil)
+                .accessibilityIdentifier("achievements.quests.reroll.\(period.rawValue)")
+            case .used:
+                rerollLabel(for: period, subtitle: period == .daily
+                            ? Text("Used today, comes back at midnight UTC")
+                            : Text("Used this week, comes back Monday UTC"))
+            case .unavailable:
+                rerollLabel(for: period, subtitle: Text("Quest rerolling is unavailable on this server."))
+            }
+        }
+    }
+
+    private func rerollLabel(for period: AchievementQuestPeriod, subtitle: Text) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 3) {
+                period == .daily ? Text("Reroll daily quests") : Text("Reroll weekly quests")
+                subtitle.font(.subheadline).foregroundStyle(.secondary)
+            }
+        } icon: {
+            Image(systemName: "die.face.5")
+        }
     }
 
     private func row(_ quest: AchievementQuest) -> some View {

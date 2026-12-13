@@ -53,20 +53,68 @@ struct AchievementQuest: Decodable, Identifiable, Sendable {
     }
 }
 
-struct AchievementQuests: Decodable, Sendable {
-    let daily: [AchievementQuest]
-    let weekly: [AchievementQuest]
+enum AchievementQuestPeriod: String, CaseIterable, Identifiable, Sendable {
+    case daily, weekly
 
-    enum CodingKeys: String, CodingKey { case daily = "Daily", weekly = "Weekly" }
+    var id: Self { self }
+}
+
+struct AchievementQuests: Decodable, Sendable {
+    private(set) var daily: [AchievementQuest]
+    private(set) var weekly: [AchievementQuest]
+    private var allowances: [AchievementQuestPeriod: Int] = [:]
+
+    enum CodingKeys: String, CodingKey {
+        case daily = "Daily", weekly = "Weekly"
+        case dailyAllowance = "DailyRerollsRemaining", weeklyAllowance = "WeeklyRerollsRemaining"
+    }
 
     init(from decoder: Decoder) throws {
         let data = try decoder.container(keyedBy: CodingKeys.self)
-        daily = Self.quests(for: .daily, in: data)
-        weekly = Self.quests(for: .weekly, in: data)
+        daily = (try? data.decode(AchievementQuestRows.self, forKey: .daily).quests) ?? []
+        weekly = (try? data.decode(AchievementQuestRows.self, forKey: .weekly).quests) ?? []
+        if data.number(.dailyAllowance) != nil { allowances[.daily] = data.count(.dailyAllowance) }
+        if data.number(.weeklyAllowance) != nil { allowances[.weekly] = data.count(.weeklyAllowance) }
     }
 
     var isEmpty: Bool { daily.isEmpty && weekly.isEmpty }
     var completedCount: Int { daily.filter(\.completed).count + weekly.filter(\.completed).count }
+
+    func quests(for period: AchievementQuestPeriod) -> [AchievementQuest] {
+        switch period {
+        case .daily: daily
+        case .weekly: weekly
+        }
+    }
+
+    func rerollsRemaining(for period: AchievementQuestPeriod) -> Int? { allowances[period] }
+
+    mutating func replace(_ period: AchievementQuestPeriod, with response: AchievementQuestRerollReply) {
+        switch period {
+        case .daily: daily = response.quests
+        case .weekly: weekly = response.quests
+        }
+        allowances[period] = response.rerollsRemaining
+    }
+
+    mutating func markUsed(_ period: AchievementQuestPeriod) { allowances[period] = 0 }
+}
+
+struct AchievementQuestRerollReply: Decodable, Sendable {
+    let quests: [AchievementQuest]
+    let rerollsRemaining: Int
+
+    enum CodingKeys: String, CodingKey { case quests = "Quests", rerollsRemaining = "RerollsRemaining" }
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        quests = try data.decode(AchievementQuestRows.self, forKey: .quests).quests
+        rerollsRemaining = data.count(.rerollsRemaining)
+    }
+}
+
+private struct AchievementQuestRows: Decodable {
+    let quests: [AchievementQuest]
 
     private struct Entry: Decodable {
         let quest: AchievementQuest?
@@ -76,10 +124,13 @@ struct AchievementQuests: Decodable, Sendable {
         }
     }
 
-    private static func quests(for key: CodingKeys, in data: KeyedDecodingContainer<CodingKeys>) -> [AchievementQuest] {
-        let entries = (try? data.decode([Entry].self, forKey: key)) ?? []
+    init(from decoder: Decoder) throws {
+        let entries = try [Entry](from: decoder)
         var seen = Set<String>()
-        return entries.compactMap(\.quest).filter { !$0.id.isEmpty && !$0.title.isEmpty && seen.insert($0.id).inserted }
+        quests = entries.compactMap(\.quest).filter { !$0.id.isEmpty && !$0.title.isEmpty && seen.insert($0.id).inserted }
+        if !entries.isEmpty, quests.isEmpty {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "No valid quest rows."))
+        }
     }
 }
 

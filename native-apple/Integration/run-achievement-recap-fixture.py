@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise authenticated Moonfin Jellyfin achievement reads on a disposable server."""
+"""Exercise authenticated Moonfin Jellyfin achievements on a disposable server."""
 
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,6 +33,14 @@ QUESTS = {
     }],
 }
 STALE_QUESTS = {"Daily": [{**QUESTS["Daily"][0], "Title": "Stale daily quest"}], "Weekly": []}
+FRESH_DAILY = [{
+    "Id": "daily-fresh", "Title": "A fresh day", "Description": "Complete two new stories.",
+    "Icon": "refresh", "Reward": 30, "Target": 2, "Current": 0, "Completed": False,
+}]
+REROLL_PATHS = {
+    USER_PATH + "/quests/daily/reroll": "daily",
+    USER_PATH + "/quests/weekly/reroll": "weekly",
+}
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -41,6 +49,9 @@ class Fixture(BaseHTTPRequestHandler):
     week_finished = Event()
     quest_release = Event()
     quest_finished = Event()
+    reroll_release = Event()
+    daily_used = Event()
+    weekly_used = Event()
     reads = []
     quest_reads = []
     writes = []
@@ -60,7 +71,8 @@ class Fixture(BaseHTTPRequestHandler):
         return 'Token="fixture-viewer"' in self.headers.get("Authorization", "")
 
     def do_POST(self):
-        path = urlsplit(self.path).path
+        route = urlsplit(self.path)
+        path = route.path
         if path == "/Users/AuthenticateByName":
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
             if body == {"Username": "viewer", "Pw": ""}:
@@ -69,6 +81,8 @@ class Fixture(BaseHTTPRequestHandler):
                 self.reply({}, 401)
         elif path == USER_PATH + "/login-ping" and self.authorized():
             self.reply({})
+        elif path in REROLL_PATHS and self.server.quests_mode in ("reroll", "reroll404"):
+            self.reroll(path, route.query)
         else:
             self.record_write()
 
@@ -92,6 +106,9 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply({})
         elif url.path == "/fixture/release-quest":
             self.quest_release.set()
+            self.reply({})
+        elif url.path == "/fixture/release-reroll":
+            self.reroll_release.set()
             self.reply({})
         elif url.path == "/System/Info/Public":
             self.reply({"ServerName": "Achievement Recap Fixture", "Version": "12.4.0"})
@@ -144,13 +161,35 @@ class Fixture(BaseHTTPRequestHandler):
             self.quest_finished.set()
         elif self.server.quests_mode in ("ready", "held"):
             self.reply(QUESTS)
+        elif self.server.quests_mode in ("reroll", "reroll404"):
+            self.reply({**QUESTS, "Daily": FRESH_DAILY if self.daily_used.is_set() else QUESTS["Daily"],
+                        "DailyRerollsRemaining": int(not self.daily_used.is_set()),
+                        "WeeklyRerollsRemaining": int(not self.weekly_used.is_set())})
         else:
             self.reply({}, 404)
+
+    def reroll(self, path, query):
+        with self.lock:
+            self.writes.append(f"{self.command} {path}")
+            count = self.writes.count(f"{self.command} {path}")
+        if not self.authorized() or query or int(self.headers.get("Content-Length", "0")):
+            self.reply({}, 403)
+        elif self.server.quests_mode == "reroll404":
+            self.reply({}, 404)
+        elif REROLL_PATHS[path] == "weekly" or count > 1:
+            if REROLL_PATHS[path] == "weekly":
+                self.weekly_used.set()
+            self.reply({"Message": "Already used."}, 429)
+        elif self.reroll_release.wait(timeout=12):
+            self.daily_used.set()
+            self.reply({"Quests": FRESH_DAILY, "RerollsRemaining": 0})
+        else:
+            self.reply({}, 503)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--quests", choices=("ready", "held", "disabled"))
+    parser.add_argument("--quests", choices=("ready", "held", "disabled", "reroll", "reroll404"))
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.quests_mode = args.quests

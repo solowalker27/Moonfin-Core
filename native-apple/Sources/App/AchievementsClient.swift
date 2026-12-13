@@ -9,13 +9,18 @@ struct AchievementsOverview: Sendable {
     let leaderboard: [AchievementStanding]
 }
 
+enum AchievementQuestRerollResult: Sendable {
+    case rerolled(AchievementQuestRerollReply), alreadyUsed, unavailable, failed
+}
+
 struct AchievementsClient: Sendable {
     enum Endpoint {
         case publicConfig, loginPing, summary, rank, badges, quests, completion, leaderboard
-        case chase(String), recap(AchievementRecapPeriod)
+        case chase(String), recap(AchievementRecapPeriod), rerollQuests(AchievementQuestPeriod)
     }
 
     let server: MediaServer
+    var transport: @Sendable (URLRequest) async throws -> Data = MediaServer.sendRequest
 
     func request(_ endpoint: Endpoint) throws -> URLRequest {
         let session = server.session
@@ -36,6 +41,9 @@ struct AchievementsClient: Sendable {
         case .rank: path = user + ["rank"]
         case .badges: path = user
         case .quests: path = user + ["quests"]
+        case .rerollQuests(let period):
+            path = user + ["quests", period.rawValue, "reroll"]
+            method = "POST"
         case .completion: path = user + ["library-completion"]
         case .leaderboard:
             path = root + ["leaderboard"]
@@ -85,6 +93,20 @@ struct AchievementsClient: Sendable {
 
     func recap(for period: AchievementRecapPeriod) async -> AchievementRecap? {
         await read(.recap(period), as: AchievementRecap.self)
+    }
+
+    func rerollQuests(for period: AchievementQuestPeriod) async -> AchievementQuestRerollResult {
+        guard !Task.isCancelled else { return .failed }
+        do {
+            let data = try await transport(request(.rerollQuests(period)))
+            return .rerolled(try JSONDecoder().decode(AchievementQuestRerollReply.self, from: data))
+        } catch MediaServerError.http(429) {
+            return .alreadyUsed
+        } catch MediaServerError.http(404) {
+            return .unavailable
+        } catch {
+            return .failed
+        }
     }
 
     private func read<Value: Decodable & Sendable>(_ endpoint: Endpoint, as type: Value.Type) async -> Value? {
