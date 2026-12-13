@@ -37,6 +37,7 @@ STATE = {"room": None, "selected": False, "phase": "lobby", "playback": "idle", 
          "guestControls": False, "fromVote": False, "mode": "host_pick", "modeWrites": [], "pending": None, "command": None, "roomStops": [], "openedEpochs": {},
          "releaseAttempts": {}, "releaseGates": {}, "staleCommands": [], "staleReports": [],
          "sourceSeek": False, "resume": False, "resumeHistory": 45.7, "resumeReads": [], "resumeRequests": [],
+         "captions": False, "captionReads": [], "heldCaption": None,
          "resumeCommitted": False, "startPositions": {}, "attempts": {}, "replans": [], "transports": {}, "transportMarker": {}, "policyRequests": []}
 
 
@@ -71,9 +72,23 @@ class PairFixture(LOBBY["Fixture"]):
                 keys = ("roomStarts", "opened", "attached", "readiness", "progress", "paused", "released", "rejected", "foreign",
                         "requests", "acknowledged", "roomStops", "openedEpochs", "releaseAttempts",
                         "staleCommands", "staleReports", "startPositions", "replans", "policyRequests", "modeWrites",
-                        "resumeReads", "resumeRequests")
+                        "resumeReads", "resumeRequests", "captionReads")
                 media = {role: sorted(files) for role, files in STATE["media"].items()}
                 return self.json({**{key: STATE[key] for key in keys}, "media": media})
+        if path == "/fixture/watch-together-enable-personal-captions":
+            with LOCK:
+                if STATE["room"] is not None:
+                    return self.reject_pair("Late caption fixture setup")
+                STATE["captions"] = True
+            return self.response(204)
+        if path == "/fixture/watch-together-release-personal-caption":
+            with LOCK:
+                if STATE["heldCaption"] is None:
+                    return self.reject_pair("No pending personalized caption response")
+                STATE["heldCaption"].set()
+            return self.response(204)
+        if path.startswith("/api/v2/stream/") and "/subtitles/" in path:
+            return self.personal_caption(target)
         if path in {"/fixture/watch-together-enable-resume", "/fixture/watch-together-enable-resume-outside"}:
             with LOCK:
                 if STATE["room"] is not None:
@@ -268,11 +283,16 @@ class PairFixture(LOBBY["Fixture"]):
                     if body.get("start_position") != expected_position or not STATE["attempts"][role]:
                         return self.reject_pair("Late join did not request the authoritative room anchor")
                     return self.json(self.source_plan(role, session, anchored=False), 201)
-                return self.json({"outcome": "playable", "session_id": session, "playback_plan": {
-                    "delivery": "server_transcode_hls", "effective_media_file_id": FILE,
-                    "stream": {"url": f"/api/v2/playback/transcode/{session}/main.m3u8?st={role}-hls",
-                               "container": "mpegts", "protocol": "hls"},
-                    "timeline": {"player_start_seconds": 0, "timeline_offset_seconds": 0 if STATE["resume"] else OFFSETS[role]}}}, 201)
+                plan = {"delivery": "server_transcode_hls", "effective_media_file_id": FILE,
+                        "stream": {"url": f"/api/v2/playback/transcode/{session}/main.m3u8?st={role}-hls", "container": "mpegts",
+                                   "protocol": "hls"},
+                        "timeline": {"player_start_seconds": 0, "timeline_offset_seconds": 0 if STATE["resume"] else OFFSETS[role]}}
+                if STATE["captions"]:
+                    choices = [(2, "English"), (3, "Delayed English")] if role == "host" else [(4, "French")]
+                    tracks = [self.caption_track(session, index, title) for index, title in choices]
+                    tracks.append(self.caption_track("retired-playback", 9, "Previously attached session"))
+                    plan["subtitle"] = {"mode": "render", "inventory": tracks}
+                return self.json({"outcome": "playable", "session_id": session, "playback_plan": plan}, 201)
             elif STATE["sourceSeek"] and path == f"/api/v2/playback/{self.session_id(role)}/replan":
                 return self.source_replan(role, body)
             elif path == f"/api/v2/playback/{self.session_id(role)}/progress":
@@ -281,6 +301,33 @@ class PairFixture(LOBBY["Fixture"]):
                 return self.reject_pair(path)
         self.emit(events)
         return self.json(answer)
+
+    @staticmethod
+    def caption_track(session, index, label):
+        return {"track_id": f"file:{FILE}:subtitle:{index}", "combined_index": index, "label": label,
+                "source": "external", "delivery": "sidecar",
+                "url": f"/api/v2/stream/{session}/subtitles/{index}.vtt?file_id={FILE}"}
+
+    def personal_caption(self, target):
+        role = self.profile()
+        match = re.fullmatch(r"/api/v2/stream/((?:host|guest)-playback)/subtitles/(\d+)\.vtt", target.path)
+        with LOCK:
+            if not STATE["captions"] or role is None or not match:
+                return self.reject_pair("Invalid caption authority or route")
+            session, digit = match.groups()
+            index = int(digit)
+            choices = {2: "Host English captions", 3: "Late retired caption"} if role == "host" else {4: "Guest French captions"}
+            if (STATE["attached"].get(role) != session or STATE["opened"].get(role, {}).get("session") != session
+                    or session in STATE["released"] or index not in choices or parse_qs(target.query) != {"file_id": [FILE]}):
+                return self.reject_pair("Caption did not belong to the current viewer, session, and file")
+            STATE["captionReads"].append({"role": role, "session": session, "index": index, "file": FILE})
+            held = Event() if index == 3 else None
+            if held is not None:
+                STATE["heldCaption"] = held
+        if held is not None and not held.wait(12):
+            return self.response(503)
+        data = f"WEBVTT\n\n00:00:44.000 --> 00:00:59.000\n{choices[index]}\n".encode()
+        return self.response(200, data, "text/vtt")
 
     def source_replan(self, role, body):
         position = body.get("position_seconds")

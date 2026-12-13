@@ -699,6 +699,44 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloWatchTogetherShowsPersonalCaptionsOnTheSourceClockAndTurnsThemOff() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_ROOM_CAPTION_UI_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated stock Silo playback caption fixture.")
+        }
+        continueAfterFailure = false
+        let enable = address.appendingPathComponent("fixture/watch-together-enable-captions")
+        let (_, reply) = try await URLSession.shared.data(from: enable)
+        XCTAssertEqual((reply as? HTTPURLResponse)?.statusCode, 204)
+        let app = openSiloRoomPlayer(at: address)
+        let menu = app.buttons["silo.watchTogether.player.subtitles"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10), "The room player must expose its authorized personal caption options.")
+        if !menu.isHittable { app.windows.firstMatch.tap() }
+        tap(menu)
+        XCTAssertFalse(app.buttons["Wrong playback session"].exists)
+        tap(app.buttons["Room English"])
+        let caption = app.descendants(matching: .any)["silo.watchTogether.player.caption"].firstMatch
+        XCTAssertTrue(caption.waitForExistence(timeout: 12))
+        XCTAssertEqual(caption.label, "Room English captions")
+        if !menu.isHittable { app.windows.firstMatch.tap() }
+        tap(menu)
+        tap(app.buttons["Off"])
+        XCTAssertTrue(caption.waitForNonExistence(timeout: 8))
+
+        struct Receipt: Decodable {
+            let captionReads: [Int]
+            let transportRequests: [String]
+            let rejected: [String]
+        }
+        let url = address.appendingPathComponent("fixture/watch-together-playback")
+        let (data, _) = try await URLSession.shared.data(from: url)
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        XCTAssertEqual(receipt.captionReads, [2])
+        XCTAssertTrue(receipt.transportRequests.isEmpty)
+        XCTAssertTrue(receipt.rejected.isEmpty)
+    }
+
+    @MainActor
     func testSiloWatchTogetherStagesTheConfirmedEditionAndAcknowledgesSameRoomReadiness() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_WATCH_TOGETHER_STAGE_FIXTURE_URL"],
               let address = URL(string: input), address.host() == "127.0.0.1" else {

@@ -929,6 +929,109 @@ final class SiloPlaybackTests: XCTestCase {
     }
 
     @MainActor
+    func testStockSiloRoomCaptionsArePersonalAndLateTextFromARetiredLeaseIsNeverShown() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_ROOM_CAPTION_PAIR_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated two-player Silo caption fixture.")
+        }
+        continueAfterFailure = false
+        func step(_ action: String) async throws {
+            let url = address.appendingPathComponent("fixture/watch-together-" + action)
+            let (_, answer) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((answer as? HTTPURLResponse)?.statusCode, 204)
+        }
+        struct Receipt: Decodable {
+            struct Fetch: Decodable, Equatable { let role: String; let session: String; let index: Int; let file: String }
+            struct TransportRequest: Decodable { let action: String }
+            let captionReads: [Fetch]
+            let requests: [TransportRequest]
+            let policyRequests: [[String]]
+            let released: [String: String]
+            let rejected: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let url = address.appendingPathComponent("fixture/watch-together-pair")
+            let (body, _) = try await URLSession.shared.data(from: url)
+            return try JSONDecoder().decode(Receipt.self, from: body)
+        }
+
+        try await step("enable-personal-captions")
+        let host = try await connectSiloRoomParticipant(at: address, role: "host", profileID: "fixture-family", pin: "1234")
+        let guest = try await connectSiloRoomParticipant(at: address, role: "guest", profileID: "fixture-viewer", pin: "2468")
+        defer { guest.retire(); host.retire() }
+        host.create()
+        try await waitForSiloRoom("The host never entered the room.") { host.connection == .connected }
+        guest.join(try XCTUnwrap(host.room?.code))
+        try await waitForSiloRoom("The guest never entered the same room.") { guest.connection == .connected }
+        let title = try await host.client.silo.detail(id: "movie-fixture", forProfile: host.client.profile)
+        try await host.stage(title: title, fileID: "301", context: try XCTUnwrap(host.stagingContext), isCurrent: { true })
+        host.startPlayback()
+        try await waitForSiloRoom("Both actual HLS players must be playing the same room.") {
+            host.playback?.player.timeControlStatus == .playing && guest.playback?.player.timeControlStatus == .playing
+        }
+        let hostPlayer = try XCTUnwrap(host.playback)
+        let guestPlayer = try XCTUnwrap(guest.playback)
+        hostPlayer.player.isMuted = true
+        guestPlayer.player.isMuted = true
+        let english = try XCTUnwrap(hostPlayer.subtitleTracks.first { $0.title == "English" })
+        let delayed = try XCTUnwrap(hostPlayer.subtitleTracks.first { $0.title == "Delayed English" })
+        let french = try XCTUnwrap(guestPlayer.subtitleTracks.first { $0.title == "French" })
+        XCTAssertEqual(hostPlayer.subtitleTracks.count, 2)
+        XCTAssertEqual(guestPlayer.subtitleTracks.count, 1)
+        XCTAssertNil(hostPlayer.captionText)
+        XCTAssertNil(guestPlayer.captionText)
+
+        hostPlayer.chooseSubtitle(french)
+        XCTAssertNil(hostPlayer.selectedSubtitle)
+        let initial = try await receipt()
+        XCTAssertTrue(initial.captionReads.isEmpty)
+        hostPlayer.chooseSubtitle(english)
+        try await waitForSiloRoom("Host text must render on the source clock despite the HLS offset.") {
+            hostPlayer.captionText == "Host English captions"
+        }
+        XCTAssertNil(guestPlayer.captionText)
+        guestPlayer.chooseSubtitle(french)
+        try await waitForSiloRoom("The guest must be able to render its own independently authorized text.") {
+            guestPlayer.captionText == "Guest French captions"
+        }
+        XCTAssertEqual(hostPlayer.captionText, "Host English captions")
+        XCTAssertEqual(try XCTUnwrap(hostPlayer.sourcePosition), try XCTUnwrap(guestPlayer.sourcePosition), accuracy: 0.8)
+        guestPlayer.chooseSubtitle(nil)
+        XCTAssertNil(guestPlayer.captionText)
+        XCTAssertEqual(hostPlayer.captionText, "Host English captions")
+
+        hostPlayer.chooseSubtitle(delayed)
+        var pending = try await receipt()
+        for _ in 0..<35 where pending.captionReads.count < 3 {
+            try await Task.sleep(for: .milliseconds(120))
+            pending = try await receipt()
+        }
+        XCTAssertEqual(pending.captionReads, [
+            .init(role: "host", session: "host-playback", index: 2, file: "301"),
+            .init(role: "guest", session: "guest-playback", index: 4, file: "301"),
+            .init(role: "host", session: "host-playback", index: 3, file: "301"),
+        ])
+        host.dismissPlayback(hostPlayer.id)
+        hostPlayer.chooseSubtitle(english)
+        try await step("release-personal-caption")
+        var retired = try await receipt()
+        for _ in 0..<30 where retired.released["host-playback"] == nil {
+            try await Task.sleep(for: .milliseconds(120))
+            retired = try await receipt()
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(retired.released, ["host-playback": "host"])
+        XCTAssertNil(hostPlayer.selectedSubtitle)
+        XCTAssertNil(hostPlayer.captionText)
+        XCTAssertTrue(guest.playback === guestPlayer)
+        XCTAssertEqual(guestPlayer.player.timeControlStatus, .playing)
+        XCTAssertEqual(retired.captionReads, pending.captionReads)
+        XCTAssertTrue(retired.requests.isEmpty)
+        XCTAssertTrue(retired.policyRequests.isEmpty)
+        XCTAssertTrue(retired.rejected.isEmpty)
+    }
+
+    @MainActor
     func testStockSiloKeepsLateJoinAndCrossWindowSeekOnTheSameProfileSessions() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_ROOM_REANCHOR_FIXTURE_URL"],
               let address = URL(string: input), address.host() == "127.0.0.1" else {

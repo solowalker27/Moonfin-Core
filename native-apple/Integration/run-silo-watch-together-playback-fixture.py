@@ -23,7 +23,7 @@ TARGET = 45
 CLOCK_OFFSET = timedelta(seconds=0.4)
 STATE.update({"roomStarts": [], "roomStops": [], "playbackStarts": [], "attached": [], "readySample": None, "progressSample": None,
               "stopSamples": [], "media": set(), "foreignCommand": False, "clockSamples": 0,
-              "transportRequests": [], "appliedRequests": [], "transport": None})
+              "transportRequests": [], "appliedRequests": [], "transport": None, "captions": False, "captionReads": []})
 
 
 def server_time(extra=0):
@@ -33,11 +33,22 @@ def server_time(extra=0):
 class PlaybackFixture(STAGE["StageFixture"]):
     def do_GET(self):
         target = urlsplit(self.path)
+        if target.path == "/fixture/watch-together-enable-captions":
+            with LOCK:
+                STATE["captions"] = True
+            return self.response(204)
+        if target.path.startswith("/api/v2/stream/") and "/subtitles/" in target.path:
+            with LOCK:
+                if (not STATE["captions"] or not self.primary() or target.path != f"/api/v2/stream/{SESSION}/subtitles/2.vtt"
+                        or parse_qs(target.query) != {"file_id": [SOURCE]} or not STATE["playbackStarts"] or STATE["stopSamples"]):
+                    return self.reject("caption did not belong to the active host lease and file")
+                STATE["captionReads"].append(2)
+            return self.response(200, b"WEBVTT\n\n00:00:44.000 --> 00:01:05.000\nRoom English captions\n", "text/vtt")
         if target.path == "/fixture/watch-together-playback":
             with LOCK:
                 receipt = {name: STATE[name] for name in ("hostID", "roomStarts", "roomStops", "ended", "playbackStarts", "attached", "readySample",
                             "progressSample", "stopSamples", "rejected", "foreignCommand", "clockSamples",
-                            "transportRequests", "appliedRequests")}
+                            "transportRequests", "appliedRequests", "captionReads")}
                 return self.json({**receipt, "media": sorted(STATE["media"])})
         if target.path == "/api/v2/playback/capabilities" and self.primary():
             return self.json({"allowed": True, "protocol_versions": [3], "installation_id": "fixture-install",
@@ -48,6 +59,14 @@ class PlaybackFixture(STAGE["StageFixture"]):
 
     def do_POST(self):
         path = urlsplit(self.path).path
+        if path.endswith("/member-state"):
+            body = self.body()
+            with LOCK:
+                if (path != f'{PREFIX}/rooms/{STATE["hostID"]}/member-state' or not self.primary()
+                        or self.headers.get("X-Room-Token") != "host-room-proof" or body != {"content_ids": [STAGE["TITLE"]]}):
+                    return self.reject("wrong staged-title history authority")
+            member = {"profile_id": "fixture-family", "state": "unseen"}
+            return self.json({"members": [member], "items": [{"content_id": STAGE["TITLE"], "members": [member]}]})
         if path.startswith(PREFIX + "/rooms/") and path.endswith("/playback/start"):
             room_id = path.split("/")[-3]
             with LOCK:
@@ -74,10 +93,17 @@ class PlaybackFixture(STAGE["StageFixture"]):
                     return self.reject("incorrect profile or fixed file for local playback")
                 STATE["playbackStarts"].append({"file": body["file_id"], "profile": body["profile_id"],
                                                 "position": body.get("start_position")})
-                return self.json({"outcome": "playable", "session_id": SESSION, "playback_plan": {
-                    "delivery": "server_transcode_hls", "effective_media_file_id": SOURCE,
-                    "stream": {"url": f"{ROOT}/main.m3u8?st=room-hls", "container": "mpegts", "protocol": "hls"},
-                    "timeline": {"player_start_seconds": 0, "timeline_offset_seconds": SOURCE_OFFSET}}}, 201)
+                plan = {"delivery": "server_transcode_hls", "effective_media_file_id": SOURCE,
+                        "stream": {"url": f"{ROOT}/main.m3u8?st=room-hls", "container": "mpegts", "protocol": "hls"},
+                        "timeline": {"player_start_seconds": 0, "timeline_offset_seconds": SOURCE_OFFSET}}
+                if STATE["captions"]:
+                    plan["subtitle"] = {"mode": "render", "inventory": [
+                        {"track_id": f"file:{SOURCE}:subtitle:2", "combined_index": 2, "source": "external", "delivery": "sidecar",
+                         "label": "Room English", "url": f"/api/v2/stream/{SESSION}/subtitles/2.vtt?file_id={SOURCE}"},
+                        {"track_id": f"file:{SOURCE}:subtitle:3", "combined_index": 3, "source": "external", "delivery": "sidecar",
+                         "label": "Wrong playback session", "url": f"/api/v2/stream/retired/subtitles/3.vtt?file_id={SOURCE}"},
+                    ]}
+                return self.json({"outcome": "playable", "session_id": SESSION, "playback_plan": plan}, 201)
         if path == f"/api/v2/playback/{SESSION}/progress":
             if not self.primary():
                 with LOCK:

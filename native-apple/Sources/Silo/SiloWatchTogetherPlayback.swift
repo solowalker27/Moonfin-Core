@@ -26,6 +26,8 @@ final class SiloWatchTogetherPlayback: Identifiable {
     private(set) var status = String(localized: "Preparing Room Playback")
     private(set) var failure: String?
     private(set) var transportFailure: String?
+    private(set) var selectedSubtitle: SiloSubtitleTrack?
+    private(set) var subtitleFailure: String?
 
     @ObservationIgnored private let client: SiloWatchTogetherClient
     @ObservationIgnored private let send: @MainActor (SiloRoomPlaybackFrame) async throws -> Void
@@ -43,6 +45,9 @@ final class SiloWatchTogetherPlayback: Identifiable {
     @ObservationIgnored private var requestedCommand: String?
     @ObservationIgnored private var reattachment: Task<Void, Never>?
     private var recovery: Recovery?
+    private var subtitleChoice = SubtitleChoice.automatic
+    private var subtitleCues: PlaybackSubtitleCues?
+    @ObservationIgnored private var subtitleOperation: Task<Void, Never>?
     private var applied: SiloRoomTransportCommand?
     private var pendingTransport: PendingTransport?
     private var initialResume: InitialResume?
@@ -53,6 +58,12 @@ final class SiloWatchTogetherPlayback: Identifiable {
     @ObservationIgnored private nonisolated(unsafe) var endObserver: NSObjectProtocol?
     private var preservesEndNotification = false
     private(set) var reachedEpisodeEnd = false
+
+    private enum SubtitleChoice {
+        case automatic
+        case off
+        case track(SiloSubtitleTrack)
+    }
 
     private enum Recovery {
         case suspended
@@ -87,6 +98,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
         reporting?.cancel()
         requesting?.cancel()
         reattachment?.cancel()
+        subtitleOperation?.cancel()
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         if let session {
             Task { try? await session.stop(playerSeconds: nil) }
@@ -115,6 +127,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
                 let item = AVPlayerItem(url: lease.plan.url)
                 self.player.replaceCurrentItem(with: item)
                 self.observeEnd(of: item, plan: lease.plan)
+                self.applySubtitlePlan(lease.plan)
                 self.status = String(localized: "Waiting for Room")
                 try await self.send(.attach(id))
                 self.beginReports()
@@ -172,6 +185,71 @@ final class SiloWatchTogetherPlayback: Identifiable {
             }
         }
         return true
+    }
+
+    var subtitleTracks: [SiloSubtitleTrack] {
+        guard !stopped, let plan = displayedPlan else { return [] }
+        if let sidecar = plan.embeddedSubtitles.sidecar, !plan.subtitles.contains(where: { $0.id == sidecar.id }) {
+            return plan.subtitles + [sidecar]
+        }
+        return plan.subtitles
+    }
+
+    var captionText: String? {
+        guard !stopped, recovery == nil, let displayedPlan, let subtitleCues,
+              player.currentItem?.status == .readyToPlay else { return nil }
+        return displayedPlan.subtitleText(subtitleCues, playerSeconds: player.currentTime().seconds, delayMilliseconds: 0)
+    }
+
+    func chooseSubtitle(_ track: SiloSubtitleTrack?) {
+        guard !stopped, let plan = displayedPlan, track.map({ subtitleTracks.contains($0) }) ?? true else { return }
+        subtitleChoice = track.map(SubtitleChoice.track) ?? .off
+        loadPersonalSubtitle(track, for: plan)
+    }
+
+    private func applySubtitlePlan(_ plan: SiloPlaybackPlan) {
+        let track: SiloSubtitleTrack?
+        switch subtitleChoice {
+        case .automatic:
+            track = plan.embeddedSubtitles.sidecar ?? plan.subtitles.first { $0.id == plan.selectedSubtitleID }
+        case .off:
+            track = nil
+        case .track(let previous):
+            let matching = subtitleTracks.filter { $0.matches(previous) }
+            track = matching.count == 1 ? matching.first : nil
+        }
+        loadPersonalSubtitle(track, for: plan)
+    }
+
+    private func loadPersonalSubtitle(_ track: SiloSubtitleTrack?, for plan: SiloPlaybackPlan) {
+        clearPersonalSubtitle()
+        guard let track, let session else { return }
+        selectedSubtitle = track
+        subtitleOperation = Task { [weak self, client] in
+            do {
+                guard await client.isCurrent(), !Task.isCancelled else { return }
+                let text = try await session.loadSubtitle(track, for: plan)
+                guard await client.isCurrent(), !Task.isCancelled, let self, !self.stopped,
+                      self.displayedPlan?.subtitleRevision == plan.subtitleRevision, self.selectedSubtitle == track else { return }
+                self.subtitleCues = text
+                self.subtitleOperation = nil
+            } catch is CancellationError {
+            } catch {
+                guard await client.isCurrent(), !Task.isCancelled, let self, !self.stopped,
+                      self.displayedPlan?.subtitleRevision == plan.subtitleRevision, self.selectedSubtitle == track else { return }
+                self.selectedSubtitle = nil
+                self.subtitleFailure = String(localized: "Couldn’t Load Subtitles")
+                self.subtitleOperation = nil
+            }
+        }
+    }
+
+    private func clearPersonalSubtitle() {
+        subtitleOperation?.cancel()
+        subtitleOperation = nil
+        selectedSubtitle = nil
+        subtitleCues = nil
+        subtitleFailure = nil
     }
 
     var isPlaying: Bool { applied?.playbackState == .playing }
@@ -379,6 +457,8 @@ final class SiloWatchTogetherPlayback: Identifiable {
     func stop(preservingEpisodeEnd: Bool = false) -> Task<Bool, Never> {
         if let teardown { return teardown }
         stopped = true
+        subtitleChoice = .off
+        clearPersonalSubtitle()
         preservesEndNotification = preservingEpisodeEnd && !reachedEpisodeEnd
         clearTransportRequest()
         let opening = opening
@@ -502,6 +582,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
         player = replacement
         displayedPlan = plan
         observeEnd(of: item, plan: plan)
+        applySubtitlePlan(plan)
         candidatePlayer = nil
     }
 
@@ -645,6 +726,7 @@ struct SiloWatchTogetherPlaybackView: View {
     let playback: SiloWatchTogetherPlayback
     let lobby: SiloWatchTogetherLobby?
     let close: () -> Void
+    @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     #if os(iOS)
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @State private var chrome = PlaybackChromeVisibility()
@@ -684,6 +766,25 @@ struct SiloWatchTogetherPlaybackView: View {
                     .environment(\.colorScheme, .dark)
             }
         }
+        .overlay(alignment: .bottom) {
+            if playback.selectedSubtitle != nil {
+                let appearance = CaptionAppearance(data: captionAppearanceData)
+                GeometryReader { geometry in
+                    TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+                        if let text = playback.captionText {
+                            NativeCaptionText(text: text, appearance: appearance)
+                                .padding(.horizontal)
+                                .padding(.bottom, 44 + geometry.size.height * appearance.renderedOffset)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(Text(verbatim: text))
+                                .accessibilityIdentifier("silo.watchTogether.player.caption")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                }
+                .allowsHitTesting(false)
+            }
+        }
         .safeAreaInset(edge: .top) { roomChrome(header) }
         .safeAreaInset(edge: .bottom) {
             if playback.showsTransport, playback.failure == nil {
@@ -703,8 +804,27 @@ struct SiloWatchTogetherPlaybackView: View {
                 Text(playback.title).font(.headline).accessibilityAddTraits(.isHeader)
                 Text(playback.status).font(.caption)
                     .accessibilityIdentifier("silo.watchTogether.player.status")
+                if let failure = playback.subtitleFailure { Text(failure).font(.caption) }
             }
             Spacer()
+            if !playback.subtitleTracks.isEmpty {
+                Menu("Subtitles", systemImage: "captions.bubble") {
+                    Button { playback.chooseSubtitle(nil) } label: {
+                        if playback.selectedSubtitle == nil { Label("Off", systemImage: "checkmark") }
+                        else { Text("Off") }
+                    }
+                    ForEach(playback.subtitleTracks) { track in
+                        Button { playback.chooseSubtitle(track) } label: {
+                            if playback.selectedSubtitle == track { Label(track.title, systemImage: "checkmark") }
+                            else { Text(track.title) }
+                        }
+                    }
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .accessibilityIdentifier("silo.watchTogether.player.subtitles")
+            }
             if let lobby, lobby.playback?.id == playback.id, lobby.mayStopPlayback {
                 Button("Back to Lobby", systemImage: "stop.fill") { lobby.stopRoomPlayback() }
                     .labelStyle(.iconOnly)
@@ -762,7 +882,7 @@ struct SiloWatchTogetherPlaybackView: View {
     #if os(iOS)
     private var keepsControlsVisible: Bool {
         voiceOverEnabled || !playback.isPlaying || playback.isRequestingTransport || isScrubbing
-            || seekDraft != nil || playback.failure != nil || playback.transportFailure != nil
+            || seekDraft != nil || playback.failure != nil || playback.transportFailure != nil || playback.subtitleFailure != nil
     }
 
     private func scrubber(in range: ClosedRange<Double>) -> some View {
