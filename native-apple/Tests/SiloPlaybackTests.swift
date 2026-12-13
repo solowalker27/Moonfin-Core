@@ -65,6 +65,44 @@ final class SiloPlaybackTests: XCTestCase {
         XCTAssertEqual(counts.stop, 1)
     }
 
+    func testVideoTimelineUsesTheAuthorizedSourceClockAndSeekWindow() throws {
+        let progressive = timelinePlan(offset: 20, hls: false)
+        let clock = try XCTUnwrap(progressive.videoTimeline(playerSeconds: 35, playerDuration: 180,
+                                                            seekableRanges: [], rate: 2))
+        XCTAssertEqual(clock.position, 55)
+        XCTAssertEqual(clock.duration, 200)
+        XCTAssertEqual(clock.seekRange, 20...200)
+        XCTAssertEqual(clock.rate, 2)
+        XCTAssertEqual(progressive.videoTimelineSeek(100, in: clock), 80)
+        XCTAssertNil(progressive.videoTimelineSeek(15, in: clock))
+        XCTAssertNil(progressive.videoTimelineSeek(201, in: clock))
+        XCTAssertNil(progressive.videoTimelineSeek(.nan, in: clock))
+
+        let hls = timelinePlan(offset: 20, hls: true)
+        let window = try XCTUnwrap(hls.videoTimeline(playerSeconds: 35, playerDuration: 180,
+                                                      seekableRanges: [10...15, 25...80, 100...200], rate: 1))
+        XCTAssertEqual(window.seekRange, 45...100)
+        XCTAssertEqual(window.duration, 200)
+        XCTAssertEqual(hls.videoTimelineSeek(65, in: window), 45)
+        XCTAssertNil(hls.videoTimelineSeek(115, in: window))
+        XCTAssertNil(hls.videoTimeline(playerSeconds: 90, playerDuration: 180, seekableRanges: [25...80], rate: 1))
+        XCTAssertNil(hls.videoTimeline(playerSeconds: 35, playerDuration: 180, seekableRanges: [], rate: 1))
+        XCTAssertNil(progressive.videoTimeline(playerSeconds: 35, playerDuration: .infinity, seekableRanges: [], rate: 1))
+        XCTAssertNil(progressive.videoTimeline(playerSeconds: .nan, playerDuration: 180, seekableRanges: [], rate: 1))
+
+        let clipped = timelinePlan(offset: -5, hls: false)
+        let clippedClock = try XCTUnwrap(clipped.videoTimeline(playerSeconds: 3, playerDuration: 45, seekableRanges: [], rate: 1))
+        XCTAssertEqual(clippedClock.position, 0)
+        XCTAssertEqual(clippedClock.seekRange, 0...40)
+        XCTAssertEqual(clipped.videoTimelineSeek(0, in: clippedClock), 5)
+    }
+
+    private func timelinePlan(offset: Double, hls: Bool) -> SiloPlaybackPlan {
+        SiloPlaybackPlan(url: URL(string: "https://silo.example/video")!, fileID: "file-1", startSeconds: 0,
+                         timelineOffset: offset, canChangeQuality: hls, isHLS: hls, supportsServerAudioSelection: false,
+                         selectedAudioID: nil, subtitles: [], selectedSubtitleID: nil, embeddedSubtitles: .empty)
+    }
+
     func testProxyURLNeverReceivesTheAccountTokenAndUnplayedSessionStopsWithoutProgress() async throws {
         let client = makeClient { request in
             switch request.url?.path {

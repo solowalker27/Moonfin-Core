@@ -111,6 +111,7 @@ private struct SiloPlayerView: View {
     @FocusState private var playerKeyboardFocused: Bool
     @State private var actionChrome = PlaybackChromeVisibility()
     @State private var transportStatus: AVPlayer.TimeControlStatus = .paused
+    @State private var isTimelineDragging = false
     #endif
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     @Environment(Accounts.self) private var accounts: Accounts?
@@ -450,7 +451,8 @@ private struct SiloPlayerView: View {
             #endif
         }
         #if os(iOS)
-        .playbackChromeAutoHide($actionChrome, while: !keepsPlayerActionsVisible && transportStatus == .playing)
+        .overlay { videoTimelineOverlay }
+        .playbackChromeAutoHide($actionChrome, while: !keepsPlayerActionsVisible && !isTimelineDragging && transportStatus == .playing)
         .onChange(of: keepsPlayerActionsVisible) { _, _ in actionChrome.reveal() }
         .focusable(interactions: .edit)
         .focused($playerKeyboardFocused)
@@ -577,6 +579,49 @@ private struct SiloPlayerView: View {
             })
         #endif
     }
+
+    #if os(iOS)
+    private var canUseVideoTimeline: Bool {
+        !didClose && !isHoldingFrame && !isPreparing && !isChangingPlaybackPlan && markerSeek == nil && errorMessage == nil
+    }
+
+    private var videoTimelineOverlay: some View {
+        VideoPlaybackTimelineOverlay(accountID: automationScope, isVisible: showsPlayerActions && canUseVideoTimeline,
+                                     sample: videoTimelineSample, seek: seekFromVideoTimeline) { interaction in
+            if case .drag(let active) = interaction { isTimelineDragging = active }
+            actionChrome.reveal()
+        }
+    }
+
+    private func videoTimelineSample() -> VideoPlaybackTimelineSample? {
+        guard let plan = activePlan, let item = player.currentItem, item.status == .readyToPlay else { return nil }
+        let ranges: [ClosedRange<Double>] = item.seekableTimeRanges.compactMap { value in
+            let range = value.timeRangeValue
+            let start = range.start.seconds
+            let end = range.end.seconds
+            guard start.isFinite, end.isFinite, start < end else { return nil }
+            return start...end
+        }
+        return plan.videoTimeline(playerSeconds: player.currentTime().seconds, playerDuration: item.duration.seconds,
+                                  seekableRanges: ranges, rate: Double(videoSpeed.rawValue))
+    }
+
+    private func seekFromVideoTimeline(_ sourceSeconds: Double) async {
+        guard let playback, let scope = automationScope, let plan = activePlan, let item = player.currentItem,
+              await playback.automationScope() == scope,
+              !Task.isCancelled, canUseVideoTimeline, activePlan?.subtitleRevision == plan.subtitleRevision,
+              player.currentItem === item, let clock = videoTimelineSample(),
+              let position = plan.videoTimelineSeek(sourceSeconds, in: clock) else { return }
+        let sought = await player.seek(to: CMTime(seconds: position, preferredTimescale: 1_000),
+                                       toleranceBefore: .zero, toleranceAfter: .zero)
+        guard sought, !Task.isCancelled, canUseVideoTimeline, activePlan?.subtitleRevision == plan.subtitleRevision,
+              player.currentItem === item else { return }
+        let landed = player.currentTime().seconds
+        if landed.isFinite {
+            await reportProgress(playback, playerSeconds: landed, paused: player.timeControlStatus == .paused)
+        }
+    }
+    #endif
 
     private func open() async {
         // Let a start receipt arrive even if the viewer dismisses the player during negotiation.

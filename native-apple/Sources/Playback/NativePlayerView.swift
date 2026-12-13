@@ -371,7 +371,9 @@ struct NativePlayerView: View {
         }
         #if os(iOS)
         .overlay {
-            VideoPlaybackTimelineOverlay(session: session, isVisible: showsVideoTimeline,
+            VideoPlaybackTimelineOverlay(accountID: session.request.accountID, isVisible: showsVideoTimeline,
+                                         sample: videoTimelineSample,
+                                         seek: { await session.seekFromNavigation(to: $0) },
                                          onInteraction: playerSurfaceInteracted)
         }
         #endif
@@ -714,6 +716,12 @@ struct NativePlayerView: View {
         usesPictureInPictureSurface && !session.request.isLive && !session.isLoading && !session.isFinished
             && session.prompt == nil && session.request.cinemaPreroll == nil
             && showsPlayerActions && !showsPrimarySubtitleDelay
+    }
+
+    private func videoTimelineSample() -> VideoPlaybackTimelineSample? {
+        guard let duration = session.navigationDuration else { return nil }
+        return VideoPlaybackTimelineSample(position: session.navigationPosition, duration: duration,
+                                           seekRange: 0...duration, rate: Double(session.videoPlaybackSpeed.rawValue))
     }
 
     private var canHidePlayerActions: Bool {

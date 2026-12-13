@@ -125,3 +125,10 @@ struct VideoPlaybackTimeClock {
         }
     }
 }
+
+struct VideoPlaybackTimelineSample {
+    let position: Double
+    let duration: Double
+    let seekRange: ClosedRange<Double>
+    let rate: Double
+}

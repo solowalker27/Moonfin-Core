@@ -138,6 +138,34 @@ struct SiloPlaybackPlan: Sendable {
     func sourcePosition(_ playerSeconds: Double) -> Double {
         max(0, ((playerSeconds + timelineOffset) * 1_000).rounded() / 1_000)
     }
+
+    func videoTimeline(playerSeconds: Double, playerDuration: Double, seekableRanges: [ClosedRange<Double>],
+                       rate: Double) -> VideoPlaybackTimelineSample? {
+        guard playerSeconds.isFinite, playerDuration.isFinite, playerDuration > 0, timelineOffset.isFinite else { return nil }
+        let fullRange = 0...playerDuration
+        let playerRange: ClosedRange<Double>
+        if isHLS {
+            // HLS playback may expose disjoint ranges. Keep seeking within the current window.
+            guard let available = seekableRanges.first(where: { $0.contains(playerSeconds) }) else { return nil }
+            let start = max(fullRange.lowerBound, available.lowerBound)
+            let end = min(fullRange.upperBound, available.upperBound)
+            guard start < end else { return nil }
+            playerRange = start...end
+        } else {
+            playerRange = fullRange
+        }
+        let duration = sourcePosition(playerDuration)
+        let start = sourcePosition(playerRange.lowerBound)
+        let end = sourcePosition(playerRange.upperBound)
+        guard duration.isFinite, end > start else { return nil }
+        return VideoPlaybackTimelineSample(position: min(duration, sourcePosition(playerSeconds)), duration: duration,
+                                           seekRange: start...end, rate: rate)
+    }
+
+    func videoTimelineSeek(_ sourceSeconds: Double, in timeline: VideoPlaybackTimelineSample) -> Double? {
+        guard sourceSeconds.isFinite, timeline.seekRange.contains(sourceSeconds) else { return nil }
+        return max(0, sourceSeconds - timelineOffset)
+    }
 }
 
 actor SiloPlaybackSession {

@@ -606,7 +606,8 @@ class Fixture(BaseHTTPRequestHandler):
                     "subtitle": self.subtitle_inventory(),
                     "stream": {"url": "/api/v2/stream/fixture-session?st=fixture-signed", "container": "mp4", "headers": {}},
                     "timeline": {"player_start_seconds": 0,
-                                 "timeline_offset_seconds": 20 if self.active_file() == "fixture-remote-file" else 0},
+                                 "timeline_offset_seconds": 20 if self.active_file() == "fixture-remote-file"
+                                 else self.server.timeline_offset},
                 },
             }, 201)
         elif path == "/api/v2/playback/fixture-session/replan" and self.has_profile():
@@ -685,11 +686,13 @@ def main():
     parser.add_argument("--library-browse-options", action="store_true")
     parser.add_argument("--library-facets", action="store_true")
     parser.add_argument("--media", type=Path, default=Path(__file__).resolve().parents[1] / "Resources" / "Demo.mp4")
+    parser.add_argument("--timeline-offset", type=int, default=0)
     parser.add_argument("--subtitles", action="store_true")
     parser.add_argument("--remote-subtitles", action="store_true")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
         server.media = args.media.read_bytes()
+        server.timeline_offset = args.timeline_offset
         server.enable_subtitles = args.subtitles
         server.enable_remote_subtitles = args.remote_subtitles
         server.remote_saved = False

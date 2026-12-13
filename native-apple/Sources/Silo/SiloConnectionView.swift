@@ -44,6 +44,7 @@ struct SiloConnectionView: View {
     }
 
     @State private var showsPlaybackSettings = false
+    @State private var playbackSettingsRevision = UUID()
 
     private var requiresFreshCredentials: Bool {
         if startup?.requiresFreshAuthentication == true { return true }
@@ -94,6 +95,7 @@ struct SiloConnectionView: View {
         }
         .sheet(isPresented: $showsPlaybackSettings) {
             if let scope = activeAutomationScope {
+                let revision = playbackSettingsRevision
                 SiloMarkerSettingsView(autoplay: Binding(get: {
                     accounts.playbackAutomation(for: scope).autoplay
                 }, set: { enabled in
@@ -119,7 +121,9 @@ struct SiloConnectionView: View {
                 }, set: { behavior in
                     guard activeAutomationScope == scope else { return }
                     accounts.setSiloStillWatching(behavior, for: scope)
-                }))
+                }), videoTimelineScope: scope, canEditVideoTimeline: {
+                    activeAutomationScope == scope && playbackSettingsRevision == revision && !accounts.kidsMode.isEnabled
+                })
             }
         }
         .toolbar {
@@ -430,12 +434,14 @@ struct SiloConnectionView: View {
             accounts.adoptPlaybackAutomation(for: scope)
         }
         lockedProfile = nil
+        playbackSettingsRevision = UUID()
         activeProfile = profile
     }
 
     private func switchProfile() {
         guard let client else { return }
         run {
+            showsPlaybackSettings = false
             activeProfile = nil
             lockedProfile = nil
             await client.clearProfile()
@@ -460,6 +466,7 @@ struct SiloConnectionView: View {
         savedCredentials = nil
         pendingDevice = nil
         showsApproval = false
+        showsPlaybackSettings = false
         account = nil
         profiles = nil
         activeProfile = nil
@@ -475,6 +482,7 @@ struct SiloConnectionView: View {
         switch error {
         case SiloClientError.signedOut: reset()
         case SiloClientError.pinRequired:
+            showsPlaybackSettings = false
             lockedProfile = activeProfile
             activeProfile = nil
         default: return false

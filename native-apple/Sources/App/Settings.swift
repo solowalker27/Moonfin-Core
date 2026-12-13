@@ -369,7 +369,7 @@ struct MoonfinSettingsView: View {
             return AnyView(focusedSettings("Appearance", anchor: anchor) { appearanceSettings })
         case .videoTimeline:
             #if os(iOS)
-            return AnyView(VideoPlaybackTimeSettingsView(accounts: accounts, accountID: accounts.active?.accountID ?? "demo"))
+            return AnyView(videoTimelineSettings(for: accounts.active?.accountID ?? "demo"))
             #else
             return AnyView(EmptyView())
             #endif
@@ -641,6 +641,15 @@ struct MoonfinSettingsView: View {
         #endif
     }
 
+    #if os(iOS)
+    private func videoTimelineSettings(for accountID: String) -> VideoPlaybackTimeSettingsView {
+        let revision = accounts.activeProfileRevision
+        return VideoPlaybackTimeSettingsView(accountID: accountID) {
+            accounts.activeProfileRevision == revision && (accounts.active?.accountID ?? "demo") == accountID
+        }
+    }
+    #endif
+
     @ViewBuilder private var playbackSettings: some View {
         Section("Playback") {
             if let watchParties, watchParties.available {
@@ -694,7 +703,7 @@ struct MoonfinSettingsView: View {
             #if os(iOS)
             if let accountID = accounts.active?.accountID ?? (demo ? "demo" : nil) {
                 NavigationLink {
-                    VideoPlaybackTimeSettingsView(accounts: accounts, accountID: accountID)
+                    videoTimelineSettings(for: accountID)
                 } label: {
                     Label("Video Timeline", systemImage: "slider.horizontal.3")
                 }

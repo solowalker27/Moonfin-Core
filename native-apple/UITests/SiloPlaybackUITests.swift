@@ -2884,6 +2884,137 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloVideoTimelineUsesTheProfileAndSignedSourceClock() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_VIDEO_TIMELINE_FIXTURE_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the Silo fixture with a 180-second video and --timeline-offset 20.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address)
+
+        func openTimelineSettings() {
+            tap(app.descendants(matching: .any)["silo.accountMenu"].firstMatch)
+            tap(app.buttons["silo.playback.settings"])
+            let settings = app.buttons["settings.playback.videoTimeline"]
+            for _ in 0..<5 where !settings.isHittable { app.swipeUp() }
+            tap(settings)
+        }
+
+        openTimelineSettings()
+        let enable = app.switches["settings.videoTimeline.enabled"]
+        XCTAssertTrue(enable.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(enable.value as? String, "0")
+        XCTAssertTrue(enable.isEnabled, app.debugDescription)
+        let switchControl = enable.switches.firstMatch
+        if switchControl.exists && switchControl.isHittable {
+            switchControl.tap()
+        } else {
+            enable.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        }
+        func enabled() -> XCTNSPredicateExpectation {
+            XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1"), object: enable)
+        }
+        if XCTWaiter.wait(for: [enabled()], timeout: 2) != .completed {
+            enable.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled()], timeout: 5), .completed, app.debugDescription)
+        tap(app.navigationBars["Video Timeline"].buttons.firstMatch)
+        tap(app.navigationBars["Playback Settings"].buttons["Done"])
+
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        tap(app.buttons["silo.play"])
+        let slider = app.sliders["playback.videoTimeline.slider"]
+        let elapsed = app.staticTexts["playback.videoTimeline.belowLeft"]
+        let total = app.staticTexts["playback.videoTimeline.belowRight"]
+        let end = app.staticTexts["playback.videoTimeline.aboveRight"]
+        let speed = app.buttons["silo.playback.speed"]
+        let close = app.buttons["silo.playback.close"]
+        let pause = app.buttons["Pause"].firstMatch
+        let play = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Play")).firstMatch
+        let stockSlider = app.sliders.matching(
+            NSPredicate(format: "identifier != %@", "playback.videoTimeline.slider")
+        ).firstMatch
+        XCTAssertTrue(slider.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(total.label, "3:20")
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.55))
+        picture.tap()
+        tap(pause)
+        XCTAssertTrue(play.waitForExistence(timeout: 4), app.debugDescription)
+        XCTAssertTrue(slider.isHittable && stockSlider.isHittable && close.isHittable)
+        XCTAssertFalse(slider.frame.intersects(stockSlider.frame))
+
+        let stockElapsed = app.staticTexts["Elapsed Time"]
+        func seconds(_ value: String) -> Int? {
+            guard let time = value.split(separator: " ").first else { return nil }
+            let parts = time.split(separator: ":").compactMap { Int($0) }
+            return parts.count == 2 ? parts[0] * 60 + parts[1] : nil
+        }
+
+        func sourceAndPlayerTime() -> (source: Int, player: Int)? {
+            guard elapsed.exists, stockElapsed.exists,
+                  let source = seconds(elapsed.label), let player = seconds(stockElapsed.label),
+                  abs(source - player - 20) <= 1 else { return nil }
+            return (source, player)
+        }
+
+        let initialTime = try XCTUnwrap(sourceAndPlayerTime(), app.debugDescription)
+        slider.adjust(toNormalizedSliderPosition: 0.25)
+        let sourceSeek = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            sourceAndPlayerTime().map { $0.player > initialTime.player + 20 } ?? false
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [sourceSeek], timeout: 6), .completed, app.debugDescription)
+        let afterSourceSeek = try XCTUnwrap(sourceAndPlayerTime(), app.debugDescription)
+        let initialEnd = end.label
+        tap(speed)
+        tap(app.buttons["2×"])
+        XCTAssertEqual(speed.value as? String, "2×")
+        let rateUpdated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            end.label != initialEnd
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [rateUpdated], timeout: 4), .completed, app.debugDescription)
+
+        stockSlider.adjust(toNormalizedSliderPosition: 0.08)
+        let stockSeek = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            sourceAndPlayerTime().map { $0.player < afterSourceSeek.player - 15 } ?? false
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [stockSeek], timeout: 6), .completed, app.debugDescription)
+        tap(play)
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !slider.exists && !pause.exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 9), .completed, app.debugDescription)
+        picture.tap()
+        XCTAssertTrue(slider.waitForExistence(timeout: 4), app.debugDescription)
+        tap(pause)
+        XCTAssertTrue(close.isHittable)
+        let finalSourceTime = try XCTUnwrap(seconds(elapsed.label))
+        tap(close)
+        XCTAssertTrue(app.buttons["silo.play"].waitForExistence(timeout: 8))
+
+        let deadline = ContinuousClock.now + .seconds(8)
+        var receipt: Receipt?
+        repeat {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/playback"))
+            receipt = try JSONDecoder().decode(Receipt.self, from: data)
+            if receipt?.position != nil { break }
+            try await Task.sleep(for: .milliseconds(120))
+        } while ContinuousClock.now < deadline
+        XCTAssertGreaterThan(receipt?.mediaRequests ?? 0, 0)
+        XCTAssertEqual(try XCTUnwrap(receipt?.position), Double(finalSourceTime), accuracy: 2)
+        XCTAssertNil(receipt?.replanPosition)
+
+        tap(app.navigationBars.buttons["BackButton"].firstMatch)
+        tap(app.navigationBars.buttons["BackButton"].firstMatch)
+        tap(app.descendants(matching: .any)["silo.accountMenu"].firstMatch)
+        tap(app.buttons["Switch Profile"])
+        tap(app.buttons["silo.profile.fixture-open"])
+        openTimelineSettings()
+        XCTAssertTrue(enable.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(enable.value as? String, "0")
+    }
+
+    @MainActor
     func testSiloVideoChromeHidesWhilePlayingAndStaysAvailableWhenPaused() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_CHROME_FIXTURE_URL"],
               let address = URL(string: input), address.host == "127.0.0.1" else {

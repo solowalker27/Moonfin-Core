@@ -3,19 +3,21 @@ import SwiftUI
 
 struct VideoPlaybackTimelineOverlay: View {
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var data = Data()
-    let session: NativePlayerSession
+    let accountID: String?
     let isVisible: Bool
+    let sample: () -> VideoPlaybackTimelineSample?
+    let seek: (Double) async -> Void
     let onInteraction: (PlaybackSurfaceInteraction) -> Void
 
     var body: some View {
-        let layout = VideoPlaybackTimePreferences(data: data).layout(for: session.request.accountID)
-        if layout.isEnabled, isVisible, let duration = session.navigationDuration {
+        let layout = VideoPlaybackTimePreferences(data: data).layout(for: accountID)
+        if layout.isEnabled, isVisible {
             GeometryReader { geometry in
                 let isWide = geometry.size.width > geometry.size.height
                 // Reserve space for AVKit's play, rewind, and fast-forward controls in landscape.
                 let sideLane = (geometry.size.width - 390) / 2
                 let width = isWide ? max(144, sideLane - 16) : geometry.size.width - 32
-                VideoPlaybackTimelineView(session: session, layout: layout, duration: duration, onInteraction: onInteraction)
+                VideoPlaybackTimelineView(layout: layout, sample: sample, seek: seek, onInteraction: onInteraction)
                     .frame(width: max(1, min(width, 460)))
                     .frame(maxWidth: .infinity, alignment: isWide ? .leading : .center)
                     .padding(.leading, isWide ? 16 : 0)
@@ -31,35 +33,46 @@ private struct VideoPlaybackTimelineView: View {
     @State private var isEditing = false
     @State private var isSeeking = false
 
-    let session: NativePlayerSession
     let layout: VideoPlaybackTimeLayout
-    let duration: Double
+    let sample: () -> VideoPlaybackTimelineSample?
+    let seek: (Double) async -> Void
     let onInteraction: (PlaybackSurfaceInteraction) -> Void
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.25)) { context in
-            let position = min(duration, target ?? session.navigationPosition)
-            let clock = VideoPlaybackTimeClock(position: position, duration: duration,
-                                                rate: Double(session.videoPlaybackSpeed.rawValue),
-                                                now: context.date, locale: locale)
-            VStack(spacing: 2) {
-                labels(VideoPlaybackTimeLayout.Position.above, clock: clock)
-                Slider(value: Binding(get: { min(duration, target ?? session.navigationPosition) },
-                                      set: updateTarget), in: 0...duration, onEditingChanged: edit) {
-                    Text("Playback Position")
-                }
-                .accessibilityValue(MusicPlaybackTimeDisplay.duration(position))
-                .accessibilityIdentifier("playback.videoTimeline.slider")
-                .disabled(isSeeking)
-                labels(VideoPlaybackTimeLayout.Position.below, clock: clock)
+            if let current = sample() {
+                card(current, at: context.date)
+                    .onDisappear {
+                        if isEditing {
+                            isEditing = false
+                            target = nil
+                            onInteraction(.drag(false))
+                        }
+                    }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
         }
-        .onDisappear {
-            if isEditing { onInteraction(.drag(false)) }
+    }
+
+    private func card(_ current: VideoPlaybackTimelineSample, at date: Date) -> some View {
+        let position = min(current.duration, target ?? current.position)
+        let clock = VideoPlaybackTimeClock(position: position, duration: current.duration, rate: current.rate,
+                                           now: date, locale: locale)
+        return VStack(spacing: 2) {
+            labels(VideoPlaybackTimeLayout.Position.above, clock: clock)
+            Slider(value: Binding(get: {
+                let position = target ?? sample()?.position ?? current.position
+                return min(current.seekRange.upperBound, max(current.seekRange.lowerBound, position))
+            }, set: updateTarget), in: current.seekRange, onEditingChanged: edit) {
+                Text("Playback Position")
+            }
+            .accessibilityValue(MusicPlaybackTimeDisplay.duration(position))
+            .accessibilityIdentifier("playback.videoTimeline.slider")
+            .disabled(isSeeking)
+            labels(VideoPlaybackTimeLayout.Position.below, clock: clock)
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
     }
 
     @ViewBuilder
@@ -105,7 +118,7 @@ private struct VideoPlaybackTimelineView: View {
         isSeeking = true
         onInteraction(.controls)
         Task {
-            await session.seekFromNavigation(to: target)
+            await seek(target)
             self.target = nil
             isSeeking = false
         }
@@ -113,8 +126,8 @@ private struct VideoPlaybackTimelineView: View {
 }
 
 struct VideoPlaybackTimeSettingsView: View {
-    let accounts: Accounts
     let accountID: String
+    let canEdit: () -> Bool
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var data = Data()
 
     var body: some View {
@@ -132,6 +145,7 @@ struct VideoPlaybackTimeSettingsView: View {
                 pickers(VideoPlaybackTimeLayout.Position.below)
             }
         }
+        .disabled(!canEdit())
         .navigationTitle("Video Timeline")
     }
 
@@ -145,12 +159,10 @@ struct VideoPlaybackTimeSettingsView: View {
     }
 
     private func selection<Value>(_ property: WritableKeyPath<VideoPlaybackTimeLayout, Value>) -> Binding<Value> {
-        let revision = accounts.activeProfileRevision
-        return Binding {
+        Binding {
             VideoPlaybackTimePreferences(data: data).layout(for: accountID)[keyPath: property]
         } set: { value in
-            guard accounts.activeProfileRevision == revision,
-                  (accounts.active?.accountID ?? "demo") == accountID else { return }
+            guard canEdit() else { return }
             var preferences = VideoPlaybackTimePreferences(data: data)
             var layout = preferences.layout(for: accountID)
             layout[keyPath: property] = value

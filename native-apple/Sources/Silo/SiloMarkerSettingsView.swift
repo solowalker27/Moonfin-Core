@@ -6,12 +6,26 @@ struct SiloMarkerSettingsView: View {
     @Binding var nextUpCountdown: PlaybackNextUpTimeout?
     @Binding var nextUpDisplay: PlaybackNextUpDisplay
     @Binding var stillWatching: StillWatchingBehavior
+    var videoTimelineScope: String?
+    var canEditVideoTimeline: () -> Bool = { false }
     @Environment(\.dismiss) private var dismiss
     @AppStorage(SiloCreditSkip.replaceWithNextUpKey) private var replaceCreditsWithNextUp = false
 
     var body: some View {
         NavigationStack {
             Form {
+                #if os(iOS)
+                if let videoTimelineScope {
+                    Section {
+                        NavigationLink {
+                            VideoPlaybackTimeSettingsView(accountID: videoTimelineScope, canEdit: canEditVideoTimeline)
+                        } label: {
+                            Label("Video Timeline", systemImage: "slider.horizontal.3")
+                        }
+                        .accessibilityIdentifier("settings.playback.videoTimeline")
+                    }
+                }
+                #endif
                 Section("Skip Segments") {
                     PlaybackMarkerPreferencePickers(kinds: PlaybackMarkerKind.allCases,
                                                     identifierPrefix: "silo.marker-settings")
