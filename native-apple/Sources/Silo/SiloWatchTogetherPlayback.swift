@@ -30,7 +30,8 @@ final class SiloWatchTogetherPlayback: Identifiable {
     @ObservationIgnored private let client: SiloWatchTogetherClient
     @ObservationIgnored private let send: @MainActor (SiloRoomPlaybackFrame) async throws -> Void
     private var room: SiloWatchTogetherRoom
-    @ObservationIgnored private var opening: Task<Void, Never>?
+    @ObservationIgnored private var opening: Task<Bool, Never>?
+    @ObservationIgnored private var teardown: Task<Bool, Never>?
     @ObservationIgnored private var commanding: Task<Void, Never>?
     @ObservationIgnored private var reporting: Task<Void, Never>?
     @ObservationIgnored private var session: SiloPlaybackSession?
@@ -77,12 +78,11 @@ final class SiloWatchTogetherPlayback: Identifiable {
                 let lease = try await client.silo.startPlayback(title, startSeconds: initial, selectedFileID: epoch.fileID,
                                                                forProfile: client.profile, watchTogether: true)
                 guard let self, !self.stopped, !Task.isCancelled else {
-                    try? await lease.stop(playerSeconds: nil)
-                    return
+                    return await Self.release(lease)
                 }
                 self.session = lease
                 let id = try await lease.roomAttachmentID(forProfile: client.profile)
-                guard !self.stopped, !Task.isCancelled else { return }
+                guard !self.stopped, !Task.isCancelled else { return true }
                 self.sessionID = id
                 self.title = title.title
                 self.player.replaceCurrentItem(with: AVPlayerItem(url: lease.plan.url))
@@ -94,6 +94,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
             } catch {
                 self?.fail(error)
             }
+            return true
         }
     }
 
@@ -222,10 +223,12 @@ final class SiloWatchTogetherPlayback: Identifiable {
         }
     }
 
-    func stop() {
-        guard !stopped else { return }
+    @discardableResult
+    func stop() -> Task<Bool, Never> {
+        if let teardown { return teardown }
         stopped = true
         clearTransportRequest()
+        let opening = opening
         opening?.cancel()
         commanding?.cancel()
         reporting?.cancel()
@@ -233,9 +236,24 @@ final class SiloWatchTogetherPlayback: Identifiable {
         player.pause()
         let position = player.currentTime().seconds
         player.replaceCurrentItem(with: nil)
-        if let session {
-            self.session = nil
-            Task { try? await session.stop(playerSeconds: position, plan: session.plan) }
+        let session = session
+        self.session = nil
+        let teardown = Task {
+            // A dispatched start may still return a session after the room moves to the lobby.
+            guard await opening?.value != false else { return false }
+            guard let session else { return true }
+            return await Self.release(session, at: position)
+        }
+        self.teardown = teardown
+        return teardown
+    }
+
+    private static func release(_ session: SiloPlaybackSession, at position: Double? = nil) async -> Bool {
+        do {
+            try await session.stop(playerSeconds: position, plan: session.plan)
+            return true
+        } catch {
+            return false
         }
     }
 
@@ -329,6 +347,7 @@ final class SiloWatchTogetherPlayback: Identifiable {
 
 struct SiloWatchTogetherPlaybackView: View {
     let playback: SiloWatchTogetherPlayback
+    let lobby: SiloWatchTogetherLobby?
     let close: () -> Void
     #if os(iOS)
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
@@ -390,6 +409,14 @@ struct SiloWatchTogetherPlaybackView: View {
                     .accessibilityIdentifier("silo.watchTogether.player.status")
             }
             Spacer()
+            if let lobby, lobby.playback?.id == playback.id, lobby.mayStopPlayback {
+                Button("Back to Lobby", systemImage: "stop.fill") { lobby.stopRoomPlayback() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .disabled(lobby.busy)
+                    .accessibilityIdentifier("silo.watchTogether.player.stop")
+            }
         }
         .foregroundStyle(.white)
         .padding()

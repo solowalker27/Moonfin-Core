@@ -21,7 +21,7 @@ ROOT = f"/api/v2/playback/transcode/{SESSION}"
 SOURCE_OFFSET = 40
 TARGET = 45
 CLOCK_OFFSET = timedelta(seconds=0.4)
-STATE.update({"roomStarts": [], "playbackStarts": [], "attached": [], "readySample": None, "progressSample": None,
+STATE.update({"roomStarts": [], "roomStops": [], "playbackStarts": [], "attached": [], "readySample": None, "progressSample": None,
               "stopSamples": [], "media": set(), "foreignCommand": False, "clockSamples": 0,
               "transportRequests": [], "appliedRequests": [], "transport": None})
 
@@ -35,7 +35,7 @@ class PlaybackFixture(STAGE["StageFixture"]):
         target = urlsplit(self.path)
         if target.path == "/fixture/watch-together-playback":
             with LOCK:
-                receipt = {name: STATE[name] for name in ("hostID", "roomStarts", "playbackStarts", "attached", "readySample",
+                receipt = {name: STATE[name] for name in ("hostID", "roomStarts", "roomStops", "ended", "playbackStarts", "attached", "readySample",
                             "progressSample", "stopSamples", "rejected", "foreignCommand", "clockSamples",
                             "transportRequests", "appliedRequests")}
                 return self.json({**receipt, "media": sorted(STATE["media"])})
@@ -55,6 +55,14 @@ class PlaybackFixture(STAGE["StageFixture"]):
                 if (not self.primary() or room_id != STATE["hostID"] or room_id not in STATE["stagedRooms"]
                         or int(self.headers.get("Content-Length", "0")) != 0):
                     return self.reject("unauthorized room start")
+                return self.json({"room": self.room_snapshot(room_id, True, True), "room_access_token": "host-room-proof"})
+        if path.startswith(PREFIX + "/rooms/") and path.endswith("/playback/stop"):
+            room_id = path.split("/")[-3]
+            with LOCK:
+                if (not self.primary() or STATE["roomStarts"] != [room_id] or STATE["roomStops"]
+                        or int(self.headers.get("Content-Length", "0")) != 0):
+                    return self.reject("unauthorized room stop")
+                STATE["roomStops"].append(room_id)
                 return self.json({"room": self.room_snapshot(room_id, True, True), "room_access_token": "host-room-proof"})
         if path == "/api/v2/playback/start":
             body = self.body()
@@ -90,6 +98,10 @@ class PlaybackFixture(STAGE["StageFixture"]):
 
     def room_snapshot(self, room_id, host, connected=False):
         value = super().room_snapshot(room_id, host, connected)
+        if host and room_id in STATE["roomStops"]:
+            value.update({"phase": "lobby", "playback_state": "idle", "is_paused": True,
+                          "selection_revision": 13, "generation": 5, "anchor_position_seconds": 0})
+            return value
         if host and room_id in STATE["roomStarts"]:
             now_playing = STATE["readySample"] is not None
             value.update({"phase": "playing", "playback_state": "playing" if now_playing else "waiting",

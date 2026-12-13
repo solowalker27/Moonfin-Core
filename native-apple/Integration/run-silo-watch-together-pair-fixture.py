@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import uuid
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 from urllib.parse import parse_qs, urlsplit
 
 LOBBY = runpy.run_path(str(Path(__file__).with_name("run-silo-watch-together-fixture.py")))
@@ -27,7 +27,8 @@ STATE = {"room": None, "selected": False, "phase": "lobby", "playback": "idle", 
          "position": 0, "anchor": None, "tickets": {}, "channels": {}, "roomStarts": [], "opened": {},
          "attached": {}, "readiness": {}, "progress": {}, "paused": {}, "media": {}, "released": {},
          "rejected": [], "foreign": [], "requests": [], "acknowledged": {},
-         "guestControls": False, "pending": None, "command": None}
+         "guestControls": False, "pending": None, "command": None, "roomStops": [], "openedEpochs": {},
+         "releaseAttempts": {}, "releaseGates": {}, "staleCommands": [], "staleReports": []}
 
 
 def server_time(delay=0):
@@ -59,7 +60,8 @@ class PairFixture(LOBBY["Fixture"]):
         if path == "/fixture/watch-together-pair":
             with LOCK:
                 keys = ("roomStarts", "opened", "attached", "readiness", "progress", "paused", "released", "rejected", "foreign",
-                        "requests", "acknowledged")
+                        "requests", "acknowledged", "roomStops", "openedEpochs", "releaseAttempts",
+                        "staleCommands", "staleReports")
                 media = {role: sorted(files) for role, files in STATE["media"].items()}
                 return self.json({**{key: STATE[key] for key in keys}, "media": media})
         if path == "/fixture/watch-together-guest-controls":
@@ -80,13 +82,38 @@ class PairFixture(LOBBY["Fixture"]):
                 events = self.transport_events(command_id, action, position)
             self.emit(events)
             return self.response(204)
+        if path == "/fixture/watch-together-hold-releases":
+            with LOCK:
+                STATE["releaseGates"] = {session["session"]: Event() for session in STATE["opened"].values()}
+            return self.response(204)
+        if path.startswith("/fixture/watch-together-release-"):
+            role = path.rsplit("-", 1)[-1]
+            with LOCK:
+                gate = STATE["releaseGates"].get(role + "-playback")
+                if gate is None:
+                    return self.reject_pair("Unknown fixture release")
+                gate.set()
+            return self.response(204)
+        if path == "/fixture/watch-together-stale-command":
+            with LOCK:
+                if len(STATE["roomStarts"]) != 2 or len(STATE["progress"]) != 2:
+                    return self.reject_pair("Replayed transport before both players advanced")
+                events = []
+                for role, channel in STATE["channels"].items():
+                    session = STATE["attached"][role]
+                    command = self.transport_command(session, "stale-pause", "pause", 52, "paused", server_time())
+                    command["command"]["selection_revision"] = STATE["revision"] - 2
+                    STATE["staleCommands"].append(role)
+                    events.append((channel, command))
+            self.emit(events)
+            return self.response(204)
         if path == "/api/v2/profiles" and (role := self.account()):
             return self.json({"items": [{"id": PROFILES[role], "name": role.title(), "has_pin": True, "is_primary": True}]})
         if path.startswith(PREFIX + "/rooms/") and path.endswith("/ws"):
             return self.open_socket(target)
         if path == PREFIX + "/capabilities" and self.profile():
             return self.json({"state": "available", "allowed": True, "socket_protocol": "silo.room.v2",
-                              "staged_selection": True, "lobby_ready": True})
+                              "staged_selection": True, "lobby_ready": True, "stop_playback": True})
         if path == f"/api/v2/catalog/items/{TITLE}" and self.profile():
             return self.json({"content_id": TITLE, "type": "movie", "title": "Shared Movie", "year": 2026,
                               "versions": [{"file_id": FILE, "file_name": "Same Edition.mp4"}]})
@@ -133,26 +160,40 @@ class PairFixture(LOBBY["Fixture"]):
                 STATE["tickets"][ticket] = (STATE["room"], role)
                 return self.json({"ticket": ticket, "protocol": "silo.room.v2", "expires_in": 30, "max_connection_seconds": 300})
             if path == f'{PREFIX}/rooms/{STATE["room"]}/playback/start':
+                if (role != "host" or not STATE["selected"] or STATE["phase"] != "lobby"
+                        or int(self.headers.get("Content-Length", "0")) != 0
+                        or (STATE["roomStarts"] and "host-playback" not in STATE["released"])):
+                    return self.reject_pair("Unapproved or overlapping room start")
                 STATE["roomStarts"].append(role)
-                if role != "host" or not STATE["selected"] or STATE["phase"] != "lobby":
-                    return self.reject_pair("Unapproved room start")
-                STATE.update({"phase": "playing", "playback": "waiting", "generation": 3, "revision": 12,
-                              "position": 0, "anchor": server_time()})
+                STATE.update({"phase": "playing", "playback": "waiting", "generation": STATE["generation"] + 1,
+                              "revision": STATE["revision"] + 1, "position": 0, "anchor": server_time()})
+                events = self.snapshot_events()
+                answer = self.access(role)
+            elif path == f'{PREFIX}/rooms/{STATE["room"]}/playback/stop':
+                if (role != "host" or STATE["phase"] != "playing" or STATE["roomStops"]
+                        or int(self.headers.get("Content-Length", "0")) != 0):
+                    return self.reject_pair("Non-host, stale, or duplicate room stop")
+                STATE["roomStops"].append(role)
+                STATE.update({"phase": "lobby", "playback": "idle", "generation": STATE["generation"] + 1,
+                              "revision": STATE["revision"] + 1, "position": 0, "anchor": server_time(), "opened": {},
+                              "attached": {}, "readiness": {}, "progress": {}, "media": {}, "command": None, "pending": None})
                 events = self.snapshot_events()
                 answer = self.access(role)
             elif path == "/api/v2/playback/start":
                 if (STATE["phase"] != "playing" or role in STATE["opened"] or body.get("file_id") != FILE
                         or body.get("profile_id") != PROFILES[role] or body.get("allow_alternate_versions") is not False
-                        or body.get("installation_id") != "pair-install"):
-                    return self.reject_pair("Wrong per-profile fixed-file playback request")
-                session = role + "-playback"
+                        or body.get("installation_id") != "pair-install"
+                        or (len(STATE["roomStarts"]) > 1 and role + "-playback" not in STATE["released"])):
+                    return self.reject_pair("Wrong per-profile fixed-file playback request or a prior active lease")
+                session = self.session_id(role)
                 STATE["opened"][role] = {"session": session, "fileID": body["file_id"], "profileID": body["profile_id"]}
+                STATE["openedEpochs"][session] = STATE["revision"]
                 return self.json({"outcome": "playable", "session_id": session, "playback_plan": {
                     "delivery": "server_transcode_hls", "effective_media_file_id": FILE,
                     "stream": {"url": f"/api/v2/playback/transcode/{session}/main.m3u8?st={role}-hls",
                                "container": "mpegts", "protocol": "hls"},
                     "timeline": {"player_start_seconds": 0, "timeline_offset_seconds": OFFSETS[role]}}}, 201)
-            elif path == f"/api/v2/playback/{role}-playback/progress":
+            elif path == f"/api/v2/playback/{self.session_id(role)}/progress":
                 return self.response(204)
             else:
                 return self.reject_pair(path)
@@ -167,7 +208,7 @@ class PairFixture(LOBBY["Fixture"]):
                     or body != {"content_id": TITLE, "file_id": FILE}):
                 return self.reject_pair("Wrong selection or participant")
             STATE["selected"] = True
-            STATE["generation"] = 2
+            STATE["generation"] += 1
             events = self.snapshot_events()
             answer = self.access("host")
         self.emit(events)
@@ -177,18 +218,29 @@ class PairFixture(LOBBY["Fixture"]):
         path = urlsplit(self.path).path
         role = self.profile()
         with LOCK:
-            if role and path == f"/api/v2/playback/{role}-playback":
-                if role in STATE["released"]:
-                    return self.reject_pair("Playback lease stopped twice")
-                body = self.body()
-                if body.get("installation_id") != "pair-install" or not body.get("stop_id"):
-                    return self.reject_pair("Wrong playback cleanup scope")
-                STATE["released"][role] = role + "-playback"
-                return self.response(204)
             if role == "host" and path == f'{PREFIX}/rooms/{STATE["room"]}':
                 STATE["phase"] = "ended"
                 return self.response(204)
-            return self.reject_pair("Foreign playback stop")
+            session = path.rsplit("/", 1)[-1]
+            if (not role or path != f"/api/v2/playback/{session}" or session not in STATE["openedEpochs"]
+                    or session not in {role + "-playback", role + "-playback-replay"}):
+                return self.reject_pair("Foreign playback stop")
+            if session in STATE["releaseAttempts"]:
+                return self.reject_pair("Playback lease stopped twice")
+            body = self.body()
+            if body.get("installation_id") != "pair-install" or not body.get("stop_id"):
+                return self.reject_pair("Wrong playback cleanup scope")
+            STATE["releaseAttempts"][session] = role
+            gate = STATE["releaseGates"].get(session)
+        if gate is not None and not gate.wait(timeout=25):
+            return self.response(503)
+        with LOCK:
+            STATE["released"][session] = role
+        return self.response(204)
+
+    @staticmethod
+    def session_id(role):
+        return role + ("-playback-replay" if len(STATE["roomStarts"]) > 1 else "-playback")
 
     def access(self, role):
         return {"room": self.room_snapshot(STATE["room"], role == "host", True),
@@ -234,12 +286,12 @@ class PairFixture(LOBBY["Fixture"]):
         role = "host" if host else "guest"
         message = json.loads(payload)
         kind = message.get("type")
-        session = role + "-playback"
         if kind == "ping":
             self.emit([(self, {"type": "pong", "client_sent_at": message["client_sent_at"],
                               "server_received_at": server_time(), "server_sent_at": server_time()})])
             return
         with LOCK:
+            session = self.session_id(role)
             if kind == "transport_request":
                 self.record_transport(message, room_id, role, session)
                 return
@@ -251,7 +303,7 @@ class PairFixture(LOBBY["Fixture"]):
                 other = "guest" if host else "host"
                 STATE["foreign"].append(role)
                 events = [(self, {"type": "snapshot", "room": self.room_snapshot(room_id, host, True)}),
-                          (self, self.transport_command(other + "-playback", "foreign", "seek", 52, "waiting", server_time(0.15))),
+                          (self, self.transport_command(self.session_id(other), "foreign", "seek", 52, "waiting", server_time(0.15))),
                           (self, self.transport_command(session, "shared-initial-seek", "seek", POSITION, "waiting", server_time(0.25)))]
             elif kind == "state_report":
                 if STATE["attached"].get(role) != session or message.get("session_id") != session:
@@ -265,12 +317,14 @@ class PairFixture(LOBBY["Fixture"]):
                     STATE["readiness"].setdefault(role, message)
                     if len(STATE["readiness"]) != 2 or STATE["playback"] != "waiting":
                         return
-                    STATE.update({"playback": "playing", "position": POSITION, "anchor": server_time(0.40), "generation": 4})
+                    STATE.update({"playback": "playing", "position": POSITION, "anchor": server_time(0.40), "generation": STATE["generation"] + 1})
                     events = self.transport_events("shared-play", "play", POSITION)
                 else:
                     if (message.get("command_id") == "shared-play" and message.get("is_paused") is False
                             and message.get("position_seconds", 0) > POSITION + 0.4):
                         STATE["progress"][role] = message
+                    if message.get("command_id") == "stale-pause":
+                        STATE["staleReports"].append(role)
                     if STATE["command"]:
                         _, position, playback, command_id = STATE["command"]
                         actual = message.get("position_seconds", 0)
@@ -320,7 +374,7 @@ class PairFixture(LOBBY["Fixture"]):
     def transport_events(self, command_id, action, position):
         events = self.snapshot_events()
         for role, channel in STATE["channels"].items():
-            events.append((channel, self.transport_command(role + "-playback", command_id, action, position,
+            events.append((channel, self.transport_command(self.session_id(role), command_id, action, position,
                                                   STATE["playback"], STATE["anchor"])))
         return events
 
@@ -339,10 +393,13 @@ class PairFixture(LOBBY["Fixture"]):
                 pass
 
     def media(self, target):
-        match = re.fullmatch(r"/api/v2/playback/transcode/(host|guest)-playback/(main\.m3u8|segment[0-9]+\.ts)", target.path)
+        match = re.fullmatch(r"/api/v2/playback/transcode/((host|guest)-playback(?:-replay)?)/(main\.m3u8|segment[0-9]+\.ts)", target.path)
         if not match:
             return self.response(404)
-        role, filename = match.groups()
+        session, role, filename = match.groups()
+        with LOCK:
+            if session not in STATE["openedEpochs"]:
+                return self.reject_pair("An unknown playback session fetched HLS")
         if parse_qs(target.query) != {"st": [role + "-hls"], "token": [role + "-access"]}:
             with LOCK:
                 return self.reject_pair("Cross-profile HLS request")
@@ -352,7 +409,8 @@ class PairFixture(LOBBY["Fixture"]):
                                  for line in path.read_text().splitlines()) + "\n"
             return self.response(200, manifest.encode(), "application/vnd.apple.mpegurl")
         with LOCK:
-            STATE["media"].setdefault(role, set()).add(filename)
+            if session == self.session_id(role) and STATE["phase"] == "playing":
+                STATE["media"].setdefault(role, set()).add(filename)
         return self.response(200, path.read_bytes(), "video/mp2t")
 
 

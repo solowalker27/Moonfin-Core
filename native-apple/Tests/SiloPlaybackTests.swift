@@ -179,6 +179,11 @@ final class SiloPlaybackTests: XCTestCase {
             let foreign: [String]
             let requests: [Request]
             let acknowledged: [String: [String]]
+            let roomStops: [String]
+            let openedEpochs: [String: Int]
+            let releaseAttempts: [String: String]
+            let staleCommands: [String]
+            let staleReports: [String]
         }
 
         func receipt() async throws -> Receipt {
@@ -339,17 +344,96 @@ final class SiloPlaybackTests: XCTestCase {
         try await waitFor("Both players must apply the command from the guest’s permitted pause.") { bothPaused(at: 53) }
         _ = try await waitForReceipt("Both viewers must acknowledge the guest pause.") { $0.acknowledged["guest-pause"]?.count == 2 }
 
-        guest.leave()
-        host.dismissPlayback(hostPlayback.id)
-        var final = try await receipt()
-        for _ in 0..<30 where final.released.count != 2 {
-            try await Task.sleep(for: .milliseconds(150))
-            final = try await receipt()
+        let roomID = try XCTUnwrap(host.room?.id)
+        let selection = try XCTUnwrap(host.room?.selection)
+        XCTAssertEqual(hostPlayback.epoch.revision, 12)
+        XCTAssertFalse(guest.mayStopPlayback, "Guest pause permission does not confer room Stop authority.")
+        guest.stopRoomPlayback()
+        let beforeStop = try await receipt()
+        XCTAssertTrue(beforeStop.roomStops.isEmpty)
+        XCTAssertTrue(host.mayStopPlayback)
+        try await fixtureStep("hold-releases")
+        host.stopRoomPlayback()
+        host.stopRoomPlayback()
+        try await waitFor("Both viewers must return to the same lobby when Silo confirms Stop.") {
+            host.room?.phase == .lobby && guest.room?.phase == .lobby && host.playback == nil && guest.playback == nil
         }
-        XCTAssertEqual(final.released, ["host": "host-playback", "guest": "guest-playback"])
+        for participant in [host, guest] {
+            XCTAssertEqual(participant.room?.id, roomID)
+            XCTAssertEqual(participant.room?.selection, selection)
+            XCTAssertEqual(participant.room?.selectionRevision, 13)
+            XCTAssertNil(participant.room?.attachedSessionID)
+            XCTAssertFalse(participant.room?.members?.contains(where: \.isPlaybackReady) ?? true)
+        }
+        let stopping = try await waitForReceipt("Both viewers must try to release their original leases.") {
+            $0.releaseAttempts.count == 2
+        }
+        XCTAssertEqual(stopping.roomStops, ["host"])
+        XCTAssertEqual(stopping.releaseAttempts, ["host-playback": "host", "guest-playback": "guest"])
+        XCTAssertTrue(stopping.released.isEmpty)
+        XCTAssertFalse(host.mayStartPlayback)
+        host.startPlayback()
+        let blockedStart = try await receipt()
+        XCTAssertEqual(blockedStart.roomStarts, ["host"])
+
+        try await fixtureStep("release-host")
+        try await waitFor("The host can replay after its own lease is released.") { host.mayStartPlayback }
+        host.startPlayback()
+        host.startPlayback()
+        let firstReplay = try await waitForReceipt("The guest must wait for its own old lease despite the host’s restart.") {
+            $0.openedEpochs["host-playback-replay"] == 14
+        }
+        XCTAssertEqual(firstReplay.roomStarts, ["host", "host"])
+        XCTAssertEqual(firstReplay.released, ["host-playback": "host"])
+        XCTAssertNil(firstReplay.openedEpochs["guest-playback-replay"])
+        XCTAssertNil(guest.playback)
+        try await fixtureStep("release-guest")
+        try await waitFor("Both viewers must attach a fresh native player for revision 14.") {
+            host.playback?.epoch.revision == 14 && guest.playback?.epoch.revision == 14
+        }
+        let replayingHost = try XCTUnwrap(host.playback)
+        let replayingGuest = try XCTUnwrap(guest.playback)
+        XCTAssertEqual(replayingHost.epoch, replayingGuest.epoch)
+        XCTAssertEqual(replayingHost.epoch.roomID, roomID)
+        XCTAssertEqual(replayingHost.epoch.fileID, selection.fileID)
+        XCTAssertNotEqual(replayingHost.id, hostPlayback.id)
+        XCTAssertNotEqual(replayingGuest.id, guestPlayback.id)
+        replayingHost.player.isMuted = true
+        replayingGuest.player.isMuted = true
+        try await waitFor("The replay must really advance both HLS players.") {
+            replayingHost.player.timeControlStatus == .playing && replayingGuest.player.timeControlStatus == .playing
+                && replayingHost.player.currentTime().seconds + 40 > 45.6
+                && replayingGuest.player.currentTime().seconds + 38 > 45.6
+        }
+        let replay = try await waitForReceipt("The current epoch must report both fresh leases.") { $0.progress.count == 2 }
+        XCTAssertEqual(replay.openedEpochs, ["host-playback": 12, "guest-playback": 12,
+                                            "host-playback-replay": 14, "guest-playback-replay": 14])
+        XCTAssertEqual(replay.attached, ["host": "host-playback-replay", "guest": "guest-playback-replay"])
+        XCTAssertEqual(replay.opened, [
+            "host": .init(session: "host-playback-replay", fileID: "301", profileID: "fixture-family"),
+            "guest": .init(session: "guest-playback-replay", fileID: "301", profileID: "fixture-viewer"),
+        ])
+        XCTAssertTrue(replay.media.values.allSatisfy { !$0.isEmpty })
+        let hostBeforeStale = replayingHost.player.currentTime().seconds
+        let guestBeforeStale = replayingGuest.player.currentTime().seconds
+        try await fixtureStep("stale-command")
+        try await Task.sleep(for: .milliseconds(850))
+        XCTAssertEqual(replayingHost.player.timeControlStatus, .playing)
+        XCTAssertEqual(replayingGuest.player.timeControlStatus, .playing)
+        XCTAssertGreaterThan(replayingHost.player.currentTime().seconds, hostBeforeStale + 0.4)
+        XCTAssertGreaterThan(replayingGuest.player.currentTime().seconds, guestBeforeStale + 0.4)
+
+        guest.leave()
+        host.dismissPlayback(replayingHost.id)
+        let final = try await waitForReceipt("Each profile must release both of its exact leases once.") { $0.released.count == 4 }
+        XCTAssertEqual(final.released, ["host-playback": "host", "guest-playback": "guest",
+                                        "host-playback-replay": "host", "guest-playback-replay": "guest"])
+        XCTAssertEqual(final.releaseAttempts, final.released)
+        XCTAssertEqual(Set(final.staleCommands), roles)
+        XCTAssertTrue(final.staleReports.isEmpty)
         XCTAssertTrue(final.rejected.isEmpty)
         host.end()
-        try await waitFor("The host room never ended.") { host.room == nil }
+        try await waitFor("The host can still end the room.") { host.room == nil }
     }
 
     // Translates the Silo v3 start, stream-auth, progress and stop tests for AVPlayer.

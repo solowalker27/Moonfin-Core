@@ -33,6 +33,8 @@ final class SiloWatchTogetherLobby {
     private(set) var busy = false
     private(set) var requestedReadiness: Bool?
     var notice: Notice?
+    private var releasingPlayback = false
+    private var playbackReleaseFailed = false
 
     @ObservationIgnored private var access: SiloWatchTogetherClient.Access?
     @ObservationIgnored private var pendingCreation: UUID?
@@ -58,7 +60,11 @@ final class SiloWatchTogetherLobby {
     }
 
     var mayStartPlayback: Bool {
-        stagingContext != nil && room?.selection?.fileID?.isEmpty == false
+        !releasingPlayback && !playbackReleaseFailed && stagingContext != nil && room?.selection?.fileID?.isEmpty == false
+    }
+
+    var mayStopPlayback: Bool {
+        features.stopPlayback && connection == .connected && room?.mayStopPlayback == true
     }
 
     var ownReadiness: Bool? {
@@ -153,6 +159,32 @@ final class SiloWatchTogetherLobby {
             } catch {
                 if self?.socketID == context.socket, self?.room?.phase != .playing { self?.hostStart = nil }
                 throw error
+            }
+        }
+    }
+
+    func stopRoomPlayback() {
+        guard !busy, mayStopPlayback, let room, let socketID else { return }
+        run { [weak self, client] in
+            let result = try await client.stop(room, isCurrent: { [weak self] in
+                guard let self, self.socketID == socketID, self.mayStopPlayback, let observed = self.room else { return false }
+                return observed.id == room.id && observed.selectionRevision == room.selectionRevision
+            })
+            guard let self, !Task.isCancelled, self.socketID == socketID,
+                  let observed = self.room, observed.id == room.id else { return }
+            if result.room.generation >= observed.generation {
+                self.access = result
+                if result.room.generation > observed.generation {
+                    self.room = result.room
+                    if result.room.phase == .lobby {
+                        self.hostStart = nil
+                        self.clearReadiness()
+                    }
+                    self.followRoomPlayback(result.room)
+                }
+            }
+            guard let actual = self.room, actual.phase == .lobby, actual.selectionRevision > room.selectionRevision else {
+                throw SiloWatchTogetherError.stopUnconfirmed
             }
         }
     }
@@ -337,7 +369,7 @@ final class SiloWatchTogetherLobby {
             return
         }
         stopPlayback()
-        guard dismissedPlayback != epoch else { return }
+        guard !releasingPlayback, !playbackReleaseFailed, dismissedPlayback != epoch else { return }
 
         let player = SiloWatchTogetherPlayback(epoch: epoch, room: room, client: client) { [weak self] frame in
             guard let self, self.socketID == socketID, let socket = self.socket,
@@ -360,8 +392,24 @@ final class SiloWatchTogetherLobby {
     }
 
     private func stopPlayback() {
-        playback?.stop()
-        playback = nil
+        guard let playback else { return }
+        self.playback = nil
+        releasingPlayback = true
+        let release = playback.stop()
+        Task { [weak self] in
+            let confirmed = await release.value
+            guard let self else { return }
+            self.releasingPlayback = false
+            guard confirmed else {
+                self.playbackReleaseFailed = true
+                if self.room != nil {
+                    self.notice = Notice(title: "Watch Together",
+                                         message: String(localized: "Silo couldn’t confirm that this playback session closed."))
+                }
+                return
+            }
+            if let room = self.room { self.followRoomPlayback(room) }
+        }
     }
 
     private func ownMember(in snapshot: SiloWatchTogetherRoom) -> SiloWatchTogetherRoom.Member? {
@@ -559,6 +607,9 @@ struct SiloWatchTogetherLobbyView: View {
             if lobby.mayStartPlayback {
                 Button("Start Room Playback", systemImage: "play.fill") { confirmsPlayback = true }
                     .accessibilityIdentifier("silo.watchTogether.start")
+            } else if lobby.mayStopPlayback {
+                Button("Back to Lobby", systemImage: "stop.fill") { lobby.stopRoomPlayback() }
+                    .accessibilityIdentifier("silo.watchTogether.stop")
             }
             if lobby.connection == .disconnected {
                 Button("Reconnect", systemImage: "arrow.clockwise") { lobby.reconnect() }

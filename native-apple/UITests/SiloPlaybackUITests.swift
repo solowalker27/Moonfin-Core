@@ -169,6 +169,43 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloWatchTogetherHostStopsPlaybackAndReturnsToTheSameLobby() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_ROOM_STOP_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Silo Watch Together Stop fixture.")
+        }
+        continueAfterFailure = false
+        let app = openSiloRoomPlayer(at: address)
+        let stop = app.buttons["silo.watchTogether.player.stop"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 12), "The host must be able to stop playback and keep the room open.")
+        XCTAssertEqual(stop.label, "Back to Lobby")
+        tap(stop)
+
+        let start = app.buttons["silo.watchTogether.start"]
+        XCTAssertTrue(start.waitForExistence(timeout: 15), "Silo kept the staged edition available to replay.")
+        XCTAssertTrue(start.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+        XCTAssertTrue(app.staticTexts["Remote Guest"].exists)
+        let roomCode = app.descendants(matching: .any)["silo.watchTogether.roomCode"].firstMatch
+        XCTAssertEqual(roomCode.value as? String, "HOST1234")
+        XCTAssertFalse(app.buttons["silo.watchTogether.player.close"].exists)
+
+        struct Receipt: Decodable {
+            let hostID: String
+            let roomStops: [String]
+            let stopSamples: [Double?]
+            let ended: [String]
+            let rejected: [String]
+        }
+        let url = address.appendingPathComponent("fixture/watch-together-playback")
+        let (data, _) = try await URLSession.shared.data(from: url)
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        XCTAssertEqual(receipt.roomStops, [receipt.hostID])
+        XCTAssertEqual(receipt.stopSamples.count, 1)
+        XCTAssertTrue(receipt.ended.isEmpty)
+        XCTAssertTrue(receipt.rejected.isEmpty)
+    }
+
+    @MainActor
     private func openSiloRoomPlayer(at address: URL) -> XCUIApplication {
         let app = signIntoCredentialFixture(at: address)
         let open = app.buttons["silo.watchTogether.open"]

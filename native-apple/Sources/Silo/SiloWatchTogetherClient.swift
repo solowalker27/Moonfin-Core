@@ -5,6 +5,7 @@ enum SiloWatchTogetherError: LocalizedError {
     case invalidInvitation
     case selectionChanged
     case readinessUnavailable
+    case stopUnconfirmed
 
     var errorDescription: String? {
         switch self {
@@ -12,6 +13,7 @@ enum SiloWatchTogetherError: LocalizedError {
         case .invalidInvitation: "Enter a room code or an invitation from this Silo server."
         case .selectionChanged: "The room or selected edition changed. Review the lobby and try again."
         case .readinessUnavailable: "Silo couldn’t confirm your readiness. Check the lobby and try again."
+        case .stopUnconfirmed: "Silo couldn’t confirm that playback returned to the lobby."
         }
     }
 }
@@ -112,6 +114,7 @@ struct SiloWatchTogetherRoom: Decodable, Sendable {
 
     var mayEnd: Bool { role == .host && canEnd }
     var mayStage: Bool { mayEnd && phase == .lobby && selectionMode == .hostPick }
+    var mayStopPlayback: Bool { mayEnd && phase == .playing }
     var selection: Selection? {
         selectedContentID.map { Selection(contentID: $0, fileID: selectedFileID?.value) }
     }
@@ -128,6 +131,7 @@ struct SiloWatchTogetherClient: Sendable {
     struct Features: Sendable {
         let stagedSelection: Bool
         let lobbyReady: Bool
+        let stopPlayback: Bool
     }
 
     private struct Capabilities: Decodable {
@@ -136,9 +140,10 @@ struct SiloWatchTogetherClient: Sendable {
         let protocolName: String
         let stagedSelection: Bool?
         let lobbyReady: Bool?
+        let stopPlayback: Bool?
         enum CodingKeys: String, CodingKey {
             case state, allowed, protocolName = "socket_protocol"
-            case stagedSelection = "staged_selection", lobbyReady = "lobby_ready"
+            case stagedSelection = "staged_selection", lobbyReady = "lobby_ready", stopPlayback = "stop_playback"
         }
     }
 
@@ -159,7 +164,8 @@ struct SiloWatchTogetherClient: Sendable {
     func features() async throws -> Features? {
         let result: Capabilities = try await silo.decoded(Self.root + ["capabilities"], fresh: true, forProfile: profile)
         guard result.state == "available", result.allowed, result.protocolName == Self.socketProtocol else { return nil }
-        return Features(stagedSelection: result.stagedSelection == true, lobbyReady: result.lobbyReady == true)
+        return Features(stagedSelection: result.stagedSelection == true, lobbyReady: result.lobbyReady == true,
+                        stopPlayback: result.stopPlayback == true)
     }
 
     func create(id: UUID) async throws -> Access {
@@ -235,6 +241,22 @@ struct SiloWatchTogetherClient: Sendable {
         let reply = try await silo.send(path, method: "POST", retryUnauthorized: false, expectingStatus: 200, forProfile: profile)
         let result = try decodeAccess(reply)
         guard result.room.id == room.id, result.room.role == room.role, result.room.generation >= room.generation else {
+            throw SiloClientError.invalidResponse
+        }
+        return result
+    }
+
+    func stop(_ room: SiloWatchTogetherRoom,
+              isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws -> Access {
+        guard room.mayStopPlayback, await isCurrent(), try await features()?.stopPlayback == true else {
+            throw SiloWatchTogetherError.stopUnconfirmed
+        }
+        guard await isCurrent(), await self.isCurrent(), !Task.isCancelled else { throw CancellationError() }
+        let path = Self.root + ["rooms", room.id.uuidString.lowercased(), "playback", "stop"]
+        let reply = try await silo.send(path, method: "POST", retryUnauthorized: false, expectingStatus: 200, forProfile: profile)
+        let result = try decodeAccess(reply)
+        guard result.room.id == room.id, result.room.role == .host,
+              result.room.generation >= room.generation, result.room.selectionRevision >= room.selectionRevision else {
             throw SiloClientError.invalidResponse
         }
         return result

@@ -27,6 +27,7 @@ struct SiloConnectionView: View {
     @State private var showsWatchTogether = false
     @State private var watchTogether: SiloWatchTogetherLobby?
     @State private var watchTogetherPlayer: SiloWatchTogetherPlayback?
+    @State private var returningToWatchTogetherRoom: UUID?
     @State private var account: SiloAccount?
     @State private var changingPassword = false
     @State private var profiles: [SiloProfile]?
@@ -105,16 +106,25 @@ struct SiloConnectionView: View {
         }) {
             if let watchTogether { SiloWatchTogetherLobbyView(lobby: watchTogether) }
         }
-        .onChange(of: watchTogether?.playback?.id) { _, _ in
+        .onChange(of: watchTogether?.playback?.id) { previous, _ in
             if let playback = watchTogether?.playback {
                 if showsWatchTogether { showsWatchTogether = false }
                 else { watchTogetherPlayer = playback }
             } else {
+                if let previous, watchTogetherPlayer?.id == previous, let room = watchTogether?.room, room.phase == .lobby {
+                    returningToWatchTogetherRoom = room.id
+                }
                 watchTogetherPlayer = nil
             }
         }
-        .fullScreenCover(item: $watchTogetherPlayer) { playback in
-            SiloWatchTogetherPlaybackView(playback: playback) {
+        .fullScreenCover(item: $watchTogetherPlayer, onDismiss: {
+            if let returning = returningToWatchTogetherRoom, watchTogether?.room?.id == returning,
+               watchTogether?.room?.phase == .lobby {
+                showsWatchTogether = true
+            }
+            returningToWatchTogetherRoom = nil
+        }) { playback in
+            SiloWatchTogetherPlaybackView(playback: playback, lobby: watchTogether) {
                 watchTogether?.dismissPlayback(playback.id)
                 watchTogetherPlayer = nil
             }
