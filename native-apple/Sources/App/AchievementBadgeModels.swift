@@ -226,6 +226,7 @@ struct AchievementPublicFriendProfile: Decodable, Sendable {
 
 struct AchievementMessageThreadList: Decodable, Sendable {
     let threads: [AchievementMessageThread]
+    let canLocateDirects: Bool
 
     private enum CodingKeys: String, CodingKey { case threads = "Threads" }
 
@@ -234,6 +235,7 @@ struct AchievementMessageThreadList: Decodable, Sendable {
         let entries = try values.decode([AchievementDecodedRow<AchievementMessageThread>].self, forKey: .threads)
         var seen = Set<String>()
         threads = entries.compactMap(\.value).filter { seen.insert($0.id).inserted }
+        canLocateDirects = threads.count == entries.count && threads.allSatisfy { $0.kind != .dm || $0.directPartnerID != nil }
     }
 }
 
@@ -257,6 +259,21 @@ struct AchievementMessageThread: Decodable, Identifiable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id = "conversationId", kind = "type", title, participants, otherUserId
         case lastMessage, lastFromMe, lastAt, unreadCount, hasAttachment, hasItem
+    }
+
+    init(emptyDirectID: String, partner: String) {
+        id = emptyDirectID
+        kind = .dm
+        title = nil
+        participantIDs = [partner]
+        knowsParticipants = true
+        directPartnerID = partner
+        lastMessage = ""
+        lastFromMe = false
+        lastAt = nil
+        unreadCount = 0
+        hasAttachment = false
+        hasItem = false
     }
 
     init(from decoder: Decoder) throws {

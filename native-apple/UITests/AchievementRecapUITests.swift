@@ -50,6 +50,7 @@ final class AchievementFriendsUITests: XCTestCase {
         var threadFinished: Bool
         var historyLimits: [Int]
         var messagePosts: [String]
+        var directRequests: [String]
         var writes: [String]
     }
 
@@ -93,6 +94,62 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
         XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
         XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    func testFriendCardExistingDirectConversationOpensReadOnly() async throws {
+        let root = try fixture("DMEXISTING")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openCard("Grace", id: String(repeating: "d", count: 32), in: app)
+        let messages = app.buttons["achievements.friendCard.messages"].firstMatch
+        reveal(messages, in: app)
+        try XCTUnwrap(messages.isHittable ? messages : nil, "Missing Friend Card Messages action").tap()
+        XCTAssertTrue(app.staticTexts["Bring popcorn"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.alerts["Start a conversation with Grace?"].exists)
+        let observed = try await receipt(at: root)
+        XCTAssertTrue(observed.directRequests.isEmpty)
+        XCTAssertEqual(observed.threadReads,
+                       ["GET /Plugins/AchievementBadges/users/viewer/conversations/" + String(repeating: "1", count: 32)])
+        XCTAssertTrue(observed.historyLimits.isEmpty)
+        XCTAssertTrue(observed.messagePosts.isEmpty)
+        XCTAssertTrue(observed.messageReads.isEmpty)
+        XCTAssertTrue(observed.writes.isEmpty)
+    }
+
+    func testFriendCardCreatesDirectConversationOnlyAfterConfirmationAndPreservesEmptyComposer() async throws {
+        let root = try fixture("DMNEW")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        let friend = String(repeating: "d", count: 32)
+        let conversation = String(repeating: "5", count: 32)
+        try openCard("Grace", id: friend, in: app)
+        let messages = app.buttons["achievements.friendCard.messages"].firstMatch
+        reveal(messages, in: app)
+        try XCTUnwrap(messages.isHittable ? messages : nil, "Missing Friend Card Messages action").tap()
+        let start = app.alerts["Start a conversation with Grace?"]
+        XCTAssertTrue(start.waitForExistence(timeout: 8), app.debugDescription)
+        start.buttons["Cancel"].tap()
+        let cancelled = try await receipt(at: root)
+        XCTAssertTrue(cancelled.directRequests.isEmpty)
+        messages.tap()
+        start.buttons["Start Conversation"].tap()
+        let opening = app.buttons["achievements.messages.openHistory"].firstMatch
+        XCTAssertTrue(opening.waitForExistence(timeout: 8), app.debugDescription)
+        let created = try await receipt(at: root)
+        XCTAssertEqual(created.directRequests, ["GET /Plugins/AchievementBadges/users/viewer/messages/" + friend + "?limit=1"])
+        XCTAssertTrue(created.threadReads.allSatisfy { $0 == "GET /Plugins/AchievementBadges/users/viewer/conversations/" + conversation })
+        XCTAssertTrue(created.historyLimits.isEmpty)
+        try openHistory(in: app)
+        XCTAssertTrue(app.staticTexts["No messages yet."].waitForExistence(timeout: 8), app.debugDescription)
+        let composer = app.descendants(matching: .any).matching(identifier: "achievements.messages.composer").firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 8), app.debugDescription)
+        let verified = try await receipt(at: root)
+        XCTAssertEqual(verified.directRequests, created.directRequests)
+        XCTAssertEqual(verified.historyLimits, [200])
+        XCTAssertTrue(verified.messagePosts.isEmpty)
+        XCTAssertTrue(verified.messageReads.isEmpty)
+        XCTAssertTrue(verified.genericUserReads.isEmpty)
+        XCTAssertTrue(verified.writes.isEmpty)
     }
 
     func testSendsOneTextAndRetainsTheDraftWhenDeliveryIsUnconfirmed() async throws {

@@ -36,6 +36,11 @@ struct AchievementFriendCardView: View {
     @State private var mediaUnavailable = false
     @State private var removal: AchievementFriendRemoval?
     @State private var blockChange: AchievementBlockChange?
+    @State private var startsConversation = false
+    @State private var pendingStart: AchievementFriendRequest?
+    @State private var conversationUnavailable = false
+    @State private var opensDirectChat = false
+    @State private var chatDestination: AchievementDirectChatState.Destination?
 
     var body: some View {
         Group {
@@ -55,6 +60,24 @@ struct AchievementFriendCardView: View {
         .friendRemovalAlert($removal) { removal in Task { await remove(removal) } }
         .friendBlockAlert($blockChange) { action in
             Task { _ = await friends.updateBlock(action, client: client, configuration: configuration, whileCurrent: { isCurrent }) }
+        }
+        .alert("Start a conversation with \(pendingStart?.name ?? "")?", isPresented: $startsConversation,
+               presenting: pendingStart) { person in
+            Button("Start Conversation") {
+                pendingStart = nil
+                Task { await openChat(with: person, explicitlyStarting: true) }
+            }
+            Button("Cancel", role: .cancel) { pendingStart = nil }
+        } message: { _ in
+            Text("Jellyfin creates the chat if needed. If the conversation already exists, opening it can mark messages as read.")
+        }
+        .alert("Messages Unavailable", isPresented: $conversationUnavailable) { Button("OK", role: .cancel) {} }
+        .navigationDestination(isPresented: $opensDirectChat) {
+            if let chatDestination {
+                AchievementMessageDetailsView(client: client, profileScope: profileScope, configuration: configuration,
+                                              messages: friends.directChat.messages, inbox: chatDestination.inbox,
+                                              thread: chatDestination.thread, delivery: friends.messageDelivery)
+            }
         }
     }
 
@@ -96,11 +119,22 @@ struct AchievementFriendCardView: View {
             } else {
                 ProgressView("Loading Profile")
             }
+            if let blocked = friends.blocked, !blocked.contains(friend.id), AchievementDirectoryPerson.isValid(friend.person.userID) {
+                Section {
+                    Button {
+                        Task { await openChat(with: friend.person, explicitlyStarting: false) }
+                    } label: {
+                        Label("Messages", systemImage: "bubble.left.and.bubble.right")
+                    }
+                    .disabled(friends.directChat.isResolving || friends.isUpdating)
+                    .accessibilityIdentifier("achievements.friendCard.messages")
+                }
+            }
             if friends.list?.simpleMode == false && !configuration.friendsAreSimple {
                 Section {
                     let action = AchievementFriendRemoval.remove(friend.person)
                     Button("Remove friend", role: .destructive) { removal = action }
-                        .disabled(!friends.canRemove(action, configuration: configuration))
+                        .disabled(friends.directChat.isResolving || !friends.canRemove(action, configuration: configuration))
                         .accessibilityIdentifier("achievements.friendCard.remove")
                 }
             }
@@ -109,7 +143,7 @@ struct AchievementFriendCardView: View {
                     ? .unblock(id: friend.person.userID, name: friend.person.name) : .block(friend.person)
                 Section {
                     Button(role: action.blocks ? .destructive : nil) { blockChange = action } label: { action.buttonTitle }
-                        .disabled(!friends.canUpdateBlock(action, configuration: configuration))
+                        .disabled(friends.directChat.isResolving || !friends.canUpdateBlock(action, configuration: configuration))
                         .accessibilityIdentifier(action.blocks ? "achievements.friendCard.block" : "achievements.friendCard.unblock")
                 }
             }
@@ -198,6 +232,23 @@ struct AchievementFriendCardView: View {
     private func refreshFriends() async {
         await friends.load(client: client, configuration: configuration, whileCurrent: { isCurrent })
         if isCurrent, currentFriend == nil { dismiss() }
+    }
+
+    private func openChat(with person: AchievementFriendRequest, explicitlyStarting: Bool) async {
+        let result = await friends.directChat.resolve(person, explicitlyStarting: explicitlyStarting, client: client,
+                                                      configuration: configuration,
+                                                      whileCurrent: { isCurrent && !friends.isUpdating && currentFriend?.person == person })
+        guard isCurrent, currentFriend?.person == person, !Task.isCancelled else { return }
+        switch result {
+        case .show(let destination):
+            chatDestination = destination
+            opensDirectChat = true
+        case .needsConfirmation:
+            pendingStart = person
+            startsConversation = true
+        case .unavailable:
+            conversationUnavailable = true
+        }
     }
 
     private func loadBlocked() async {

@@ -32,7 +32,7 @@ struct AchievementsClient: Sendable {
         case friendPrivacy, saveFriendPrivacy(Data)
         case blockedUsers, blockUser(String), unblockUser(String)
         case messageThreads, messageConversation(String), messageHistory(String, limit: Int)
-        case messageSend(String, text: String)
+        case messageSend(String, text: String), startDirectConversation(String)
         case friends, acceptFriend(String), friendDirectory, sendFriend(String), friendCard(String), removeFriend(String)
         case shopCatalog, powerUpInventory, purchasePowerUp(String), activatePowerUp(AchievementPowerUp)
     }
@@ -76,6 +76,13 @@ struct AchievementsClient: Sendable {
         case .serverStats: path = root + ["server", "stats"]
         case .friends: path = user + ["friends"]
         case .messageThreads: path = user + ["messages", "threads"]
+        case .startDirectConversation(let partner):
+            guard AchievementDirectoryPerson.isValid(partner),
+                  AchievementFriendRequest.key(for: partner) != AchievementFriendRequest.key(for: session.userID) else {
+                throw MediaServerError.invalidURL
+            }
+            path = user + ["messages", partner]
+            query = [URLQueryItem(name: "limit", value: "1")]
         case .messageConversation(let id):
             guard AchievementDirectoryPerson.isValid(id) else { throw MediaServerError.invalidURL }
             path = user + ["conversations", id]
@@ -178,6 +185,23 @@ struct AchievementsClient: Sendable {
               let item = try? await server.item(id), !Task.isCancelled,
               AchievementFriendRequest.key(for: item.id) == AchievementFriendRequest.key(for: id) else { return nil }
         return item
+    }
+
+    struct StartedDirectConversation: Decodable, Sendable {
+        let id: String
+        private let messages: [IgnoredMessage]
+        var isEmpty: Bool { messages.isEmpty }
+
+        enum CodingKeys: String, CodingKey { case id = "ConversationId", messages = "Messages" }
+        private struct IgnoredMessage: Decodable, Sendable {}
+    }
+
+    // The legacy provider route creates a DM if necessary and can mark any
+    // existing inbound messages read. Call only after explicit confirmation.
+    func startDirectConversation(_ partner: String) async -> StartedDirectConversation? {
+        guard let reply = await read(.startDirectConversation(partner), as: StartedDirectConversation.self),
+              AchievementDirectoryPerson.isValid(reply.id) else { return nil }
+        return reply
     }
 
     func messageThreads() async -> AchievementMessageThreadList? {

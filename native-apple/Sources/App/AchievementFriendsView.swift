@@ -5,6 +5,7 @@ import SwiftUI
 final class AchievementFriendsState {
     let privacy = AchievementFriendPrivacyState()
     let messageDelivery = AchievementMessageDeliveryState()
+    let directChat = AchievementDirectChatState()
     private(set) var list: AchievementFriendsList?
     private(set) var blocked: AchievementBlockedUsers?
     private(set) var needsBlockRefresh = false

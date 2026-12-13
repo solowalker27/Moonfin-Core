@@ -48,11 +48,13 @@ final class AchievementMessagesState {
     private(set) var inbox: AchievementMessagesInbox?
     private(set) var hasLoaded = false
     private var requestID: UUID?
+    private var unlistedDirect: AchievementMessageThread?
 
     func load(client: AchievementsClient, configuration: AchievementConfiguration, whileCurrent: () -> Bool) async {
         guard configuration.showsFriends, whileCurrent(), !Task.isCancelled else { return }
         let id = UUID()
         requestID = id
+        unlistedDirect = nil
         let listed = await client.messageThreads()
         guard requestID == id, whileCurrent(), !Task.isCancelled else { return }
         guard let listed else {
@@ -73,10 +75,28 @@ final class AchievementMessagesState {
         hasLoaded = true
     }
 
+    func installDirectInbox(_ inbox: AchievementMessagesInbox, unlisted: AchievementMessageThread?) {
+        requestID = nil
+        self.inbox = inbox
+        unlistedDirect = unlisted
+        hasLoaded = true
+    }
+
     func updateSummaries(from latest: AchievementMessageThreadList?, for inboxID: UUID, visibility: AchievementMessagesInbox) {
         guard let inbox, inbox.id == inboxID else { return }
-        self.inbox = AchievementMessagesInbox(id: inbox.id, threads: latest?.threads ?? inbox.threads,
-                                               names: visibility.names, blocked: visibility.blocked)
+        var threads = latest?.threads ?? inbox.threads
+        // Jellyfin omits empty DMs from the inbox. Keep this separately
+        // verified Card destination alive until its first message is listed.
+        if let latest, let unlistedDirect {
+            if latest.canLocateDirects && !threads.contains(where: {
+                $0.id == unlistedDirect.id || $0.directPartnerID == unlistedDirect.directPartnerID
+            }) {
+                threads.append(unlistedDirect)
+            } else {
+                self.unlistedDirect = nil
+            }
+        }
+        self.inbox = AchievementMessagesInbox(id: inbox.id, threads: threads, names: visibility.names, blocked: visibility.blocked)
     }
 }
 
@@ -181,7 +201,7 @@ struct AchievementMessagesView: View {
     }
 }
 
-private struct AchievementMessageDetailsView: View {
+struct AchievementMessageDetailsView: View {
     let client: AchievementsClient
     let profileScope: AchievementProfileScope
     let configuration: AchievementConfiguration

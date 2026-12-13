@@ -918,6 +918,67 @@ final class AchievementBadgeTests: XCTestCase {
         XCTAssertEqual(routes, ["/media/Plugins/AchievementBadges/users/user1/conversations/" + selected.id])
     }
 
+    @MainActor
+    func testListedDirectChatDoesNotUseTheCreatingRouteEvenAfterAConfirmationRace() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let fixture = DirectChatTransport(mode: .appears)
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let state = AchievementDirectChatState()
+        let friend = try XCTUnwrap(try decode(AchievementFriendsList.self, Self.blockFriendsJSON).friends.first?.person)
+        let first = await state.resolve(friend, explicitlyStarting: false, client: jellyfin,
+                                        configuration: config, whileCurrent: { true })
+        guard case .needsConfirmation = first else { return XCTFail("Expected a confirmation before creating.") }
+        let second = await state.resolve(friend, explicitlyStarting: true, client: jellyfin,
+                                         configuration: config, whileCurrent: { true })
+        guard case .show(let destination) = second else { return XCTFail("Expected the now-listed conversation.") }
+        XCTAssertEqual(destination.thread.id, String(repeating: "1", count: 32))
+        XCTAssertEqual(destination.thread.unreadCount, 2)
+        let legacy = await fixture.legacy
+        XCTAssertTrue(legacy.isEmpty)
+    }
+
+    @MainActor
+    func testExplicitNewDirectChatUsesTheOwnedRouteAndKeepsTheConfirmedEmptyThreadLocal() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let fixture = DirectChatTransport(mode: .empty)
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let state = AchievementDirectChatState()
+        let friend = try XCTUnwrap(try decode(AchievementFriendsList.self, Self.blockFriendsJSON).friends.first?.person)
+        let result = await state.resolve(friend, explicitlyStarting: true, client: jellyfin,
+                                         configuration: config, whileCurrent: { true })
+        guard case .show(let destination) = result else { return XCTFail("Expected the verified new conversation.") }
+        XCTAssertEqual(destination.thread.id, String(repeating: "5", count: 32))
+        XCTAssertTrue(destination.thread.lastMessage.isEmpty)
+        let empty = try decode(AchievementMessageThreadList.self, #"{"Threads":[]}"#)
+        state.messages.updateSummaries(from: empty, for: destination.inbox.id, visibility: destination.inbox)
+        XCTAssertTrue(state.messages.inbox?.stillContains(destination.thread) ?? false)
+        let legacy = await fixture.legacy
+        XCTAssertEqual(legacy, ["/media/Plugins/AchievementBadges/users/user1/messages/" + friend.id + "?limit=1"])
+        XCTAssertThrowsError(try jellyfin.request(.startDirectConversation("../other")))
+        XCTAssertThrowsError(try client(.plex).request(.startDirectConversation(friend.id)))
+        XCTAssertThrowsError(try client(.jellyfin, userID: friend.id).request(.startDirectConversation(friend.id)))
+    }
+
+    @MainActor
+    func testDirectChatRejectsAnUnreliableInboxOrMismatchedLegacyReceipt() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let friend = try XCTUnwrap(try decode(AchievementFriendsList.self, Self.blockFriendsJSON).friends.first?.person)
+        for mode in [DirectChatTransport.Mode.incomplete, .wrongPair, .blocked] {
+            let fixture = DirectChatTransport(mode: mode)
+            var jellyfin = client(.jellyfin)
+            jellyfin.transport = { try await fixture.reply(to: $0) }
+            let state = AchievementDirectChatState()
+            let result = await state.resolve(friend, explicitlyStarting: true, client: jellyfin,
+                                             configuration: config, whileCurrent: { true })
+            guard case .unavailable = result else { return XCTFail("A suspect result must stay closed.") }
+            XCTAssertNil(state.messages.inbox)
+            let requests = await fixture.legacy
+            XCTAssertEqual(requests.count, mode == .wrongPair ? 1 : 0)
+        }
+    }
+
     fileprivate static let messageThreadsJSON = """
         {"Threads":[{"conversationId":"11111111111111111111111111111111","type":"dm",
          "otherUserId":"dddddddddddddddddddddddddddddddd","otherUserName":"Untrusted Name",
@@ -2089,6 +2150,51 @@ private actor TextDeliveryTransport {
         case prefix + "/friends":
             XCTAssertNotEqual(mode, .group, "An existing group does not require direct friendship.")
             return Data(AchievementBadgeTests.blockFriendsJSON.utf8)
+        default:
+            XCTFail("Unexpected route: \(path)")
+            throw MediaServerError.http(404)
+        }
+    }
+}
+
+private actor DirectChatTransport {
+    enum Mode { case appears, empty, incomplete, wrongPair, blocked }
+    let mode: Mode
+    private var inboxReads = 0
+    private(set) var legacy: [String] = []
+    private let prefix = "/media/Plugins/AchievementBadges/users/user1"
+    private let grace = String(repeating: "d", count: 32)
+    private let created = String(repeating: "5", count: 32)
+
+    init(mode: Mode) { self.mode = mode }
+
+    func reply(to request: URLRequest) throws -> Data {
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertNil(request.httpBody)
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        let path = try XCTUnwrap(request.url?.path)
+        if path != prefix + "/messages/" + grace { XCTAssertNil(request.url?.query) }
+        switch path {
+        case prefix + "/messages/threads":
+            inboxReads += 1
+            if mode == .appears, inboxReads > 1 { return Data(AchievementBadgeTests.messageThreadsJSON.utf8) }
+            if mode == .incomplete {
+                return Data(#"{"Threads":[{"conversationId":"11111111111111111111111111111111","type":"dm"}]}"#.utf8)
+            }
+            return Data(#"{"Threads":[]}"#.utf8)
+        case prefix + "/friends":
+            return Data(AchievementBadgeTests.blockFriendsJSON.utf8)
+        case prefix + "/blocked":
+            return try JSONSerialization.data(withJSONObject: ["Blocked": mode == .blocked ? [grace] : []])
+        case prefix + "/directory":
+            return try JSONSerialization.data(withJSONObject: [["Id": grace, "Name": "Grace"]])
+        case prefix + "/messages/" + grace:
+            XCTAssertEqual(request.url?.query, "limit=1")
+            legacy.append(path + "?limit=1")
+            return try JSONSerialization.data(withJSONObject: ["ConversationId": created, "Messages": []])
+        case prefix + "/conversations/" + created:
+            return try JSONSerialization.data(withJSONObject: ["Success": true, "Conversation": ["id": created, "type": "dm",
+                "participantIds": ["user1", mode == .wrongPair ? String(repeating: "a", count: 32) : grace]]])
         default:
             XCTFail("Unexpected route: \(path)")
             throw MediaServerError.http(404)
