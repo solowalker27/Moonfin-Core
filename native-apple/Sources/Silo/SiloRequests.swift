@@ -109,6 +109,8 @@ struct SiloRequestTitle: Decodable, Identifiable, Sendable {
     let title: String
     let overview: String?
     let year: Int?
+    let displayYear: Int?
+    let contentRating: String?
     let requestStatus: Status?
     let isInLibrary: Bool
     let seasons: [SiloRequestSeason]
@@ -122,6 +124,7 @@ struct SiloRequestTitle: Decodable, Identifiable, Sendable {
     enum CodingKeys: String, CodingKey {
         case libraryContentID = "library_content_id"
         case title, overview, year, request, availability, seasons
+        case releaseDate = "release_date", contentRating = "content_rating"
         case imdbID = "imdb_id", tvdbID = "tvdb_id", posterPath = "poster_path", backdropPath = "backdrop_path"
     }
 
@@ -190,6 +193,14 @@ struct SiloRequestTitle: Decodable, Identifiable, Sendable {
         title = name
         overview = try? fields.decode(String.self, forKey: .overview)
         year = try? fields.decode(Int.self, forKey: .year)
+        let date = try? fields.decode(String.self, forKey: .releaseDate)
+        displayYear = year.flatMap { $0 > 0 ? $0 : nil } ?? date.flatMap { raw in
+            guard (try? Date.ISO8601FormatStyle(timeZone: .gmt).year().month().day().dateSeparator(.dash).parse(raw)) != nil else {
+                return nil
+            }
+            return Int(raw.prefix(4))
+        }
+        contentRating = (try? fields.decode(String.self, forKey: .contentRating))?.trimmingCharacters(in: .whitespacesAndNewlines)
         imdbID = (try? fields.decode(String.self, forKey: .imdbID)).flatMap { $0.isEmpty ? nil : $0 }
         tvdbID = (try? fields.identifier(forKey: .tvdbID)).flatMap { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
         posterPath = try? fields.decode(String.self, forKey: .posterPath)
@@ -292,14 +303,14 @@ enum SiloRequestDiscoverFeed: String, Identifiable, Sendable {
     }
 }
 
+private struct SiloRequestTitleEntry: Decodable {
+    let title: SiloRequestTitle?
+
+    init(from decoder: any Decoder) throws { title = try? SiloRequestTitle(from: decoder) }
+}
+
 struct SiloRequestsPage: Decodable, Sendable {
-    private struct Entry: Decodable {
-        let title: SiloRequestTitle?
-
-        init(from decoder: any Decoder) throws { title = try? SiloRequestTitle(from: decoder) }
-    }
-
-    private let results: [Entry]
+    private let results: [SiloRequestTitleEntry]
     fileprivate let page: Int
     private let totalPages: Int
     private let includesNextPage: Bool
@@ -313,7 +324,7 @@ struct SiloRequestsPage: Decodable, Sendable {
 
     init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
-        results = try fields.decode([Entry].self, forKey: .results)
+        results = try fields.decode([SiloRequestTitleEntry].self, forKey: .results)
         page = try fields.decode(Int.self, forKey: .page)
         totalPages = try fields.decode(Int.self, forKey: .totalPages)
         includesNextPage = fields.contains(.advertisedNextPage)
@@ -350,6 +361,17 @@ struct SiloRequestDiscoverWindow {
         var seen = Set(items.map(\.id))
         items += page.allTitles.filter { $0.id.kind == feed.kind && seen.insert($0.id).inserted }
         nextPage = page.nextDiscoverPage
+    }
+}
+
+struct SiloRequestWatchlist: Decodable, Sendable {
+    private let entries: [SiloRequestTitleEntry]
+
+    private enum CodingKeys: String, CodingKey { case entries = "items" }
+
+    var items: [SiloRequestTitle] {
+        var seen = Set<SiloRequestTitle.ID>()
+        return entries.compactMap(\.title).filter { seen.insert($0.id).inserted }
     }
 }
 
@@ -477,6 +499,12 @@ extension SiloClient {
         ], fresh: true, forProfile: profile)
         guard result.page == page else { throw SiloClientError.invalidResponse }
         return result
+    }
+
+    func requestWatchlist(forProfile profile: ProfileIdentity) async throws -> SiloRequestWatchlist {
+        try await requireRequests(forProfile: profile)
+        return try await decoded(["watchlist", "titles"], query: [URLQueryItem(name: "limit", value: "100")],
+                                 fresh: true, forProfile: profile)
     }
 
     func discoverRequests(_ feed: SiloRequestDiscoverFeed, page: Int, forProfile profile: ProfileIdentity) async throws -> SiloRequestsPage {

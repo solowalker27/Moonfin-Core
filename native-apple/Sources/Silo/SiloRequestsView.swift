@@ -92,6 +92,12 @@ private struct SiloRequestsSearch: View {
                     Label("Discover", systemImage: "safari")
                 }
                 .accessibilityIdentifier("silo.requests.discover.open")
+                NavigationLink {
+                    SiloRequestsWatchlistView(client: client, profile: profile, onSessionError: onSessionError, onAccessLost: loseAccess)
+                } label: {
+                    Label("Watchlist", systemImage: "bookmark")
+                }
+                .accessibilityIdentifier("silo.requests.watchlist.open")
                 ContentUnavailableView("Search Requests", systemImage: "magnifyingglass")
             }
             ForEach(titles) { title in
@@ -178,6 +184,7 @@ private struct SiloRequestsTitleLink: View {
     let accessibilityID: String
     let onSessionError: (any Error) -> Bool
     let onAccessLost: () -> Void
+    var showsMetadata = false
 
     var body: some View {
         NavigationLink {
@@ -186,10 +193,98 @@ private struct SiloRequestsTitleLink: View {
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title.title)
-                Text(title.id.kind.label).foregroundStyle(.secondary)
+                HStack {
+                    Text(title.id.kind.label)
+                    if showsMetadata {
+                        if let year = title.displayYear { Text(verbatim: String(year)) }
+                        if let rating = title.contentRating, !rating.isEmpty { Text(verbatim: rating) }
+                    }
+                }
+                .foregroundStyle(.secondary)
             }
         }
         .accessibilityIdentifier(accessibilityID)
+    }
+}
+
+private struct SiloRequestsWatchlistView: View {
+    private enum Phase {
+        case waiting, loaded([SiloRequestTitle]), unavailable, failed(String)
+    }
+
+    let client: SiloClient
+    let profile: SiloClient.ProfileIdentity
+    let onSessionError: (any Error) -> Bool
+    let onAccessLost: () -> Void
+
+    @State private var phase = Phase.waiting
+    @State private var loading = false
+    @State private var reload = UUID()
+
+    var body: some View {
+        content
+            .navigationTitle("Watchlist")
+            .task(id: reload) {
+                if case .waiting = phase { await load() }
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch phase {
+        case .waiting:
+            ProgressView()
+        case .loaded(let titles):
+            List(titles) { title in
+                SiloRequestsTitleLink(client: client, title: title, profile: profile,
+                                      accessibilityID: "silo.requests.watchlist." + title.id.accessibilityKey,
+                                      onSessionError: onSessionError, onAccessLost: loseAccess, showsMetadata: true)
+            }
+            .overlay {
+                if titles.isEmpty { ContentUnavailableView("Watchlist Is Empty", systemImage: "bookmark") }
+            }
+            .refreshable { await load() }
+        case .unavailable:
+            ContentUnavailableView("Requests Unavailable", systemImage: "tray")
+        case .failed(let message):
+            ContentUnavailableView {
+                Label("Watchlist", systemImage: "bookmark")
+            } description: {
+                Text(message)
+            } actions: {
+                Button("Try Again") {
+                    phase = .waiting
+                    reload = UUID()
+                }
+            }
+        }
+    }
+
+    private func load() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let watchlist = try await client.requestWatchlist(forProfile: profile)
+            let active = await client.activeProfile
+            guard !Task.isCancelled, active == profile else { return }
+            phase = .loaded(watchlist.items)
+        } catch is CancellationError {
+            return
+        } catch SiloClientError.http(403) {
+            let active = await client.activeProfile
+            guard !Task.isCancelled, active == profile else { return }
+            loseAccess()
+        } catch {
+            let active = await client.activeProfile
+            guard !Task.isCancelled, active == nil || active == profile, !onSessionError(error) else { return }
+            phase = .failed(error.localizedDescription)
+        }
+    }
+
+    private func loseAccess() {
+        phase = .unavailable
+        onAccessLost()
     }
 }
 

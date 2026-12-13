@@ -1029,3 +1029,122 @@ private actor SiloDiscoverTransport {
         return (Data(body.utf8), 200)
     }
 }
+
+extension SiloRequestsTests {
+    func testWatchlistPreservesMixedTypedIdentityProviderOrderAndLinkedTitles() async throws {
+        let transport = SiloWatchlistTransport()
+        let (client, profile) = try await watchlistSession(transport)
+        let watchlist = try await client.requestWatchlist(forProfile: profile)
+        XCTAssertEqual(watchlist.items.map(\.id.kind), [.movie, .series, .movie])
+        XCTAssertEqual(watchlist.items.map(\.id.tmdbID), [949, 949, 71])
+        XCTAssertEqual(watchlist.items.map(\.title), ["Expedition", "Expedition", "Owned Library Movie"])
+        XCTAssertTrue(watchlist.items[2].isInLibrary)
+        XCTAssertEqual(watchlist.items[1].displayYear, 2022)
+        XCTAssertEqual(watchlist.items[1].contentRating, "TV-MA")
+        let calls = await transport.calls
+        XCTAssertEqual(calls, ["status", "watchlist"])
+    }
+
+    func testWatchlistRevocationStopsBeforeReadingTitlesAndOldProfileCannotReceiveResults() async throws {
+        let transport = SiloWatchlistTransport()
+        let (client, profile) = try await watchlistSession(transport)
+        await transport.revoke()
+        do {
+            _ = try await client.requestWatchlist(forProfile: profile)
+            XCTFail("Revoking Requests must stop a Watchlist read.")
+        } catch SiloClientError.http(403) {}
+        let calls = await transport.calls
+        XCTAssertEqual(calls, ["status"])
+
+        let delayed = SiloWatchlistTransport(delaysWatchlist: true)
+        let (oldClient, oldProfile) = try await watchlistSession(delayed)
+        let work = Task { try await oldClient.requestWatchlist(forProfile: oldProfile) }
+        await delayed.waitForWatchlist()
+        try await oldClient.selectProfile(.init(id: "other", name: "Other", hasPIN: false, isPrimary: false, isChild: false), pin: nil)
+        await delayed.releaseWatchlist()
+        do {
+            _ = try await work.value
+            XCTFail("A new profile must never receive the old profile’s Watchlist.")
+        } catch is CancellationError {}
+        let delayedCalls = await delayed.calls
+        XCTAssertEqual(delayedCalls, ["status", "watchlist"])
+    }
+
+    private func watchlistSession(_ transport: SiloWatchlistTransport) async throws -> (SiloClient, SiloClient.ProfileIdentity) {
+        let client = SiloClient(baseURL: try XCTUnwrap(URL(string: "https://silo.example/root")), deviceID: "fixture") {
+            try await transport.answer($0)
+        }
+        _ = try await client.signIn(username: "fixture", password: "fixture")
+        try await client.selectProfile(.init(id: "family", name: "Family", hasPIN: true, isPrimary: true, isChild: false), pin: "1234")
+        let active = await client.activeProfile
+        return (client, try XCTUnwrap(active))
+    }
+}
+
+private actor SiloWatchlistTransport {
+    private let delaysWatchlist: Bool
+    private var allowed = true
+    private var watchlistStarted: CheckedContinuation<Void, Never>?
+    private var watchlistRelease: CheckedContinuation<Void, Never>?
+    private(set) var calls: [String] = []
+
+    init(delaysWatchlist: Bool = false) { self.delaysWatchlist = delaysWatchlist }
+
+    func revoke() { allowed = false }
+
+    func waitForWatchlist() async {
+        guard watchlistRelease == nil else { return }
+        await withCheckedContinuation { watchlistStarted = $0 }
+    }
+
+    func releaseWatchlist() {
+        watchlistRelease?.resume()
+        watchlistRelease = nil
+    }
+
+    func answer(_ request: URLRequest) async throws -> (Data, Int) {
+        let url = try XCTUnwrap(request.url)
+        switch url.path {
+        case "/root/api/v2/auth/login":
+            return (Data(#"{"access_token":"access","refresh_token":"refresh","expires_in":3600,"user":{"id":"7","username":"fixture"}}"#.utf8), 200)
+        case "/root/api/v2/profiles/family/verify-pin":
+            return (Data(#"{"valid":true,"profile_token":"fixture-proof"}"#.utf8), 200)
+        default:
+            break
+        }
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer access")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Id"), "family")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Profile-Token"), "fixture-proof")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-cache")
+        switch url.path {
+        case "/root/api/v2/requests/status":
+            calls.append("status")
+            XCTAssertNil(url.query())
+            return (try JSONSerialization.data(withJSONObject: ["requests_enabled": true, "allowed": allowed]), 200)
+        case "/root/api/v2/watchlist/titles":
+            calls.append("watchlist")
+            XCTAssertEqual(url.query(), "limit=100")
+            if delaysWatchlist {
+                await withCheckedContinuation { release in
+                    watchlistRelease = release
+                    watchlistStarted?.resume()
+                    watchlistStarted = nil
+                }
+            }
+            return (Data(#"""
+                {"items":[
+                  {"media_type":"movie","tmdb_id":949,"title":"Expedition"},
+                  {"media_type":"series","tmdb_id":949,"title":"Expedition","release_date":"2022-02-18","content_rating":"TV-MA"},
+                  {"media_type":"movie","tmdb_id":71,"title":"Owned Library Movie","library_content_id":"silo-local"},
+                  {"media_type":"movie","tmdb_id":949,"title":"Duplicate"},
+                  {"media_type":"music","tmdb_id":949,"title":"Invalid media kind"},
+                  {"media_type":"movie","title":"Malformed"}
+                ]}
+                """#.utf8), 200)
+        default:
+            XCTFail("Unexpected Watchlist endpoint \(url.path)")
+            throw URLError(.unsupportedURL)
+        }
+    }
+}

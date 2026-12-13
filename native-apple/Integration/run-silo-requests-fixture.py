@@ -35,6 +35,8 @@ class RequestsFixture(BASE["Fixture"]):
         if route.path == "/fixture/requests":
             with self.server.requests_lock:
                 return self.json(self.server.requests_state)
+        if self.server.watchlist and route.path == "/api/v2/watchlist/titles":
+            return self.watchlist_page(parse_qs(route.query))
         if self.server.cancel_request and route.path == "/api/v2/account/me" and not route.query:
             with self.server.requests_lock:
                 if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family":
@@ -89,6 +91,24 @@ class RequestsFixture(BASE["Fixture"]):
             return self.json({**MOVIE_PAYLOAD, "request": request})
         state["rejections"] += 1
         return self.json({"code": "unexpected_requests_call"}, 422)
+
+    def watchlist_page(self, query):
+        with self.server.requests_lock:
+            state = self.server.requests_state
+            if not self.has_profile() or self.headers.get("X-Profile-Id") != "fixture-family" or not self.server.requests_allowed:
+                state["rejections"] += 1
+                return self.json({"code": "watchlist_access_denied"}, 403)
+            if query != {"limit": ["100"]}:
+                state["rejections"] += 1
+                return self.json({"code": "unexpected_watchlist_query"}, 422)
+            state["watchlistReads"].append(self.server.watchlist_revision)
+            series = {"media_type": "series", "tmdb_id": 949, "title": "Expedition",
+                      "release_date": "2022-02-18", "content_rating": "TV-MA"}
+            if self.server.watchlist_revision == 1:
+                owned = {"media_type": "movie", "tmdb_id": 71, "title": "Saved Later Movie", "library_content_id": "silo-owned"}
+                return self.json({"items": [series, owned]})
+            movie = {"media_type": "movie", "tmdb_id": 949, "title": "Expedition"}
+            return self.json({"items": [movie, series, movie, {"media_type": "movie", "title": "Malformed"}]})
 
     def discover_page(self, feed, query):
         state = self.server.requests_state
@@ -152,6 +172,10 @@ class RequestsFixture(BASE["Fixture"]):
             with self.server.requests_lock:
                 self.server.requests_allowed = False
                 return self.response(204, b"", "text/plain")
+        if self.server.watchlist and path == "/fixture/update-watchlist":
+            with self.server.requests_lock:
+                self.server.watchlist_revision = 1
+                return self.response(204)
         if path == "/fixture/complete-history" and self.server.history:
             with self.server.requests_lock:
                 self.server.history_completed = True
@@ -167,7 +191,20 @@ class RequestsFixture(BASE["Fixture"]):
                 self.server.requests_state["writes"] += 1
                 self.server.requests_state["rejections"] += 1
             return self.json({"code": "unexpected_requests_write"}, 422)
-        return super().do_POST()
+        return self.watchlist_write_or(super().do_POST)
+
+    def watchlist_write_or(self, fallback):
+        if self.server.watchlist and urlsplit(self.path).path.startswith("/api/v2/watchlist/"):
+            with self.server.requests_lock:
+                self.server.requests_state["writes"] += 1
+                return self.json({"code": "unexpected_watchlist_mutation"}, 422)
+        return fallback()
+
+    def do_PUT(self):
+        return self.watchlist_write_or(super().do_PUT)
+
+    def do_DELETE(self):
+        return self.watchlist_write_or(super().do_DELETE)
 
     def submit_movie(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
@@ -247,6 +284,7 @@ def main():
     parser.add_argument("--series-submission", action="store_true")
     parser.add_argument("--history", action="store_true")
     parser.add_argument("--discover", action="store_true")
+    parser.add_argument("--watchlist", action="store_true")
     parser.add_argument("--cancel-request", action="store_true")
     parser.add_argument("--lose-response", action="store_true")
     args = parser.parse_args()
@@ -259,6 +297,8 @@ def main():
         server.requested_seasons = []
         server.history = args.history or args.cancel_request
         server.discover = args.discover
+        server.watchlist = args.watchlist
+        server.watchlist_revision = 0
         server.cancel_request = args.cancel_request
         server.request_cancelled = False
         server.history_completed = False
@@ -268,6 +308,8 @@ def main():
             server.requests_state["historyCursors"] = []
         if server.discover:
             server.requests_state["discoverPages"] = {}
+        if server.watchlist:
+            server.requests_state["watchlistReads"] = []
         if args.cancel_request:
             server.requests_state.update(cancellationRecords=[], cancellationViewerChecks=0)
         server.enable_subtitles = False
