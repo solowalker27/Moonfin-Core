@@ -37,6 +37,10 @@ struct PlexStreamClient {
 
     func resolve(_ playback: PlaybackRequest, forceTranscoding: Bool, initialTime: Double? = nil) async throws -> PlaybackServer.Stream {
         let transcode = forceTranscoding || playback.maxStreamingBitrate != nil
+        if transcode, let selection = playback.trackSelection, !selection.plexMultipartFiles.isEmpty,
+           selection.plexSidecarSubtitle != nil {
+            throw Self.multipartSidecarRequiresDirectPlay
+        }
         if let selection = playback.trackSelection, !selection.plexMultipartFiles.isEmpty,
            (playback.maxStreamingBitrate ?? 0) <= 0 {
             let requiresServerOff = selection.subtitles == .off && (transcode || selection.plexMultipartFiles.contains {
@@ -293,6 +297,10 @@ struct PlexStreamClient {
         return try await resolveFreshPart()
     }
 
+    private static var multipartSidecarRequiresDirectPlay: PlaybackFailure {
+        PlaybackFailure(String(localized: "This split-file text subtitle requires Direct Play. Turn off the Plex streaming quality limit or select Automatic subtitles and try again."))
+    }
+
     private static var multipartSubtitleRequiresCap: PlaybackFailure {
         PlaybackFailure(String(localized: "These subtitles require a Plex streaming quality limit. Set Maximum Streaming Quality or choose Automatic subtitles and try again."))
     }
@@ -339,7 +347,8 @@ struct PlexStreamClient {
             caption = nil
             localSubtitles = .off
         case .track(let id):
-            guard let requested = selection.plexEmbeddedSubtitle, requested.id == id,
+            guard let requested = selection.plexEmbeddedSubtitle ?? selection.plexSidecarSubtitle, requested.id == id,
+                  requested.isEmbedded == (selection.plexSidecarSubtitle == nil),
                   let available = PlexPreplayCaptions.splitVersion(media.parts.map {
                       (PlexPreplayFile(partID: $0.id, key: $0.key), $0.subtitles)
                   }), available.files == selection.plexMultipartFiles,
@@ -350,7 +359,8 @@ struct PlexStreamClient {
                 throw PlaybackFailure(String(localized: "Plex could not verify the selected subtitles across these files. Select Automatic subtitles and try again."))
             }
             guard transcode || !selected.requiresTranscoding else { throw Self.multipartSubtitleRequiresCap }
-            caption = selected
+            guard !transcode || selected.isEmbedded else { throw Self.multipartSidecarRequiresDirectPlay }
+            caption = selected.isEmbedded ? selected : nil
             localSubtitles = .track(selected.id)
         }
         return try await resolvePart(index, of: media, playback: playback, logicalSessionID: logicalSessionID,

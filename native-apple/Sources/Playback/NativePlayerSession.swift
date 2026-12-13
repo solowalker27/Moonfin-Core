@@ -1010,8 +1010,11 @@ final class NativePlayerSession {
         }
         if let source = track.plexSource, request.serverKind == .plex, let deviceID = request.deviceID,
            let server, let stream {
+            let isChosenSplitSidecar = request.trackSelection?.plexSidecarSubtitle != nil && stream.preferredExternalSubtitle == track.id
+            let transport: PlexStreamClient.Transport = isChosenSplitSidecar
+                ? { try await PlexSubtitleClient.loadSplitSidecarBytes($0) } : server.plexTransport
             let client = PlexSubtitleClient(baseURL: server.baseURL, deviceID: deviceID, token: request.accessToken,
-                                            transport: server.plexTransport)
+                                            transport: transport)
             return try await client.load(source, partOffset: stream.partOffset)
         }
         guard let baseURL = server?.baseURL, let sourceID = stream?.sourceID else {
