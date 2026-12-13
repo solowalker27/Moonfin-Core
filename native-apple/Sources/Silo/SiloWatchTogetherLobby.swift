@@ -36,6 +36,17 @@ final class SiloWatchTogetherLobby {
         let revision: Int
     }
 
+    struct RemovalDraft {
+        let suggestion: SiloRoomSuggestion
+        let context: SuggestionContext
+        let generation: Int
+
+        func matches(_ candidate: SiloRoomSuggestion) -> Bool {
+            candidate.id == suggestion.id && candidate.contentID.utf8.elementsEqual(suggestion.contentID.utf8)
+                && candidate.title == suggestion.title
+        }
+    }
+
     private struct CreationDraft {
         let id = UUID()
         let mode: SiloWatchTogetherRoom.SelectionMode
@@ -56,6 +67,7 @@ final class SiloWatchTogetherLobby {
     var notice: Notice?
     private(set) var suggestions: [SiloRoomSuggestion]?
     private(set) var suggestionFailure: String?
+    private var unreconciledRemovalRoom: UUID?
     @ObservationIgnored private var suggestionScope: SuggestionContext?
     @ObservationIgnored private var suggestionReadID: UUID?
     @ObservationIgnored private var suggestionRead: Task<Void, Never>?
@@ -109,6 +121,16 @@ final class SiloWatchTogetherLobby {
         suggestionContext?.role == .host && room?.mayEnd == true && suggestions != nil
     }
 
+    var mayWriteSuggestions: Bool {
+        guard let context = suggestionContext else { return false }
+        return context.room != unreconciledRemovalRoom
+    }
+
+    func removalDraft(for suggestion: SiloRoomSuggestion) -> RemovalDraft? {
+        guard let context = suggestionContext, context.role == .host, let room, room.mayEnd else { return nil }
+        return RemovalDraft(suggestion: suggestion, context: context, generation: room.generation)
+    }
+
     func pickContext(for suggestion: SiloRoomSuggestion) -> PickContext? {
         guard features.stagedSelection, features.votingRooms, let context = suggestionContext,
               context.role == .host, let room, room.mayEnd else { return nil }
@@ -123,7 +145,7 @@ final class SiloWatchTogetherLobby {
     }
 
     func canPick(_ context: PickContext) -> Bool {
-        guard isPicking(context), let room, room.selectionMode == .vote,
+        guard mayWriteSuggestions, isPicking(context), let room, room.selectionMode == .vote,
               room.generation == context.generation, room.selectionRevision == context.revision else { return false }
         return containsSuggestion(context, in: suggestions ?? [])
     }
@@ -309,7 +331,8 @@ final class SiloWatchTogetherLobby {
     }
 
     func suggestMovie(_ draft: SiloWatchTogetherClient.SuggestionDraft, in context: SuggestionContext) async throws {
-        guard suggestionContext == context, maySuggestMovie, let room, let access, let suggestions else {
+        guard suggestionContext == context, maySuggestMovie, mayWriteSuggestions, !busy,
+              let room, let access, let suggestions else {
             throw CancellationError()
         }
         if let existing = suggestions.first(where: { $0.contentID.utf8.elementsEqual(draft.movie.id.utf8) }) {
@@ -317,7 +340,7 @@ final class SiloWatchTogetherLobby {
             return
         }
         try await client.suggest(draft, in: room, access: access, isCurrent: { [weak self] in
-            self?.suggestionContext == context && self?.maySuggestMovie == true
+            self?.suggestionContext == context && self?.maySuggestMovie == true && self?.mayWriteSuggestions == true
         })
         let confirmed = try await loadSuggestions(in: context)
         guard confirmed.contains(where: { $0.id == draft.id && $0.contentID.utf8.elementsEqual(draft.movie.id.utf8) }) else {
@@ -326,7 +349,7 @@ final class SiloWatchTogetherLobby {
     }
 
     func setVote(for suggestion: SiloRoomSuggestion, voted: Bool) {
-        guard !busy, let context = suggestionContext, let room, let access,
+        guard !busy, mayWriteSuggestions, let context = suggestionContext, let room, let access,
               let current = suggestions?.first(where: { $0.id == suggestion.id }),
               current.votedByMe == suggestion.votedByMe, current.votedByMe != voted else { return }
         run { [weak self, client] in
@@ -340,6 +363,49 @@ final class SiloWatchTogetherLobby {
                 throw SiloWatchTogetherError.voteUnconfirmed
             }
         }
+    }
+
+    func removeSuggestion(_ draft: RemovalDraft) {
+        guard !busy, canRemove(draft), let room, let access else { return }
+        run { [weak self, client] in
+            let current: ServerAdministrationClient.CurrentScope = { [weak self] in self?.canRemove(draft) == true }
+            let before = try await client.suggestions(in: room, access: access, isCurrent: current)
+            guard let self, current(), !Task.isCancelled else { return }
+            guard before.contains(where: draft.matches) else {
+                self.refreshSuggestions()
+                throw SiloWatchTogetherError.suggestionChanged
+            }
+
+            let writeFailure: Error?
+            do {
+                try await client.removeSuggestion(draft.suggestion.id, in: room, access: access, isCurrent: current)
+                writeFailure = nil
+            } catch {
+                writeFailure = error
+            }
+
+            guard await client.isCurrent(), !Task.isCancelled, self.room?.id == room.id,
+                  self.room?.role == room.role else { return }
+            self.unreconciledRemovalRoom = room.id
+            guard self.suggestionContext == draft.context else { return }
+            let rows: [SiloRoomSuggestion]
+            do {
+                rows = try await self.loadSuggestions(in: draft.context)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw SiloWatchTogetherError.suggestionRemovalUnconfirmed
+            }
+            if rows.contains(where: { $0.id == draft.suggestion.id }) {
+                throw writeFailure ?? SiloWatchTogetherError.suggestionRemovalUnconfirmed
+            }
+        }
+    }
+
+    private func canRemove(_ draft: RemovalDraft) -> Bool {
+        guard mayWriteSuggestions, suggestionContext == draft.context, draft.context.role == .host,
+              let room, room.mayEnd, room.generation == draft.generation else { return false }
+        return suggestions?.contains(where: draft.matches) == true
     }
 
     func stopRoomPlayback() {
@@ -543,6 +609,7 @@ final class SiloWatchTogetherLobby {
     private func loadSuggestions(in context: SuggestionContext) async throws -> [SiloRoomSuggestion] {
         guard let room, let access, suggestionContext == context, !Task.isCancelled else { throw CancellationError() }
         let read = UUID()
+        let reconcilesRemoval = unreconciledRemovalRoom == context.room
         suggestionReadID = read
         suggestionFailure = nil
         do {
@@ -550,7 +617,10 @@ final class SiloWatchTogetherLobby {
                 self?.suggestionContext == context
             })
             guard await client.isCurrent(), suggestionContext == context, !Task.isCancelled else { throw CancellationError() }
-            if suggestionReadID == read { suggestions = result }
+            if suggestionReadID == read {
+                suggestions = result
+                if reconcilesRemoval { unreconciledRemovalRoom = nil }
+            }
             return result
         } catch is CancellationError {
             throw CancellationError()
@@ -677,6 +747,7 @@ final class SiloWatchTogetherLobby {
 
     private func clearRoom() {
         stopSocket()
+        unreconciledRemovalRoom = nil
         dismissedPlayback = nil
         hostStart = nil
         access = nil
@@ -706,6 +777,7 @@ struct SiloWatchTogetherLobbyView: View {
     @State private var creationMode = SiloWatchTogetherRoom.SelectionMode.hostPick
     @State private var proposingIn: SiloWatchTogetherLobby.SuggestionContext?
     @State private var picking: SiloWatchTogetherLobby.PickContext?
+    @State private var removal: SiloWatchTogetherLobby.RemovalDraft?
     @State private var stagedLabel: (selection: SiloWatchTogetherRoom.Selection, title: String)?
     @FocusState private var editingInvitation: Bool
 
@@ -766,6 +838,14 @@ struct SiloWatchTogetherLobbyView: View {
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("Start the staged edition for the room.")
+            }
+            .alert("Remove Suggestion?", isPresented: Binding(
+                get: { removal != nil }, set: { if !$0 { removal = nil } }
+            ), presenting: removal) { draft in
+                Button("Remove Suggestion", role: .destructive) { lobby.removeSuggestion(draft) }
+                Button("Cancel", role: .cancel) {}
+            } message: { draft in
+                Text(draft.suggestion.title)
             }
             .alert("End Room?", isPresented: $confirmsEnd) {
                 Button("End Room", role: .destructive) { lobby.end() }
@@ -840,6 +920,7 @@ struct SiloWatchTogetherLobbyView: View {
             Section("Suggestions") {
                 if lobby.maySuggestMovie {
                     Button("Suggest Movie", systemImage: "plus") { proposingIn = context }
+                        .disabled(lobby.busy || !lobby.mayWriteSuggestions)
                         .accessibilityIdentifier("silo.watchTogether.suggest")
                 }
                 if let suggestions = lobby.suggestions {
@@ -861,14 +942,21 @@ struct SiloWatchTogetherLobbyView: View {
                             }
                             .labelStyle(.iconOnly)
                             .buttonStyle(.borderless)
-                            .disabled(lobby.busy)
+                            .disabled(lobby.busy || !lobby.mayWriteSuggestions)
                             .accessibilityIdentifier("silo.watchTogether.vote.\(suggestion.id.uuidString.lowercased())")
                             if let choice = lobby.pickContext(for: suggestion) {
                                 Button("Choose for Room", systemImage: "checkmark.circle") { picking = choice }
                                     .labelStyle(.iconOnly)
                                     .buttonStyle(.borderless)
-                                    .disabled(lobby.busy)
+                                    .disabled(lobby.busy || !lobby.mayWriteSuggestions)
                                     .accessibilityIdentifier("silo.watchTogether.pick.\(suggestion.id.uuidString.lowercased())")
+                            }
+                            if let draft = lobby.removalDraft(for: suggestion) {
+                                Button("Remove Suggestion", systemImage: "trash", role: .destructive) { removal = draft }
+                                    .labelStyle(.iconOnly)
+                                    .buttonStyle(.borderless)
+                                    .disabled(lobby.busy || !lobby.mayWriteSuggestions)
+                                    .accessibilityIdentifier("silo.watchTogether.remove.\(suggestion.id.uuidString.lowercased())")
                             }
                         }
                     }
@@ -1115,7 +1203,7 @@ struct SiloWatchTogetherSuggestMovieView: View {
 
     private var alreadySuggested: Set<String> { Set((lobby.suggestions ?? []).map(\.contentID)) }
     private var term: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var isCurrent: Bool { lobby.suggestionContext == context && lobby.maySuggestMovie }
+    private var isCurrent: Bool { lobby.suggestionContext == context && lobby.maySuggestMovie && lobby.mayWriteSuggestions }
 
     private func findMovies(_ text: String) async {
         guard isCurrent else { return }

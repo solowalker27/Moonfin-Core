@@ -9,6 +9,7 @@ enum SiloWatchTogetherError: LocalizedError {
     case suggestionChanged
     case voteUnconfirmed
     case suggestionStageUnconfirmed
+    case suggestionRemovalUnconfirmed
 
     var errorDescription: String? {
         switch self {
@@ -21,6 +22,8 @@ enum SiloWatchTogetherError: LocalizedError {
         case .voteUnconfirmed: String(localized: "Silo couldn’t confirm your vote.")
         case .suggestionStageUnconfirmed:
             String(localized: "The room is now in Host Picks. Silo couldn’t confirm the staged edition. Review the lobby before trying again.")
+        case .suggestionRemovalUnconfirmed:
+            String(localized: "Silo couldn’t confirm the removal. Refresh the suggestions before changing them again.")
         }
     }
 }
@@ -431,6 +434,15 @@ struct SiloWatchTogetherClient: Sendable {
               await self.isCurrent(), await isCurrent(), !Task.isCancelled else { throw CancellationError() }
         _ = try await silo.watchTogetherRoomRequest(room.id, proof: access.proof,
                                                     operation: .suggestionVote(id: suggestionID, voted: voted), forProfile: profile)
+    }
+
+    func removeSuggestion(_ id: UUID, in room: SiloWatchTogetherRoom, access: Access,
+                          isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws {
+        guard room.id == access.room.id, room.role == access.room.role, room.mayEnd,
+              room.selectionMode == .vote, room.phase == .lobby, await self.isCurrent(), await isCurrent(),
+              !Task.isCancelled else { throw CancellationError() }
+        _ = try await silo.watchTogetherRoomRequest(room.id, proof: access.proof, operation: .deleteSuggestion(id: id),
+                                                    forProfile: profile)
     }
 
     func selectionLabel(_ selection: SiloWatchTogetherRoom.Selection) async throws -> String {

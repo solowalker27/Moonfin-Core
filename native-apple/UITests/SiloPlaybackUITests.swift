@@ -523,6 +523,93 @@ final class SiloPlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testSiloWatchTogetherHostConfirmsRemovalAndReconcilesAnUncertainReply() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_REMOVE_SUGGESTION_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated stock Silo suggestion removal fixture.")
+        }
+        continueAfterFailure = false
+        let removed = "5a1189ef-831e-4428-9caf-1a5dc42f331e"
+        let retained = "5a1189ef-831e-4428-9caf-1a5dc42f331f"
+        let removalID = "silo.watchTogether.remove.\(removed)"
+        let retainedRemovalID = "silo.watchTogether.remove.\(retained)"
+        let retainedVoteID = "silo.watchTogether.vote.\(retained)"
+
+        struct Receipt: Decodable {
+            struct Write: Decodable, Equatable { let room: UUID; let role: String; let suggestion: String }
+            struct Row: Decodable {
+                let id: String
+                let count: Int
+                enum CodingKeys: String, CodingKey { case id, count = "vote_count" }
+            }
+            let room: UUID
+            let writes: [Write]
+            let heldReads: Int
+            let rows: [Row]
+            let votes: [String: [String]]
+            let voteRequests: [String]
+            let rejected: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/watch-together-removal"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        let host = signIntoCredentialFixture(at: address)
+        joinFixtureVoteRoom(host)
+        let remove = host.buttons[removalID]
+        XCTAssertTrue(remove.waitForExistence(timeout: 12), "Only the room host should see an action to remove this suggestion.")
+        if !remove.isHittable { host.swipeUp() }
+        tap(remove)
+        let confirm = host.alerts["Remove Suggestion?"]
+        XCTAssertTrue(confirm.staticTexts["Existing Suggestion"].waitForExistence(timeout: 6))
+        tap(confirm.buttons["Cancel"])
+        let canceled = try await receipt()
+        XCTAssertTrue(canceled.writes.isEmpty)
+        XCTAssertEqual(canceled.rows.count, 2)
+
+        tap(remove)
+        tap(confirm.buttons["Remove Suggestion"])
+        let failure = host.alerts["Watch Together Error"]
+        tap(failure.buttons["OK"])
+        let retry = host.buttons["Retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        let queued = try await receipt()
+        XCTAssertEqual(queued.writes, [.init(room: queued.room, role: "host", suggestion: removed)])
+        XCTAssertGreaterThan(queued.heldReads, 0)
+        let remainingVote = host.buttons[retainedVoteID]
+        let remainingRemoval = host.buttons[retainedRemovalID]
+        XCTAssertTrue(remainingVote.exists)
+        XCTAssertTrue(remainingRemoval.exists)
+        XCTAssertFalse(remainingVote.isEnabled)
+        XCTAssertFalse(remainingRemoval.isEnabled)
+
+        let release = address.appendingPathComponent("fixture/watch-together-release-removal-list")
+        let (_, reply) = try await URLSession.shared.data(from: release)
+        XCTAssertEqual((reply as? HTTPURLResponse)?.statusCode, 204)
+        tap(retry)
+        XCTAssertTrue(remove.waitForNonExistence(timeout: 12))
+        XCTAssertTrue(host.staticTexts["Second Page Movie"].exists)
+        XCTAssertTrue(host.buttons[retainedVoteID].wait(for: \.isEnabled, toEqual: true, timeout: 8))
+        host.terminate()
+
+        let guest = signIntoCredentialFixture(at: address, username: "guest", profileID: "fixture-guest", pin: "2468")
+        joinFixtureVoteRoom(guest)
+        XCTAssertTrue(guest.staticTexts["Second Page Movie"].waitForExistence(timeout: 12))
+        XCTAssertEqual(guest.buttons[retainedVoteID].label, "Remove Vote")
+        XCTAssertFalse(guest.staticTexts["Existing Suggestion"].exists)
+        XCTAssertFalse(guest.buttons[retainedRemovalID].exists)
+
+        let current = try await receipt()
+        XCTAssertEqual(current.writes, queued.writes)
+        XCTAssertEqual(current.rows.map(\.id), [retained])
+        XCTAssertEqual(current.rows.first?.count, 1)
+        XCTAssertEqual(current.votes, [retained: ["guest"]])
+        XCTAssertTrue(current.voteRequests.isEmpty)
+        XCTAssertTrue(current.rejected.isEmpty)
+    }
+
+    @MainActor
     private func joinFixtureVoteRoom(_ app: XCUIApplication) {
         tap(app.buttons["silo.watchTogether.open"])
         type("VOTE1234", into: app.textFields["silo.watchTogether.code"])
