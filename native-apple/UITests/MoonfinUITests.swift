@@ -1653,6 +1653,113 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testContentAnalyticsContributorNamesStayScopedToArtistsAndAuthors() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_LIBRARY_ANALYTICS_FIXTURE_URL"],
+              let fixture = URL(string: input), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated administrator contributor fixture.")
+        }
+        let app = openFixtureAnalytics(fixture)
+        tap(app.buttons["admin.analytics.library.music1"], in: app)
+        XCTAssertTrue(app.navigationBars["Music"].waitForExistence(timeout: 10))
+        let artistLabel = app.staticTexts["Alex"].firstMatch
+        for _ in 0..<5 where !artistLabel.exists { app.swipeUp() }
+        XCTAssertTrue(artistLabel.waitForExistence(timeout: 12), app.debugDescription)
+        let artist = app.buttons["admin.analytics.contributors.Alex"].firstMatch
+        XCTAssertTrue(artist.waitForExistence(timeout: 6), "A Music artist should open the titles credited to that name.")
+        tap(artist, in: app)
+
+        struct ContributorReceipt: Decodable {
+            struct Read: Decodable { let path: String; let query: [String: [String]] }
+            let reads: [Read]
+            let metadataReads: [String]
+            let writes: [Receipt.Write]
+            let rejected: [String]
+            var pages: [Read] { reads.filter { $0.query["StartIndex"] != nil } }
+        }
+        func call(_ command: String) async throws -> Data {
+            let url = fixture.appendingPathComponent("codec-fixture/\(command)")
+            let (data, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> ContributorReceipt {
+            try JSONDecoder().decode(ContributorReceipt.self, from: try await call("state"))
+        }
+        let matchingMusic = app.buttons["admin.analytics.item.music-track"].firstMatch
+        let matchingBook = app.buttons["admin.analytics.item.book-writer"].firstMatch
+        let person = app.navigationBars["Alex"]
+        let editor = app.navigationBars["Edit Metadata"]
+        let title = app.textFields["metadata.field.Name"]
+        func rejectChangedItem(_ item: XCUIElement, libraryID: String) async throws {
+            let previous = try await state()
+            _ = try await call("change-codec")
+            tap(item, in: app)
+            let changed = app.alerts["Title No Longer Matches"]
+            XCTAssertTrue(changed.waitForExistence(timeout: 10))
+            tap(changed.buttons["OK"], in: app)
+            let current = try await state()
+            XCTAssertEqual(current.metadataReads, previous.metadataReads)
+            XCTAssertEqual(current.pages.count, previous.pages.count + 1)
+            XCTAssertEqual(current.pages.last?.query["ParentId"], [libraryID])
+            XCTAssertFalse(editor.exists)
+            _ = try await call("restore")
+        }
+        func openAndClose(_ row: XCUIElement, title expected: String, dimension: String) {
+            tap(row, in: app)
+            XCTAssertTrue(editor.waitForExistence(timeout: 12))
+            XCTAssertTrue(title.waitForExistence(timeout: 10))
+            XCTAssertEqual(title.value as? String, expected)
+            XCTAssertFalse(app.buttons["metadata.save"].isEnabled)
+            tap(editor.buttons["Cancel"], in: app)
+            XCTAssertTrue(person.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts[dimension].exists)
+            XCTAssertTrue(row.exists)
+        }
+
+        XCTAssertTrue(person.waitForExistence(timeout: 10))
+        XCTAssertTrue(matchingMusic.waitForExistence(timeout: 10))
+        let artistItems = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "admin.analytics.item."))
+        XCTAssertEqual(artistItems.allElementsBoundByIndex.map(\.identifier), ["admin.analytics.item.music-album", "admin.analytics.item.music-track"])
+        let artistList = try await state()
+        XCTAssertEqual(artistList.pages.compactMap { $0.query["ParentId"]?.first }, ["music1"])
+        try await rejectChangedItem(matchingMusic, libraryID: "music1")
+        openAndClose(matchingMusic, title: "Artist Track", dimension: "Artists")
+        let afterMusic = try await state()
+        XCTAssertEqual(afterMusic.pages.compactMap { $0.query["ParentId"]?.first }, Array(repeating: "music1", count: 3))
+        XCTAssertEqual(afterMusic.metadataReads, ["/Users/admin/Items/music-track", "/Items/music-track/MetadataEditor"])
+
+        tap(person.buttons["BackButton"].firstMatch, in: app)
+        tap(app.navigationBars["Music"].buttons["BackButton"].firstMatch, in: app)
+        tap(app.buttons["admin.analytics.library.books1"], in: app)
+        tap(app.buttons["admin.analytics.contributors.Alex"].firstMatch, in: app)
+        XCTAssertTrue(person.waitForExistence(timeout: 10))
+        XCTAssertTrue(matchingBook.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["admin.analytics.item.book-author"].exists)
+        XCTAssertFalse(app.buttons["admin.analytics.item.book-unrelated"].exists)
+        XCTAssertFalse(matchingMusic.exists)
+        let authorList = try await state()
+        XCTAssertEqual(authorList.pages.filter { $0.query["ParentId"] == ["books1"] }.count, 1)
+        try await rejectChangedItem(matchingBook, libraryID: "books1")
+        let beforeRevocation = try await state()
+        _ = try await call("revoke")
+        tap(matchingBook, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(matchingBook.exists)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.pages.count, beforeRevocation.pages.count)
+        XCTAssertEqual(revoked.metadataReads, afterMusic.metadataReads)
+        _ = try await call("restore")
+        tap(app.buttons["Retry"], in: app)
+        openAndClose(matchingBook, title: "Written Book", dimension: "Authors")
+        let final = try await state()
+        XCTAssertEqual(final.pages.filter { $0.query["ParentId"] == ["books1"] }.count, 3)
+        XCTAssertEqual(final.metadataReads, afterMusic.metadataReads + ["/Users/admin/Items/book-writer", "/Items/book-writer/MetadataEditor"])
+        XCTAssertTrue(final.pages.allSatisfy { $0.path == "/Items" && $0.query["ParentId"]?.count == 1 })
+        XCTAssertTrue(final.rejected.isEmpty)
+        XCTAssertTrue(final.writes.isEmpty)
+    }
+
+    @MainActor
     private func openFixtureAnalytics(_ fixture: URL) -> XCUIApplication {
         let app = launch()
         let address = app.textFields["login.address"]

@@ -28,6 +28,7 @@ class Fixture(BASE["Fixture"]):
     inventory = LIBRARIES
     counts = COUNTS
     insight_pages = {"m1": {"0", "300"}}
+    insight_parameters = {}
 
     def do_GET(self):
         url = urlsplit(self.path)
@@ -66,7 +67,8 @@ class Fixture(BASE["Fixture"]):
         if query == count_query and (parent, item_type) in self.counts:
             return self.reply({"TotalRecordCount": self.counts[(parent, item_type)], "Items": []})
         start = query.get("StartIndex", [""])[0]
-        if start in self.insight_pages.get(parent, ()) and query == {**PAGE_QUERY, "ParentId": [parent], "StartIndex": [start]}:
+        page_query = {**PAGE_QUERY, "ParentId": [parent], "StartIndex": [start], **self.insight_parameters.get(parent, {})}
+        if start in self.insight_pages.get(parent, ()) and query == page_query:
             return self.insights_page(parent, int(start))
         with self.lock:
             self.rejected.append(f"Unexpected analytics read: {self.path}")
@@ -89,6 +91,8 @@ class Fixture(BASE["Fixture"]):
 
 class CodecFixture(Fixture):
     metadata_reads = []
+    editor_prefixes = ("film-",)
+    editor_types = {}
     changed = Event()
     moved = Event()
 
@@ -116,7 +120,8 @@ class CodecFixture(Fixture):
                 self.moved.clear()
                 return self.reply({})
             return self.reply({}, 404)
-        if path.startswith("/Users/admin/Items/film-") or path.startswith("/Items/film-"):
+        editor_paths = tuple(base + prefix for base in ("/Users/admin/Items/", "/Items/") for prefix in self.editor_prefixes)
+        if path.startswith(editor_paths):
             auth = self.headers.get("Authorization", "")
             with self.lock:
                 self.metadata_reads.append(path)
@@ -125,7 +130,7 @@ class CodecFixture(Fixture):
                     if path == f"/Users/admin/Items/{title}":
                         fields = {"Fields": ["Overview,Genres,People,DateCreated,ProviderIds"]}
                         if parse_qs(target.query) == fields:
-                            return self.reply({"Id": title, "Type": "Movie", "Name": name})
+                            return self.reply({"Id": title, "Type": self.editor_types.get(title, "Movie"), "Name": name})
                     if path == f"/Items/{title}/MetadataEditor" and not target.query:
                         return self.reply({"ExternalIdInfos": []})
                 self.rejected.append(f"Unexpected metadata read: {path}")
@@ -319,6 +324,49 @@ class YearRuntimeFixture(CodecFixture):
             return
 
 
+class ContributorFixture(CodecFixture):
+    inventory = [{"ItemId": "music1", "Name": "Music", "CollectionType": "music"},
+                 {"ItemId": "books1", "Name": "Books", "CollectionType": "books"}]
+    counts = {("music1", "MusicAlbum"): 1, ("music1", "Audio"): 3,
+              ("books1", "Book"): 3, ("books1", "AudioBook"): 0}
+    insight_pages = {"music1": {"0"}, "books1": {"0"}}
+    insight_parameters = {"music1": {"IncludeItemTypes": ["Audio,MusicAlbum"]},
+                          "books1": {"IncludeItemTypes": ["Book,AudioBook"], "Fields": ["Genres,People,Path,MediaSources"]}}
+    editor_prefixes = ("music-", "book-")
+    editor_types = {"music-track": "Audio", "book-writer": "Book"}
+
+    def editor_items(self):
+        return {} if self.changed.is_set() else {"music-track": "Artist Track", "book-writer": "Written Book"}
+
+    def insights_page(self, parent, start):
+        changed = self.changed.is_set()
+        if parent == "music1":
+            rows = [
+                {"Id": "music-track", "Type": "Audio", "Name": "Artist Track", "AlbumArtist": "Z Group",
+                 "Artists": ["Different Name"] if changed else [" Alex ", "alex"],
+                 "AlbumArtists": [{"Id": "shared-credit", "Name": "Different Name" if changed else "ALEx"}],
+                 "People": [{"Type": "Writer", "Name": "Alex"}]},
+                {"Id": "music-album", "Type": "MusicAlbum", "Name": "Album Artist", "AlbumArtist": "A Group",
+                 "AlbumArtists": [{"Id": "another-person-id", "Name": "Alex"}]},
+                {"Id": "music-unrelated", "Type": "Audio", "Name": "Unrelated Credit", "Artists": ["Other"],
+                 "AlbumArtist": "Alex", "People": [{"Type": "Author", "Name": "Alex"}]},
+                {"Id": "music-empty", "Type": "Audio", "Name": "No Credit", "Artists": ["   "]},
+            ]
+        else:
+            rows = [
+                {"Id": "book-writer", "Type": "Book", "Name": "Written Book", "People": [
+                    {"Id": "shared-credit", "Name": " Alex ", "Type": "Actor" if changed else "Writer", "Role": "Author"},
+                    {"Id": "another-person-id", "Name": "aLeX", "Type": "Illustrator" if changed else "Author"}]},
+                {"Id": "book-author", "Type": "Book", "Name": "Authored Book", "People": [{"Name": "Alex", "Type": "AUTHOR"}]},
+                {"Id": "book-unrelated", "Type": "Book", "Name": "Different Credit", "Artists": ["Alex"], "People": [
+                    {"Name": "Alex", "Type": "Narrator", "Role": "Writer"}, {"Name": "Someone Else", "Type": "Author"}]},
+            ]
+        try:
+            return self.reply({"Items": rows, "TotalRecordCount": len(rows)})
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
@@ -328,6 +376,7 @@ if __name__ == "__main__":
     mode.add_argument("--aggregate-drilldown", dest="handler", action="store_const", const=AggregateDrilldownFixture)
     mode.add_argument("--genre-rating-drilldown", dest="handler", action="store_const", const=GenreRatingFixture)
     mode.add_argument("--year-runtime-drilldown", dest="handler", action="store_const", const=YearRuntimeFixture)
+    mode.add_argument("--contributor-drilldown", dest="handler", action="store_const", const=ContributorFixture)
     parser.set_defaults(handler=Fixture)
     options = parser.parse_args()
     with BASE["ThreadingHTTPServer"](("127.0.0.1", 0), options.handler) as server:

@@ -1013,6 +1013,92 @@ final class ServerAdministrationTests: XCTestCase {
         return try JSONSerialization.data(withJSONObject: ["Items": rows, "TotalRecordCount": 301])
     }
 
+    func testContentAnalyticsUsesArtistAndAuthorNamesAndExactProviderFields() async throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let trace = MediaSummaryTrace()
+            let inventory = #"[{"ItemId":"music1","Name":"Music","CollectionType":"music"},{"ItemId":"books1","Name":"Books","CollectionType":"books"}]"#
+            let client = makeClient(kind: kind) { request in
+                try Self.assertReadRequest(request)
+                await trace.record(request)
+                switch request.url?.path {
+                case kind == .emby ? "/media/Users/current" : "/media/Users/Me": return Self.adminPolicy
+                case kind == .emby ? "/media/Library/VirtualFolders/Query" : "/media/Library/VirtualFolders":
+                    return Data((kind == .emby ? "{\"Items\":\(inventory)}" : inventory).utf8)
+                case "/media/Items":
+                    let query = await trace.requests.last?.query ?? [:]
+                    guard let libraryID = query["ParentId"] else { throw MediaServerError.invalidResponse }
+                    guard query["StartIndex"] == "0" else { return Data(#"{"TotalRecordCount":3}"#.utf8) }
+                    let reads = await trace.requests.filter { $0.query["ParentId"] == libraryID && $0.query["StartIndex"] == "0" }.count
+                    return try Self.contributorPage(libraryID: libraryID, changed: reads == 2)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.libraryAnalyticsCounts()
+            let music = try XCTUnwrap(libraries.first { $0.id == "music1" })
+            let books = try XCTUnwrap(libraries.first { $0.id == "books1" })
+            let songInsights = try await client.libraryAnalyticsInsights(for: music)
+            let bookInsights = try await client.libraryAnalyticsInsights(for: books)
+            XCTAssertEqual(songInsights.details[.contributors], ["Alex": 2, "Other": 1])
+            XCTAssertEqual(bookInsights.details[.contributors], ["Alex": 2, "Someone Else": 1])
+            let artist = try XCTUnwrap(songInsights.category(.contributors, key: " aLeX "))
+            let author = try XCTUnwrap(bookInsights.category(.contributors, key: "Alex"))
+            XCTAssertEqual(artist.key, "Alex")
+            XCTAssertEqual(author.key, "Alex")
+            XCTAssertEqual(artist.items.map(\.id), ["music-album", "music-track"])
+            XCTAssertEqual(author.items.map(\.id), ["book-writer", "book-author"])
+            try await client.authorizeAnalyticsCategory(artist)
+            try await client.authorizeAnalyticsCategory(author)
+            do {
+                try await client.verifyAnalyticsEditorItem(author.items[0], in: artist)
+                XCTFail("A contributor with the same name in Books cannot authorize a Music title.")
+            } catch AdministrationAnalyticsCategoryError.changed {}
+            let original = await trace.requests.filter { $0.query["StartIndex"] != nil }
+            XCTAssertEqual(original.count, 2)
+
+            for (category, id) in [(artist, "music-track"), (author, "book-writer")] {
+                let title = try XCTUnwrap(category.items.first { $0.id == id })
+                do {
+                    try await client.verifyAnalyticsEditorItem(title, in: category)
+                    XCTFail("The same credit ID or an unrelated role does not match the selected name.")
+                } catch AdministrationAnalyticsCategoryError.changed {}
+                try await client.verifyAnalyticsEditorItem(title, in: category)
+            }
+            let pages = await trace.requests.filter { $0.query["StartIndex"] != nil }.map(\.query)
+            let musicQuery = Self.analyticsQuery(parent: "music1", types: "Audio,MusicAlbum", start: 0, emby: kind == .emby)
+            var booksQuery = Self.analyticsQuery(parent: "books1", types: "Book,AudioBook", start: 0, emby: kind == .emby)
+            booksQuery["Fields"] = kind == .emby ? "Genres,People,Path,MediaSources,ProductionYear,OfficialRating" : "Genres,People,Path,MediaSources"
+            XCTAssertEqual(pages, [musicQuery, booksQuery, musicQuery, musicQuery, booksQuery, booksQuery])
+        }
+    }
+
+    private static func contributorPage(libraryID: String, changed: Bool) throws -> Data {
+        let rows: [[String: Any]]
+        if libraryID == "music1" {
+            rows = [
+                ["Id": "music-track", "Type": "Audio", "Name": "Track", "AlbumArtist": "Z Group",
+                 "Artists": changed ? ["Other Name"] : [" Alex ", "alex"],
+                 "AlbumArtists": [["Id": "original-credit", "Name": changed ? "Other Name" : "Alex"]],
+                 "People": [["Type": "Writer", "Name": "Alex"]]],
+                ["Id": "music-album", "Type": "MusicAlbum", "Name": "Album", "AlbumArtist": "A Group",
+                 "AlbumArtists": [["Id": "different-credit", "Name": "Alex"]]],
+                ["Id": "unrelated-track", "Type": "Audio", "Name": "Other", "Artists": ["Other"], "AlbumArtist": "Alex",
+                 "People": [["Type": "Author", "Name": "Alex"]]],
+            ]
+        } else {
+            rows = [
+                ["Id": "book-writer", "Type": "Book", "Name": "Written", "People": [
+                    ["Id": "original-credit", "Name": " Alex ", "Type": changed ? "Actor" : "Writer", "Role": "Author"],
+                    ["Id": "different-credit", "Name": "aLeX", "Type": changed ? "Narrator" : "Author"],
+                ]],
+                ["Id": "book-author", "Type": "Book", "Name": "Authored", "People": [["Type": "AUTHOR", "Name": "Alex"]]],
+                ["Id": "unrelated-book", "Type": "Book", "Name": "Other", "Artists": ["Alex"], "People": [
+                    ["Type": "Narrator", "Role": "Writer", "Name": "Alex"], ["Type": "Author", "Name": "Someone Else"],
+                ]],
+            ]
+        }
+        return try JSONSerialization.data(withJSONObject: ["Items": rows, "TotalRecordCount": rows.count])
+    }
+
     private static let adminPolicy = Data(#"{"Policy":{"IsAdministrator":true,"IsDisabled":false}}"#.utf8)
     private static let bookCountQuery = [
         "IncludeItemTypes": "Book", "Recursive": "true", "Limit": "1", "EnableTotalRecordCount": "true",

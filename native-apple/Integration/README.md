@@ -452,6 +452,8 @@ Pass `--genre-rating-drilldown` for `AdministrationMediaSummaryUITests/testConte
 
 Pass `--year-runtime-drilldown` for `AdministrationMediaSummaryUITests/testContentAnalyticsYearWindowsAndRuntimeGroupsKeepTheirExactValues`. It verifies the oldest folded release-year window, the under-an-hour runtime group, and read-only metadata handoffs guarded by the selected years or runtime buckets. Hosted tests verify every minute cutoff and retain the exact window across refresh.
 
+Pass `--contributor-drilldown` for `AdministrationMediaSummaryUITests/testContentAnalyticsContributorNamesStayScopedToArtistsAndAuthors`. It verifies artist and author name matching in separate authorized libraries, stale credits and revoked access, and read-only editor handoffs. Both providers’ hosted tests check the scoped Music and Books fields.
+
 ## Administrator Backups fixture
 
 Run `python3 native-apple/Integration/run-admin-backups-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_BACKUPS_FIXTURE_URL` to the printed URL for `MoonfinNativeUITests/AdministrationBackupsUITests`. Start with a clean iPhone simulator and a fresh fixture for each case. The fixture records authorized Jellyfin list and manifest reads, serves absent and deleted archives, and can hold a manifest while the app leaves the administrator profile.

@@ -42,6 +42,15 @@ struct AdministrationLibraryAnalytics: Identifiable, Sendable {
         self.counts = counts
     }
 
+    fileprivate func insightTitle(_ dimension: AdministrationLibraryInsights.Dimension) -> LocalizedStringResource {
+        guard dimension == .contributors else { return dimension.title }
+        switch kind {
+        case "music": return LocalizedStringResource("Artists")
+        case "books": return "Authors"
+        default: return dimension.title
+        }
+    }
+
     fileprivate init(library: Self, counts: [AdministrationMediaMetric: Int]) {
         id = library.id
         name = library.name
@@ -96,6 +105,11 @@ struct AdministrationAnalyticsCategory: Sendable {
     fileprivate let scope: Scope
     fileprivate let accountID: String
 
+    fileprivate var title: LocalizedStringResource {
+        if case .library(let library) = scope { return library.insightTitle(dimension) }
+        return dimension.title
+    }
+
     var accessibilityID: String {
         let kind = dimension == .videoCodecs ? "codec" : dimension.rawValue
         return "admin.analytics.\(kind).\(key)"
@@ -123,7 +137,7 @@ struct AdministrationLibraryInsights: Sendable {
         case genres, contributors, years, ratings, runtimes, containers, videoCodecs, audioCodecs
 
         fileprivate static let technical: [Self] = [.containers, .videoCodecs, .audioCodecs]
-        fileprivate static let libraryCategories: [Self] = [.genres, .ratings, .years, .runtimes] + technical
+        fileprivate static let libraryCategories: [Self] = [.genres, .contributors, .ratings, .years, .runtimes] + technical
         var id: Self { self }
         var title: LocalizedStringResource {
             switch self {
@@ -166,7 +180,7 @@ struct AdministrationLibraryInsights: Sendable {
         }
         guard !items.isEmpty else { return nil }
         let ordered: [AdministrationAnalyticsCategoryItem]
-        if dimension == .years || dimension == .runtimes {
+        if dimension == .years || dimension == .runtimes || dimension == .contributors {
             ordered = items.sorted { lhs, rhs in
                 if dimension == .years, lhs.year != rhs.year { return (lhs.year ?? 0) > (rhs.year ?? 0) }
                 let lhsGroup = lhs.parentName?.lowercased() ?? ""
@@ -224,18 +238,11 @@ struct AdministrationLibraryInsights: Sendable {
 
     fileprivate mutating func add(_ item: AdministrationAnalyticsItem, offset: Int, position: Int) {
         let kind = library.kind
-        if kind == "music" {
-            add((item.artists ?? []) + (item.albumArtists ?? []).compactMap(\.name), to: .contributors, oncePerItem: true)
-        } else if kind == "books" {
-            let authors = (item.people ?? []).filter { ["writer", "author"].contains($0.type?.lowercased() ?? "") }
-            add(authors.compactMap(\.name), to: .contributors, oncePerItem: true)
-        }
-
         let row = AdministrationAnalyticsCategoryItem(item: item, origins: [.init(libraryID: library.id, offset: offset)],
                                                       position: position)
         for dimension in Dimension.libraryCategories {
             let values = item.categoryValues(in: dimension, libraryKind: kind)
-            add(values, to: dimension, oncePerItem: dimension == .genres)
+            add(values, to: dimension, oncePerItem: dimension == .genres || dimension == .contributors)
             if let row {
                 for key in Set(values.map(Self.categoryKey)) where !key.isEmpty {
                     matchingItems[dimension, default: [:]][key, default: []].append(row)
@@ -318,6 +325,15 @@ private struct AdministrationAnalyticsItem: Decodable {
         switch dimension {
         case .genres:
             return genres ?? []
+        case .contributors:
+            if libraryKind == "music" {
+                return (artists ?? []) + (albumArtists ?? []).compactMap(\.name)
+            }
+            guard libraryKind == "books" else { return [] }
+            return (people ?? []).compactMap { person in
+                guard let role = person.type?.lowercased(), ["writer", "author"].contains(role) else { return nil }
+                return person.name
+            }
         case .ratings:
             guard libraryKind == "movies" || libraryKind == "tvshows", let rating else { return [] }
             return [rating.uppercased()]
@@ -853,7 +869,7 @@ private struct AdministrationLibraryAnalyticsView: View {
                                         }
                                     }
                                 } header: {
-                                    Text(dimension.title)
+                                    Text(library.insightTitle(dimension))
                                 }
                             }
                         }
@@ -936,7 +952,7 @@ private struct AdministrationAnalyticsCategoryView: View {
                                 .accessibilityIdentifier("admin.analytics.item.\(item.id)")
                             }
                         } header: {
-                            Text(category.dimension.title)
+                            Text(category.title)
                         }
                     } else {
                         ContentUnavailableView("No Matching Titles", systemImage: "film")
