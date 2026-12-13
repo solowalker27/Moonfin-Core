@@ -50,7 +50,7 @@ struct AdministrationLibraryAnalytics: Identifiable, Sendable {
     }
 }
 
-struct AdministrationVideoCodecItem: Identifiable, Equatable, Sendable {
+struct AdministrationAnalyticsCategoryItem: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
     let year: Int?
@@ -71,21 +71,26 @@ struct AdministrationVideoCodecItem: Identifiable, Equatable, Sendable {
     }
 }
 
-struct AdministrationVideoCodecCategory: Sendable {
+struct AdministrationAnalyticsCategory: Sendable {
+    let dimension: AdministrationLibraryInsights.Dimension
     let key: String
-    let items: [AdministrationVideoCodecItem]
+    let items: [AdministrationAnalyticsCategoryItem]
     fileprivate let library: AdministrationLibraryAnalytics
     fileprivate let accountID: String
 
-    var dimension: AdministrationLibraryInsights.Dimension { .videoCodecs }
+    var accessibilityID: String {
+        let kind = dimension == .videoCodecs ? "codec" : dimension.rawValue
+        return "admin.analytics.\(kind).\(key)"
+    }
 }
 
-enum AdministrationCodecError: Error { case changed }
+enum AdministrationAnalyticsCategoryError: Error { case changed }
 
 struct AdministrationLibraryInsights: Sendable {
-    enum Dimension: CaseIterable, Hashable, Identifiable, Sendable {
+    enum Dimension: String, CaseIterable, Hashable, Identifiable, Sendable {
         case genres, contributors, years, ratings, runtimes, containers, videoCodecs, audioCodecs
 
+        fileprivate static let technical: [Self] = [.containers, .videoCodecs, .audioCodecs]
         var id: Self { self }
         var title: LocalizedStringResource {
             switch self {
@@ -103,7 +108,7 @@ struct AdministrationLibraryInsights: Sendable {
 
     private(set) var details: [Dimension: [String: Int]] = [:]
     private var spellings: [Dimension: [String: String]] = [:]
-    private var videoItems: [String: [AdministrationVideoCodecItem]] = [:]
+    private var matchingItems: [Dimension: [String: [AdministrationAnalyticsCategoryItem]]] = [:]
     private let library: AdministrationLibraryAnalytics
     private let accountID: String
 
@@ -112,9 +117,9 @@ struct AdministrationLibraryInsights: Sendable {
         self.accountID = accountID
     }
 
-    func videoCodecCategory(_ key: String) -> AdministrationVideoCodecCategory? {
-        guard let items = videoItems[key], !items.isEmpty else { return nil }
-        return AdministrationVideoCodecCategory(key: key, items: items, library: library, accountID: accountID)
+    func category(_ dimension: Dimension, key: String) -> AdministrationAnalyticsCategory? {
+        guard let items = matchingItems[dimension]?[key], !items.isEmpty else { return nil }
+        return AdministrationAnalyticsCategory(dimension: dimension, key: key, items: items, library: library, accountID: accountID)
     }
 
     fileprivate mutating func add(_ item: AdministrationAnalyticsItem, offset: Int) {
@@ -132,26 +137,14 @@ struct AdministrationLibraryInsights: Sendable {
             add(authors.compactMap(\.name), to: .contributors, oncePerItem: true)
         }
 
-        let videoCodecs = item.videoCodecs
-        add(videoCodecs, to: .videoCodecs)
-        if !videoCodecs.isEmpty, let row = AdministrationVideoCodecItem(item: item, offset: offset) {
-            for codec in Set(videoCodecs) { videoItems[codec, default: []].append(row) }
-        }
-
-        var containers: [String] = []
-        for source in item.sources ?? [] {
-            if let format = kind == "books" ? Self.bookFormat(source.path) : nil {
-                containers.append(format)
-            } else if (kind != "books" || containers.isEmpty), let container = Self.token(source.container) {
-                containers.append(container)
+        let row = AdministrationAnalyticsCategoryItem(item: item, offset: offset)
+        for dimension in Dimension.technical {
+            let values = item.technicalValues(in: dimension, isBook: kind == "books")
+            add(values, to: dimension)
+            if let row {
+                for key in Set(values) { matchingItems[dimension, default: [:]][key, default: []].append(row) }
             }
-            let streams = source.streams ?? []
-            add(streams.filter { Self.token($0.type) == "AUDIO" }.compactMap { Self.token($0.codec) }, to: .audioCodecs)
         }
-        if containers.isEmpty, let format = (kind == "books" ? Self.bookFormat(item.path) : nil) ?? Self.token(item.container) {
-            containers.append(format)
-        }
-        add(containers, to: .containers)
     }
 
     private mutating func add(_ values: [String], to dimension: Dimension, oncePerItem: Bool = false) {
@@ -164,18 +157,6 @@ struct AdministrationLibraryInsights: Sendable {
             spellings[dimension, default: [:]][key] = first
             details[dimension, default: [:]][first, default: 0] += 1
         }
-    }
-
-    fileprivate static func token(_ value: String?) -> String? {
-        value?.split(whereSeparator: { $0.isWhitespace || ",;|/".contains($0) }).first?.uppercased()
-    }
-
-    private static func bookFormat(_ path: String?) -> String? {
-        guard let path else { return nil }
-        let suffix = (path.replacingOccurrences(of: "\\", with: "/") as NSString).pathExtension.uppercased()
-        let formats = ["EPUB", "PDF", "CBR", "CBZ", "CB7", "CBT", "CBA", "MOBI", "AZW", "AZW3", "FB2", "DJVU",
-                       "M4B", "MP3", "AAC", "FLAC", "OPUS", "OGG", "WAV"]
-        return formats.contains(suffix) ? suffix : nil
     }
 
     private static func runtime(_ ticks: Int64) -> String {
@@ -232,11 +213,46 @@ private struct AdministrationAnalyticsItem: Decodable {
     let container: String?
     let sources: [Source]?
 
-    var videoCodecs: [String] {
-        (sources ?? []).flatMap { source in
-            (source.streams ?? []).filter { AdministrationLibraryInsights.token($0.type) == "VIDEO" }
-                .compactMap { AdministrationLibraryInsights.token($0.codec) }
+    func technicalValues(in dimension: AdministrationLibraryInsights.Dimension, isBook: Bool) -> [String] {
+        switch dimension {
+        case .containers: containers(isBook: isBook)
+        case .videoCodecs: codecs(streamType: "VIDEO")
+        case .audioCodecs: codecs(streamType: "AUDIO")
+        default: []
         }
+    }
+
+    private func codecs(streamType: String) -> [String] {
+        (sources ?? []).flatMap { source in
+            (source.streams ?? []).filter { Self.token($0.type) == streamType }.compactMap { Self.token($0.codec) }
+        }
+    }
+
+    private func containers(isBook: Bool) -> [String] {
+        var values: [String] = []
+        for source in sources ?? [] {
+            if let format = isBook ? Self.bookFormat(source.path) : nil {
+                values.append(format)
+            } else if (!isBook || values.isEmpty), let value = Self.token(source.container) {
+                values.append(value)
+            }
+        }
+        if values.isEmpty, let value = (isBook ? Self.bookFormat(path) : nil) ?? Self.token(container) {
+            values.append(value)
+        }
+        return values
+    }
+
+    private static func token(_ value: String?) -> String? {
+        value?.split(whereSeparator: { $0.isWhitespace || ",;|/".contains($0) }).first?.uppercased()
+    }
+
+    private static func bookFormat(_ path: String?) -> String? {
+        guard let path else { return nil }
+        let suffix = (path.replacingOccurrences(of: "\\", with: "/") as NSString).pathExtension.uppercased()
+        let formats = ["EPUB", "PDF", "CBR", "CBZ", "CB7", "CBT", "CBA", "MOBI", "AZW", "AZW3", "FB2", "DJVU",
+                       "M4B", "MP3", "AAC", "FLAC", "OPUS", "OGG", "WAV"]
+        return formats.contains(suffix) ? suffix : nil
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -297,35 +313,36 @@ extension ServerAdministrationClient {
         return result
     }
 
-    func authorizeCodecCategory(_ category: AdministrationVideoCodecCategory,
+    func authorizeAnalyticsCategory(_ category: AdministrationAnalyticsCategory,
                                 isCurrent: @escaping CurrentScope = { true }) async throws {
         guard category.accountID == currentAccountID else { throw CancellationError() }
         _ = try await analyticsLibrary(category.library, isCurrent: isCurrent)
     }
 
-    func verifyCodecEditorItem(_ item: AdministrationVideoCodecItem, in category: AdministrationVideoCodecCategory,
+    func verifyAnalyticsEditorItem(_ item: AdministrationAnalyticsCategoryItem, in category: AdministrationAnalyticsCategory,
                                isCurrent: @escaping CurrentScope = { true }) async throws {
         guard category.accountID == currentAccountID else { throw CancellationError() }
         guard category.items.contains(item), TitleMetadataDraft.canEdit(kind: providerKind, itemType: item.type, kidsMode: false)
-        else { throw AdministrationCodecError.changed }
+        else { throw AdministrationAnalyticsCategoryError.changed }
 
         let library = try await analyticsLibrary(category.library, isCurrent: isCurrent)
         let page = try await analyticsPage(for: library, startingAt: item.offset, isCurrent: isCurrent)
         // The scoped page proves current membership even when a provider treats an explicit IDs filter separately.
-        guard page.total >= item.offset else { throw AdministrationCodecError.changed }
+        guard page.total >= item.offset else { throw AdministrationAnalyticsCategoryError.changed }
         guard page.items.count == min(AdministrationAnalyticsPage.size, page.total - item.offset) else {
             throw MediaServerError.invalidResponse
         }
         let matches = page.items.filter { $0.id.utf8.elementsEqual(item.id.utf8) }
         guard matches.count == 1, let latest = matches.first, latest.type == item.type,
-              latest.videoCodecs.contains(category.key) else { throw AdministrationCodecError.changed }
+              latest.technicalValues(in: category.dimension, isBook: library.kind == "books").contains(category.key)
+        else { throw AdministrationAnalyticsCategoryError.changed }
     }
 
     private func analyticsLibrary(_ library: AdministrationLibraryAnalytics,
                                   isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryAnalytics {
         let inventory = try await analyticsInventory(isCurrent: isCurrent)
         guard let current = inventory.first(where: { $0.id.utf8.elementsEqual(library.id.utf8) && $0.kind == library.kind }),
-              !current.insightTypes.isEmpty else { throw AdministrationCodecError.changed }
+              !current.insightTypes.isEmpty else { throw AdministrationAnalyticsCategoryError.changed }
         return current
     }
 
@@ -484,14 +501,14 @@ private struct AdministrationLibraryAnalyticsView: View {
                                         return lhs.localizedStandardCompare(rhs) == .orderedAscending
                                     }, id: \.self) { key in
                                         let count = (values[key] ?? 0).formatted()
-                                        if dimension == .videoCodecs, let category = insights.videoCodecCategory(key) {
+                                        if let category = insights.category(dimension, key: key) {
                                             NavigationLink { [isCurrent] in
-                                                AdministrationVideoCodecView(client: client, selection: category,
+                                                AdministrationAnalyticsCategoryView(client: client, selection: category,
                                                                              isCurrent: { @MainActor @Sendable in isCurrent() })
                                             } label: {
                                                 LabeledContent(key, value: count)
                                             }
-                                            .accessibilityIdentifier("admin.analytics.codec.\(key)")
+                                            .accessibilityIdentifier(category.accessibilityID)
                                         } else {
                                             LabeledContent(key, value: count)
                                         }
@@ -529,20 +546,20 @@ private struct AdministrationLibraryAnalyticsView: View {
     }
 }
 
-private struct AdministrationVideoCodecView: View {
+private struct AdministrationAnalyticsCategoryView: View {
     let client: ServerAdministrationClient
-    let selection: AdministrationVideoCodecCategory
+    let selection: AdministrationAnalyticsCategory
     let isCurrent: ServerAdministrationClient.CurrentScope
 
     @Environment(\.kidsModePolicy) private var kidsModePolicy
-    @State private var category: AdministrationVideoCodecCategory?
+    @State private var category: AdministrationAnalyticsCategory?
     @State private var loaded = false
     @State private var refreshing = false
     @State private var revision = 0
     @State private var issue: AdministrationAnalyticsIssue?
     @State private var noLongerMatches = false
     @State private var authorization: Task<Void, Never>?
-    @State private var editing: AdministrationVideoCodecItem?
+    @State private var editing: AdministrationAnalyticsCategoryItem?
 
     var body: some View {
         List {
@@ -551,17 +568,21 @@ private struct AdministrationVideoCodecView: View {
                     issue.content { revision += 1 }
                 } else if loaded {
                     if let category, !category.items.isEmpty {
-                        ForEach(category.items) { item in
-                            Button { open(item, in: category) } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(item.name)
-                                    let subtitle = [item.parentName, item.year.map(String.init)].compactMap { $0 }
-                                        .joined(separator: " · ")
-                                    if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
+                        Section {
+                            ForEach(category.items) { item in
+                                Button { open(item, in: category) } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(item.name)
+                                        let subtitle = [item.parentName, item.year.map(String.init)].compactMap { $0 }
+                                            .joined(separator: " · ")
+                                        if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
+                                    }
                                 }
+                                .disabled(authorization != nil || !kidsModePolicy.allows(.editLibrary))
+                                .accessibilityIdentifier("admin.analytics.item.\(item.id)")
                             }
-                            .disabled(authorization != nil || !kidsModePolicy.allows(.editLibrary))
-                            .accessibilityIdentifier("admin.analytics.item.\(item.id)")
+                        } header: {
+                            Text(category.dimension.title)
                         }
                     } else {
                         ContentUnavailableView("No Matching Titles", systemImage: "film")
@@ -582,7 +603,7 @@ private struct AdministrationVideoCodecView: View {
             Button("OK", role: .cancel) {}
             Button("Refresh", action: refresh)
         } message: {
-            Text("Refresh the codec results to see the current titles in this library.")
+            Text("Refresh the results to see the current titles in this library.")
         }
         .sheet(item: $editing) { item in
             TitleMetadataEditorView(client: client, itemID: item.id, expectedType: item.type,
@@ -602,13 +623,13 @@ private struct AdministrationVideoCodecView: View {
         loaded = false
         if issue != .permission { issue = nil }
         do {
-            let result: AdministrationVideoCodecCategory?
+            let result: AdministrationAnalyticsCategory?
             if refreshing {
                 let insights = try await client.libraryAnalyticsInsights(for: selection.library, isCurrent: isCurrent)
-                result = insights.videoCodecCategory(selection.key)
+                result = insights.category(selection.dimension, key: selection.key)
             } else {
                 let existing = category ?? selection
-                try await client.authorizeCodecCategory(existing, isCurrent: isCurrent)
+                try await client.authorizeAnalyticsCategory(existing, isCurrent: isCurrent)
                 result = existing
             }
             guard !Task.isCancelled, isCurrent(), self.revision == revision else { return }
@@ -624,19 +645,19 @@ private struct AdministrationVideoCodecView: View {
         }
     }
 
-    private func open(_ item: AdministrationVideoCodecItem, in category: AdministrationVideoCodecCategory) {
+    private func open(_ item: AdministrationAnalyticsCategoryItem, in category: AdministrationAnalyticsCategory) {
         guard isCurrent(), kidsModePolicy.allows(.editLibrary), authorization == nil, editing == nil else { return }
         authorization = Task {
             defer { authorization = nil }
             do {
-                try await client.verifyCodecEditorItem(item, in: category, isCurrent: {
+                try await client.verifyAnalyticsEditorItem(item, in: category, isCurrent: {
                     isCurrent() && kidsModePolicy.allows(.editLibrary)
                 })
                 guard !Task.isCancelled, isCurrent(), kidsModePolicy.allows(.editLibrary) else { return }
                 editing = item
             } catch is CancellationError {
                 return
-            } catch AdministrationCodecError.changed {
+            } catch AdministrationAnalyticsCategoryError.changed {
                 guard !Task.isCancelled, isCurrent() else { return }
                 noLongerMatches = true
             } catch {

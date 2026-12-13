@@ -432,6 +432,8 @@ Run `python3 native-apple/Integration/run-admin-library-analytics-fixture.py` an
 
 Pass `--codec-drilldown` to that fixture for `AdministrationMediaSummaryUITests/testContentAnalyticsCodecListsAuthorizedItemsAndOpensExactMetadataEditor`. It verifies that a video-codec row reuses the completed library pages, an item that changes codec or moves pages cannot open the editor from a stale result, and a refreshed result opens the exact title’s existing editor. The fixture records read-only requests for each editor handoff.
 
+Pass `--technical-drilldown` for `AdministrationMediaSummaryUITests/testContentAnalyticsKeepsIdenticalAudioAndContainerKeysInTheirOwnDimensions`. The fixture presents AAC as an audio codec and a container on different titles, each with its own editor handoff. It also changes the matching dimension on the signed iPhone and verifies that the original selection is rejected.
+
 ## Administrator Backups fixture
 
 Run `python3 native-apple/Integration/run-admin-backups-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_BACKUPS_FIXTURE_URL` to the printed URL for `MoonfinNativeUITests/AdministrationBackupsUITests`. Start with a clean iPhone simulator and a fresh fixture for each case. The fixture records authorized Jellyfin list and manifest reads, serves absent and deleted archives, and can hold a manifest while the app leaves the administrator profile.

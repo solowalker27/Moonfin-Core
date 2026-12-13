@@ -118,17 +118,19 @@ class CodecFixture(Fixture):
             with self.lock:
                 self.metadata_reads.append(path)
                 accepted = 'Token="fixture-admin"' in auth and not self.revoked.is_set()
-                title = "film-0" if self.moved.is_set() else "film-300"
-                if path == f"/Users/admin/Items/{title}" and accepted:
-                    fields = {"Fields": ["Overview,Genres,People,DateCreated,ProviderIds"]}
-                    if parse_qs(target.query) == fields:
-                        name = "Night Film" if self.moved.is_set() else "Late HEVC Film"
-                        return self.reply({"Id": title, "Type": "Movie", "Name": name})
-                if path == f"/Items/{title}/MetadataEditor" and not target.query and accepted:
-                    return self.reply({"ExternalIdInfos": []})
+                for title, name in self.editor_items().items() if accepted else ():
+                    if path == f"/Users/admin/Items/{title}":
+                        fields = {"Fields": ["Overview,Genres,People,DateCreated,ProviderIds"]}
+                        if parse_qs(target.query) == fields:
+                            return self.reply({"Id": title, "Type": "Movie", "Name": name})
+                    if path == f"/Items/{title}/MetadataEditor" and not target.query:
+                        return self.reply({"ExternalIdInfos": []})
                 self.rejected.append(f"Unexpected metadata read: {path}")
                 return self.reply({}, 403)
         return super().do_GET()
+
+    def editor_items(self):
+        return {"film-0": "Night Film"} if self.moved.is_set() else {"film-300": "Late HEVC Film"}
 
     def insights_page(self, start):
         rows = []
@@ -152,11 +154,45 @@ class CodecFixture(Fixture):
             return
 
 
+class TechnicalFixture(CodecFixture):
+    def editor_items(self):
+        return {} if self.changed.is_set() else {"film-0": "Audio Match", "film-300": "Container Match"}
+
+    def insights_page(self, start):
+        rows = []
+        changed = self.changed.is_set()
+        for index in range(start, min(start + 300, 301)):
+            name = {0: "Audio Match", 1: "Video-only Token", 2: "Subtitle-only Token",
+                    300: "Container Match"}.get(index, f"Film {index}")
+            streams = [{"Type": "Video", "Codec": "aac" if index == 1 else "hevc"}]
+            audio_match = index == (300 if changed else 0)
+            container_match = index == (0 if changed else 300)
+            streams.append({"Type": "Audio", "Codec": "aAc" if audio_match else "ac3"})
+            if audio_match:
+                streams.append({"Type": "Audio", "Codec": "AAC"})
+            if index == 2:
+                streams.append({"Type": "Subtitle", "Codec": "AAC"})
+            sources = [{"MediaStreams": streams}]
+            row = {"Id": f"film-{index}", "Name": name, "Type": "Movie", "MediaSources": sources}
+            if container_match:
+                row["Container"] = "aac,adts"
+            else:
+                sources[0]["Container"] = "mkv"
+                row["Container"] = "aac"
+            rows.append(row)
+        try:
+            return self.reply({"Items": rows, "TotalRecordCount": 301})
+        except (BrokenPipeError, ConnectionResetError):
+            return
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--codec-drilldown", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--codec-drilldown", action="store_true")
+    mode.add_argument("--technical-drilldown", action="store_true")
     options = parser.parse_args()
-    handler = CodecFixture if options.codec_drilldown else Fixture
+    handler = TechnicalFixture if options.technical_drilldown else CodecFixture if options.codec_drilldown else Fixture
     with BASE["ThreadingHTTPServer"](("127.0.0.1", 0), handler) as server:
         print(f"MOONFIN_ADMIN_LIBRARY_ANALYTICS_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

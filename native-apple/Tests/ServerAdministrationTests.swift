@@ -406,10 +406,10 @@ final class ServerAdministrationTests: XCTestCase {
             let library = try XCTUnwrap(libraries.first)
             let insights = try await client.libraryAnalyticsInsights(for: library)
             XCTAssertEqual(insights.details[.videoCodecs]?["HEVC"], 3)
-            XCTAssertNil(insights.videoCodecCategory("unlisted"))
-            let category = try XCTUnwrap(insights.videoCodecCategory("HEVC"))
+            XCTAssertNil(insights.category(.videoCodecs, key: "unlisted"))
+            let category = try XCTUnwrap(insights.category(.videoCodecs, key: "HEVC"))
             XCTAssertEqual(category.dimension, .videoCodecs)
-            try await client.authorizeCodecCategory(category)
+            try await client.authorizeAnalyticsCategory(category)
             let items = category.items
             XCTAssertEqual(items.map(\.id), ["film-0", "film-300"])
             XCTAssertEqual(items.map(\.name), ["Night Film", "Late HEVC Film"])
@@ -417,10 +417,10 @@ final class ServerAdministrationTests: XCTestCase {
             XCTAssertEqual(originalPages, ["0", "300"], "Opening a codec reuses the library’s existing pages.")
 
             do {
-                try await client.verifyCodecEditorItem(items[0], in: category)
+                try await client.verifyAnalyticsEditorItem(items[0], in: category)
                 XCTFail("An item that only has audio HEVC no longer belongs to the video codec results.")
-            } catch AdministrationCodecError.changed {}
-            try await client.verifyCodecEditorItem(items[1], in: category)
+            } catch AdministrationAnalyticsCategoryError.changed {}
+            try await client.verifyAnalyticsEditorItem(items[1], in: category)
             let readbackPages = await trace.requests.filter { $0.query["StartIndex"] != nil }
             XCTAssertEqual(readbackPages.map(\.query), [0, 300, 0, 300].map {
                 Self.analyticsQuery(parent: "m1", types: "Movie", start: $0, emby: kind == .emby)
@@ -455,15 +455,15 @@ final class ServerAdministrationTests: XCTestCase {
         }
         let libraries = try await client.libraryAnalyticsCounts()
         let insights = try await client.libraryAnalyticsInsights(for: try XCTUnwrap(libraries.first))
-        let category = try XCTUnwrap(insights.videoCodecCategory("HEVC"))
-        try await client.authorizeCodecCategory(category, isCurrent: { scope.current })
+        let category = try XCTUnwrap(insights.category(.videoCodecs, key: "HEVC"))
+        try await client.authorizeAnalyticsCategory(category, isCurrent: { scope.current })
         let items = category.items
         do {
-            try await client.verifyCodecEditorItem(items[1], in: category, isCurrent: { scope.current })
+            try await client.verifyAnalyticsEditorItem(items[1], in: category, isCurrent: { scope.current })
             XCTFail("A library that changed its identity cannot hand off a cached row.")
-        } catch AdministrationCodecError.changed {}
+        } catch AdministrationAnalyticsCategoryError.changed {}
         do {
-            try await client.verifyCodecEditorItem(items[1], in: category, isCurrent: { scope.current })
+            try await client.verifyAnalyticsEditorItem(items[1], in: category, isCurrent: { scope.current })
             XCTFail("A page received after the current profile changes must not open an editor.")
         } catch is CancellationError {}
         let requests = await trace.requests
@@ -481,6 +481,108 @@ final class ServerAdministrationTests: XCTestCase {
             if first { streams.append(["Type": "Video", "Codec": "HEVC"]) }
             if index == 1 || (index == 0 && changeFirst) { streams.append(["Type": "Audio", "Codec": "hevc"]) }
             return ["Id": "film-\(index)", "Name": name, "Type": "Movie", "MediaSources": [["MediaStreams": streams]]]
+        }
+        return try JSONSerialization.data(withJSONObject: ["Items": rows, "TotalRecordCount": 301])
+    }
+
+    func testContentAnalyticsSeparatesEqualTechnicalKeysAndRechecksEachDimension() async throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let trace = MediaSummaryTrace()
+            let inventory = #"[{"ItemId":"m1","Name":"Films","CollectionType":"movies"}]"#
+            let client = makeClient(kind: kind) { request in
+                try Self.assertReadRequest(request)
+                await trace.record(request)
+                switch request.url?.path {
+                case kind == .emby ? "/media/Users/current" : "/media/Users/Me": return Self.adminPolicy
+                case kind == .emby ? "/media/Library/VirtualFolders/Query" : "/media/Library/VirtualFolders":
+                    return Data((kind == .emby ? "{\"Items\":\(inventory)}" : inventory).utf8)
+                case "/media/Items":
+                    let fields = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems ?? []
+                    guard let offset = fields.first(where: { $0.name == "StartIndex" })?.value else {
+                        return Data(#"{"TotalRecordCount":301}"#.utf8)
+                    }
+                    let reads = await trace.requests.filter { $0.query["StartIndex"] == offset }.count
+                    return try Self.technicalPage(start: Int(offset) ?? 0, changed: reads == 2)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.libraryAnalyticsCounts()
+            let insights = try await client.libraryAnalyticsInsights(for: try XCTUnwrap(libraries.first))
+            XCTAssertEqual(insights.details[.audioCodecs]?["AAC"], 2)
+            XCTAssertEqual(insights.details[.containers]?["AAC"], 1)
+            XCTAssertNil(insights.category(.genres, key: "AAC"))
+            let audio = try XCTUnwrap(insights.category(.audioCodecs, key: "AAC"))
+            let container = try XCTUnwrap(insights.category(.containers, key: "AAC"))
+            let video = try XCTUnwrap(insights.category(.videoCodecs, key: "AAC"))
+            XCTAssertEqual([audio.dimension, container.dimension, video.dimension], [.audioCodecs, .containers, .videoCodecs])
+            XCTAssertEqual([audio.key, container.key, video.key], ["AAC", "AAC", "AAC"])
+            XCTAssertEqual(audio.items.map(\.id), ["film-0"])
+            XCTAssertEqual(container.items.map(\.id), ["film-300"])
+            XCTAssertEqual(video.items.map(\.id), ["film-1"])
+            try await client.authorizeAnalyticsCategory(audio)
+            try await client.authorizeAnalyticsCategory(container)
+            let original = await trace.requests.compactMap { $0.query["StartIndex"] }
+            XCTAssertEqual(original, ["0", "300"], "Opening each category reuses the completed library pages.")
+
+            do {
+                try await client.verifyAnalyticsEditorItem(container.items[0], in: audio)
+                XCTFail("Equal labels cannot authorize a row in another dimension.")
+            } catch AdministrationAnalyticsCategoryError.changed {}
+            let crossDimension = await trace.requests.compactMap { $0.query["StartIndex"] }
+            XCTAssertEqual(crossDimension, original)
+            for category in [audio, container] {
+                let chosen = try XCTUnwrap(category.items.first)
+                do {
+                    try await client.verifyAnalyticsEditorItem(chosen, in: category)
+                    XCTFail("The fresh row only matches the other dimension.")
+                } catch AdministrationAnalyticsCategoryError.changed {}
+                try await client.verifyAnalyticsEditorItem(chosen, in: category)
+            }
+            let final = await trace.requests.filter { $0.query["StartIndex"] != nil }.map(\.query)
+            XCTAssertEqual(final, [0, 300, 0, 0, 300, 300].map {
+                Self.analyticsQuery(parent: "m1", types: "Movie", start: $0, emby: kind == .emby)
+            })
+        }
+    }
+
+    func testContentAnalyticsContainerKeepsBookPathFormatForExactEditorProof() async throws {
+        let trace = MediaSummaryTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            try Self.assertReadRequest(request)
+            await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/Me": return Self.adminPolicy
+            case "/media/Library/VirtualFolders":
+                return Data(#"[{"ItemId":"b1","Name":"Books","CollectionType":"books"}]"#.utf8)
+            case "/media/Items":
+                return Data(#"{"TotalRecordCount":1,"Items":[{"Id":"book-1","Name":"Novel","Type":"Book","Container":"mp3","MediaSources":[{"Path":"C:\\Books\\Novel.EPUB","Container":"m4b"}]}]}"#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let libraries = try await client.libraryAnalyticsCounts()
+        let insights = try await client.libraryAnalyticsInsights(for: try XCTUnwrap(libraries.first))
+        XCTAssertEqual(insights.details[.containers], ["EPUB": 1])
+        XCTAssertNil(insights.category(.containers, key: "M4B"))
+        let category = try XCTUnwrap(insights.category(.containers, key: "EPUB"))
+        let book = try XCTUnwrap(category.items.first)
+        XCTAssertEqual(book.id, "book-1")
+        try await client.verifyAnalyticsEditorItem(book, in: category)
+        let queries = await trace.requests.filter { $0.query["StartIndex"] != nil }.map(\.query)
+        XCTAssertEqual(queries.map { $0["Fields"] }, ["Genres,People,Path,MediaSources", "Genres,People,Path,MediaSources"])
+        XCTAssertTrue(queries.allSatisfy { $0["ParentId"] == "b1" && $0["IncludeItemTypes"] == "Book,AudioBook" })
+    }
+
+    private static func technicalPage(start: Int, changed: Bool) throws -> Data {
+        let rows: [[String: Any]] = (start..<min(start + 300, 301)).map { index in
+            let audio = index == (changed ? 300 : 0)
+            let container = index == (changed ? 0 : 300)
+            let streams = [["Type": "Video", "Codec": index == 1 ? "AAC" : "hevc"],
+                           ["Type": "Audio", "Codec": audio ? "aac" : "ac3"],
+                           ["Type": audio ? "Audio" : "Subtitle", "Codec": "AaC"]]
+            var source: [String: Any] = ["MediaStreams": streams]
+            if !container { source["Container"] = "mkv" }
+            return ["Id": "film-\(index)", "Name": "Film \(index)", "Type": "Movie", "MediaSources": [source],
+                    "Container": "aAc,adts"]
         }
         return try JSONSerialization.data(withJSONObject: ["Items": rows, "TotalRecordCount": 301])
     }

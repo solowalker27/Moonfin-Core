@@ -1174,6 +1174,100 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testContentAnalyticsKeepsIdenticalAudioAndContainerKeysInTheirOwnDimensions() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_LIBRARY_ANALYTICS_FIXTURE_URL"],
+              let fixture = URL(string: input), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated administrator technical drill-down fixture.")
+        }
+        let app = openFixtureAnalytics(fixture)
+        tap(app.buttons["admin.analytics.library.m1"], in: app)
+        XCTAssertTrue(app.navigationBars["Films"].waitForExistence(timeout: 10))
+        let audioHeader = app.staticTexts["Audio Codecs"].firstMatch
+        for _ in 0..<8 where !audioHeader.exists { app.swipeUp() }
+        XCTAssertTrue(audioHeader.waitForExistence(timeout: 12), app.debugDescription)
+        let audio = app.buttons["admin.analytics.audioCodecs.AAC"].firstMatch
+        XCTAssertTrue(audio.waitForExistence(timeout: 6), "An authorized audio codec should open its matching titles.")
+        tap(audio, in: app)
+
+        struct TechnicalReceipt: Decodable {
+            struct Read: Decodable { let path: String; let query: [String: [String]] }
+            let reads: [Read]
+            let metadataReads: [String]
+            let writes: [Receipt.Write]
+            let rejected: [String]
+            var pages: [String] { reads.compactMap { $0.query["StartIndex"]?.first } }
+        }
+        func call(_ command: String) async throws -> Data {
+            let url = fixture.appendingPathComponent("codec-fixture/\(command)")
+            let (data, response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> TechnicalReceipt {
+            try JSONDecoder().decode(TechnicalReceipt.self, from: try await call("state"))
+        }
+        let audioItem = app.buttons["admin.analytics.item.film-0"].firstMatch
+        let containerItem = app.buttons["admin.analytics.item.film-300"].firstMatch
+        let editor = app.navigationBars["Edit Metadata"]
+        let title = app.textFields["metadata.field.Name"]
+        let category = app.navigationBars["AAC"]
+        func rejectChangedItem(_ item: XCUIElement) async throws {
+            let previous = try await state()
+            _ = try await call("change-codec")
+            tap(item, in: app)
+            let changed = app.alerts["Title No Longer Matches"]
+            XCTAssertTrue(changed.waitForExistence(timeout: 10))
+            tap(changed.buttons["OK"], in: app)
+            let current = try await state()
+            XCTAssertEqual(current.metadataReads, previous.metadataReads)
+            XCTAssertEqual(current.pages.count, previous.pages.count + 1)
+            XCTAssertFalse(editor.exists)
+            _ = try await call("restore")
+        }
+        func openAndClose(_ item: XCUIElement, name: String, dimension: String) {
+            tap(item, in: app)
+            XCTAssertTrue(editor.waitForExistence(timeout: 12))
+            XCTAssertTrue(title.waitForExistence(timeout: 10))
+            XCTAssertEqual(title.value as? String, name)
+            XCTAssertFalse(app.buttons["metadata.save"].isEnabled)
+            tap(editor.buttons["Cancel"], in: app)
+            XCTAssertTrue(category.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.staticTexts[dimension].exists)
+            XCTAssertTrue(item.exists)
+        }
+
+        XCTAssertTrue(category.waitForExistence(timeout: 10))
+        XCTAssertTrue(audioItem.waitForExistence(timeout: 10))
+        XCTAssertFalse(containerItem.exists)
+        XCTAssertFalse(app.buttons["admin.analytics.item.film-1"].exists)
+        XCTAssertFalse(app.buttons["admin.analytics.item.film-2"].exists)
+        let audioList = try await state()
+        XCTAssertEqual(audioList.pages, ["0", "300"])
+        try await rejectChangedItem(audioItem)
+        openAndClose(audioItem, name: "Audio Match", dimension: "Audio Codecs")
+        let afterAudio = try await state()
+        XCTAssertEqual(afterAudio.pages, ["0", "300", "0", "0"])
+        XCTAssertEqual(afterAudio.metadataReads, ["/Users/admin/Items/film-0", "/Items/film-0/MetadataEditor"])
+
+        tap(category.buttons["BackButton"].firstMatch, in: app)
+        let container = app.buttons["admin.analytics.containers.AAC"].firstMatch
+        tap(container, in: app)
+        XCTAssertTrue(category.waitForExistence(timeout: 10))
+        XCTAssertTrue(containerItem.waitForExistence(timeout: 10))
+        XCTAssertFalse(audioItem.exists)
+        let containerList = try await state()
+        XCTAssertEqual(containerList.pages, afterAudio.pages + ["0", "300"])
+        try await rejectChangedItem(containerItem)
+        openAndClose(containerItem, name: "Container Match", dimension: "Containers")
+        let final = try await state()
+        XCTAssertEqual(final.pages, containerList.pages + ["300", "300"])
+        XCTAssertEqual(final.metadataReads, afterAudio.metadataReads + ["/Users/admin/Items/film-300", "/Items/film-300/MetadataEditor"])
+        XCTAssertTrue(final.reads.allSatisfy { $0.path == "/Items" && $0.query["ParentId"]?.count == 1 })
+        XCTAssertTrue(final.rejected.isEmpty)
+        XCTAssertTrue(final.writes.isEmpty)
+    }
+
+    @MainActor
     private func openFixtureAnalytics(_ fixture: URL) -> XCUIApplication {
         let app = launch()
         let address = app.textFields["login.address"]
