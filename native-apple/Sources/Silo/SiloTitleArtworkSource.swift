@@ -65,7 +65,7 @@ struct SiloTitleArtworkSource: RemoteTitleArtworkSource {
         guard itemID.utf8.elementsEqual(self.itemID.utf8), remoteKinds(for: kind.rawValue).contains(type),
               let serverType = serverType(for: type) else { throw TitleArtworkError.unavailableCategory }
         try await requireCurrent(isCurrent)
-        try await server.requireArtworkAccess(forProfile: profile)
+        try await server.requireItemAdministration(forProfile: profile)
         let canonical = try await server.detail(id: itemID, fresh: true, forProfile: profile)
         guard canonical.id.utf8.elementsEqual(itemID.utf8), canonical.kind == kind else { throw SiloClientError.invalidItem }
 
@@ -106,7 +106,7 @@ struct SiloTitleArtworkSource: RemoteTitleArtworkSource {
         }
         let fresh = try await remoteImages(itemID: itemID, type: image.type, isCurrent: isCurrent)
         guard fresh.images.contains(where: { $0.id == image.id }) else { throw TitleArtworkError.changed }
-        try await server.requireArtworkAccess(forProfile: profile)
+        try await server.requireItemAdministration(forProfile: profile)
         try await requireCurrent(isCurrent)
 
         let selection = Selection(originalURL: originalURL, type: type,

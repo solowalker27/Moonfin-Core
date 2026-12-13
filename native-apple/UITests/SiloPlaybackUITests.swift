@@ -7,6 +7,79 @@ import UIKit
 
 final class SiloPlaybackUITests: XCTestCase {
     @MainActor
+    func testSiloRefreshQueuesOnlyTheConfirmedModeWithFreshAdministratorAndTitle() async throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_REFRESH_FIXTURE_URL"],
+              let address = URL(string: input), address.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Silo metadata refresh fixture.")
+        }
+        continueAfterFailure = false
+        let app = signIntoCredentialFixture(at: address)
+        tap(app.buttons["silo.library.1"])
+        tap(app.buttons["silo.title.movie-fixture"])
+        let refresh = app.buttons["silo.metadata.refresh"]
+        XCTAssertTrue(refresh.waitForExistence(timeout: 12), "The primary Silo administrator needs metadata refresh.")
+        XCTAssertFalse(app.buttons["Edit Metadata"].exists)
+
+        struct Receipt: Decodable {
+            let writes: [[String: String]]
+            let jobs: [String]
+            let unexpectedRequests: [String]
+            let accountReads: Int
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: address.appendingPathComponent("fixture/refresh-receipt"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func change(_ state: String) async throws {
+            let (_, response) = try await URLSession.shared.data(
+                from: address.appendingPathComponent("fixture/refresh-state/\(state)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+        func expectPermissionFailure(_ state: String) async throws {
+            try await change(state)
+            tap(app.buttons["silo.metadata.refresh.submit"])
+            XCTAssertTrue(app.alerts["Couldn’t Request Refresh"].waitForExistence(timeout: 10))
+            let declined = try await receipt()
+            XCTAssertTrue(declined.writes.isEmpty, "Authorization and canonical title checks must run before POST.")
+            tap(app.alerts.buttons["OK"])
+        }
+        func expectJobRequest() {
+            XCTAssertTrue(app.alerts["Refresh Requested"].waitForExistence(timeout: 12))
+            XCTAssertTrue(app.staticTexts["Silo accepted the job. Metadata will appear as the server updates the title."].exists)
+            tap(app.alerts.buttons["Done"])
+        }
+
+        tap(refresh)
+        tap(app.buttons["silo.metadata.refresh.cancel"])
+        let cancelled = try await receipt()
+        XCTAssertTrue(cancelled.writes.isEmpty)
+
+        tap(refresh)
+        tap(app.buttons["silo.metadata.refresh.mode"])
+        tap(app.buttons["Complete"])
+        try await expectPermissionFailure("not-admin")
+        try await expectPermissionFailure("wrong-kind")
+        try await change("correct-kind")
+        tap(app.buttons["silo.metadata.refresh.submit"])
+        expectJobRequest()
+
+        tap(refresh)
+        tap(app.buttons["silo.metadata.refresh.submit"])
+        expectJobRequest()
+
+        tap(refresh)
+        try await change("bad-ack")
+        tap(app.buttons["silo.metadata.refresh.submit"])
+        XCTAssertTrue(app.alerts["Couldn’t Request Refresh"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.alerts["Refresh Requested"].exists)
+        let recorded = try await receipt()
+        XCTAssertEqual(recorded.writes, [["mode": "complete"], ["mode": "quick"], ["mode": "quick"]])
+        XCTAssertEqual(recorded.jobs, ["job-complete", "job-quick"])
+        XCTAssertTrue(recorded.unexpectedRequests.isEmpty)
+        XCTAssertGreaterThanOrEqual(recorded.accountReads, 6)
+    }
+
+    @MainActor
     func testSiloPrimaryAdministratorAppliesOnlyFreshCanonicalArtwork() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SILO_ARTWORK_FIXTURE_URL"],
               let address = URL(string: input), address.host() == "127.0.0.1" else {

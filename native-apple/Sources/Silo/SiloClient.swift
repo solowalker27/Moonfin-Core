@@ -467,8 +467,8 @@ actor SiloClient {
         profile.map { ProfileIdentity(id: $0.id, selection: profileSelection) }
     }
 
-    func requireArtworkAccess(forProfile expected: ProfileIdentity) async throws {
-        struct ArtworkAccount: Decodable {
+    func requireItemAdministration(forProfile expected: ProfileIdentity) async throws {
+        struct AdministratorAccount: Decodable {
             let id: String
             let role: String
             let passwordChangeRequired: Bool
@@ -486,7 +486,7 @@ actor SiloClient {
             }
         }
 
-        let account: ArtworkAccount = try await decoded(["account", "me"], scope: .account, fresh: true, forProfile: expected)
+        let account: AdministratorAccount = try await decoded(["account", "me"], scope: .account, fresh: true, forProfile: expected)
         guard activeProfile == expected else { throw CancellationError() }
         guard account.role == "admin", !account.passwordChangeRequired,
               persistence.map({ $0.0.accountID == account.id }) ?? true else { throw SiloClientError.http(403) }
@@ -494,6 +494,31 @@ actor SiloClient {
         let primary = profiles.items.filter(\.isPrimary)
         guard primary.count == 1, let selected = primary.first, selected.id == expected.id, !selected.isChild,
               !selected.hasPIN || profile?.proof?.isEmpty == false else { throw SiloClientError.http(403) }
+    }
+
+    enum MetadataRefreshMode: String, Sendable {
+        case quick, complete
+    }
+
+    func queueMetadataRefresh(_ title: SiloTitle, mode: MetadataRefreshMode, forProfile expected: ProfileIdentity,
+                              isCurrent: @escaping ServerAdministrationClient.CurrentScope) async throws {
+        guard await isCurrent(), activeProfile == expected, !Task.isCancelled else { throw CancellationError() }
+        guard [.movie, .series, .episode].contains(title.kind) else { throw SiloClientError.invalidItem }
+        try await requireItemAdministration(forProfile: expected)
+        let canonical = try await detail(id: title.id, fresh: true, forProfile: expected)
+        guard canonical.id.utf8.elementsEqual(title.id.utf8), canonical.kind == title.kind else {
+            throw SiloClientError.invalidItem
+        }
+        guard await isCurrent(), activeProfile == expected, !Task.isCancelled else { throw CancellationError() }
+
+        let body = try JSONEncoder().encode(["mode": mode.rawValue])
+        let response = try await send(["admin", "items", title.id, "refresh-metadata"], method: "POST", body: body,
+                                      retryUnauthorized: false, expectingStatus: 202, forProfile: expected)
+        struct QueuedJob: Decodable { let id: String }
+        guard let job = try? JSONDecoder().decode(QueuedJob.self, from: response),
+              !job.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw SiloClientError.invalidResponse
+        }
     }
 
     func publicArtworkPreviewURL(_ raw: String, forProfile expected: ProfileIdentity) -> URL? {
@@ -565,9 +590,10 @@ actor SiloClient {
     @discardableResult
     func send(_ path: [String], query: [URLQueryItem] = [], method: String = "GET",
               body: Data? = nil, scope: Scope = .profile, retryUnauthorized: Bool = true,
-              timeout: TimeInterval? = nil, fresh: Bool = false,
+              timeout: TimeInterval? = nil, fresh: Bool = false, expectingStatus: Int? = nil,
               forProfile expectedProfile: ProfileIdentity? = nil) async throws -> Data {
-        try await send(scope: scope, retryUnauthorized: retryUnauthorized, forProfile: expectedProfile) { access, profile in
+        try await send(scope: scope, retryUnauthorized: retryUnauthorized, expectingStatus: expectingStatus,
+                       forProfile: expectedProfile) { access, profile in
             var request = try request(path, query: query, method: method, body: body, access: access, profile: profile)
             if let timeout { request.timeoutInterval = timeout }
             if fresh {
@@ -623,7 +649,8 @@ actor SiloClient {
         }
     }
 
-    private func send(scope: Scope, retryUnauthorized: Bool = true, forProfile expectedProfile: ProfileIdentity?,
+    private func send(scope: Scope, retryUnauthorized: Bool = true, expectingStatus: Int? = nil,
+                      forProfile expectedProfile: ProfileIdentity?,
                       makeRequest: (String?, ProfileScope?) throws -> URLRequest) async throws -> Data {
         if let expectedProfile, activeProfile != expectedProfile { throw CancellationError() }
         let generation = loginGeneration
@@ -675,6 +702,7 @@ actor SiloClient {
                 }
                 throw SiloClientError.http(status)
             }
+            if let expectingStatus, status != expectingStatus { throw SiloClientError.invalidResponse }
             return data
         }
     }

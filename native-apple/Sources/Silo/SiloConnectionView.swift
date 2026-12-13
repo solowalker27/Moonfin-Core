@@ -1528,8 +1528,9 @@ struct SiloTitleView: View {
     @State private var updating = false
     @State private var updateError: String?
     @Environment(\.kidsModePolicy) private var kidsModePolicy
-    @State private var artworkAccess: TitleSectionRequest?
+    @State private var itemAdministrationAccess: TitleSectionRequest?
     @State private var showingArtwork = false
+    @State private var showingMetadataRefresh = false
     @State private var showingAddToCollection = false
 
     private var titleSectionRequest: TitleSectionRequest? {
@@ -1544,7 +1545,7 @@ struct SiloTitleView: View {
         return versions.first { $0.id == id }
     }
 
-    private var artworkRequest: TitleSectionRequest? {
+    private var itemAdministrationRequest: TitleSectionRequest? {
         kidsModePolicy.enabled ? nil : titleSectionRequest
     }
 
@@ -1580,11 +1581,15 @@ struct SiloTitleView: View {
                 if title.kind != .unknown {
                     actions(for: title)
                 }
-                if let artworkAccess, artworkAccess == artworkRequest {
+                if let itemAdministrationAccess, itemAdministrationAccess == itemAdministrationRequest {
                     Button("Edit Artwork", systemImage: "photo.on.rectangle.angled") {
                         showingArtwork = true
                     }
                     .accessibilityIdentifier("silo.artwork.edit")
+                    Button("Refresh Metadata", systemImage: "arrow.clockwise") {
+                        showingMetadataRefresh = true
+                    }
+                    .accessibilityIdentifier("silo.metadata.refresh")
                 }
                 collectionMembershipSection
                 if let detail, let detailsProfile, !detail.credits.isEmpty {
@@ -1641,12 +1646,12 @@ struct SiloTitleView: View {
             }
         }
         .sheet(isPresented: $showingArtwork) {
-            if let request = artworkAccess, request == artworkRequest, let detail {
+            if let request = itemAdministrationAccess, request == itemAdministrationRequest, let detail {
                 NavigationStack {
                     let source = SiloTitleArtworkSource(server: client, profile: request.profile,
                                                         itemID: request.titleID, kind: detail.kind)
                     RemoteTitleArtworkBrowser(client: source, itemID: request.titleID, itemType: detail.kind.rawValue,
-                                              isCurrent: { request == artworkRequest }) {
+                                              isCurrent: { request == itemAdministrationRequest }) {
                         Task { await load() }
                     }
                     .toolbar {
@@ -1657,13 +1662,19 @@ struct SiloTitleView: View {
                 }
             }
         }
-        .task(id: artworkRequest) {
-            artworkAccess = nil
-            guard let request = artworkRequest else { return }
+        .sheet(isPresented: $showingMetadataRefresh) {
+            if let request = itemAdministrationAccess, request == itemAdministrationRequest, let detail {
+                SiloMetadataRefreshView(client: client, title: detail, profile: request.profile,
+                                        isCurrent: { request == itemAdministrationRequest })
+            }
+        }
+        .task(id: itemAdministrationRequest) {
+            itemAdministrationAccess = nil
+            guard let request = itemAdministrationRequest else { return }
             do {
-                try await client.requireArtworkAccess(forProfile: request.profile)
-                guard !Task.isCancelled, artworkRequest == request else { return }
-                artworkAccess = request
+                try await client.requireItemAdministration(forProfile: request.profile)
+                guard !Task.isCancelled, itemAdministrationRequest == request else { return }
+                itemAdministrationAccess = request
             } catch {}
         }
         .fullScreenCover(item: $presentation, onDismiss: { Task { await load() } }) { selected in
