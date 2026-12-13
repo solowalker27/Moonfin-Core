@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Serve disposable named Jellyfin encoding settings and an Emby route-policy control."""
+
+import argparse
+from copy import deepcopy
+from http.server import ThreadingHTTPServer
+import json
+from pathlib import Path
+import runpy
+from urllib.parse import urlsplit
+
+
+BRANDING = runpy.run_path(str(Path(__file__).with_name("run-admin-branding-fixture.py")))
+ROUTE = "/System/Configuration/encoding"
+
+
+class EncodingFixture:
+    encoding = {
+        "AllowHevcEncoding": False,
+        "EncoderPreset": "fast",
+        "H264Crf": 2,
+        "EncodingThreadCount": -1,
+        "DeinterlaceMethod": "future-mode",
+        "MaxMuxingQueueSize": 2048,
+        "Future": {"generation": 1, "items": [None, True, "keep"]},
+    }
+    encoding_reads = 0
+    encoding_posts = []
+    encoding_rejections = []
+
+    def do_GET(self):
+        target = urlsplit(self.path)
+        path = target.path.removeprefix(self.prefix)
+        if path.startswith("/encoding-fixture/"):
+            return self.encoding_control(path.rsplit("/", 1)[-1])
+        if path != ROUTE:
+            return super().do_GET()
+        with self.lock:
+            if target.query or self.prefix or not self.is_admin() or self.revoked:
+                self.encoding_rejections.append(f"Unexpected {self.command} {path}")
+                return self.reply({}, 403)
+            type(self).encoding_reads += 1
+            return self.reply(self.encoding)
+
+    def do_POST(self):
+        target = urlsplit(self.path)
+        path = target.path.removeprefix(self.prefix)
+        if path != ROUTE:
+            return super().do_POST()
+        with self.lock:
+            if (target.query or self.prefix or not self.is_admin() or self.revoked
+                    or self.headers.get_content_type() != "application/json"):
+                self.encoding_rejections.append(f"Unexpected {self.command} {path}")
+                return self.reply({}, 403)
+            proposed = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.encoding_posts.append(deepcopy(proposed))
+            type(self).encoding = proposed
+            self.send_response(204)
+            self.end_headers()
+
+    def encoding_control(self, command):
+        with self.lock:
+            if command == "state":
+                return self.reply({"reads": self.encoding_reads, "posts": self.encoding_posts,
+                                   "rejected": self.encoding_rejections + self.rejected, "otherWrites": self.writes})
+            if command == "concurrent":
+                self.encoding["MaxMuxingQueueSize"] = 4096
+                self.encoding["Future"]["generation"] = 2
+            elif command == "revoke":
+                type(self).revoked = True
+            elif command == "restore":
+                type(self).revoked = False
+            else:
+                return self.reply({}, 404)
+            return self.reply({})
+
+
+class JellyfinEncoding(EncodingFixture, BRANDING["JellyfinBrandingFixture"]):
+    pass
+
+
+class EmbyEncoding(EncodingFixture, BRANDING["EmbyBrandingFixture"]):
+    pass
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--emby", action="store_true")
+    fixture = EmbyEncoding if parser.parse_args().emby else JellyfinEncoding
+    with ThreadingHTTPServer(("127.0.0.1", 0), fixture) as server:
+        print(f"MOONFIN_ADMIN_ENCODING_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}{fixture.prefix}", flush=True)
+        server.serve_forever()

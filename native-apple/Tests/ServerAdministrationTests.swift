@@ -1581,6 +1581,133 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testJellyfinVideoEncodingPreservesUnknownOptionalAndConcurrentConfiguration() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            XCTAssertNil(request.url?.query)
+            if request.httpMethod == "GET" { try Self.assertReadRequest(request) }
+            let paths = await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/Me": return Self.adminPolicy
+            case path where request.httpMethod == "GET":
+                return Data(paths.filter { $0 == "GET \(path)" }.count == 1
+                    ? #"{"AllowHevcEncoding":false,"EncoderPreset":"fast","EncodingThreadCount":-1,"DeinterlaceMethod":"future-mode","H264Crf":2,"MaxMuxingQueueSize":2048,"Future":{"items":[null,true]}}"#.utf8
+                    : #"{"AllowHevcEncoding":false,"EncoderPreset":"fast","EncodingThreadCount":-1,"DeinterlaceMethod":"future-mode","H264Crf":2,"MaxMuxingQueueSize":4096,"Future":{"items":[null,true]}}"#.utf8)
+            case path where request.httpMethod == "POST":
+                XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+
+        let previous = try await client.encodingConfiguration()
+        XCTAssertEqual(previous.text(.preset), "fast")
+        XCTAssertEqual(previous.text(.threads), "-1")
+        XCTAssertEqual(previous.text(.deinterlace), "future-mode")
+        XCTAssertEqual(previous.text(.h265), "")
+        XCTAssertEqual(AdministrationEncodingField.h264.suggestedNumber, 23)
+        XCTAssertEqual(AdministrationEncodingField.h265.suggestedNumber, 28)
+        XCTAssertEqual(AdministrationEncodingField.h264.clampedNumber("60"), 51)
+        XCTAssertEqual(AdministrationEncodingField.h265.clampedNumber("-5"), 0)
+        XCTAssertEqual(AdministrationEncodingField.h265.clampedNumber(""), 28)
+        XCTAssertEqual(AdministrationEncodingField.h264.clampedNumber("12.8"), 12)
+
+        for invalid: [AdministrationEncodingField: AdministrationConfigurationEdit] in [
+            [.h264: .integer(52)], [.preset: .string("")], [.threads: .integer(17)], [.hevc: .integer(1)],
+        ] {
+            do {
+                _ = try await client.saveEncodingConfiguration(invalid, from: previous)
+                XCTFail("An unsupported encoding edit must never reach the server.")
+            } catch AdministrationConfigurationError.unsupported {}
+        }
+        let updated = try await client.saveEncodingConfiguration([
+            .hevc: .bool(true), .preset: .string("auto"), .h264: .integer(51), .threads: .integer(0),
+        ], from: previous)
+        XCTAssertEqual(updated.text(.preset), "auto")
+        XCTAssertEqual(updated.text(.threads), "0")
+        XCTAssertEqual(updated.text(.h264), "51")
+        let posts = await trace.posts
+        XCTAssertEqual(posts.count, 1)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.first)) as? [String: Any])
+        XCTAssertEqual(body["AllowHevcEncoding"] as? Bool, true)
+        XCTAssertEqual(body["EncoderPreset"] as? String, "auto")
+        XCTAssertEqual(body["H264Crf"] as? Int, 51)
+        XCTAssertEqual(body["EncodingThreadCount"] as? Int, 0)
+        XCTAssertEqual(body["DeinterlaceMethod"] as? String, "future-mode")
+        XCTAssertEqual(body["MaxMuxingQueueSize"] as? Int, 4096)
+        XCTAssertNil(body["AllowAv1Encoding"])
+        XCTAssertNil(body["H265Crf"])
+        XCTAssertNil(body["DeinterlaceDoubleRate"])
+        XCTAssertEqual(((body["Future"] as? [String: Any])?["items"] as? [Any])?.count, 2)
+        let paths = await trace.paths
+        XCTAssertEqual(paths, ["GET /media/Users/Me", "GET \(path)", "GET /media/Users/Me",
+                               "GET \(path)", "GET /media/Users/Me", "POST \(path)"])
+    }
+
+    func testEncodingRejectsEmbyConflictRoleRevocationAndRetiredScope() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let emby = makeClient(kind: .emby) { _ in
+            XCTFail("Emby's Transcoding page uses different provider fields and capabilities.")
+            throw MediaServerError.invalidResponse
+        }
+        do {
+            _ = try await emby.encodingConfiguration()
+            XCTFail("Jellyfin encoding must be scoped to Jellyfin.")
+        } catch AdministrationConfigurationError.unsupported {}
+
+        for scenario in ["conflict", "role", "retired", "wrong-account"] {
+            let trace = EncodingConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: .jellyfin) { request in
+                let paths = await trace.record(request)
+                let reads = paths.filter { $0 == "GET \(path)" }.count
+                if request.url?.path == "/media/Users/Me" {
+                    if scenario == "role", reads == 2 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                }
+                XCTAssertEqual(request.url?.path, path)
+                XCTAssertEqual(request.httpMethod, "GET")
+                if reads == 2 {
+                    if scenario == "retired" { await scope.retire() }
+                    if scenario == "conflict" { return Data(#"{"EncoderPreset":"slow"}"#.utf8) }
+                }
+                return Data(#"{"EncoderPreset":"fast"}"#.utf8)
+            }
+            let original = if scenario == "wrong-account" {
+                try AdministrationEncodingConfiguration(accountID: "retired-account", values: ["EncoderPreset": "fast"])
+            } else {
+                try await client.encodingConfiguration(isCurrent: { scope.current })
+            }
+            do {
+                _ = try await client.saveEncodingConfiguration([.preset: .string("auto")], from: original,
+                                                                 isCurrent: { scope.current })
+                XCTFail("Unverified encoding settings must never be posted.")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertEqual(scenario, "conflict")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role")
+            } catch is CancellationError {
+                XCTAssertTrue(scenario == "retired" || scenario == "wrong-account")
+            }
+            let posts = await trace.posts
+            XCTAssertTrue(posts.isEmpty)
+        }
+    }
+
+    private actor EncodingConfigurationTrace {
+        private(set) var paths: [String] = []
+        private(set) var posts: [Data] = []
+
+        func record(_ request: URLRequest) -> [String] {
+            paths.append("\(request.httpMethod ?? "") \(request.url?.path ?? "")")
+            if request.httpMethod == "POST", let body = request.httpBody { posts.append(body) }
+            return paths
+        }
+    }
+
     func testGeneralSettingsUsesProviderCapabilitiesAndMergesAuthorizedDirtyFields() async throws {
         for kind in [ServerKind.jellyfin, .emby] {
             let emby = kind == .emby

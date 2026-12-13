@@ -3,12 +3,13 @@ import ImageIO
 import SwiftUI
 
 enum AdministrationConfigurationEdit: Sendable {
-    case string(String), bool(Bool), omit
+    case string(String), bool(Bool), integer(Int), omit
 
     fileprivate var value: Any? {
         switch self {
         case .string(let text): text
         case .bool(let enabled): enabled
+        case .integer(let number): number
         case .omit: nil
         }
     }
@@ -754,6 +755,14 @@ struct ServerAdministrationView: View {
                             Label("General Settings", systemImage: "gearshape")
                         }
                         .accessibilityIdentifier("admin.general.open")
+                    }
+                    if client.supportsJellyfinEncodingSettings, isCurrent() {
+                        NavigationLink { [isCurrent] in
+                            AdministrationEncodingSettingsView(client: client, isCurrent: isCurrent)
+                        } label: {
+                            Label("Transcoding", systemImage: "arrow.left.arrow.right")
+                        }
+                        .accessibilityIdentifier("admin.encoding.open")
                     }
                     if client.supportsBranding, isCurrent() {
                         NavigationLink { [isCurrent] in

@@ -2092,6 +2092,136 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinVideoEncodingSavesOnlyExplicitFieldsOverFreshConfiguration() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Jellyfin or Emby encoding fixture.")
+        }
+        let emby = fixture.path.hasSuffix("/emby")
+        struct EncodingReceipt: Decodable {
+            struct Configuration: Decodable {
+                struct Future: Decodable { let generation: Int }
+                let hevc: Bool
+                let av1: Bool?
+                let preset: String
+                let h264: Int
+                let h265: Int?
+                let threads: Int
+                let deinterlace: String
+                let doubleRate: Bool?
+                let muxing: Int
+                let future: Future
+
+                enum CodingKeys: String, CodingKey {
+                    case hevc = "AllowHevcEncoding", av1 = "AllowAv1Encoding", preset = "EncoderPreset"
+                    case h264 = "H264Crf", h265 = "H265Crf", threads = "EncodingThreadCount"
+                    case deinterlace = "DeinterlaceMethod", doubleRate = "DeinterlaceDoubleRate"
+                    case muxing = "MaxMuxingQueueSize", future = "Future"
+                }
+            }
+
+            let reads: Int
+            let posts: [Configuration]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func call(_ command: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("encoding-fixture/\(command)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> EncodingReceipt {
+            try JSONDecoder().decode(EncodingReceipt.self, from: try await call("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let encoding = app.buttons["admin.encoding.open"].firstMatch
+        for _ in 0..<5 where !encoding.exists { app.swipeUp() }
+        if emby {
+            XCTAssertFalse(encoding.exists, "Emby uses a separate provider contract.")
+            let unchanged = try await state()
+            XCTAssertEqual(unchanged.reads, 0)
+            XCTAssertTrue(unchanged.posts.isEmpty && unchanged.rejected.isEmpty)
+            return
+        }
+        guard encoding.waitForExistence(timeout: 6) else {
+            return XCTFail("Server Administration should offer Jellyfin Transcoding settings.")
+        }
+        tap(encoding, in: app)
+        XCTAssertTrue(app.navigationBars["Transcoding"].waitForExistence(timeout: 10))
+        let hevc = app.switches["admin.encoding.field.AllowHevcEncoding"].firstMatch
+        let preset = app.descendants(matching: .any)["admin.encoding.field.EncoderPreset"].firstMatch
+        let crf = app.textFields["admin.encoding.field.H264Crf"].firstMatch
+        let threads = app.descendants(matching: .any)["admin.encoding.field.EncodingThreadCount"].firstMatch
+        let deinterlace = app.descendants(matching: .any)["admin.encoding.field.DeinterlaceMethod"].firstMatch
+        let save = app.buttons["admin.encoding.save"].firstMatch
+        XCTAssertTrue(hevc.waitForExistence(timeout: 10))
+        XCTAssertEqual(hevc.value as? String, "0")
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertTrue(deinterlace.label.contains("future-mode") || deinterlace.value as? String == "future-mode")
+        tap(hevc.switches.firstMatch, in: app)
+        XCTAssertEqual(hevc.value as? String, "1")
+        tap(preset, in: app)
+        tap(app.buttons["Auto"].firstMatch, in: app)
+        tap(threads, in: app)
+        tap(app.buttons["Max"].firstMatch, in: app)
+        XCTAssertEqual(crf.value as? String, "2")
+        crf.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+        crf.typeText(XCUIKeyboardKey.delete.rawValue + "60")
+        XCTAssertEqual(crf.value as? String, "60")
+        let edited = try await state()
+        XCTAssertEqual(edited.reads, 1)
+        XCTAssertTrue(edited.posts.isEmpty)
+
+        _ = try await call("concurrent")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Transcoding Settings Saved"].waitForExistence(timeout: 10))
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertEqual(crf.value as? String, "51")
+        let saved = try await state()
+        let payload = try XCTUnwrap(saved.posts.first)
+        XCTAssertEqual(saved.posts.count, 1)
+        XCTAssertEqual(saved.reads, 2)
+        XCTAssertTrue(payload.hevc)
+        XCTAssertNil(payload.av1)
+        XCTAssertEqual(payload.preset, "auto")
+        XCTAssertEqual(payload.h264, 51)
+        XCTAssertNil(payload.h265)
+        XCTAssertEqual(payload.threads, 0)
+        XCTAssertEqual(payload.deinterlace, "future-mode")
+        XCTAssertNil(payload.doubleRate)
+        XCTAssertEqual(payload.muxing, 4096)
+        XCTAssertEqual(payload.future.generation, 2)
+
+        tap(hevc.switches.firstMatch, in: app)
+        _ = try await call("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(hevc.exists)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.reads, saved.reads)
+        XCTAssertEqual(revoked.posts.count, saved.posts.count)
+        XCTAssertTrue(revoked.rejected.isEmpty)
+        XCTAssertTrue(revoked.otherWrites.isEmpty)
+        _ = try await call("restore")
+        tap(app.buttons["Retry"].firstMatch, in: app)
+        XCTAssertTrue(hevc.waitForExistence(timeout: 10))
+        XCTAssertEqual(hevc.value as? String, "1")
+        XCTAssertFalse(save.isEnabled)
+    }
+
+    @MainActor
     func testGeneralSettingsSavesOnlyAuthorizedProviderFieldsOverFreshConfiguration() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_GENERAL_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
