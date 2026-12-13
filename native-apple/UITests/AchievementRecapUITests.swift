@@ -49,6 +49,7 @@ final class AchievementFriendsUITests: XCTestCase {
         var messageReads: [String]
         var threadFinished: Bool
         var historyLimits: [Int]
+        var messagePosts: [String]
         var writes: [String]
     }
 
@@ -92,6 +93,47 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(updated.friendAccepts, ["POST /Plugins/AchievementBadges/users/viewer/friends/margaret/accept"])
         XCTAssertEqual(updated.friendReads, Array(repeating: "GET /Plugins/AchievementBadges/users/viewer/friends", count: 2))
         XCTAssertTrue(updated.writes.isEmpty)
+    }
+
+    func testSendsOneTextAndRetainsTheDraftWhenDeliveryIsUnconfirmed() async throws {
+        let root = try fixture("SENDING")
+        let app = openAchievements(at: root.absoluteString)
+        try openFriends(in: app)
+        try openInbox(in: app)
+        let direct = app.buttons["achievements.messages.thread." + String(repeating: "1", count: 32)].firstMatch
+        XCTAssertTrue(direct.waitForExistence(timeout: 8), app.debugDescription)
+        direct.tap()
+        try openHistory(in: app)
+        let field = app.descendants(matching: .any).matching(identifier: "achievements.messages.composer").firstMatch
+        let send = app.buttons["achievements.messages.send"].firstMatch
+        try XCTUnwrap(field.waitForExistence(timeout: 8) ? field : nil, "Missing message composer").tap()
+        field.typeText("Synthetic hello")
+        XCTAssertTrue(send.isHittable)
+        send.tap()
+        let sentRow = app.staticTexts["Synthetic hello"].firstMatch
+        XCTAssertTrue(sentRow.waitForExistence(timeout: 8), app.debugDescription)
+        let confirmed = try await receipt(at: root)
+        XCTAssertEqual(confirmed.messagePosts, ["Synthetic hello"])
+        XCTAssertEqual(confirmed.historyLimits, [200])
+        back("Grace", in: app)
+        XCTAssertTrue(app.staticTexts["You: Synthetic hello"].waitForExistence(timeout: 8), app.debugDescription)
+        try openHistory(in: app)
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        field.typeText("Uncertain message")
+        send.tap()
+        XCTAssertTrue(app.staticTexts["Delivery Unconfirmed"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(field.value as? String, "Uncertain message")
+        send.tap()
+        let confirmation = app.alerts["Send this message again?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8))
+        confirmation.buttons["Cancel"].tap()
+        let finished = try await receipt(at: root)
+        XCTAssertEqual(finished.messagePosts, ["Synthetic hello", "Uncertain message"])
+        XCTAssertEqual(finished.historyLimits, [200, 200])
+        XCTAssertTrue(finished.messageReads.isEmpty)
+        XCTAssertTrue(finished.genericUserReads.isEmpty)
+        XCTAssertTrue(finished.writes.isEmpty)
     }
 
     func testConversationHistoryRequiresConfirmationMasksSendersAndLoadsEarlierMessages() async throws {
@@ -586,6 +628,16 @@ final class AchievementFriendsUITests: XCTestCase {
         reveal(link, in: app)
         try XCTUnwrap(link.isHittable ? link : nil, "Missing Friends link", file: file, line: line).tap()
         XCTAssertTrue(app.navigationBars["Friends"].waitForExistence(timeout: 8), file: file, line: line)
+    }
+
+    private func openHistory(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) throws {
+        let history = app.buttons["achievements.messages.openHistory"].firstMatch
+        reveal(history, in: app)
+        try XCTUnwrap(history.isHittable ? history : nil, "Missing history button", file: file, line: line).tap()
+        let open = app.alerts["Open history and mark as read?"].buttons["Open History"]
+        XCTAssertTrue(open.waitForExistence(timeout: 8), file: file, line: line)
+        open.tap()
+        XCTAssertTrue(app.navigationBars["History"].waitForExistence(timeout: 8), file: file, line: line)
     }
 
     private func openInbox(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) throws {

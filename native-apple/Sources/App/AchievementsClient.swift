@@ -32,6 +32,7 @@ struct AchievementsClient: Sendable {
         case friendPrivacy, saveFriendPrivacy(Data)
         case blockedUsers, blockUser(String), unblockUser(String)
         case messageThreads, messageConversation(String), messageHistory(String, limit: Int)
+        case messageSend(String, text: String)
         case friends, acceptFriend(String), friendDirectory, sendFriend(String), friendCard(String), removeFriend(String)
         case shopCatalog, powerUpInventory, purchasePowerUp(String), activatePowerUp(AchievementPowerUp)
     }
@@ -82,6 +83,13 @@ struct AchievementsClient: Sendable {
             guard AchievementDirectoryPerson.isValid(id), (1...500).contains(limit) else { throw MediaServerError.invalidURL }
             path = user + ["conversations", id, "messages"]
             query = [URLQueryItem(name: "limit", value: String(limit))]
+        case .messageSend(let id, let draft):
+            guard AchievementDirectoryPerson.isValid(id), let text = AchievementPlainText.normalized(draft) else {
+                throw MediaServerError.invalidURL
+            }
+            path = user + ["conversations", id, "messages"]
+            method = "POST"
+            body = try JSONEncoder().encode(["Text": text])
         case .blockedUsers: path = user + ["blocked"]
         case .blockUser(let id), .unblockUser(let id):
             guard AchievementDirectoryPerson.isValid(id),
@@ -189,6 +197,28 @@ struct AchievementsClient: Sendable {
     // This route marks the selected conversation's inbound messages read.
     func messageHistory(_ id: String, limit: Int) async -> AchievementConversationMessages? {
         await read(.messageHistory(id, limit: limit), as: AchievementConversationMessages.self)
+    }
+
+    func sendConversationText(_ draft: String, to id: String) async -> AchievementTextDeliveryResult {
+        struct Reply: Decodable {
+            let success: Bool
+            let sent: AchievementConversationMessage?
+            enum CodingKeys: String, CodingKey { case success = "Success", sent = "Sent" }
+        }
+        guard !Task.isCancelled, let text = AchievementPlainText.normalized(draft),
+              let request = try? request(.messageSend(id, text: text)) else { return .refused }
+        do {
+            let data = try await transport(request)
+            let reply = try JSONDecoder().decode(Reply.self, from: data)
+            guard reply.success else { return .refused }
+            guard let sent = reply.sent, sent.threadID == id, sent.text == text,
+                  sent.senderID == AchievementFriendRequest.key(for: server.session.userID) else { return .uncertain }
+            return .sent(sent)
+        } catch MediaServerError.http(429) {
+            return .refused
+        } catch {
+            return .uncertain
+        }
     }
 
     func blockedUsers() async -> AchievementBlockedUsers? {

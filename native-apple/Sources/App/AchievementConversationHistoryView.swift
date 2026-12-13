@@ -103,6 +103,13 @@ final class AchievementConversationHistoryState {
         hasLoaded = true
     }
 
+    func appendConfirmed(_ message: AchievementConversationMessage, to thread: AchievementMessageThread,
+                         viewer: String, currentInbox: AchievementMessagesInbox) {
+        guard hasLoaded, message.threadID == thread.id, !rows.contains(where: { $0.id == message.id }) else { return }
+        rows.append(AchievementHistoryRow(message: message, viewer: AchievementFriendRequest.key(for: viewer),
+                                          thread: thread, visibility: currentInbox))
+    }
+
     private func invalidateHistory() {
         rows = []
         serverCount = 0
@@ -119,6 +126,7 @@ struct AchievementConversationHistoryView: View {
     let configuration: AchievementConfiguration
     let profileScope: AchievementProfileScope
     let messages: AchievementMessagesState
+    let delivery: AchievementMessageDeliveryState
     @Environment(Accounts.self) private var accounts
     @Environment(\.scenePhase) private var scenePhase
     @State private var state = AchievementConversationHistoryState()
@@ -167,8 +175,16 @@ struct AchievementConversationHistoryView: View {
                     Button("Load Earlier Messages", systemImage: "clock.arrow.circlepath") {
                         Task { await load(limit: state.nextLimit) }
                     }
-                    .disabled(state.isLoading || scenePhase != .active)
+                    .disabled(state.isLoading || delivery.isSending || scenePhase != .active)
                     .accessibilityIdentifier("achievements.messages.loadEarlier")
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if allowsHistory, state.hasLoaded, !state.loadFailed {
+                AchievementMessageComposer(delivery: delivery, threadID: thread.id,
+                                           canSend: !state.isLoading && scenePhase == .active) { text, confirmsRetry in
+                    Task { await send(text, confirmsRetry: confirmsRetry) }
                 }
             }
         }
@@ -199,6 +215,17 @@ struct AchievementConversationHistoryView: View {
             scrollAnchor = .bottom
             scrollTarget = state.rows.last?.id
         }
+    }
+
+    private func send(_ text: String, confirmsRetry: Bool) async {
+        guard !state.isLoading else { return }
+        let entry = await delivery.send(thread, inboxID: inboxID, client: client, messages: messages,
+                                        expectedText: text, allowingDuplicateRisk: confirmsRetry,
+                                        whileCurrent: { allowsHistory && open && scenePhase == .active })
+        guard let entry, allowsHistory, open, !Task.isCancelled, let inbox = messages.inbox else { return }
+        state.appendConfirmed(entry, to: thread, viewer: profileScope.session.userID, currentInbox: inbox)
+        scrollAnchor = .bottom
+        scrollTarget = entry.id
     }
 
     private func messageRow(_ row: AchievementHistoryRow) -> some View {

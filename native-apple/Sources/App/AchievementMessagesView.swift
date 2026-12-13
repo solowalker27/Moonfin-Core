@@ -105,6 +105,7 @@ struct AchievementMessagesView: View {
     let client: AchievementsClient
     let configuration: AchievementConfiguration
     let profileScope: AchievementProfileScope
+    let delivery: AchievementMessageDeliveryState
     @Environment(Accounts.self) private var accounts
     @State private var state = AchievementMessagesState()
 
@@ -121,7 +122,7 @@ struct AchievementMessagesView: View {
                         if inbox.canOpen(thread) {
                             NavigationLink {
                                 AchievementMessageDetailsView(client: client, profileScope: profileScope, configuration: configuration,
-                                                              messages: state, inbox: inbox, thread: thread)
+                                                              messages: state, inbox: inbox, thread: thread, delivery: delivery)
                             } label: {
                                 threadRow(thread, inbox: inbox)
                             }
@@ -187,6 +188,7 @@ private struct AchievementMessageDetailsView: View {
     let messages: AchievementMessagesState
     let inbox: AchievementMessagesInbox
     let thread: AchievementMessageThread
+    let delivery: AchievementMessageDeliveryState
     @Environment(Accounts.self) private var accounts
     @State private var state = AchievementMessageDetailsState()
     @State private var confirmsHistory = false
@@ -195,12 +197,13 @@ private struct AchievementMessageDetailsView: View {
     var body: some View {
         Group {
             if let currentInbox, state.conversation != nil {
+                let latestThread = currentInbox.threads.first { $0.id == thread.id } ?? thread
                 List {
                     Section {
                         LabeledContent("Unread", value: unreadCount.formatted())
                             .accessibilityElement(children: .combine)
                             .accessibilityIdentifier("achievements.messages.unread")
-                        if let date = thread.lastAt {
+                        if let date = latestThread.lastAt {
                             LabeledContent("Last Message") { Text(date, style: .relative) }
                         }
                     }
@@ -208,7 +211,7 @@ private struct AchievementMessageDetailsView: View {
                         Button("Open History and Mark as Read") { confirmsHistory = true }
                             .accessibilityIdentifier("achievements.messages.openHistory")
                     }
-                    if currentInbox.showsPreview(for: thread), let preview = thread.preview {
+                    if currentInbox.showsPreview(for: latestThread), let preview = latestThread.preview {
                         Section("Latest Preview") { preview }
                     }
                     if !thread.participantIDs.isEmpty {
@@ -247,7 +250,8 @@ private struct AchievementMessageDetailsView: View {
         }
         .navigationDestination(isPresented: $opensHistory) {
             AchievementConversationHistoryView(thread: thread, inboxID: inbox.id, client: client,
-                                               configuration: configuration, profileScope: profileScope, messages: messages)
+                                               configuration: configuration, profileScope: profileScope, messages: messages,
+                                               delivery: delivery)
         }
     }
 

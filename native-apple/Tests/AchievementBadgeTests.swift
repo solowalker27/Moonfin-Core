@@ -792,6 +792,132 @@ final class AchievementBadgeTests: XCTestCase {
         XCTAssertEqual(routes, ["/media/Plugins/AchievementBadges/users/user1/conversations/" + selected.id])
     }
 
+    func testPlainTextSendUsesOnlyTheOwnedConversationAndValidatesTheReturnedMessage() async throws {
+        let thread = String(repeating: "1", count: 32)
+        let fixture = TextDeliveryTransport()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let result = await jellyfin.sendConversationText("Synthetic hello", to: thread)
+        guard case .sent(let sent) = result else { return XCTFail("Expected a validated send receipt.") }
+        XCTAssertEqual(sent.text, "Synthetic hello")
+        XCTAssertEqual(sent.threadID, thread)
+        XCTAssertEqual(sent.senderID, "user1")
+        XCTAssertThrowsError(try jellyfin.request(.messageSend("../other", text: "Hello")))
+        XCTAssertThrowsError(try jellyfin.request(.messageSend(thread, text: "   ")))
+        XCTAssertThrowsError(try jellyfin.request(.messageSend(thread, text: String(repeating: "😀", count: 501))))
+        XCTAssertNoThrow(try jellyfin.request(.messageSend(thread, text: String(repeating: "😀", count: 500))))
+        XCTAssertThrowsError(try client(.emby).request(.messageSend(thread, text: "Hello")))
+    }
+
+    @MainActor
+    func testUncertainTextKeepsTheDraftAndCannotBeResentWithoutAcknowledgement() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let fixture = TextDeliveryTransport(mode: .uncertain)
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let messages = AchievementMessagesState()
+        await messages.load(client: jellyfin, configuration: config, whileCurrent: { true })
+        let inbox = try XCTUnwrap(messages.inbox)
+        let selected = try XCTUnwrap(inbox.threads.first)
+        let delivery = AchievementMessageDeliveryState()
+        delivery.setDraft("Synthetic hello", for: selected.id)
+        let first = await delivery.send(selected, inboxID: inbox.id, client: jellyfin, messages: messages,
+                                        allowingDuplicateRisk: false, whileCurrent: { true })
+        XCTAssertNil(first)
+        XCTAssertEqual(delivery.draft(for: selected.id), "Synthetic hello")
+        XCTAssertTrue(delivery.needsRetryConfirmation(for: selected.id))
+        _ = await delivery.send(selected, inboxID: inbox.id, client: jellyfin, messages: messages,
+                                allowingDuplicateRisk: false, whileCurrent: { true })
+        let requests = await fixture.posts
+        XCTAssertEqual(requests, ["Synthetic hello"])
+    }
+
+    @MainActor
+    func testDirectSendRechecksBlockStateBeforeWriting() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let fixture = TextDeliveryTransport(mode: .nowBlocked)
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let messages = AchievementMessagesState()
+        await messages.load(client: jellyfin, configuration: config, whileCurrent: { true })
+        let inbox = try XCTUnwrap(messages.inbox)
+        let selected = try XCTUnwrap(inbox.threads.first)
+        let delivery = AchievementMessageDeliveryState()
+        delivery.setDraft("Synthetic hello", for: selected.id)
+        let sent = await delivery.send(selected, inboxID: inbox.id, client: jellyfin, messages: messages,
+                                       allowingDuplicateRisk: false, whileCurrent: { true })
+        XCTAssertNil(sent)
+        XCTAssertEqual(delivery.draft(for: selected.id), "Synthetic hello")
+        XCTAssertFalse(delivery.needsRetryConfirmation(for: selected.id))
+        XCTAssertFalse(messages.inbox?.canOpen(selected) ?? true)
+        let requests = await fixture.posts
+        XCTAssertEqual(requests, [])
+    }
+
+    @MainActor
+    func testTextSendKeepsThePinnedSharedGroupBehaviorWithABlockedMember() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let fixture = TextDeliveryTransport(mode: .group)
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let messages = AchievementMessagesState()
+        await messages.load(client: jellyfin, configuration: config, whileCurrent: { true })
+        let inbox = try XCTUnwrap(messages.inbox)
+        let selected = try XCTUnwrap(inbox.threads.first)
+        XCTAssertEqual(selected.kind, .group)
+        XCTAssertTrue(inbox.blocked?.contains(String(repeating: "8", count: 32)) ?? false)
+        let delivery = AchievementMessageDeliveryState()
+        delivery.setDraft("Synthetic hello", for: selected.id)
+        let posted = await delivery.send(selected, inboxID: inbox.id, client: jellyfin, messages: messages,
+                                         allowingDuplicateRisk: false, whileCurrent: { true })
+        XCTAssertEqual(posted?.text, "Synthetic hello")
+        XCTAssertEqual(delivery.draft(for: selected.id), "")
+        let observed = await fixture.posts
+        XCTAssertEqual(observed, ["Synthetic hello"])
+    }
+
+    @MainActor
+    func testTextDeliveryLockAndRetiredProfileNeverStartASecondWrite() async throws {
+        let config = try decode(AchievementConfiguration.self, "{}")
+        let fixture = TextDeliveryTransport()
+        var jellyfin = client(.jellyfin)
+        jellyfin.transport = { try await fixture.reply(to: $0) }
+        let messages = AchievementMessagesState()
+        await messages.load(client: jellyfin, configuration: config, whileCurrent: { true })
+        let inbox = try XCTUnwrap(messages.inbox)
+        let selected = try XCTUnwrap(inbox.threads.first)
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Data>.makeStream()
+        let paths = StatsReads()
+        jellyfin.transport = { request in
+            await paths.record(request)
+            started.continuation.yield(())
+            return await release.stream.first { _ in true } ?? Data()
+        }
+        let current = jellyfin
+        let delivery = AchievementMessageDeliveryState()
+        delivery.setDraft("Synthetic hello", for: selected.id)
+        var active = true
+        let pending = Task {
+            await delivery.send(selected, inboxID: inbox.id, client: current, messages: messages,
+                                allowingDuplicateRisk: false, whileCurrent: { active })
+        }
+        for await _ in started.stream { break }
+        XCTAssertTrue(delivery.isSending)
+        let duplicate = await delivery.send(selected, inboxID: inbox.id, client: current, messages: messages,
+                                            allowingDuplicateRisk: false, whileCurrent: { true })
+        XCTAssertNil(duplicate)
+        active = false
+        release.continuation.yield(Data(TextDeliveryTransport.metadata.utf8))
+        release.continuation.finish()
+        started.continuation.finish()
+        let completed = await pending.value
+        XCTAssertNil(completed)
+        XCTAssertEqual(delivery.draft(for: selected.id), "Synthetic hello")
+        let routes = await paths.drain()
+        XCTAssertEqual(routes, ["/media/Plugins/AchievementBadges/users/user1/conversations/" + selected.id])
+    }
+
     fileprivate static let messageThreadsJSON = """
         {"Threads":[{"conversationId":"11111111111111111111111111111111","type":"dm",
          "otherUserId":"dddddddddddddddddddddddddddddddd","otherUserName":"Untrusted Name",
@@ -1900,6 +2026,69 @@ private actor ConversationHistoryTransport {
                  "fromUserId": pair.0, "fromUserName": "Untrusted Name", "text": pair.1]
             }
             return try JSONSerialization.data(withJSONObject: ["Messages": messages])
+        default:
+            XCTFail("Unexpected route: \(path)")
+            throw MediaServerError.http(404)
+        }
+    }
+}
+
+private actor TextDeliveryTransport {
+    enum Mode { case sent, uncertain, nowBlocked, group }
+    static let metadata = """
+        {"Success":true,"Conversation":{"id":"11111111111111111111111111111111","type":"dm",
+         "participantIds":["user1","dddddddddddddddddddddddddddddddd"]}}
+        """
+    let mode: Mode
+    private(set) var posts: [String] = []
+    private var blockReads = 0
+    private let threadID = String(repeating: "1", count: 32)
+    private let graceID = String(repeating: "d", count: 32)
+    private let blockedID = String(repeating: "8", count: 32)
+
+    init(mode: Mode = .sent) { self.mode = mode }
+
+    func reply(to request: URLRequest) throws -> Data {
+        let method = try XCTUnwrap(request.httpMethod)
+        let path = try XCTUnwrap(request.url?.path)
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        XCTAssertNil(request.url?.query)
+        let prefix = "/media/Plugins/AchievementBadges/users/user1"
+        if method == "POST" {
+            XCTAssertEqual(path, prefix + "/conversations/\(threadID)/messages")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: String])
+            XCTAssertEqual(body, ["Text": "Synthetic hello"])
+            posts.append(try XCTUnwrap(body["Text"]))
+            if mode == .uncertain { return Data(#"{"Success":true}"#.utf8) }
+            let receipt = ["id": String(repeating: "9", count: 32), "conversationId": threadID, "fromUserId": "user1",
+                           "text": "Synthetic hello", "sentAt": "2026-12-11T01:00:00Z"]
+            return try JSONSerialization.data(withJSONObject: ["Success": true, "Sent": receipt])
+        }
+        XCTAssertEqual(method, "GET")
+        XCTAssertNil(request.httpBody)
+        switch path {
+        case prefix + "/messages/threads":
+            if mode == .group {
+                return try JSONSerialization.data(withJSONObject: ["Threads": [["conversationId": threadID, "type": "group",
+                    "participants": [graceID, blockedID].map { ["userId": $0] }]]])
+            }
+            return Data(AchievementBadgeTests.messageThreadsJSON.utf8)
+        case prefix + "/conversations/\(threadID)":
+            if mode == .group {
+                return try JSONSerialization.data(withJSONObject: ["Success": true, "Conversation": ["id": threadID, "type": "group",
+                    "participantIds": ["user1", graceID, blockedID]]])
+            }
+            return Data(Self.metadata.utf8)
+        case prefix + "/blocked":
+            blockReads += 1
+            let ids = mode == .group ? [blockedID] : mode == .nowBlocked && blockReads > 1 ? [graceID] : []
+            return try JSONSerialization.data(withJSONObject: ["Blocked": ids])
+        case prefix + "/directory":
+            return try JSONSerialization.data(withJSONObject: [["Id": graceID, "Name": "Grace"]])
+        case prefix + "/friends":
+            XCTAssertNotEqual(mode, .group, "An existing group does not require direct friendship.")
+            return Data(AchievementBadgeTests.blockFriendsJSON.utf8)
         default:
             XCTFail("Unexpected route: \(path)")
             throw MediaServerError.http(404)

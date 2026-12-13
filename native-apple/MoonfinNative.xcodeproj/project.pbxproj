@@ -892,6 +892,7 @@
 		9F8800C3EC95C6F42427F173 /* NativeGameAnalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71D945198E967FC127E7880E /* NativeGameAnalogTests.swift */; };
 		9F9264D3073419A7FA60DA2F /* BookProgress.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3857A520F7B848C209C22AB4 /* BookProgress.swift */; };
 		2C2B4797AB1C9D5FA8BE3CBB /* AchievementConversationHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 181F2105C5815B613C378084 /* AchievementConversationHistoryView.swift */; };
+		8838E2829C3E82699C0D2A72 /* AchievementMessageComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F528E3B5A4344A4E42B6CDC /* AchievementMessageComposer.swift */; };
 		6EF621D5E867B5D027E9B3FE /* AchievementMessagesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4F61C8A94D96511CC0C3AED /* AchievementMessagesView.swift */; };
 		9FA98312EEA2B608D4ED5F5B /* AchievementFriendsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 152A8A29815AD367B80F1CBA /* AchievementFriendsView.swift */; };
 		9FDB30295E9E80DC6F531AFD /* SeerrArrQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6925E3886DCEC036BABA6855 /* SeerrArrQueueTests.swift */; };
@@ -1182,6 +1183,7 @@
 		D245BE81A8323FDE0C32B7D5 /* AchievementRecapUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E41A436EFE06BD03FFBE3B0D /* AchievementRecapUITests.swift */; };
 		D2486D4870C81EF7CB7BE504 /* NativeMediaBarReleaseBadgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB1BCD30C2D8B79FB693B885 /* NativeMediaBarReleaseBadgeTests.swift */; };
 		D98E07084C9A5554046AC89A /* AchievementConversationHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 181F2105C5815B613C378084 /* AchievementConversationHistoryView.swift */; };
+		E88CB0D8140B44F629C9B196 /* AchievementMessageComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F528E3B5A4344A4E42B6CDC /* AchievementMessageComposer.swift */; };
 		AE85BAC1DC9FCAC9A017E440 /* AchievementMessagesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4F61C8A94D96511CC0C3AED /* AchievementMessagesView.swift */; };
 		D26D4D955D98ADEB85726B50 /* AchievementFriendsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 152A8A29815AD367B80F1CBA /* AchievementFriendsView.swift */; };
 		D27FBB4F37C035D8A0CE4D0A /* PlaybackChromeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C69C704629D49B2408FDE852 /* PlaybackChromeUITests.swift */; };
@@ -1525,6 +1527,7 @@
 		13DBC858664183D65364F533 /* LiveTVChannelPickerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTVChannelPickerTests.swift; sourceTree = "<group>"; };
 		1408B9A836B7568CE2ECB59B /* NativeGamePlaybackView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeGamePlaybackView.swift; sourceTree = "<group>"; };
 		181F2105C5815B613C378084 /* AchievementConversationHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AchievementConversationHistoryView.swift; sourceTree = "<group>"; };
+		0F528E3B5A4344A4E42B6CDC /* AchievementMessageComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AchievementMessageComposer.swift; sourceTree = "<group>"; };
 		F4F61C8A94D96511CC0C3AED /* AchievementMessagesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AchievementMessagesView.swift; sourceTree = "<group>"; };
 		152A8A29815AD367B80F1CBA /* AchievementFriendsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AchievementFriendsView.swift; sourceTree = "<group>"; };
 		155D3524EEBAAA393D6B2F01 /* FederatedHomeLatestTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FederatedHomeLatestTests.swift; sourceTree = "<group>"; };
@@ -3059,6 +3062,7 @@
 				8B7B349D75DA7E050B9DBC6D /* AchievementFriendCardView.swift */,
 				0077302F29D346CF0D80A526 /* AchievementFriendPrivacyView.swift */,
 				181F2105C5815B613C378084 /* AchievementConversationHistoryView.swift */,
+				0F528E3B5A4344A4E42B6CDC /* AchievementMessageComposer.swift */,
 				F4F61C8A94D96511CC0C3AED /* AchievementMessagesView.swift */,
 				152A8A29815AD367B80F1CBA /* AchievementFriendsView.swift */,
 				6A6E016D2E935051DBC17B6A /* AchievementsClient.swift */,
@@ -3863,6 +3867,7 @@
 				EA49C7ADB7D57E2237371A58 /* AchievementFriendCardView.swift in Sources */,
 				60D18031597FF93FBADE994C /* AchievementFriendPrivacyView.swift in Sources */,
 				D98E07084C9A5554046AC89A /* AchievementConversationHistoryView.swift in Sources */,
+				E88CB0D8140B44F629C9B196 /* AchievementMessageComposer.swift in Sources */,
 				6EF621D5E867B5D027E9B3FE /* AchievementMessagesView.swift in Sources */,
 				9FA98312EEA2B608D4ED5F5B /* AchievementFriendsView.swift in Sources */,
 				E165F2F83234BA47DA090E78 /* AchievementShopView.swift in Sources */,
@@ -4299,6 +4304,7 @@
 				AA035D9E3102E5DF22D01C11 /* AchievementFriendCardView.swift in Sources */,
 				B51BE04618DDD338D01C5077 /* AchievementFriendPrivacyView.swift in Sources */,
 				2C2B4797AB1C9D5FA8BE3CBB /* AchievementConversationHistoryView.swift in Sources */,
+				8838E2829C3E82699C0D2A72 /* AchievementMessageComposer.swift in Sources */,
 				AE85BAC1DC9FCAC9A017E440 /* AchievementMessagesView.swift in Sources */,
 				D26D4D955D98ADEB85726B50 /* AchievementFriendsView.swift in Sources */,
 				4CBE1C8F60007CB24738F6B5 /* AchievementShopView.swift in Sources */,
