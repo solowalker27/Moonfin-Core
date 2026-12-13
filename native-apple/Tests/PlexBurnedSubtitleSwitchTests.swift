@@ -296,6 +296,82 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
         XCTAssertNil(playback.player.currentItem)
     }
 
+    @MainActor
+    func testPremierePlexMKVRequiresExplicitTranscodingBeforeSelectingAnEmbeddedSubRip() async throws {
+        let metadata = Self.mkvPreplayMetadata()
+        let item = try XCTUnwrap(PlexCatalog.decodePage(metadata, endpoint: .detail("42")).items.first)
+        let source = try XCTUnwrap(item.mediaSources?.last)
+        let choices = try XCTUnwrap(source.plexPreplayCaptions)
+        XCTAssertEqual(choices.partID, 102)
+        XCTAssertEqual(Set(choices.choices.map(\.id)), [72, 94], "Allow embedded SubRip and the existing sidecar.")
+        XCTAssertNil(source.plexPreplayAudio, "This edition has no verified local audio selection.")
+        let desired = try XCTUnwrap(choices.choices.first { $0.id == 72 }, "Premiere should offer the MKV SubRip caption.")
+        XCTAssertNil(desired.embeddedIdentity, "The original MKV has no verified local legible option.")
+
+        for bitrate in [nil, 8_000_000] as [Int?] {
+            let fixture = HLSCaptionFixture(.applied, explicitAudio: false, metadata: metadata)
+            let client = makeHLSCaptionClient(fixture)
+            var request = preplayRequest(.track(desired.id))
+            request.maxStreamingBitrate = bitrate
+            request.trackSelection?.plexEmbeddedSubtitle = desired
+            let player = NativePlayerSession(request: request, startsPaused: true, serverFactory: { request, base in
+                PlaybackServer(request: request, baseURL: base, plexTransport: { try await fixture.send($0) })
+            })
+            if bitrate == nil {
+                await player.start()
+                defer { player.stop() }
+                guard case .playback(let message, true) = player.prompt else {
+                    return XCTFail("Plex must offer an explicit transcoding action for the selected SubRip caption.")
+                }
+                XCTAssertTrue(message.localizedCaseInsensitiveContains("transcoding"))
+                XCTAssertNil(player.player.currentItem)
+            }
+            let preflight = await fixture.calls
+            XCTAssertTrue(preflight.allSatisfy { $0.method == "GET" && $0.path.hasSuffix("/metadata/42") },
+                          "An attempted Direct Play must leave the saved caption and audio unchanged.")
+
+            let stream = try await client.resolve(request, forceTranscoding: bitrate == nil, initialTime: 12)
+            XCTAssertEqual(stream.method, "Transcode")
+            XCTAssertEqual(stream.sourceID, "17")
+            XCTAssertEqual(stream.plexPart?.id, 102)
+            XCTAssertEqual(stream.selectedBurnedSubtitleID, 72)
+            XCTAssertEqual(stream.partOffset, 0)
+            XCTAssertNil(stream.preferredPlexEmbeddedSubtitle)
+            let calls = await fixture.calls
+            let confirmed = Array(calls.dropFirst(preflight.count))
+            XCTAssertEqual(confirmed.map(\.method), ["GET", "PUT", "GET", "GET"])
+            XCTAssertEqual(confirmed[1].path, "/plex/library/parts/102")
+            XCTAssertEqual(confirmed[1].query, ["allParts": "0", "subtitleStreamID": "72"])
+            XCTAssertEqual(confirmed.last?.query["subtitles"], "burn")
+        }
+    }
+
+    func testPremierePlexRejectsAStaleOrSplitSubRipChoiceBeforeWriting() async throws {
+        let metadata = Self.mkvPreplayMetadata()
+        let item = try XCTUnwrap(PlexCatalog.decodePage(metadata, endpoint: .detail("42")).items.first)
+        let desired = try XCTUnwrap(item.mediaSources?.last?.plexPreplayCaptions?.choices.first { $0.id == 72 })
+        var request = preplayRequest(.track(desired.id))
+        request.trackSelection?.plexEmbeddedSubtitle = desired
+
+        let current = String(decoding: metadata, as: UTF8.self)
+        let split = current.replacingOccurrences(of: "{\"id\":102,\"key\"", with:
+            "{\"id\":103,\"key\":\"/library/parts/103/first.mkv\",\"duration\":12000},{\"id\":102,\"key\"")
+        let bitmap = current.replacingOccurrences(of: "\"codec\":\"subrip\"", with: "\"codec\":\"pgssub\"")
+        for changed in [split, bitmap] {
+            let fresh = Data(changed.utf8)
+            let catalog = try XCTUnwrap(PlexCatalog.decodePage(fresh, endpoint: .detail("42")).items.first)
+            XCTAssertFalse(catalog.mediaSources?.last?.plexPreplayCaptions?.choices.contains(desired) == true)
+            let fixture = PreplayFixture(metadata: fresh)
+            do {
+                _ = try await makePreplayClient(fixture).resolve(request, forceTranscoding: true)
+                XCTFail("A changed or split part must not reuse the pre-play choice.")
+            } catch is PlaybackFailure { }
+            let calls = await fixture.calls
+            XCTAssertEqual(calls.map(\.method), ["GET"])
+            XCTAssertTrue(calls.allSatisfy { $0.path.hasSuffix("/metadata/42") })
+        }
+    }
+
     func testPremierePlexHLSBurnsTheExactEmbeddedCaptionAndPreservesOrSetsTheRequestedAudio() async throws {
         for explicitAudio in [false, true] {
             let fixture = HLSCaptionFixture(.applied, explicitAudio: explicitAudio)
@@ -552,14 +628,16 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
         enum Mode { case applied, unconfirmed, changedSavedAudio, wrongEncoderAudio, wrongCaption, copiedVideo }
         private let mode: Mode
         private let explicitAudio: Bool
+        private let metadata: Data
         private var savedAudio = 81
         private var savedCaption = 71
         private var needsReadback = false
         private(set) var calls: [Fixture.Call] = []
 
-        init(_ mode: Mode, explicitAudio: Bool) {
+        init(_ mode: Mode, explicitAudio: Bool, metadata: Data = PlexBurnedSubtitleSwitchTests.embeddedPreplayMetadata()) {
             self.mode = mode
             self.explicitAudio = explicitAudio
+            self.metadata = metadata
         }
 
         func send(_ request: URLRequest) throws -> Data {
@@ -576,7 +654,7 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
                     needsReadback = false
                     throw URLError(.networkConnectionLost)
                 }
-                let original = String(decoding: PlexBurnedSubtitleSwitchTests.embeddedPreplayMetadata(), as: UTF8.self)
+                let original = String(decoding: metadata, as: UTF8.self)
                 let metadata = original.replacingOccurrences(of: ",\"selected\":true", with: "")
                     .replacingOccurrences(of: "\"id\":\(savedAudio),", with: "\"id\":\(savedAudio),\"selected\":true,")
                     .replacingOccurrences(of: "\"id\":\(savedCaption),", with: "\"id\":\(savedCaption),\"selected\":true,")
@@ -665,6 +743,14 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
             let item: [String: Any] = ["ratingKey": "42", "Media": [media]]
             return try JSONSerialization.data(withJSONObject: ["MediaContainer": ["Metadata": [item]]])
         }
+    }
+
+    private static func mkvPreplayMetadata() -> Data {
+        let original = String(decoding: embeddedPreplayMetadata(), as: UTF8.self)
+        return Data(original
+            .replacingOccurrences(of: "/library/parts/102/file.mp4", with: "/library/parts/102/file.mkv")
+            .replacingOccurrences(of: "\"id\":72,\"index\":4,\"codec\":\"mov_text\"", with:
+                "\"id\":72,\"index\":4,\"codec\":\"subrip\"").utf8)
     }
 
     private static func embeddedPreplayMetadata() -> Data {

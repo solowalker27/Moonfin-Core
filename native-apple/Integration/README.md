@@ -66,6 +66,8 @@ Use the same fixture with `--audio --embedded` and `TEST_RUNNER_MOONFIN_PLEX_PRE
 
 Run the signed `PlexBurnedSubtitleSwitchTests` cases `testPremierePlexHLSBurnsTheExactEmbeddedCaptionAndPreservesOrSetsTheRequestedAudio`, `testPremierePlexHLSVerifiesALostCaptionReceiptWithoutRepeatingTheUpdate`, and `testPremierePlexHLSRejectsUnexpectedAudioOrAnEncoderWithoutVerifiedBurnIn` for the Premiere HLS path. The hosted fixtures translate the embedded transcode selection in `packages/server_plex/test/plex_playback_api_test.dart` and exercise a caption-only or combined single-file update, exact saved preferences and encoder decisions, read-only recovery and cleanup after refusal.
 
+Run `python3 native-apple/Integration/run-plex-preplay-caption-fixture.py --server-subrip` and use the same disposable profile seed. Set `TEST_RUNNER_MOONFIN_PLEX_PREPLAY_SUBRIP=1` for `NativeMediaTrackUITests/testPlexPremiereOffersTranscodingBeforeASelectedMKVCaptionSavesPreferences`. The native picker marks the embedded MKV SubRip choice as requiring Plex Transcoding, and the fixture checks that opening and closing the prompt leaves server preferences untouched. The corresponding hosted MKV cases exercise the requested transcode and an existing bitrate cap, exact saved audio, and refusal of stale or split parts.
+
 ## Plex server-rendered subtitle switching
 
 Use a disposable Plex Movies library named `Moonfin Plex Subtitles` with a title named `Moonfin Subtitle Fixture`. Give its video embedded English and French subtitles. Run `LivePlexSubtitleTests/testPlexSwitchesEmbeddedSubtitlesAndKeepsPausedEditedPlaybackPosition` with `TEST_RUNNER_MOONFIN_LIVE_PLEX_SUBTITLES_URL` set to the loopback address and `TEST_RUNNER_MOONFIN_RUN_LIVE_PLEX_BURNED_SWITCH=1`.

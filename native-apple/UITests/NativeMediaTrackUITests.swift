@@ -225,6 +225,67 @@ final class NativeMediaTrackUITests: XCTestCase {
     }
 
     @MainActor
+    func testPlexPremiereOffersTranscodingBeforeASelectedMKVCaptionSavesPreferences() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_PLEX_PREPLAY_SUBRIP"] == "1",
+              let fixture = environment["MOONFIN_PLEX_HOME_ACTIVITY_URL"].flatMap(URL.init(string:)),
+              fixture.scheme == "http", fixture.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Plex MKV preflight fixture and seeded profile.")
+        }
+        struct Receipt: Decodable {
+            let parts: [String]
+            let captions: [Int]
+            let writes: [String]
+            let decisions: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: fixture.appending(path: "fixture/preplay-captions"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func verifyUntouched() async throws {
+            let state = try await receipt()
+            XCTAssertTrue(state.parts.isEmpty)
+            XCTAssertTrue(state.captions.isEmpty)
+            XCTAssertTrue(state.writes.isEmpty)
+            XCTAssertTrue(state.decisions.isEmpty)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let profile = "plex|\(fixture.absoluteString)|plex-activity-viewer"
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", profile, "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-mergeOpenServerLibraries", "NO", "-maximumBitrate", "0", "-resumePlayback", "YES"]
+        app.launch()
+        tap(destination("Settings", in: app), in: app)
+        tap(app.descendants(matching: .any)["settings.detailStyle"].firstMatch, in: app)
+        tap(app.buttons["settings.detailStyle.style.premiere"], in: app)
+        tap(destination("Home", in: app), in: app)
+        tap(app.buttons["catalog.item.41"].firstMatch, in: app)
+        let version = app.descendants(matching: .any)["detail.premiere.version"].firstMatch
+        let subtitles = app.descendants(matching: .any)["detail.premiere.subtitles"].firstMatch
+        choose("1080", from: version, in: app)
+        tap(subtitles, in: app)
+        XCTAssertTrue(app.buttons["Alternate French"].exists)
+        XCTAssertTrue(app.buttons["Off"].exists)
+        XCTAssertFalse(app.buttons["Bitmap French"].exists)
+        let french = app.buttons["Embedded French (Plex Transcoding)"].firstMatch
+        XCTAssertTrue(french.waitForExistence(timeout: 5), "Premiere should distinguish server-rendered embedded captions.")
+        tap(french, in: app)
+        try await verifyUntouched()
+
+        let play = app.buttons["detail.play"]
+        for _ in 0..<8 where !play.isHittable { app.swipeDown() }
+        tap(play, in: app)
+        let prompt = app.alerts["Playback Unavailable"]
+        XCTAssertTrue(prompt.buttons["Try Plex Transcoding"].waitForExistence(timeout: 10))
+        try await verifyUntouched()
+        prompt.buttons["Close Player"].tap()
+        XCTAssertTrue(prompt.waitForNonExistence(timeout: 10))
+        try await verifyUntouched()
+    }
+
+    @MainActor
     func testPlexPremiereRendersTheSelectedEmbeddedCaptionWithTheExactAudioAndResume() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_PLEX_PREPLAY_EMBEDDED"] == "1",
               let input = ProcessInfo.processInfo.environment["MOONFIN_PLEX_HOME_ACTIVITY_URL"],

@@ -17,9 +17,23 @@ struct PlexBurnedSubtitleTrack: Equatable, Identifiable {
 
 struct PlexPreplayCaptions: Hashable, Sendable {
     struct Choice: Identifiable, Hashable, Sendable {
+        enum Rendering: Hashable, Sendable {
+            case sidecar
+            case nativeEmbedded(PlaybackEpisodeTrackIdentity)
+            case serverRenderedSubRip
+        }
+
         let id: Int
         let title: String
-        var embeddedIdentity: PlaybackEpisodeTrackIdentity?
+        var rendering: Rendering = .sidecar
+
+        var isEmbedded: Bool { rendering != .sidecar }
+        var requiresTranscoding: Bool { rendering == .serverRenderedSubRip }
+
+        var embeddedIdentity: PlaybackEpisodeTrackIdentity? {
+            guard case .nativeEmbedded(let identity) = rendering else { return nil }
+            return identity
+        }
     }
 
     let partID: Int
@@ -33,6 +47,7 @@ struct PlexSubtitleStream: Decodable {
     let canBurn: Bool
     let burnedTrack: PlexBurnedSubtitleTrack?
     private let embeddedIdentity: PlaybackEpisodeTrackIdentity?
+    private let isEmbeddedSubRip: Bool
 
     private enum CodingKeys: String, CodingKey {
         case streamType, id, index, codec, format, key, selected, embeddedInVideo
@@ -53,6 +68,7 @@ struct PlexSubtitleStream: Decodable {
             canBurn = false
             burnedTrack = nil
             embeddedIdentity = nil
+            isEmbeddedSubRip = false
             return
         }
         selected = (try? fields.decode(Bool.self, forKey: .selected)) == true || Self.integer(.selected, in: fields) == 1
@@ -62,6 +78,7 @@ struct PlexSubtitleStream: Decodable {
         let format = TextSubtitleFormat(codec: codec)
             ?? TextSubtitleFormat(codec: try? fields.decode(String.self, forKey: .format))
         canBurn = key == nil && codec.map(Self.burnableCodecs.contains) == true
+        isEmbeddedSubRip = key == nil && (codec == "srt" || codec == "subrip")
         let label = [CodingKeys.displayTitle, .title, .language, .languageCode].lazy.compactMap { name -> String? in
             guard let value = try? fields.decode(String.self, forKey: name)
                 .trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
@@ -91,23 +108,26 @@ struct PlexSubtitleStream: Decodable {
         }
     }
 
-    static func preplayCaptions(partID: Int, streams: [PlexSubtitleStream], includesEmbedded: Bool) -> PlexPreplayCaptions? {
+    static func preplayCaptions(partID: Int, partKey: String, streams: [PlexSubtitleStream]) -> PlexPreplayCaptions? {
         let choices = streams.compactMap { stream -> PlexPreplayCaptions.Choice? in
             guard let id = stream.serverID else { return nil }
             if let track = preplayTrack(id: id, streams: streams) { return .init(id: id, title: track.title) }
-            return includesEmbedded ? preplayEmbeddedChoice(id: id, streams: streams) : nil
+            return preplayEmbeddedChoice(id: id, partKey: partKey, streams: streams)
         }
         return choices.isEmpty ? nil : PlexPreplayCaptions(partID: partID, choices: choices)
     }
 
-    static func preplayEmbeddedChoice(id: Int, streams: [PlexSubtitleStream]) -> PlexPreplayCaptions.Choice? {
+    static func preplayEmbeddedChoice(id: Int, partKey: String, streams: [PlexSubtitleStream]) -> PlexPreplayCaptions.Choice? {
         let matches = streams.filter { $0.serverID == id }
-        guard id > 0, matches.count == 1, let stream = matches.first, let identity = stream.embeddedIdentity,
-              let title = stream.burnedTrack?.title,
+        guard id > 0, matches.count == 1, let stream = matches.first, let title = stream.burnedTrack?.title else { return nil }
+        if stream.isEmbeddedSubRip, PlexCatalog.supportsSubRipTranscoding(in: partKey) {
+            return .init(id: id, title: title, rendering: .serverRenderedSubRip)
+        }
+        guard PlexCatalog.supportsNativeTracks(in: partKey), let identity = stream.embeddedIdentity,
               streams.filter({ $0.embeddedIdentity?.language == identity.language && $0.embeddedIdentity?.isForced == identity.isForced }).count == 1 else {
             return nil
         }
-        return .init(id: id, title: title, embeddedIdentity: identity)
+        return .init(id: id, title: title, rendering: .nativeEmbedded(identity))
     }
 
     static func preplayTrack(id: Int, streams: [PlexSubtitleStream]) -> PlaybackSubtitleTrack? {

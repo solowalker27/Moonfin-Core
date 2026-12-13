@@ -17,14 +17,15 @@ MOVIE = BASE["RESUME"]
 PREFIX = BASE["BASE"]
 
 
-def captions(include_audio=False, include_embedded=False):
+def captions(include_audio=False, include_embedded=False, server_subrip=False):
     def stream(identifier, index, title):
         return {"streamType": 3, "id": identifier, "index": index, "key": f"/library/streams/{identifier}",
                 "codec": "srt", "displayTitle": title}
 
     def version(identifier, part, resolution, streams):
-        return {"id": identifier, "container": "mp4", "videoResolution": resolution, "duration": BASE["DURATION"],
-                "Part": [{"id": part, "key": f"/library/parts/{part}/fixture.mp4", "Stream": streams}]}
+        container = "mkv" if server_subrip and part == 420 else "mp4"
+        return {"id": identifier, "container": container, "videoResolution": resolution, "duration": BASE["DURATION"],
+                "Part": [{"id": part, "key": f"/library/parts/{part}/fixture.{container}", "Stream": streams}]}
 
     def audio(identifier, index, title, language):
         return {"streamType": 2, "id": identifier, "index": index, "codec": "aac", "displayTitle": title,
@@ -43,6 +44,9 @@ def captions(include_audio=False, include_embedded=False):
     saved = {"streamType": 3, "id": 71, "index": 3, "codec": "mov_text", "selected": True}
     if include_embedded:
         saved.update({"languageCode": "eng", "displayTitle": "Embedded English"})
+    if server_subrip:
+        alternate_text = [embedded(72, 4, "Embedded French", "fra", "srt"),
+                          embedded(75, 5, "Bitmap French", "fra", "pgssub")]
     return [version(411, 410, "720", standard_audio + [stream(90, 6 if include_embedded else 4, "Standard English")] + standard_text),
             version(421, 420, "1080", alternate_audio + [stream(94, 7, "Alternate French"), saved] + alternate_text)]
 
@@ -69,11 +73,20 @@ class PreplayCaptions(BASE["PlexHomeActivity"]):
             with self.server.lock:
                 return self.data({"parts": self.server.parts, "captions": self.server.captions,
                                   "writes": self.server.writes, "playing": self.server.playing,
-                                  "unauthorized": self.server.unauthorized})
+                                  "unauthorized": self.server.unauthorized, "decisions": self.server.decisions})
         if route.path == PREFIX + "/library/metadata/41":
             if not self.authorized_plex():
                 return self.reply(401)
-            return self.container([{**MOVIE, "Media": captions(self.server.include_audio, self.server.include_embedded)}])
+            return self.container([{**MOVIE, "Media": captions(self.server.include_audio, self.server.include_embedded,
+                                                               self.server.server_subrip)}])
+        if route.path.endswith("/transcode/universal/decision"):
+            with self.server.lock:
+                self.server.decisions.append(route.path)
+            return self.reply(404)
+        if route.path == PREFIX + "/library/parts/420/fixture.mkv":
+            with self.server.lock:
+                self.server.parts.append("420")
+            return self.reply(404)
         if route.path in (PREFIX + "/library/streams/90", PREFIX + "/library/streams/94"):
             if not self.authorized_plex() or route.query:
                 return self.reply(401)
@@ -108,17 +121,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--audio", action="store_true", help="Advertise exact pre-play audio rows for the generated original.")
     parser.add_argument("--embedded", action="store_true", help="Advertise embedded text and unsupported caption rows.")
+    parser.add_argument("--server-subrip", action="store_true", help="Advertise an MKV SubRip choice for preflight only.")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="plex-preplay-captions-") as directory:
         with ThreadingHTTPServer(("127.0.0.1", 0), PreplayCaptions) as server:
             server.movie = original_movie(Path(directory), args.embedded)
             server.include_audio = args.audio
             server.include_embedded = args.embedded
+            server.server_subrip = args.server_subrip
             server.lock = Lock()
             server.activity = [MOVIE]
             server.playing = {}
             server.captions = []
             server.writes = []
+            server.decisions = []
             server.parts = []
             server.paths = []
             server.unauthorized = []

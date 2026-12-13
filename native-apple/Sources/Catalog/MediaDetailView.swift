@@ -958,7 +958,7 @@ struct MediaDetailView: View {
                 choices.plexPartID = plexAudio?.partID ?? captions?.partID
                 choices.plexAudioChoice = plexAudio?.choices.first { $0.id == choices.audioIndex }
                 choices.plexEmbeddedSubtitle = captions?.choices.first {
-                    $0.id == choices.subtitles.serverIndex && $0.embeddedIdentity != nil
+                    $0.id == choices.subtitles.serverIndex && $0.isEmbedded
                 }
                 selected.preferredMediaSourceID = choices.sourceID
                 selected.preferredTrackSelection = choices

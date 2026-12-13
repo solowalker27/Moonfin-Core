@@ -134,7 +134,12 @@ struct NativePremiereMediaSections<Version: View>: View {
     @ViewBuilder private var trackPickers: some View {
         if let trackSelection, let details, details.plexPreplayCaptions != nil || details.plexPreplayAudio != nil {
             NativePlaybackTrackPickers(audio: details.plexPreplayAudio?.choices.map { .init(id: $0.id, title: $0.title) } ?? [],
-                                       subtitles: details.plexPreplayCaptions?.choices.map { .init(id: $0.id, title: $0.title) } ?? [],
+                                       subtitles: details.plexPreplayCaptions?.choices.map { choice in
+                                           let title = choice.requiresTranscoding
+                                               ? String(localized: "\(choice.title) (Plex Transcoding)", locale: locale)
+                                               : choice.title
+                                           return .init(id: choice.id, title: title)
+                                       } ?? [],
                                        selection: trackSelection, accessibilityPrefix: "detail.premiere")
         } else if let trackSelection, let details {
             NativePlaybackTrackPickers(audio: details.audio.map { .init(id: $0.id, title: trackDescription($0).title) },
