@@ -1638,6 +1638,123 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertTrue(final.unexpected.isEmpty)
     }
 
+    @MainActor
+    func testFederatedContinueListeningOpensTheCurrentBookmarkOnlyOnItsAuthorizedOrigin() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_FEDERATED_LISTENING"] == "1" else {
+            throw XCTSkip("Run with the signed two-origin Continue Listening fixture.")
+        }
+        let fixture = try fixtureURL()
+        let app = try launchWithTwoOpenServers(usingPublicProfiles: true)
+
+        func state() async throws -> FederatedListeningReceipt {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appending(path: "federated-listening/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(FederatedListeningReceipt.self, from: data)
+        }
+
+        func enableListening() {
+            tap(app.buttons["home.options"])
+            tap(app.buttons["Edit Home"].firstMatch)
+            let form = app.collectionViews.containing(.switch, identifier: "home.activity.merge").firstMatch
+            let listening = app.switches["home.row.builtin:resumeAudio"]
+            for _ in 0..<12 where !listening.isHittable { form.swipeUp() }
+            XCTAssertTrue(listening.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(listening.value as? String, "0", app.debugDescription)
+            for _ in 0..<3 where listening.value as? String != "1" {
+                listening.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+            }
+            XCTAssertEqual(listening.value as? String, "1", app.debugDescription)
+            tap(app.navigationBars["Edit Home"].buttons["Done"])
+        }
+
+        tap(tab("Libraries", in: app))
+        let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        if !merged.waitForExistence(timeout: 3) {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        tap(tab("Home", in: app))
+        enableListening()
+        let row = app.descendants(matching: .any)["home.federated-listening"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15), app.debugDescription)
+        let alpha = app.buttons["Alpha Listening Track"].firstMatch
+        let beta = app.buttons["Beta Listening Track"].firstMatch
+        XCTAssertTrue(alpha.exists, app.debugDescription)
+        XCTAssertTrue(beta.exists, app.debugDescription)
+        XCTAssertLessThan(alpha.frame.minX, beta.frame.minX)
+        let loaded = try await state()
+        XCTAssertEqual(Set(loaded.audioOrigins), ["alpha", "beta"])
+        XCTAssertTrue(loaded.starts.isEmpty)
+        XCTAssertTrue(loaded.details.isEmpty)
+
+        tap(alpha)
+        tap(app.buttons["Open on Alpha Fixture"])
+        let pin = app.secureTextFields["profilePIN.verify"]
+        XCTAssertTrue(pin.waitForExistence(timeout: 8), app.debugDescription)
+        tap(app.navigationBars["Unlock Profile"].buttons["Cancel"].firstMatch)
+        XCTAssertTrue(pin.waitForNonExistence(timeout: 8))
+        let cancelled = try await state()
+        XCTAssertTrue(cancelled.starts.isEmpty)
+        XCTAssertTrue(cancelled.details.isEmpty)
+
+        tap(alpha)
+        tap(app.buttons["Open on Alpha Fixture"])
+        tap(pin)
+        pin.typeText("4821")
+        tap(app.buttons["Unlock"])
+        let resume = app.buttons["detail.play"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Alpha Fresh Track"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(resume.label.contains("Resume"))
+        let beforePlay = try await state()
+        XCTAssertEqual(Set(beforePlay.details), ["alpha:shared-audio"])
+        XCTAssertTrue(beforePlay.starts.isEmpty)
+        XCTAssertTrue(beforePlay.streams.isEmpty)
+
+        tap(resume)
+        XCTAssertTrue(app.staticTexts["playback.audio.title"].waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertEqual(app.staticTexts["playback.audio.title"].label, "Alpha Fresh Track")
+        var playing = try await state()
+        for _ in 0..<30 where playing.starts.isEmpty || playing.streams.isEmpty {
+            try await Task.sleep(for: .milliseconds(200))
+            playing = try await state()
+        }
+        XCTAssertEqual(playing.starts, [.init(origin: "alpha", item: "shared-audio", ticks: 210_000_000)])
+        XCTAssertEqual(Set(playing.streams), ["alpha:shared-audio"])
+        tap(app.buttons["playback-close"])
+
+        tap(app.navigationBars["Details"].buttons["BackButton"].firstMatch)
+        enableListening()
+        XCTAssertTrue(row.waitForExistence(timeout: 12), app.debugDescription)
+        let refused = app.buttons["Beta Refused Track"].firstMatch
+        XCTAssertTrue(refused.exists, app.debugDescription)
+        if !refused.isHittable { row.swipeLeft() }
+        tap(refused)
+        tap(app.buttons["Open on Beta Fixture"])
+        XCTAssertTrue(app.alerts["Couldn’t Open Title"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(resume.exists)
+        let final = try await state()
+        XCTAssertEqual(final.denied, ["beta:refused-audio"])
+        XCTAssertEqual(final.starts, playing.starts)
+        XCTAssertEqual(Set(final.streams), ["alpha:shared-audio"])
+        XCTAssertTrue(final.unexpected.isEmpty)
+    }
+
+    private struct FederatedListeningReceipt: Decodable {
+        struct Start: Codable, Equatable {
+            let origin: String
+            let item: String
+            let ticks: Int64
+        }
+
+        let audioOrigins: [String]
+        let details: [String]
+        let starts: [Start]
+        let streams: [String]
+        let denied: [String]
+        let unexpected: [String]
+    }
+
     private struct FederatedActivityReceipt: Decodable {
         let starts: [String: Int64]
         let startCounts: [String: Int]

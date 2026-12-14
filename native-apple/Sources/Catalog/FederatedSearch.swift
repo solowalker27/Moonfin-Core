@@ -8,6 +8,7 @@ struct FederatedSearch: Sendable {
         let hit: Hit
         let originRevision: UUID
         let playsOnOpen: Bool
+        var verifiesListeningResume = false
     }
 
     struct Hit: Identifiable, Equatable, Sendable {

@@ -17,6 +17,7 @@ enum AccountStartupBehavior: String, CaseIterable, Identifiable {
 @MainActor @Observable
 final class Accounts {
     typealias Reauthenticator = (ServerSession, String) async throws -> ServerSession
+    typealias ListeningDetailLoader = (ServerSession, String) async throws -> MediaItem
 
     struct Renewal {
         fileprivate let prior: ServerSession
@@ -153,15 +154,29 @@ final class Accounts {
         return .init(hit: hit, originRevision: activeProfileRevision, playsOnOpen: playsOnOpen)
     }
 
+    func federatedListeningSelection(_ hit: FederatedSearch.Hit) -> FederatedSearch.TitleSelection? {
+        guard HomeListeningPage.supports(hit.session.kind), HomeListeningPage.isResumableAudio(hit.item),
+              var selection = federatedTitleSelection(hit) else { return nil }
+        selection.verifiesListeningResume = true
+        return selection
+    }
+
     func openFederatedTitle(_ selection: FederatedSearch.TitleSelection, pin: String? = nil,
-                            tab: FederatedSearch.DestinationTab) async throws -> AccountPINOutcome {
+                            tab: FederatedSearch.DestinationTab,
+                            loadListeningDetail: @escaping ListeningDetailLoader = {
+                                try await MediaServer(session: $0).item($1)
+                            }) async throws -> AccountPINOutcome {
         let hit = selection.hit
         guard selection.originRevision == activeProfileRevision, hit.session != active,
               federatedSearchSources.contains(hit.session) else {
             throw ConnectionError.accountUnavailable
         }
+        guard !selection.verifiesListeningResume || (tab == .home && !selection.playsOnOpen) else {
+            throw ConnectionError.accountUnavailable
+        }
         let plays = selection.playsOnOpen && tab == .home
-        return try await authorizeSaved(hit.session, pin: pin, opening: (.item(hit, playsOnOpen: plays), tab))
+        return try await authorizeSaved(hit.session, pin: pin, opening: (.item(hit, playsOnOpen: plays), tab),
+                                        verifyListeningWith: selection.verifiesListeningResume ? loadListeningDetail : nil)
     }
 
     func openFederatedGenre(_ card: FederatedHomeGenres.Card, pin: String? = nil) async throws -> AccountPINOutcome {
@@ -471,21 +486,38 @@ final class Accounts {
     }
 
     private func authorizeSaved(_ session: ServerSession, pin: String?, credentialsAreFresh: Bool = false,
-                                opening destination: (location: FederatedLocation, tab: FederatedSearch.DestinationTab)? = nil) async throws -> AccountPINOutcome {
+                                opening destination: (location: FederatedLocation, tab: FederatedSearch.DestinationTab)? = nil,
+                                verifyListeningWith loadListeningDetail: ListeningDetailLoader? = nil) async throws -> AccountPINOutcome {
         guard kidsMode.permitsAccount(session.accountID) else { throw ConnectionError.kidsModeLocked }
         let sourceRevision = activeProfileRevision
         let stored = try savedSession(matching: session)
         guard !requiresFreshAuthentication(for: stored) || (credentialsAreFresh && session == stored) else {
             throw ConnectionError.freshSignInRequired
         }
-        let outcome = try await unlockOutcome(for: stored, pin: pin)
-        try Task.checkCancellation()
-        guard kidsMode.permitsAccount(stored.accountID) else { throw ConnectionError.kidsModeLocked }
-        guard try savedSession(matching: session) == stored else { throw ConnectionError.accountUnavailable }
-        if let destination, sourceRevision != activeProfileRevision || !federatedSearchSources.contains(destination.location.session) {
-            throw ConnectionError.accountUnavailable
+
+        func requireCurrentDestination() throws {
+            try Task.checkCancellation()
+            guard kidsMode.permitsAccount(stored.accountID) else { throw ConnectionError.kidsModeLocked }
+            guard try savedSession(matching: session) == stored else { throw ConnectionError.accountUnavailable }
+            if let destination, sourceRevision != activeProfileRevision || !federatedSearchSources.contains(destination.location.session) {
+                throw ConnectionError.accountUnavailable
+            }
         }
-        if outcome == .accepted { activate(stored, opening: destination) }
+
+        let outcome = try await unlockOutcome(for: stored, pin: pin)
+        try requireCurrentDestination()
+        guard outcome == .accepted else { return outcome }
+        if let loadListeningDetail, let destination, case .item(let hit, false) = destination.location {
+            var verified = try await loadListeningDetail(stored, hit.item.id)
+            try requireCurrentDestination()
+            guard verified.id == hit.item.id, HomeListeningPage.isResumableAudio(verified) else {
+                throw MediaServerError.invalidResponse
+            }
+            verified.artists = verified.artists ?? hit.item.artists
+            activate(stored, opening: (.item(.init(session: stored, item: verified), playsOnOpen: false), destination.tab))
+        } else {
+            activate(stored, opening: destination)
+        }
         return outcome
     }
 

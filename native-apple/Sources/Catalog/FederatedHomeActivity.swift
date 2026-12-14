@@ -24,6 +24,11 @@ struct FederatedHomeActivity: Sendable {
         try await MediaServer(session: source).page(.resume(startIndex: nil, limit: limit)).items
     }
 
+    static let continueListening = Self { source, limit in
+        try await HomeListeningPage.load(from: MediaServer(session: source), offset: 0, limit: limit)
+            .items.filter(HomeListeningPage.isResumableAudio)
+    }
+
     static let nextUp = Self { source, limit in
         try await FederatedHomeNextUp().episodes(for: source, limit: limit)
     }

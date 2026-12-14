@@ -27,6 +27,7 @@ struct HomeView: View {
         let session: ServerSession
         let profileRevision: UUID
         let homeRevision: Int
+        let sharedSources: [ServerSession]
     }
 
     private struct FeaturedExternalLoad: Equatable {
@@ -147,6 +148,7 @@ struct HomeView: View {
     @State private var editingLayout = false
     @State private var activityPaging: CombinedHomeActivityPaging?
     @State private var listeningResult: (ListeningLoad, HomeListeningPage)?
+    @State private var sharedListeningResult: (ListeningLoad, FederatedHomeActivity.Snapshot)?
     @State private var listeningPageTask: Task<Void, Never>?
     @State private var listeningPageFailed = false
     @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
@@ -261,7 +263,14 @@ struct HomeView: View {
         guard !kidsModePolicy.enabled, layout.isEnabled(row: HomeLayout.resumeAudio, accountID: accountID),
               catalog.homeRevision > 0, let session = catalog.server?.session, accounts.active == session,
               HomeListeningPage.supports(session.kind), !session.token.isEmpty else { return nil }
-        return ListeningLoad(session: session, profileRevision: accounts.activeProfileRevision, homeRevision: catalog.homeRevision)
+        let sources = federatedActivitySources.filter { HomeListeningPage.supports($0.kind) && !$0.token.isEmpty }
+        return ListeningLoad(session: session, profileRevision: accounts.activeProfileRevision, homeRevision: catalog.homeRevision,
+                             sharedSources: sources.count > 1 ? sources : [])
+    }
+
+    private var sharedListeningHits: [FederatedSearch.Hit] {
+        guard let (request, snapshot) = sharedListeningResult, request == listeningLoad else { return [] }
+        return snapshot.visible(to: request.sharedSources, visibility: visibility)
     }
 
     private var listeningSnapshot: HomeListeningPage? {
@@ -813,6 +822,8 @@ struct HomeView: View {
     var body: some View {
         let shelves = visibleShelves
         let activity = federatedActivityShelves
+        let listening = sharedListeningHits
+        let listeningRows = listening.isEmpty ? [] : [HomeLayout.resumeAudio]
         let latest = Dictionary(uniqueKeysWithValues: (sharedLatestRows ?? []).map { ($0.id, $0) })
         let genres = genreSnapshot
         let genreRows = genres.map { !$0.cards.isEmpty || $0.canLoadMore } == true ? [HomeLayout.genres] : []
@@ -824,7 +835,8 @@ struct HomeView: View {
         let seasonalRows = seasonal.map { !$0.items.isEmpty || !suggested.isEmpty } == true ? [HomeLayout.seasonal] : []
         let studios = studioCards
         let studioRows = studios.isEmpty ? [] : [HomeLayout.studios]
-        let additionalRows = Set(activity.keys).union(latest.keys).union(genreRows).union(releaseRows).union(seasonalRows).union(studioRows)
+        let additionalRows = Set(activity.keys).union(listeningRows).union(latest.keys)
+            .union(genreRows).union(releaseRows).union(seasonalRows).union(studioRows)
         let rows = visibleRows(shelves: shelves, additionalRows: additionalRows)
         Group {
             if catalog.loadingHome && catalog.shelves.isEmpty {
@@ -867,6 +879,10 @@ struct HomeView: View {
                                 featuredBar(height: mediaBarHeight)
                             } else if row == HomeLayout.pinnedLibraries {
                                 pinnedShelf
+                            } else if row == HomeLayout.resumeAudio, !listening.isEmpty {
+                                FederatedHomeActivityShelf(title: "Continue Listening", identifier: "home.federated-listening",
+                                    hits: listening, catalog: catalog, open: openSharedListeningHit, rowStyle: rowStyle,
+                                    imageType: rowImageType(row), isListeningShelf: true, hideListeningHit: hideSharedListeningHit)
                             } else if let hits = activity[row] {
                                 let isResume = row == HomeLayout.resume
                                 FederatedHomeActivityShelf(
@@ -1137,7 +1153,17 @@ struct HomeView: View {
         listeningPageTask?.cancel()
         listeningPageTask = nil
         listeningPageFailed = false
-        guard let request else { listeningResult = nil; return }
+        guard let request else {
+            listeningResult = nil
+            sharedListeningResult = nil
+            return
+        }
+        if !request.sharedSources.isEmpty {
+            let snapshot = try? await FederatedHomeActivity.continueListening.snapshot(sources: request.sharedSources)
+            guard !Task.isCancelled, request == listeningLoad else { return }
+            sharedListeningResult = snapshot.map { (request, $0) }
+            return
+        }
         guard let first = try? await HomeListeningPage.load(from: MediaServer(session: request.session), offset: 0),
               !Task.isCancelled, request == listeningLoad else { return }
         var snapshot = HomeListeningPage()
@@ -1160,6 +1186,22 @@ struct HomeView: View {
             snapshot.append(page)
             listeningResult = (request, snapshot)
         }
+    }
+
+    private func openSharedListeningHit(_ hit: FederatedSearch.Hit) {
+        guard sharedListeningHits.contains(hit) else { return }
+        if hit.session == listeningLoad?.session {
+            openActivityDetails(hit.item)
+        } else {
+            foreignActivitySelection = accounts.federatedListeningSelection(hit)
+        }
+    }
+
+    private func hideSharedListeningHit(_ hit: FederatedSearch.Hit) {
+        guard sharedListeningHits.contains(hit) else { return }
+        var updated = visibility
+        updated.hide(hit.item, accountID: hit.session.accountID)
+        saveVisibility(updated)
     }
 
     private func openListeningItem(_ item: MediaItem) {

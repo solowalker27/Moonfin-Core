@@ -188,6 +188,107 @@ final class FederatedSearchTests: XCTestCase {
         XCTAssertFalse(intent.take(authorized: hit.item, accountID: alpha.accountID, policy: .init(enabled: false)))
     }
 
+    // lib/data/repositories/multi_server_repository.dart: getAggregatedResumeAudio
+    func testFederatedListeningOrdersBookmarksAndKeepsEqualIDsOnTheirOwnAccounts() async throws {
+        let alpha = profile("alpha", "listener")
+        let beta = profile("beta", "listener")
+        let failed = profile("offline", "listener")
+        let first = Self.audio("shared", title: "Alpha Track", bookmark: 120, date: "2026-10-04T15:00:00Z")
+        let second = Self.audio("shared", title: "Beta Track", bookmark: 370, date: "2026-10-02T11:30:00Z")
+        let service = FederatedHomeActivity { session, limit in
+            XCTAssertEqual(limit, 45)
+            if session == failed { throw URLError(.cannotConnectToHost) }
+            return session == alpha ? [first, first] : [second]
+        }
+        let snapshot = try await service.snapshot(sources: [beta, alpha, failed])
+        let hits = snapshot.visible(to: [alpha, beta])
+        XCTAssertEqual(hits.map(\.session), [alpha, beta])
+        XCTAssertEqual(Set(hits.map(\.id)).count, 2)
+        XCTAssertEqual(hits.map(\.item.userData?.positionTicks), [120, 370])
+        XCTAssertEqual(hits.map(\.item.metadata), ["Fixture Artist", "Fixture Artist"])
+        XCTAssertEqual(snapshot.failedServerCount, 1)
+        XCTAssertEqual(snapshot.visible(to: [beta]).map(\.session), [beta])
+        var visibility = HomeVisibility(data: Data())
+        visibility.hide(first, accountID: alpha.accountID)
+        XCTAssertEqual(snapshot.visible(to: [alpha, beta], visibility: visibility).map(\.session), [beta])
+    }
+
+    func testForeignListeningRequiresPINThenCurrentBookmarkAndRejectsRetiredScope() async throws {
+        let fixture = try Fixture()
+        defer { fixture.clean() }
+        let alpha = profile("alpha", "listener")
+        let beta = profile("beta", "listener")
+        let another = profile("another", "listener")
+        let accounts = fixture.makeAccounts()
+        try accounts.add(alpha)
+        try accounts.add(beta)
+        XCTAssertEqual(try fixture.pins.update("4821", for: alpha), .accepted)
+        let hit = FederatedSearch.Hit(session: alpha, item: Self.audio("shared", title: "Listed", bookmark: 170))
+        let selection = try XCTUnwrap(accounts.federatedListeningSelection(hit))
+        var reads = 0
+
+        let locked = try await accounts.openFederatedTitle(selection, tab: .home, loadListeningDetail: { _, _ in
+            reads += 1
+            XCTFail("A listening origin was read before the PIN gate.")
+            throw MediaServerError.invalidResponse
+        })
+        XCTAssertEqual(locked, .required)
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(accounts.active, beta)
+
+        do {
+            _ = try await accounts.openFederatedTitle(selection, pin: "4821", tab: .home, loadListeningDetail: { session, id in
+                XCTAssertEqual(session, alpha)
+                XCTAssertEqual(id, "shared")
+                reads += 1
+                throw MediaServerError.http(403)
+            })
+            XCTFail("A denied origin was opened.")
+        } catch MediaServerError.http(403) {}
+        XCTAssertEqual(accounts.active, beta)
+        XCTAssertNil(accounts.federatedSearchDestination)
+
+        do {
+            _ = try await accounts.openFederatedTitle(selection, pin: "4821", tab: .home, loadListeningDetail: { _, _ in
+                reads += 1
+                return Self.audio("different-id", title: "Other", bookmark: 220)
+            })
+            XCTFail("A different returned item was opened.")
+        } catch MediaServerError.invalidResponse {}
+        XCTAssertEqual(accounts.active, beta)
+        XCTAssertNil(accounts.federatedSearchDestination)
+
+        do {
+            _ = try await accounts.openFederatedTitle(selection, pin: "4821", tab: .home, loadListeningDetail: { _, _ in
+                reads += 1
+                try accounts.add(another)
+                try accounts.add(beta)
+                return Self.audio("shared", title: "Fresh", bookmark: 210)
+            })
+            XCTFail("A late bookmark changed the active profile after a round trip.")
+        } catch ConnectionError.accountUnavailable {}
+        XCTAssertEqual(accounts.active, beta)
+        XCTAssertNil(accounts.federatedSearchDestination)
+        XCTAssertEqual(reads, 3)
+
+        let current = try XCTUnwrap(accounts.federatedListeningSelection(hit))
+        let opened = try await accounts.openFederatedTitle(current, pin: "4821", tab: .home, loadListeningDetail: { session, id in
+            XCTAssertEqual(session, alpha)
+            XCTAssertEqual(id, "shared")
+            return Self.audio("shared", title: "Fresh", bookmark: 210)
+        })
+        XCTAssertEqual(opened, .accepted)
+        XCTAssertEqual(accounts.active, alpha)
+        XCTAssertEqual(accounts.federatedSearchDestination?.item.userData?.positionTicks, 210)
+        XCTAssertEqual(accounts.federatedDestinationTab, .home)
+        XCTAssertNil(accounts.federatedHomePlaybackIntent(for: alpha))
+    }
+
+    nonisolated private static func audio(_ id: String, title: String, bookmark: Int64, date: String? = nil) -> MediaItem {
+        MediaItem(id: id, name: title, type: "Audio", runtimeTicks: 1_000, artists: ["Fixture Artist"],
+                  userData: .init(positionTicks: bookmark, played: false, lastPlayedDate: date))
+    }
+
     private func profile(_ host: String, _ user: String) -> ServerSession {
         ServerSession(baseURL: URL(string: "https://\(host).example.test")!, serverName: host, kind: .jellyfin,
                       userID: user, userName: user, token: "token-\(user)", deviceID: "test")

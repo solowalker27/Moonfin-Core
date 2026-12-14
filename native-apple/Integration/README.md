@@ -770,6 +770,10 @@ Run `python3 native-apple/Integration/run-home-row-peer-activity-fixture.py` and
 
 Run `python3 native-apple/Integration/run-home-listening-fixture.py` and pass the printed address as `TEST_RUNNER_MOONFIN_HOME_LISTENING_URL` to `MoonbaseHomeSettingsUITests/testOptInContinueListeningPagesAndResumesTheExactAudioTitle`. The signed iPhone test checks opt-in, the separate audio query, paging by the raw server offset, and existing native Music playback from the exact saved position.
 
+## Federated Continue Listening
+
+Run `python3 native-apple/Integration/run-federated-listening-fixture.py` and set `TEST_RUNNER_MOONFIN_FEDERATED_FIXTURE_URL` to the printed loopback address. Set `TEST_RUNNER_MOONFIN_FEDERATED_LISTENING=1` for `FederatedSearchUITests/testFederatedContinueListeningOpensTheCurrentBookmarkOnlyOnItsAuthorizedOrigin`. The signed iPhone test uses two origins with colliding audio IDs, checks PIN cancellation and a denied origin, and plays the newer bookmark from the exact authorized source.
+
 ## Settings search
 
 Run `SettingsSearchUITests` on a signed iPhone simulator. Set `TEST_RUNNER_MOONFIN_ADMIN_BACKUPS_FIXTURE_URL` to the address printed by `python3 native-apple/Integration/run-admin-backups-fixture.py` to exercise the administrator and viewer profiles. The demo walkthrough covers playback, Home rows, and offline download destinations.

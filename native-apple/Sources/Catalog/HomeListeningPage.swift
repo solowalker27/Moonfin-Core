@@ -17,15 +17,15 @@ struct HomeListeningPage: Sendable {
         return position < duration
     }
 
-    static func load(from server: MediaServer, offset: Int) async throws -> MediaPage {
+    static func load(from server: MediaServer, offset: Int, limit: Int = pageSize) async throws -> MediaPage {
         do {
-            return try await server.page(.resumeAudio(startIndex: offset), timeout: 8)
+            return try await server.page(.resumeAudio(startIndex: offset, limit: limit), timeout: 8)
         } catch let error as URLError where error.code == .timedOut {
             try Task.checkCancellation()
         } catch MediaServerError.http(let status) where (500...599).contains(status) {
             try Task.checkCancellation()
         }
-        return try await server.page(.resumeAudio(startIndex: offset, compact: true), timeout: 6)
+        return try await server.page(.resumeAudio(startIndex: offset, limit: limit, compact: true), timeout: 6)
     }
 
     mutating func append(_ page: MediaPage) {
