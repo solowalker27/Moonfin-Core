@@ -2092,6 +2092,179 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinStreamingSavesBooleanAndBoundedTimingFields() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Jellyfin streaming or Emby encoding fixture.")
+        }
+        struct StreamingReceipt: Decodable {
+            struct Payload: Decodable {
+                struct Future: Decodable { let generation: Int }
+                let subtitles: Bool
+                let throttle: Bool
+                let segmentDeletion: Bool
+                let delay: Int
+                let keep: Int
+                let subtitleTimeout: Int
+                let keyframeExtensions: [String]
+                let hardwareType: String
+                let qsvDevice: String
+                let tonePeak: Double
+                let audioSeek: String
+                let future: Future
+
+                enum CodingKeys: String, CodingKey {
+                    case subtitles = "EnableSubtitleExtraction", throttle = "EnableThrottling", segmentDeletion = "EnableSegmentDeletion"
+                    case delay = "ThrottleDelaySeconds", keep = "SegmentKeepSeconds", subtitleTimeout = "SubtitleExtractionTimeoutMinutes"
+                    case keyframeExtensions = "AllowOnDemandMetadataBasedKeyframeExtractionForExtensions"
+                    case hardwareType = "HardwareAccelerationType", qsvDevice = "QsvDevice", tonePeak = "TonemappingPeak"
+                    case audioSeek = "HlsAudioSeekStrategy", future = "Future"
+                }
+            }
+
+            let reads: Int
+            let posts: [Payload]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func call(_ command: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("encoding-fixture/\(command)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> StreamingReceipt {
+            try JSONDecoder().decode(StreamingReceipt.self, from: try await call("state"))
+        }
+        func savedState() async throws -> StreamingReceipt {
+            for _ in 0..<20 {
+                let receipt = try await state()
+                if !receipt.posts.isEmpty { return receipt }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            return try await state()
+        }
+
+        let emby = fixture.path.hasSuffix("/emby")
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons[emby ? "admin.emby.encoding.open" : "admin.encoding.open"].firstMatch, in: app)
+        let navigationBar = app.navigationBars["Transcoding"]
+        XCTAssertTrue(navigationBar.waitForExistence(timeout: 10))
+        func reveal(_ target: XCUIElement, down: Bool = true) -> Bool {
+            let keyboard = app.keyboards.firstMatch
+            func visible() -> Bool {
+                target.exists && target.isHittable && target.frame.minY > navigationBar.frame.maxY
+                    && target.frame.maxY < (keyboard.exists ? keyboard.frame.minY : app.frame.maxY - 30)
+            }
+            for _ in 0..<8 {
+                if visible() { return true }
+                var scrollDown = down
+                if target.exists, target.frame.minY <= navigationBar.frame.maxY {
+                    scrollDown = false
+                } else if target.exists, target.frame.maxY >= (keyboard.exists ? keyboard.frame.minY : app.frame.maxY - 30) {
+                    scrollDown = true
+                }
+                if keyboard.exists || target.exists {
+                    let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+                    let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.49))
+                    (scrollDown ? lower : upper).press(forDuration: 0.05, thenDragTo: scrollDown ? upper : lower)
+                } else if scrollDown { app.swipeUp(velocity: .fast) }
+                else { app.swipeDown(velocity: .fast) }
+            }
+            return target.waitForExistence(timeout: 6) && visible()
+        }
+        func setSwitch(_ target: XCUIElement, to expected: String) -> Bool {
+            guard reveal(target) else { return false }
+            if target.value as? String == expected { return true }
+            let nativeSwitch = target.switches.firstMatch
+            let toggled = NSPredicate(format: "value == %@", expected)
+            if nativeSwitch.exists && nativeSwitch.isHittable { nativeSwitch.tap() }
+            if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: toggled, object: target)], timeout: 2) == .completed {
+                return true
+            }
+            target.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+            return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: toggled, object: target)], timeout: 3) == .completed
+        }
+
+        let subtitles = app.switches["admin.encoding.field.EnableSubtitleExtraction"].firstMatch
+        let throttle = app.switches["admin.encoding.field.EnableThrottling"].firstMatch
+        let deletion = app.switches["admin.encoding.field.EnableSegmentDeletion"].firstMatch
+        let delay = app.textFields["admin.encoding.field.ThrottleDelaySeconds"].firstMatch
+        let keep = app.textFields["admin.encoding.field.SegmentKeepSeconds"].firstMatch
+        let save = app.buttons["admin.encoding.save"].firstMatch
+        if emby {
+            let embyThrottle = app.switches["admin.emby.encoding.field.EnableThrottling"].firstMatch
+            let embySubtitles = app.switches["admin.emby.encoding.field.EnableSubtitleExtraction"].firstMatch
+            XCTAssertTrue(embyThrottle.waitForExistence(timeout: 10))
+            XCTAssertTrue(embySubtitles.exists)
+            XCTAssertFalse(subtitles.exists || throttle.exists || deletion.exists || delay.exists || keep.exists)
+            let untouched = try await state()
+            XCTAssertEqual(untouched.reads, 1)
+            XCTAssertTrue(untouched.posts.isEmpty && untouched.rejected.isEmpty)
+            return
+        }
+        guard reveal(subtitles) else { return XCTFail("Jellyfin Transcoding should show its native Streaming settings.") }
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertEqual(subtitles.value as? String, "0")
+        XCTAssertEqual(throttle.value as? String, "0")
+        XCTAssertEqual(deletion.value as? String, "0")
+        XCTAssertEqual(delay.value as? String, "60")
+        XCTAssertEqual(keep.value as? String, "720")
+        guard setSwitch(subtitles, to: "1"), setSwitch(throttle, to: "1"), setSwitch(deletion, to: "1") else {
+            return XCTFail("The three Streaming switches should stage their new values.")
+        }
+        guard reveal(keep) else { return XCTFail("Segment retention should remain accessible.") }
+        keep.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+        keep.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3) + "5")
+        XCTAssertEqual(keep.value as? String, "5")
+        guard reveal(delay, down: false) else { return XCTFail("Throttle delay should remain accessible above the keyboard.") }
+        delay.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+        delay.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 2))
+        XCTAssertNotEqual(delay.value as? String, "60")
+
+        let draft = try await state()
+        XCTAssertEqual(draft.reads, 1)
+        XCTAssertTrue(draft.posts.isEmpty && draft.rejected.isEmpty)
+        _ = try await call("concurrent")
+        tap(save, in: app)
+        let saved = try await savedState()
+        let payload = try XCTUnwrap(saved.posts.first)
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertEqual(saved.reads, 2)
+        XCTAssertEqual(saved.posts.count, 1)
+        XCTAssertTrue(payload.subtitles && payload.throttle && payload.segmentDeletion)
+        XCTAssertEqual(payload.delay, 180)
+        XCTAssertEqual(payload.keep, 10)
+        XCTAssertEqual(payload.subtitleTimeout, 30)
+        XCTAssertEqual(payload.keyframeExtensions, ["mkv"])
+        XCTAssertEqual(payload.hardwareType, "nvenc")
+        XCTAssertEqual(payload.qsvDevice, "concurrent-audio-device")
+        XCTAssertEqual(payload.tonePeak, 1000)
+        XCTAssertEqual(payload.audioSeek, "TrimCopiedAudio")
+        XCTAssertEqual(payload.future.generation, 2)
+
+        guard setSwitch(deletion, to: "0") else { return XCTFail("The next segment deletion change should remain staged.") }
+        _ = try await call("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(deletion.exists)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.reads, saved.reads)
+        XCTAssertEqual(revoked.posts.count, saved.posts.count)
+        XCTAssertTrue(revoked.rejected.isEmpty && revoked.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinAudioSavesExactFieldsAndHonorsProviderCapabilities() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
@@ -2284,7 +2457,10 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         XCTAssertEqual(afterStereoSave.posts.count, 2)
         XCTAssertEqual(afterStereoSave.posts.last?.stereo, "Rfc7845")
 
-        guard setVbr("0") else { return XCTFail("The native VBR switch should stage its new value.") }
+        guard choose("Trim copied audio", in: seek) else {
+            return XCTFail("The HLS picker should stage a new audio seek strategy.")
+        }
+        XCTAssertTrue(save.isEnabled)
         _ = try await call("revoke")
         tap(save, in: app)
         XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))

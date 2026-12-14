@@ -16,7 +16,8 @@ enum AdministrationEncodingProvider: Equatable, Sendable {
         switch self {
         case .jellyfin:
             [.hevc, .av1, .preset, .h265, .h264, .threads, .deinterlace, .doubleRate, .hardwareAcceleration,
-             .audioVbr, .downmixBoost, .stereoDownmix, .hlsAudioSeek, .muxingQueue]
+             .audioVbr, .downmixBoost, .stereoDownmix, .hlsAudioSeek, .muxingQueue,
+             .subtitleExtraction, .throttle, .segmentDeletion, .throttleDelay, .segmentKeep]
                 + Array(AdministrationJellyfinHardwareMode.dependentFields)
         case .emby: [.throttle, .downmixBoost, .subtitleExtraction, .fontExtraction, .embyHevc, .maximumWidth]
         }
@@ -70,6 +71,9 @@ enum AdministrationEncodingField: String, Sendable {
     case stereoDownmix = "DownMixStereoAlgorithm"
     case hlsAudioSeek = "HlsAudioSeekStrategy"
     case muxingQueue = "MaxMuxingQueueSize"
+    case segmentDeletion = "EnableSegmentDeletion"
+    case throttleDelay = "ThrottleDelaySeconds"
+    case segmentKeep = "SegmentKeepSeconds"
 
     private static let presets = ["auto", "veryslow", "slower", "slow", "medium", "fast",
                                   "faster", "veryfast", "superfast", "ultrafast"]
@@ -83,6 +87,7 @@ enum AdministrationEncodingField: String, Sendable {
     private static let stereoAlgorithms = ["None", "Dave750", "NightmodeDialogue", "Rfc7845", "Ac4"]
     private static let hlsAudioSeekStrategies = ["TrimCopiedAudio", "TranscodeAudio"]
     private static let muxingQueueRange = 0...Int(Int32.max)
+    private static let streamingSeconds = 10...3600
 
     fileprivate var choices: [String] {
         switch self {
@@ -108,6 +113,8 @@ enum AdministrationEncodingField: String, Sendable {
         case .tonePeak: 100
         case .toneDesaturation, .toneParameter: 0
         case .muxingQueue: 2048
+        case .throttleDelay: 180
+        case .segmentKeep: 720
         default: 23
         }
     }
@@ -116,8 +123,16 @@ enum AdministrationEncodingField: String, Sendable {
         self == .downmixBoost && provider == .jellyfin ? 2 : suggestedNumber
     }
 
+    private var integerBounds: ClosedRange<Int> {
+        switch self {
+        case .muxingQueue: Self.muxingQueueRange
+        case .throttleDelay, .segmentKeep: Self.streamingSeconds
+        default: Self.crfRange
+        }
+    }
+
     func clampedNumber(_ text: String) -> Int {
-        let bounds = self == .muxingQueue ? Self.muxingQueueRange : Self.crfRange
+        let bounds = integerBounds
         let parsed = Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
         let number = parsed.flatMap { $0.isFinite ? $0 : nil } ?? Double(suggestedNumber)
         return Int(min(max(number, Double(bounds.lowerBound)), Double(bounds.upperBound)))
@@ -151,7 +166,7 @@ enum AdministrationEncodingField: String, Sendable {
 
     fileprivate var isSwitch: Bool {
         switch self {
-        case .hevc, .av1, .doubleRate, .throttle, .subtitleExtraction, .fontExtraction, .embyHevc, .audioVbr,
+        case .hevc, .av1, .doubleRate, .throttle, .subtitleExtraction, .fontExtraction, .embyHevc, .audioVbr, .segmentDeletion,
              .hevc10Bit, .vp910Bit, .hevcRext10Bit, .hevcRext12Bit, .enhancedNvdec, .preferNativeDecoder,
              .hardwareEncoding, .h264LowPower, .hevcLowPower, .toneMapping, .vppToneMapping, .videoToolboxToneMapping: true
         default: false
@@ -173,8 +188,8 @@ enum AdministrationEncodingField: String, Sendable {
         case (.threads, .integer(let count)): Self.threadCounts.contains(count)
         case (.maximumWidth, .integer(let width)): Self.widths.contains(width)
         case (_, .decimal(let number)): number.isFinite && decimalBounds?.contains(number) == true
-        case (.h264, .integer(let number)), (.h265, .integer(let number)): Self.crfRange.contains(number)
-        case (.muxingQueue, .integer(let number)): Self.muxingQueueRange.contains(number)
+        case (.h264, .integer(let number)), (.h265, .integer(let number)), (.muxingQueue, .integer(let number)),
+             (.throttleDelay, .integer(let number)), (.segmentKeep, .integer(let number)): integerBounds.contains(number)
         default: false
         }
     }
@@ -182,7 +197,7 @@ enum AdministrationEncodingField: String, Sendable {
     fileprivate func edit(for text: String, provider: AdministrationEncodingProvider) -> AdministrationConfigurationEdit? {
         if isSwitch { return .bool(text == "true") }
         return switch self {
-        case .h264, .h265, .muxingQueue: .integer(clampedNumber(text))
+        case .h264, .h265, .muxingQueue, .throttleDelay, .segmentKeep: .integer(clampedNumber(text))
         case .threads, .maximumWidth: Int(text).map(AdministrationConfigurationEdit.integer)
         case .downmixBoost: .decimal(Self.clampedDownmix(text, for: provider))
         case .vppBrightness, .vppContrast, .toneDesaturation, .tonePeak, .toneParameter:
@@ -394,6 +409,7 @@ struct AdministrationEncodingSettingsView: View {
                             Section("Encoding") { jellyfinControls }
                             jellyfinToneMappingControls
                             Section("Audio") { jellyfinAudioControls }
+                            Section("Streaming") { jellyfinStreamingControls }
                         case .emby:
                             Section { embyControls }
                         }
@@ -584,6 +600,14 @@ struct AdministrationEncodingSettingsView: View {
             }
         }
         number(.muxingQueue, LocalizedStringResource("Max muxing queue size"))
+    }
+
+    @ViewBuilder private var jellyfinStreamingControls: some View {
+        toggle(.subtitleExtraction, LocalizedStringResource("Allow subtitle extraction on the fly"))
+        toggle(.throttle, LocalizedStringResource("Throttle buffering"))
+        toggle(.segmentDeletion, LocalizedStringResource("Allow segment deletion"))
+        number(.throttleDelay, LocalizedStringResource("Throttle delay (seconds)"))
+        number(.segmentKeep, LocalizedStringResource("Segment keep (seconds)"))
     }
 
     @ViewBuilder private var embyControls: some View {

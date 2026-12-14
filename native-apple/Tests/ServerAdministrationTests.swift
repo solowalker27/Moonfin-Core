@@ -1581,6 +1581,166 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testJellyfinStreamingUsesExactBooleansAndBoundedTimersInFreshConfiguration() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            XCTAssertNil(request.url?.query)
+            if request.httpMethod == "GET" { try Self.assertReadRequest(request) }
+            let requests = await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/Me": return Self.adminPolicy
+            case path where request.httpMethod == "GET":
+                let reads = requests.filter { $0 == "GET \(path)" }.count
+                let values: [String: Any] = [
+                    "EnableSubtitleExtraction": false,
+                    "EnableThrottling": false,
+                    "EnableSegmentDeletion": false,
+                    "ThrottleDelaySeconds": 60,
+                    "SegmentKeepSeconds": 720,
+                    "SubtitleExtractionTimeoutMinutes": 30,
+                    "AllowOnDemandMetadataBasedKeyframeExtractionForExtensions": ["mkv", "future-extension"],
+                    "HlsAudioSeekStrategy": "TrimCopiedAudio",
+                    "HardwareAccelerationType": reads == 1 ? "qsv" : "nvenc",
+                    "HardwareDecodingCodecs": ["h264", "future-codec"],
+                    "TonemappingPeak": reads == 1 ? 100 : 400,
+                    "Unknown": ["generation": reads, "items": [NSNull(), true]],
+                ]
+                return try JSONSerialization.data(withJSONObject: values)
+            case path where request.httpMethod == "POST":
+                XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+
+        let original = try await client.encodingConfiguration()
+        XCTAssertEqual(original.text(.throttleDelay), "60")
+        XCTAssertEqual(original.text(.segmentKeep), "720")
+        XCTAssertEqual(AdministrationEncodingField.throttleDelay.clampedNumber(""), 180)
+        XCTAssertEqual(AdministrationEncodingField.segmentKeep.clampedNumber("garbled"), 720)
+        for field: AdministrationEncodingField in [.throttleDelay, .segmentKeep] {
+            XCTAssertEqual(field.clampedNumber("5"), 10)
+            XCTAssertEqual(field.clampedNumber("5000"), 3600)
+            XCTAssertEqual(field.clampedNumber("23.5"), 23)
+        }
+
+        for invalid: [AdministrationEncodingField: AdministrationConfigurationEdit] in [
+            [.subtitleExtraction: .integer(1)], [.segmentDeletion: .string("true")],
+            [.throttleDelay: .integer(9)], [.throttleDelay: .decimal(180)],
+            [.segmentKeep: .integer(3601)], [.segmentKeep: .string("720")],
+        ] {
+            do {
+                _ = try await client.saveEncodingConfiguration(invalid, from: original)
+                XCTFail("An invalid Streaming setting must never reach the configuration endpoint.")
+            } catch AdministrationConfigurationError.unsupported {}
+        }
+        let beforeSave = await trace.paths
+        XCTAssertEqual(beforeSave, ["GET /media/Users/Me", "GET \(path)"])
+        let saved = try await client.saveEncodingConfiguration([
+            .subtitleExtraction: .bool(true), .throttle: .bool(true), .segmentDeletion: .bool(true),
+            .throttleDelay: .integer(180), .segmentKeep: .integer(10),
+        ], from: original)
+        XCTAssertEqual(saved.text(.segmentKeep), "10")
+        XCTAssertEqual(saved.text(.throttleDelay), "180")
+        let posts = await trace.posts
+        XCTAssertEqual(posts.count, 1)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.first)) as? [String: Any])
+        XCTAssertEqual(body["EnableSubtitleExtraction"] as? Bool, true)
+        XCTAssertEqual(body["EnableThrottling"] as? Bool, true)
+        XCTAssertEqual(body["EnableSegmentDeletion"] as? Bool, true)
+        XCTAssertEqual(body["ThrottleDelaySeconds"] as? Int, 180)
+        XCTAssertEqual(body["SegmentKeepSeconds"] as? Int, 10)
+        XCTAssertEqual(body["SubtitleExtractionTimeoutMinutes"] as? Int, 30)
+        XCTAssertEqual(body["AllowOnDemandMetadataBasedKeyframeExtractionForExtensions"] as? [String], ["mkv", "future-extension"])
+        XCTAssertEqual(body["HlsAudioSeekStrategy"] as? String, "TrimCopiedAudio")
+        XCTAssertEqual(body["HardwareAccelerationType"] as? String, "nvenc")
+        XCTAssertEqual(body["HardwareDecodingCodecs"] as? [String], ["h264", "future-codec"])
+        XCTAssertEqual(body["TonemappingPeak"] as? Int, 400)
+        XCTAssertEqual((body["Unknown"] as? [String: Any])?["generation"] as? Int, 2)
+        let requests = await trace.paths
+        XCTAssertEqual(requests, ["GET /media/Users/Me", "GET \(path)", "GET /media/Users/Me",
+                                   "GET \(path)", "GET /media/Users/Me", "POST \(path)"])
+    }
+
+    func testJellyfinStreamingRejectsRetiredProfilesRevokedRolesAndConcurrentTimingEdits() async throws {
+        let path = "/media/System/Configuration/encoding"
+        for scenario in ["conflict", "role", "profile"] {
+            let trace = EncodingConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: .jellyfin) { request in
+                let requests = await trace.record(request)
+                let reads = requests.filter { $0 == "GET \(path)" }.count
+                if request.url?.path == "/media/Users/Me" {
+                    if scenario == "role", reads == 2 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                }
+                XCTAssertEqual(request.url?.path, path)
+                XCTAssertEqual(request.httpMethod, "GET")
+                if reads == 2 {
+                    if scenario == "profile" { await scope.retire() }
+                    if scenario == "conflict" { return Data(#"{"ThrottleDelaySeconds":300}"#.utf8) }
+                }
+                return Data(#"{"ThrottleDelaySeconds":60}"#.utf8)
+            }
+            let original = try await client.encodingConfiguration(isCurrent: { scope.current })
+            do {
+                _ = try await client.saveEncodingConfiguration([.throttleDelay: .integer(180)], from: original,
+                                                                isCurrent: { scope.current })
+                XCTFail("A Streaming setting must never be posted from a stale or unauthorized scope.")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertEqual(scenario, "conflict")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "profile")
+            }
+            let posts = await trace.posts
+            XCTAssertTrue(posts.isEmpty)
+        }
+    }
+
+    func testEmbyStreamingFlagsStayEditableAndIgnoreJellyfinOnlyTimingFields() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .emby) { request in
+            await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/current": return Self.adminPolicy
+            case path where request.httpMethod == "GET":
+                return Data(#"{"EnableSubtitleExtraction":false,"EnableThrottling":false,"EnableSegmentDeletion":true,"ThrottleDelaySeconds":360,"SegmentKeepSeconds":1800,"DownMixAudioBoost":1}"#.utf8)
+            case path where request.httpMethod == "POST": return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let original = try await client.encodingConfiguration(for: .emby)
+        XCTAssertEqual(original.text(.subtitleExtraction), "false")
+        XCTAssertEqual(original.text(.throttle), "false")
+        for invalid: [AdministrationEncodingField: AdministrationConfigurationEdit] in [
+            [.segmentDeletion: .bool(false)], [.throttleDelay: .integer(180)], [.segmentKeep: .integer(720)],
+        ] {
+            do {
+                _ = try await client.saveEncodingConfiguration(invalid, from: original, for: .emby)
+                XCTFail("Emby's editor must not submit Jellyfin-specific controls even when their keys are present.")
+            } catch AdministrationConfigurationError.unsupported {}
+        }
+        let beforeSave = await trace.paths
+        XCTAssertEqual(beforeSave, ["GET /media/Users/current", "GET \(path)"])
+        _ = try await client.saveEncodingConfiguration([.subtitleExtraction: .bool(true), .throttle: .bool(true)],
+                                                        from: original, for: .emby)
+        let posts = await trace.posts
+        XCTAssertEqual(posts.count, 1)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.first)) as? [String: Any])
+        XCTAssertEqual(body["EnableSubtitleExtraction"] as? Bool, true)
+        XCTAssertEqual(body["EnableThrottling"] as? Bool, true)
+        XCTAssertEqual(body["EnableSegmentDeletion"] as? Bool, true)
+        XCTAssertEqual(body["ThrottleDelaySeconds"] as? Int, 360)
+        XCTAssertEqual(body["SegmentKeepSeconds"] as? Int, 1800)
+        XCTAssertEqual(body["DownMixAudioBoost"] as? Int, 1)
+    }
+
     func testJellyfinAudioUsesExactWireValuesAndPreservesConcurrentHardwareAndToneMapping() async throws {
         let path = "/media/System/Configuration/encoding"
         let trace = EncodingConfigurationTrace()

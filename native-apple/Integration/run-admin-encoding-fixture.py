@@ -138,6 +138,19 @@ class JellyfinLegacyAudioEncoding(JellyfinAudioEncoding):
     encoding = {key: value for key, value in JellyfinAudioEncoding.encoding.items() if key != "HlsAudioSeekStrategy"}
 
 
+class JellyfinStreamingEncoding(JellyfinAudioEncoding):
+    encoding = {
+        **JellyfinAudioEncoding.encoding,
+        "EnableSubtitleExtraction": False,
+        "EnableThrottling": False,
+        "EnableSegmentDeletion": False,
+        "ThrottleDelaySeconds": 60,
+        "SegmentKeepSeconds": 720,
+        "SubtitleExtractionTimeoutMinutes": 30,
+        "AllowOnDemandMetadataBasedKeyframeExtractionForExtensions": ["mkv"],
+    }
+
+
 class EmbyEncoding(EncodingFixture, BRANDING["EmbyBrandingFixture"]):
     encoding = {
         "EnableHevcEncoding": False,
@@ -162,9 +175,12 @@ if __name__ == "__main__":
     provider.add_argument("--tone-mapping", action="store_true")
     provider.add_argument("--audio", action="store_true")
     provider.add_argument("--legacy-audio", action="store_true")
+    provider.add_argument("--streaming", action="store_true")
     args = parser.parse_args()
     if args.emby:
         fixture = EmbyEncoding
+    elif args.streaming:
+        fixture = JellyfinStreamingEncoding
     elif args.audio:
         fixture = JellyfinAudioEncoding
     elif args.legacy_audio:
