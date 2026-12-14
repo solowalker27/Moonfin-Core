@@ -43,6 +43,12 @@ struct HomeLayout {
     private struct PeerOrder: Codable {
         let endpoint: URL
         let rows: [String]
+        var activityMerged: Bool? = nil
+
+        func rowsForActivityMode(_ merged: Bool) -> [String] {
+            guard let activityMerged, activityMerged != merged else { return rows }
+            return rows.filter { $0 != HomeLayout.resume && $0 != HomeLayout.nextUp }
+        }
     }
 
     private struct AccountLayout: Codable {
@@ -504,16 +510,22 @@ struct HomeLayout {
         accounts[accountID]?.order.isEmpty != false
     }
 
-    mutating func applyMoonbasePeerOrder(_ peerRows: [String], endpoint: URL, defaults: [String], accountID: String) -> Bool {
+    mutating func applyMoonbasePeerOrder(_ order: MoonbasePeerHomeOrder, endpoint: URL, defaults: [String], accountID: String) -> Bool {
         let available = Set(defaults.filter { isEnabled(row: $0, accountID: accountID) })
-        let received = Set(peerRows)
-        guard allowsPeerHomeOrder(accountID: accountID), peerRows.count > 1,
-              received.count == peerRows.count, received.isSubset(of: available) else { return false }
+        let received = Set(order.rows)
+        guard allowsPeerHomeOrder(accountID: accountID), order.rows.count > 1,
+              received.count == order.rows.count, received.isSubset(of: available) else { return false }
+        let localMode = mergesContinueWatchingAndNextUp(accountID: accountID)
+        let includesActivity = received.contains(Self.resume) || received.contains(Self.nextUp)
+        if includesActivity {
+            guard order.activityMerged == localMode, !localMode || !received.contains(Self.nextUp) else { return false }
+        }
         if let previous = accounts[accountID]?.peerOrder, previous.endpoint == endpoint,
-           !Set(previous.rows).intersection(available).isSubset(of: received) { return false }
+           !Set(previous.rowsForActivityMode(localMode)).intersection(available).isSubset(of: received) { return false }
 
         let before = rows(defaults: defaults, accountID: accountID, moonbaseOrderEndpoint: endpoint)
-        accounts[accountID, default: AccountLayout()].peerOrder = PeerOrder(endpoint: endpoint, rows: peerRows)
+        accounts[accountID, default: AccountLayout()].peerOrder = PeerOrder(endpoint: endpoint, rows: order.rows,
+                                                                          activityMerged: order.activityMerged)
         return rows(defaults: defaults, accountID: accountID, moonbaseOrderEndpoint: endpoint) != before
     }
 
@@ -554,7 +566,8 @@ struct HomeLayout {
         guard allowsPeerHomeOrder(accountID: accountID), let peer = accounts[accountID]?.peerOrder,
               peer.endpoint == moonbaseOrderEndpoint else { return result }
 
-        let ordered = peer.rows.filter { seen.contains($0) && isEnabled(row: $0, accountID: accountID) }
+        let ordered = peer.rowsForActivityMode(mergesContinueWatchingAndNextUp(accountID: accountID))
+            .filter { seen.contains($0) && isEnabled(row: $0, accountID: accountID) }
         let participants = Set(ordered)
         let slots = result.indices.filter { participants.contains(result[$0]) }
         for (slot, row) in zip(slots, ordered) { result[slot] = row }

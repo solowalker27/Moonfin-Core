@@ -1310,7 +1310,7 @@ final class MoonbaseHomeSettingsTests: XCTestCase {
         })
 
         let valid = try await client.synchronize(layout: layout, peerOrderDefaults: defaults) { !retired }
-        XCTAssertEqual(valid.peerMixedOrder, intended)
+        XCTAssertEqual(valid.peerMixedOrder?.rows, intended)
         XCTAssertEqual(settingsReads, 2)
         XCTAssertEqual(layout.externalRows(accountID: session.accountID).count, 2)
         XCTAssertEqual(Set(requestMethods), ["GET"])
@@ -1362,7 +1362,7 @@ final class MoonbaseHomeSettingsTests: XCTestCase {
         let alpha = try XCTUnwrap(layout.linkedExternalRowOrder(accountID: account).first?.row)
         let alphaID = alpha.chart.homeRowID
         let defaults = [HomeLayout.featured, HomeLayout.genres, HomeLayout.studios, alphaID, HomeLayout.resume]
-        let peerOrder = [alphaID, HomeLayout.genres]
+        let peerOrder = MoonbasePeerHomeOrder(rows: [alphaID, HomeLayout.genres])
         let applied = [HomeLayout.featured, alphaID, HomeLayout.studios, HomeLayout.genres, HomeLayout.resume]
         layout.setEnabled(true, row: HomeLayout.genres, accountID: account)
         XCTAssertTrue(layout.applyMoonbasePeerOrder(peerOrder, endpoint: endpoint, defaults: defaults, accountID: account))
@@ -1541,6 +1541,112 @@ final class MoonbaseHomeSettingsTests: XCTestCase {
         reopened.setSyncsActivityGrouping(false, accountID: "mine")
         XCTAssertFalse(reopened.syncsActivityGrouping(accountID: "mine"))
         XCTAssertTrue(reopened.mergesContinueWatchingAndNextUp(accountID: "mine"))
+    }
+
+    @MainActor
+    func testReceivedActivityOrderRequiresExactMatchingExplicitGroupingAndStablePair() async throws {
+        let user = session(.jellyfin)
+        var stored = try activityOrderEnvelope(merged: false, nextEnabled: true)
+        let owned = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: stored, profile: .mobile).sections)
+        var layout = HomeLayout()
+        XCTAssertEqual(layout.importMoonbaseRows(try owned.importedRows(owning: owned), accountID: user.accountID), 1)
+        let alpha = try XCTUnwrap(layout.linkedExternalRowOrder(accountID: user.accountID).first?.row.chart.homeRowID)
+        let defaults = [HomeLayout.resume, HomeLayout.nextUp, alpha]
+        var sameRevisionReplacement: Data?
+        var changeAtRepeat = false
+        var settingsReads = 0
+        var writes = 0
+        var resolvedMode: Bool? = false
+        let client = MoonbaseHomeSettingsClient(server: MediaServer(session: user), transport: { request in
+            if request.httpMethod == "POST" { writes += 1 }
+            if request.url?.lastPathComponent == "Settings" {
+                settingsReads += 1
+                if changeAtRepeat, settingsReads == 2, let sameRevisionReplacement { return sameRevisionReplacement }
+                return stored
+            }
+            XCTAssertTrue(request.url?.path.hasSuffix("/Moonfin/Settings/Resolved/mobile") == true)
+            var resolved = try XCTUnwrap(try MoonbaseHomeJSON.object(stored)["mobile"] as? [String: Any])
+            resolved["mergeContinueWatchingNextUp"] = resolvedMode
+            return try JSONSerialization.data(withJSONObject: resolved)
+        })
+
+        let split = try await client.synchronize(layout: layout, peerOrderDefaults: defaults) { true }
+        XCTAssertEqual(split.peerMixedOrder?.rows, [alpha, HomeLayout.resume, HomeLayout.nextUp])
+        XCTAssertEqual(split.peerMixedOrder?.activityMerged, false)
+
+        stored = try activityOrderEnvelope(merged: true, nextEnabled: false)
+        resolvedMode = true
+        let localOverride = try await client.synchronize(layout: layout, peerOrderDefaults: defaults) { true }
+        XCTAssertNil(localOverride.peerMixedOrder)
+        layout.setMergesContinueWatchingAndNextUp(true, accountID: user.accountID)
+
+        let merged = try await client.synchronize(layout: layout, peerOrderDefaults: defaults) { true }
+        XCTAssertEqual(merged.peerMixedOrder?.rows, [alpha, HomeLayout.resume])
+        XCTAssertEqual(merged.peerMixedOrder?.activityMerged, true)
+
+        stored = try activityOrderEnvelope(merged: nil, nextEnabled: false)
+        let inherited = try await client.synchronize(layout: layout, peerOrderDefaults: defaults) { true }
+        XCTAssertNil(inherited.peerMixedOrder)
+        stored = try activityOrderEnvelope(merged: true, nextEnabled: false, omittingPartner: true)
+        let missingPartner = try await client.synchronize(layout: layout, peerOrderDefaults: defaults) { true }
+        XCTAssertNil(missingPartner.peerMixedOrder)
+
+        stored = try activityOrderEnvelope(merged: true, nextEnabled: false)
+        var gap = try MoonbaseHomeJSON.object(stored)
+        var profile = try XCTUnwrap(gap["mobile"] as? [String: Any])
+        var rows = try XCTUnwrap(profile["homeSections"] as? [[String: Any]])
+        let next = try XCTUnwrap(rows.firstIndex { $0["type"] as? String == "nextup" })
+        rows[next]["order"] = 15
+        rows.insert(["type": "future", "order": 13, "opaque": [NSNull(), 1]], at: next)
+        profile["homeSections"] = rows
+        gap["mobile"] = profile
+        stored = try JSONSerialization.data(withJSONObject: gap)
+        let nonadjacent = try await client.synchronize(layout: layout, peerOrderDefaults: defaults) { true }
+        XCTAssertNil(nonadjacent.peerMixedOrder)
+
+        stored = try activityOrderEnvelope(merged: true, nextEnabled: false)
+        sameRevisionReplacement = try activityOrderEnvelope(merged: false, nextEnabled: false)
+        settingsReads = 0
+        changeAtRepeat = true
+        let stale = try await client.synchronize(layout: layout, peerOrderDefaults: defaults) { true }
+        XCTAssertNil(stale.peerMixedOrder)
+        XCTAssertEqual(settingsReads, 2)
+        XCTAssertEqual(writes, 0)
+    }
+
+    func testReceivedActivityPlacementFollowsLocalModeWithoutRewritingOtherRows() throws {
+        let user = session(.jellyfin)
+        let endpoint = user.baseURL
+        let account = user.accountID
+        let source = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(
+            envelope: activityOrderEnvelope(merged: false, nextEnabled: true), profile: .mobile
+        ).sections)
+        var layout = HomeLayout()
+        XCTAssertEqual(layout.importMoonbaseRows(try source.importedRows(owning: source), accountID: account), 1)
+        let alpha = try XCTUnwrap(layout.linkedExternalRowOrder(accountID: account).first?.row.chart.homeRowID)
+        let defaults = [HomeLayout.featured, HomeLayout.resume, HomeLayout.nextUp, HomeLayout.studios, alpha]
+        let splitOrder = MoonbasePeerHomeOrder(rows: [HomeLayout.resume, alpha, HomeLayout.nextUp], activityMerged: false)
+        XCTAssertTrue(layout.applyMoonbasePeerOrder(splitOrder, endpoint: endpoint, defaults: defaults, accountID: account))
+        XCTAssertEqual(layout.rows(defaults: defaults, accountID: account, moonbaseOrderEndpoint: endpoint),
+                       [HomeLayout.featured, HomeLayout.resume, alpha, HomeLayout.studios, HomeLayout.nextUp])
+        XCTAssertFalse(layout.mergesContinueWatchingAndNextUp(accountID: account))
+
+        layout.setMergesContinueWatchingAndNextUp(true, accountID: account)
+        XCTAssertEqual(layout.rows(defaults: defaults, accountID: account, moonbaseOrderEndpoint: endpoint), defaults)
+        let groupedOrder = MoonbasePeerHomeOrder(rows: [alpha, HomeLayout.resume], activityMerged: true)
+        XCTAssertTrue(layout.applyMoonbasePeerOrder(groupedOrder, endpoint: endpoint, defaults: defaults, accountID: account))
+        XCTAssertEqual(layout.rows(defaults: defaults, accountID: account, moonbaseOrderEndpoint: endpoint),
+                       [HomeLayout.featured, alpha, HomeLayout.nextUp, HomeLayout.studios, HomeLayout.resume])
+        XCTAssertTrue(layout.isEnabled(row: HomeLayout.nextUp, accountID: account))
+        XCTAssertFalse(layout.isEnabled(row: HomeLayout.studios, accountID: account))
+
+        var reopened = HomeLayout(data: layout.data)
+        XCTAssertEqual(reopened.enabledRows(defaults: defaults, accountID: account, mergingActivity: true,
+                                            moonbaseOrderEndpoint: endpoint), [HomeLayout.featured, alpha, HomeLayout.resume])
+        reopened.move(row: HomeLayout.resume, aheadOf: alpha, defaults: defaults, accountID: account, moonbaseOrderEndpoint: endpoint)
+        XCTAssertFalse(reopened.applyMoonbasePeerOrder(groupedOrder, endpoint: endpoint, defaults: defaults, accountID: account))
+        XCTAssertEqual(reopened.enabledRows(defaults: defaults, accountID: account, mergingActivity: true,
+                                            moonbaseOrderEndpoint: endpoint), [HomeLayout.featured, HomeLayout.resume, alpha])
     }
 
     private func envelope(revision: Int64, title: String = "Remote MDBList") throws -> Data {

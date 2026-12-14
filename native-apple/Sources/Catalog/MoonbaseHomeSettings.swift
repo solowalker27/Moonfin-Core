@@ -26,7 +26,7 @@ struct MoonbaseHomeLayoutSnapshot: Equatable {
         revision = MoonbaseHomeJSON.positiveRevision(in: settings)
         let device = MoonbaseHomeJSON.value(profile.rawValue, in: settings) as? [String: Any]
         sections = try device.flatMap { try MoonbaseHomeSections.fromProfile($0) }
-        activityMerged = device.flatMap { MoonbaseHomeJSON.boolean(MoonbaseActivityGrouping.field, in: $0) }
+        activityMerged = try? MoonbaseActivityGrouping.value(in: device ?? [:])
         seasonal = try MoonbaseSeasonalPreferences.fromProfile(device ?? [:])
     }
 
@@ -100,6 +100,11 @@ struct MoonbaseHomeOrderEntry: Equatable {
         case .builtin(let row): row.title
         }
     }
+}
+
+struct MoonbasePeerHomeOrder {
+    let rows: [String]
+    var activityMerged: Bool? = nil
 }
 
 struct MoonbaseHomeSections: Equatable, Sendable {
@@ -301,7 +306,8 @@ struct MoonbaseHomeSections: Equatable, Sendable {
         }
     }
 
-    fileprivate func peerMixedOrder(available: Set<String>, linked: [MoonbaseLinkedRowOrderEntry]) throws -> [String]? {
+    fileprivate func peerMixedOrder(available: Set<String>, linked: [MoonbaseLinkedRowOrderEntry],
+                                    activityMerged: Bool?) throws -> MoonbasePeerHomeOrder? {
         guard !linked.isEmpty else { return nil }
         let sections = try items()
         let rankedSlots = sections.enumerated().flatMap { index, section in
@@ -309,11 +315,19 @@ struct MoonbaseHomeSections: Equatable, Sendable {
         }
         let uniqueRanks = Dictionary(grouping: rankedSlots, by: { $0 })
 
-        func rank(_ target: MoonbaseHomeOrderEntry.Target) throws -> Int? {
+        func rank(_ target: MoonbaseHomeOrderEntry.Target, activityMode: Bool? = nil) throws -> Int? {
             guard let index = Self.orderIndex(of: target, in: sections) else { return nil }
-            let entry = MoonbaseHomeOrderEntry(target: target, receipt: try Self.receipt(for: sections[index]))
+            let entry = MoonbaseHomeOrderEntry(target: target, receipt: try Self.receipt(for: sections[index]),
+                                               activityMerged: activityMode)
             guard let value = Self.orderRank(entry), uniqueRanks[value]?.count == 1 else { return nil }
             return value
+        }
+
+        let hasMergedPartner: Bool
+        if activityMerged == true, Self.hasAdjacentActivityPair(in: sections) {
+            hasMergedPartner = try rank(.builtin(.nextUp), activityMode: true) != nil
+        } else {
+            hasMergedPartner = false
         }
 
         let named = try linked.compactMap { entry -> (id: String, rank: Int)? in
@@ -321,12 +335,19 @@ struct MoonbaseHomeSections: Equatable, Sendable {
             guard available.contains(id), let rank = try rank(.linked(entry.row)) else { return nil }
             return (id, rank)
         }
-        let builtins = try MoonbaseHomeOrderBuiltin.allCases.compactMap { row -> (id: String, rank: Int)? in
-            guard !row.isActivity, available.contains(row.homeRowID), let rank = try rank(.builtin(row)) else { return nil }
-            return (row.homeRowID, rank)
+        let builtins = try MoonbaseHomeOrderBuiltin.allCases.compactMap { row -> (row: MoonbaseHomeOrderBuiltin, rank: Int)? in
+            guard available.contains(row.homeRowID) else { return nil }
+            if row.isActivity {
+                guard let activityMerged, !activityMerged || (row == .resume && hasMergedPartner) else { return nil }
+            }
+            guard let rank = try rank(.builtin(row), activityMode: row.isActivity ? activityMerged : nil) else { return nil }
+            return (row, rank)
         }
         guard named.count == linked.count, !builtins.isEmpty else { return nil }
-        return (named + builtins).sorted { $0.rank < $1.rank }.map(\.id)
+        let order = named + builtins.map { (id: $0.row.homeRowID, rank: $0.rank) }
+        let includesActivity = builtins.contains { $0.row.isActivity }
+        return MoonbasePeerHomeOrder(rows: order.sorted { $0.rank < $1.rank }.map(\.id),
+                                     activityMerged: includesActivity ? activityMerged : nil)
     }
 
     fileprivate func mixedOrderPreview(homeOrder: [String], linked: [MoonbaseLinkedRowOrderEntry],
@@ -586,7 +607,7 @@ struct MoonbaseHomeSettingsClient {
         let published: Int
         var deferred = false
         var confirmedRemovals: [String: Data] = [:]
-        var peerMixedOrder: [String]? = nil
+        var peerMixedOrder: MoonbasePeerHomeOrder? = nil
     }
 
     let server: MediaServer
@@ -794,19 +815,25 @@ struct MoonbaseHomeSettingsClient {
         func readReceipt(owning sections: MoonbaseHomeSections? = nil, verifyingOrderWith proof: MoonbaseHomeLayoutSnapshot? = nil,
                          deferred: Bool = false, confirmedRemovals: [String: Data] = [:]) async throws -> Receipt {
             try checkScope()
-            let resolved = try await resolvedHomeSections(profile)
+            let resolved = try await resolvedHomeLayout(profile)
             try checkScope()
-            let incoming = try resolved?.importedRows(owning: sections) ?? []
+            let incoming = try resolved.sections?.importedRows(owning: sections) ?? []
             var result = Receipt(incoming: incoming, published: 0, deferred: deferred, confirmedRemovals: confirmedRemovals)
-            if let proof, let sections, resolved == sections, !peerOrderDefaults.isEmpty,
+            if let proof, let sections, resolved.sections == sections, !peerOrderDefaults.isEmpty,
                layout.allowsPeerHomeOrder(accountID: accountID) {
                 let linked = layout.linkedExternalRowOrder(accountID: accountID, companionURL: companion?.baseURL)
                 let visible = Set(peerOrderDefaults.filter { layout.isEnabled(row: $0, accountID: accountID) })
-                if let order = try sections.peerMixedOrder(available: visible, linked: linked) {
+                let localMode = layout.mergesContinueWatchingAndNextUp(accountID: accountID)
+                let activityMode = MoonbaseActivityGrouping.supports(server.session.kind)
+                    && proof.activityMerged == localMode && resolved.activityMerged == localMode ? proof.activityMerged : nil
+                if let order = try sections.peerMixedOrder(available: visible, linked: linked, activityMerged: activityMode) {
                     // A resolved response can race another writer or fall back to an inherited layout.
                     let current = try? await snapshot(profile)
                     try checkScope()
-                    if let current, proof.matchesRevision(of: current) { result.peerMixedOrder = order }
+                    if let current, proof.matchesRevision(of: current),
+                       order.activityMerged == nil || current.activityMerged == order.activityMerged {
+                        result.peerMixedOrder = order
+                    }
                 }
             }
             return result
@@ -976,11 +1003,13 @@ struct MoonbaseHomeSettingsClient {
         }
     }
 
-    private func resolvedHomeSections(_ profile: MoonbaseHomeDeviceProfile) async throws -> MoonbaseHomeSections? {
+    private func resolvedHomeLayout(_ profile: MoonbaseHomeDeviceProfile)
+        async throws -> (sections: MoonbaseHomeSections?, activityMerged: Bool?) {
         do {
-            return try MoonbaseHomeSections.fromProfile(await settingsJSON(.resolved(profile)))
+            let fields = try await settingsJSON(.resolved(profile))
+            return try (MoonbaseHomeSections.fromProfile(fields), try? MoonbaseActivityGrouping.value(in: fields))
         } catch MediaServerError.http(404) {
-            return nil
+            return (nil, nil)
         }
     }
 }

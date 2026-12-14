@@ -271,8 +271,8 @@ struct ExternalHomeRowsEditor: View {
             let imported = layout.importMoonbaseRows(result.incoming, accountID: accountID,
                                                      companionURL: feature.client.companion?.baseURL)
             let currentOrder = layout.externalRows(accountID: accountID).map(\.id).filter(previousIDs.contains)
-            let receivedMixedOrder = result.peerMixedOrder.map { rows in
-                layout.applyMoonbasePeerOrder(rows, endpoint: feature.orderEndpoint, defaults: homeOrderDefaults, accountID: accountID)
+            let receivedMixedOrder = result.peerMixedOrder.map { order in
+                layout.applyMoonbasePeerOrder(order, endpoint: feature.orderEndpoint, defaults: homeOrderDefaults, accountID: accountID)
             } ?? false
             layoutData = layout.data
             var messages: [String] = []

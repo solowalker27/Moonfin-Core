@@ -7,7 +7,7 @@ enum MoonbaseActivityGrouping {
         server == .jellyfin || server == .emby
     }
 
-    fileprivate static func value(in profile: [String: Any]) throws -> Bool? {
+    static func value(in profile: [String: Any]) throws -> Bool? {
         let values = profile.filter { $0.key.caseInsensitiveCompare(field) == .orderedSame }
         guard values.count <= 1 else { throw MediaServerError.invalidResponse }
         guard let raw = values.first?.value, !(raw is NSNull) else { return nil }
