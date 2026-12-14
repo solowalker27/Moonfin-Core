@@ -18,16 +18,22 @@ enum PlaybackNavigationImages {
                                                                oversizedError: URLError(.dataLengthExceedsMaximum)) else {
             return nil
         }
-        return image(from: data, expectedType: .jpeg)
+        return image(from: data, expectedType: .jpeg, maxDimension: 640)
     }
 
-    private static func image(from data: Data, expectedType: UTType? = nil) -> CGImage? {
+    private static func image(from data: Data, expectedType: UTType? = nil, maxDimension: Int? = nil) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               expectedType == nil || CGImageSourceGetType(source).map({ $0 as String }) == expectedType?.identifier,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int, (1...8192).contains(width),
               let height = properties[kCGImagePropertyPixelHeight] as? Int, (1...(24_000_000 / width)).contains(height) else {
             return nil
+        }
+        if let maxDimension, max(width, height) > maxDimension {
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxDimension,
+            ] as CFDictionary)
         }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }

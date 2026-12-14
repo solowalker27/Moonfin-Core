@@ -1114,12 +1114,37 @@ final class NativePlayerSession {
         return VideoTimelineStoryboardSource(scope: scope, sourceDuration: duration, thumbnail: { [weak self] position in
             await self?.plexIndexedPreview(at: position, sessionID: sessionID, sourceID: sourceID,
                                            isCurrentProfile: isCurrentProfile)
-        }, filmstrip: { _ in [:] })
+        }, filmstrip: { [weak self] positions in
+            await self?.plexIndexedFilmstrip(at: positions, sessionID: sessionID, sourceID: sourceID,
+                                             isCurrentProfile: isCurrentProfile) ?? [:]
+        })
+    }
+
+    private func plexIndexedFilmstrip(at positions: [Double], sessionID: String, sourceID: String,
+                                      isCurrentProfile: @escaping () -> Bool) async -> [Double: CGImage] {
+        let maxNeighbors = VideoTimelineStoryboardGeometry.maxStripNeighborsPerSide * 2
+        guard positions.count <= maxNeighbors, !Task.isCancelled, isCurrentProfile() else { return [:] }
+        let attempt = generation
+        let images = await withTaskGroup(of: (Double, CGImage?).self, returning: [Double: CGImage].self) { group in
+            for position in Set(positions.filter(\.isFinite)) {
+                group.addTask {
+                    let image = await self.plexIndexedPreview(at: position, sessionID: sessionID, sourceID: sourceID,
+                                                              isCurrentProfile: isCurrentProfile)
+                    return (position, image)
+                }
+            }
+            var loaded: [Double: CGImage] = [:]
+            for await (position, image) in group { loaded[position] = image }
+            return loaded
+        }
+        guard !Task.isCancelled, generation == attempt, isCurrentProfile(),
+              stream?.sessionID == sessionID, stream?.sourceID == sourceID else { return [:] }
+        return images
     }
 
     private func plexIndexedPreview(at position: Double, sessionID: String, sourceID: String,
                                     isCurrentProfile: () -> Bool) async -> CGImage? {
-        guard isCurrentProfile(), let server, server.baseURL == request.serverURL,
+        guard !Task.isCancelled, isCurrentProfile(), let server, server.baseURL == request.serverURL,
               ["http", "https"].contains(server.baseURL.scheme?.lowercased() ?? ""),
               server.baseURL.user == nil, server.baseURL.password == nil,
               let deviceID = request.deviceID, !deviceID.isEmpty, !request.accessToken.isEmpty,

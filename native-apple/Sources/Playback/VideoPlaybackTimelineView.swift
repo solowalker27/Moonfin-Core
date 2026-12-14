@@ -361,8 +361,7 @@ struct VideoPlaybackTimeSettingsView: View {
                 if supportsStoryboardPreviews && showTimeline.wrappedValue {
                     storyboardControls
                 } else if supportsPlexSeekPreview && showTimeline.wrappedValue {
-                    Toggle("Trick Play", isOn: selection(\.plexSeekPreview))
-                        .accessibilityIdentifier("settings.videoTimeline.plexSeekPreview")
+                    plexStoryboardControls
                 }
             } footer: {
                 Text("Adds a second progress bar with your chosen time labels to the standard iPhone and iPad video player.")
@@ -386,6 +385,25 @@ struct VideoPlaybackTimeSettingsView: View {
         }
         .disabled(!canEdit())
         .navigationTitle("Video Timeline")
+    }
+
+    private var plexStoryboardControls: some View {
+        let enabled = selection(\.plexSeekPreview)
+        let mode = selection(\.storyboard.mode)
+        return Group {
+            Toggle("Trick Play", isOn: enabled)
+                .accessibilityIdentifier("settings.videoTimeline.plexSeekPreview")
+            if enabled.wrappedValue {
+                Picker("Layout", selection: mode) {
+                    ForEach([VideoTimelineStoryboardMode.single, .strip]) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityValue(Text(mode.wrappedValue.title))
+                .accessibilityIdentifier("settings.videoTimeline.plexPreviewStyle")
+            }
+        }
     }
 
     private var storyboardControls: some View {

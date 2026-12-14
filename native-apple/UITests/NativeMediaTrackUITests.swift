@@ -800,6 +800,19 @@ final class NativeMediaTrackUITests: XCTestCase {
     }
     @MainActor
     func testStockPlexTimelineShowsTheExactPartPreviewAndSeeksAcrossTheTitle() async throws {
+        try await verifyStockPlexTimelinePreview(filmstrip: false)
+    }
+
+    @MainActor
+    func testStockPlexFilmstripShowsExactAdjacentFilePreviews() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_STOCK_PLEX_TIMELINE_FILMSTRIP"] == "YES" else {
+            throw XCTSkip("Run the disposable Plex fixture in Filmstrip mode.")
+        }
+        try await verifyStockPlexTimelinePreview(filmstrip: true)
+    }
+
+    @MainActor
+    private func verifyStockPlexTimelinePreview(filmstrip: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let endpoint = environment["MOONFIN_STOCK_PLEX_TIMELINE_URL"].flatMap(URL.init(string:)),
               let inspector = environment["MOONFIN_STOCK_PLEX_TIMELINE_INSPECTOR"].flatMap(URL.init(string:)),
@@ -824,8 +837,9 @@ final class NativeMediaTrackUITests: XCTestCase {
                                "-preferredStartupAccount", profile, "-alwaysAuthenticateSavedProfiles", "NO",
                                "-mergeOpenServerLibraries", "NO", "-resumePlayback", "YES"]
         app.launchArguments += ["-maximumBitrate", capped ? "8000000" : "0"]
+        if filmstrip { app.launchArguments += ["-playback.skipForwardSeconds", "60"] }
         app.launch()
-        if !capped {
+        if !capped || filmstrip {
             tap(destination("Settings", in: app), in: app)
             let search = app.searchFields.firstMatch
             tap(search, in: app)
@@ -839,6 +853,14 @@ final class NativeMediaTrackUITests: XCTestCase {
             XCTAssertEqual(preview.value as? String, "0")
             tap(control.exists ? control : preview, in: app)
             XCTAssertEqual(preview.value as? String, "1")
+            if filmstrip {
+                let style = app.buttons["settings.videoTimeline.plexPreviewStyle"]
+                XCTAssertTrue(style.waitForExistence(timeout: 5), "Plex needs a Filmstrip preview style.")
+                XCTAssertEqual(style.value as? String, "Single Thumbnail")
+                tap(style, in: app)
+                tap(app.buttons["Filmstrip"].firstMatch, in: app)
+                XCTAssertEqual(style.value as? String, "Filmstrip")
+            }
             app.terminate()
             app.launch()
         }
@@ -885,7 +907,11 @@ final class NativeMediaTrackUITests: XCTestCase {
                 context.draw(bounded, in: CGRect(x: 0, y: 0, width: width, height: height))
             }
             return stride(from: 0, to: rgba.count, by: 4).filter { index in
-                if yellow { return rgba[index] > 170 && rgba[index + 1] > 170 && rgba[index + 2] < 65 }
+                if yellow {
+                    let yellowFrame = rgba[index] > 170 && rgba[index + 1] > 170 && rgba[index + 2] < 65
+                    let maroonFrame = rgba[index] >= 100 && rgba[index + 1] < 40 && rgba[index + 2] < 40
+                    return yellowFrame || (filmstrip && maroonFrame)
+                }
                 return rgba[index] < 65 && rgba[index + 1] > 170 && rgba[index + 2] > 170
             }.count
         }
@@ -912,9 +938,19 @@ final class NativeMediaTrackUITests: XCTestCase {
             let previewArea = CGRect(x: 0, y: frame.minY, width: app.frame.width, height: 175)
             XCTAssertGreaterThan(try previewPixels(screenshot, within: previewArea, yellow: yellow), 60,
                                  "The rendered preview must come from the target file.")
-            let (requestBytes, _) = try await URLSession.shared.data(from: inspector.appending(path: "fixture/preview-requests"))
+            let requestPath = filmstrip ? "fixture/preview-requests/\(phase)" : "fixture/preview-requests"
+            let (requestBytes, _) = try await URLSession.shared.data(from: inspector.appending(path: requestPath))
             let requests = try JSONDecoder().decode([[Int]].self, from: requestBytes)
-            let receipt = try XCTUnwrap(requests.last { $0.count == 2 && $0[0] == expectedPart && $0[1] >= 10_000 })
+            if filmstrip {
+                XCTAssertGreaterThan(try previewPixels(screenshot, within: previewArea, yellow: !yellow), 60,
+                                     "The adjacent tile must render pixels from the other file simultaneously.")
+                let fileOne = requests.filter { $0.count == 2 && $0[0] == title.parts[0] }
+                let fileTwo = requests.filter { $0.count == 2 && $0[0] == title.parts[1] }
+                XCTAssertTrue(fileOne.contains { earlier in
+                    fileTwo.contains { later in abs(title.offset + later[1] - earlier[1] - 60_000) <= 1 }
+                }, "Neighbors must resolve from the same whole-title time at the configured 60-second interval.")
+            }
+            let receipt = try XCTUnwrap(requests.last { $0.count == 2 && $0[0] == expectedPart && (filmstrip || $0[1] >= 10_000) })
             let heldTarget = Double(receipt[1] + (yellow ? title.offset : 0)) / 1_000
             let landed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 guard slider.exists, let elapsed = seconds(slider.value as? String) else { return false }

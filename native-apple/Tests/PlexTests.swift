@@ -423,4 +423,58 @@ final class PlexTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testStockPlexFilmstripReadsOnlyUniqueAuthorizedIndexedFiles() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["MOONFIN_STOCK_PLEX_TIMELINE_FILMSTRIP"] == "YES",
+              let endpoint = env["MOONFIN_STOCK_PLEX_TIMELINE_URL"].flatMap(URL.init(string:)),
+              let inspector = env["MOONFIN_STOCK_PLEX_TIMELINE_INSPECTOR"].flatMap(URL.init(string:)),
+              endpoint.scheme == "http", endpoint.host() == "127.0.0.1",
+              inspector.scheme == "http", inspector.host() == "127.0.0.1" else {
+            throw XCTSkip("Run the disposable Plex fixture in Filmstrip mode.")
+        }
+        struct Movie: Decodable {
+            let item: String
+            let parts: [Int]
+            let offset: Int
+        }
+        func inspectedRequests() async throws -> [[Int]] {
+            let (data, _) = try await URLSession.shared.data(from: inspector.appending(path: "fixture/preview-requests"))
+            return try JSONDecoder().decode([[Int]].self, from: data)
+        }
+        let (data, _) = try await URLSession.shared.data(from: inspector.appending(path: "fixture/title"))
+        let movie = try JSONDecoder().decode(Movie.self, from: data)
+        let first = try XCTUnwrap(movie.parts.first)
+        let second = try XCTUnwrap(movie.parts.last)
+        XCTAssertNotEqual(first, second)
+        let capped = env["MOONFIN_STOCK_PLEX_TIMELINE_DIRECT"] != "YES"
+        let server = ServerSession(baseURL: endpoint, serverName: "Moonfin Stock Timeline Audit", kind: .plex,
+            userID: "plex-stock-timeline", userName: "Generated fixture", token: "disposable-sidecar-token", deviceID: "moonfin-stock-timeline")
+        let request = PlaybackRequest(title: "Generated fixture", itemID: movie.item, serverURL: endpoint,
+            userID: server.userID, authorization: server.authorization, accessToken: server.token, usesJellyfinEDL: false,
+            resumeTicks: 630_000_000, deviceID: server.deviceID,
+            maxStreamingBitrate: capped ? 8_000_000 : nil, serverKind: .plex, accountID: server.accountID)
+        let session = NativePlayerSession(request: request, startsPaused: true)
+        defer { session.stop() }
+        await session.start()
+        var profileIsCurrent = true
+        let storyboard = try XCTUnwrap(session.plexTimelineStoryboard { profileIsCurrent })
+        let sourceOne = 42.0
+        let sourceTwo = Double(movie.offset) / 1_000 + 12
+        let before = try await inspectedRequests()
+        let images = await storyboard.filmstrip([sourceOne, sourceTwo, sourceOne, -1, .infinity])
+        XCTAssertEqual(Set(images.keys), [sourceOne, sourceTwo])
+        let reads = try await inspectedRequests()
+        XCTAssertEqual(Set(reads.dropFirst(before.count)), [[first, 42_000], [second, 12_000]])
+        XCTAssertEqual(reads.count - before.count, 2)
+
+        let overBudget = await storyboard.filmstrip((0...8).map(Double.init))
+        XCTAssertTrue(overBudget.isEmpty)
+        profileIsCurrent = false
+        let stale = await storyboard.filmstrip([sourceOne + 1, sourceTwo + 1])
+        XCTAssertTrue(stale.isEmpty)
+        let finalReads = try await inspectedRequests()
+        XCTAssertEqual(finalReads, reads)
+    }
+
 }

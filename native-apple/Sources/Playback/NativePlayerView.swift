@@ -849,7 +849,7 @@ struct NativePlayerView: View {
         guard let accounts, let active = accounts.active, active.kind == .plex,
               session.request.matchesServerSession(active) else { return nil }
         let layout = VideoPlaybackTimePreferences(data: videoTimelineData).layout(for: active.accountID)
-        guard layout.plexSeekPreview, layout.storyboard.mode == .single else { return nil }
+        guard layout.plexSeekPreview, layout.storyboard.mode.showsCompactOptions else { return nil }
         let revision = accounts.activeProfileRevision
         return session.plexTimelineStoryboard {
             accounts.activeProfileRevision == revision && accounts.active.map(session.request.matchesServerSession) == true

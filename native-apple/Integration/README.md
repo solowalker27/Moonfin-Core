@@ -57,6 +57,8 @@ Add the printed `MOONFIN_STOCK_PLEX_TIMELINE_URL` and `MOONFIN_STOCK_PLEX_TIMELI
 
 The test uses different image colors in each file. It checks the per-profile Trick Play switch on Direct Play, renders the exact target file’s preview during forward and backward drags, and verifies source-time navigation across both files. The hosted tests check exact media identity and file-local offsets, plus rejection of unauthorized images and redirects. Stop the fixture to release its own server and network. The generator archives the Plex logs and captured images in the chosen directory.
 
+For Plex Filmstrip add `MOONFIN_STOCK_PLEX_TIMELINE_FILMSTRIP=YES` to the fixture and both Xcode test targets. Seed the disposable profile, then run `PlexTests/testStockPlexFilmstripReadsOnlyUniqueAuthorizedIndexedFiles` and `NativeMediaTrackUITests/testStockPlexFilmstripShowsExactAdjacentFilePreviews`. The test sets a 60-second forward skip and holds each drag around the split. It checks both files' pixels in the same strip and matches the two index requests on the original timeline. The hosted test also checks deduplication, the batch bound and the active-profile fence.
+
 ## Remote playback device Search
 
 Run `python3 native-apple/Integration/run-remote-control-fixture.py --search` and set `TEST_RUNNER_MOONFIN_REMOTE_SEARCH_FIXTURE_URL` to the printed loopback address for `RemoteControlUITests/testRemoteSearchUsesTheKeyboardAndTargetsOnlyTheExplicitlySelectedDevice`. The fixture offers a Moonfin receiver for live replacements, a standard receiver for explicit Send, and a receiver with only one required capability.

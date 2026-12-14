@@ -52,6 +52,7 @@ def main():
     if not re.fullmatch(r"[A-Fa-f0-9-]{36}", device) or not scratch.is_dir() or any(scratch.iterdir()):
         arguments.error('Use an empty disposable directory and an iPhone simulator UUID.')
     direct = os.environ.get('MOONFIN_STOCK_PLEX_TIMELINE_DIRECT') == 'YES'
+    filmstrip = os.environ.get('MOONFIN_STOCK_PLEX_TIMELINE_FILMSTRIP') == 'YES'
     movies = create_stack(scratch, direct)
     print('Generated fixtures:', movies, flush=True)
 
@@ -62,13 +63,40 @@ def main():
         (support / 'Preferences.xml').write_text(
             '<?xml version="1.0" encoding="utf-8"?><Preferences AcceptedEULA="1" GenerateBIFBehavior="asap" GenerateBIFFrameInterval="2" FriendlyName="Moonfin Indexed Preview Fixture" '
             'allowedNetworks="127.0.0.0/255.0.0.0,172.16.0.0/255.240.0.0,192.168.0.0/255.255.0.0" />')
-        network_name = f'moonfin-plex-indexed-preview-fixture-{uuid.uuid4().hex[:8]}'
-        network = run('docker', 'network', 'create', network_name).decode().strip()
-        container = None
+        network = f'moonfin-plex-indexed-preview-fixture-{uuid.uuid4().hex[:12]}'
+        container = f'{network}-server'
+        creating_resources = True
+        network_created = False
+        container_created = False
+        pending_stop = None
+
+        def stop(sig, _):
+            nonlocal pending_stop
+            if creating_resources:
+                # Docker may finish creating a resource after the client receives a signal.
+                pending_stop = sig
+            else:
+                raise SystemExit(128 + sig)
+
+        def remove_owned(*args):
+            result = subprocess.run(('docker', *args), capture_output=True, text=True)
+            detail = result.stderr.strip()
+            if result.returncode and 'no such' not in detail.lower() and 'not found' not in detail.lower():
+                print(f'Disposable Plex cleanup failed for {args[-1]}: {detail}', flush=True)
+
+        signal.signal(signal.SIGTERM, stop)
         try:
-            container = run('docker', 'run', '--detach', '--rm', '--pull', 'never', '--network', network,
-                            '--publish', '127.0.0.1::32400', '--mount', f'type=bind,source={config},target=/config',
-                            '--mount', f'type=bind,source={movies},target=/movies,readonly', IMAGE).decode().strip()
+            run('docker', 'network', 'create', network)
+            network_created = True
+            if pending_stop is not None:
+                raise SystemExit(128 + pending_stop)
+            run('docker', 'run', '--detach', '--rm', '--name', container, '--pull', 'never', '--network', network,
+                '--publish', '127.0.0.1::32400', '--mount', f'type=bind,source={config},target=/config',
+                '--mount', f'type=bind,source={movies},target=/movies,readonly', IMAGE)
+            container_created = True
+            creating_resources = False
+            if pending_stop is not None:
+                raise SystemExit(128 + pending_stop)
             host = run('docker', 'port', container, '32400/tcp').decode().strip()
             assert re.fullmatch(r'127\.0\.0\.1:\d+', host), host
 
@@ -144,6 +172,7 @@ def main():
             lock = Lock()
             denied = {'redirectTarget': 0}
             arms = {}
+            armed_offsets = {}
             expected_parts = {'forward': int(parts[1]['id']), 'backward': int(parts[0]['id'])}
 
             def preview_requests(start):
@@ -154,8 +183,16 @@ def main():
                 expected_part = expected_parts[phase]
                 end = time.monotonic() + 16
                 while time.monotonic() < end:
-                    matches = [value for value in preview_requests(start) if value[0] == expected_part and value[1] >= 10_000]
-                    if matches:
+                    requests = preview_requests(start)
+                    matches = [value for value in requests if value[0] == expected_part and (filmstrip or value[1] >= 10_000)]
+                    if filmstrip:
+                        earlier = [ms for part, ms in requests if part == int(parts[0]['id']) and ms >= 10_000]
+                        later = [ms for part, ms in requests if part == int(parts[1]['id'])]
+                        has_adjacent = any(abs(parts[0]['duration'] + right - left - 60_000) <= 1
+                                           for left in earlier for right in later)
+                    else:
+                        has_adjacent = True
+                    if matches and has_adjacent:
                         time.sleep(0.65)
                         frame = scratch / f'{phase}-held-preview.png'
                         run('xcrun', 'simctl', 'io', device, 'screenshot', '--type=png', str(frame))
@@ -192,6 +229,11 @@ def main():
                                                      'offset': parts[0]['duration'], 'duration': duration}).encode())
                     if incoming.path == '/fixture/preview-requests':
                         return self.body(json.dumps(preview_requests(baseline)).encode())
+                    if incoming.path.startswith('/fixture/preview-requests/'):
+                        phase = incoming.path.rsplit('/', 1)[-1]
+                        if phase not in armed_offsets:
+                            return self.send_error(404)
+                        return self.body(json.dumps(preview_requests(armed_offsets[phase])).encode())
                     if incoming.path.startswith('/fixture/capture/'):
                         phase = incoming.path.rsplit('/', 1)[-1]
                         if phase not in expected_parts:
@@ -208,27 +250,28 @@ def main():
                     if not incoming.path.startswith('/fixture/arm/') or phase not in expected_parts or phase in arms:
                         return self.send_error(400)
                     start = trace.stat().st_size
+                    armed_offsets[phase] = start
                     arms[phase] = Thread(target=capture, args=(phase, start), daemon=True)
                     arms[phase].start()
                     self.body(b'{}', status=202)
 
-            def stop(sig, _):
-                raise SystemExit(sig)
-
-            signal.signal(signal.SIGTERM, stop)
             with ThreadingHTTPServer(('127.0.0.1', 0), UIAudit) as audit:
                 print(f'MOONFIN_STOCK_PLEX_TIMELINE_URL=http://{host}', flush=True)
                 print(f'MOONFIN_STOCK_PLEX_TIMELINE_INSPECTOR=http://127.0.0.1:{audit.server_port}', flush=True)
                 audit.serve_forever()
         finally:
-            log_folder = support / 'Logs'
-            if log_folder.exists():
-                for log in log_folder.iterdir():
-                    if log.is_file() and log.suffix == '.log':
-                        shutil.copyfile(log, scratch / log.name)
-            if container:
-                run('docker', 'stop', container)
-            run('docker', 'network', 'rm', network)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            try:
+                log_folder = support / 'Logs'
+                if log_folder.exists():
+                    for log in log_folder.iterdir():
+                        if log.is_file() and log.suffix == '.log':
+                            shutil.copyfile(log, scratch / log.name)
+            finally:
+                if container_created:
+                    remove_owned('rm', '--force', container)
+                if network_created:
+                    remove_owned('network', 'rm', network)
 
 
 if __name__ == '__main__':
