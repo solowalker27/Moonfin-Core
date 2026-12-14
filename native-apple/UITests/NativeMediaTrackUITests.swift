@@ -140,7 +140,13 @@ final class NativeMediaTrackUITests: XCTestCase {
         subtitle.tap()
         app.buttons["Off"].tap()
         XCTAssertTrue(awaitSelection(on: subtitle, containing: "Off"))
-        XCTAssertTrue(app.buttons["playback-close"].exists)
+
+        let close = app.buttons["playback-close"]
+        XCTAssertTrue(close.isHittable)
+        close.tap()
+        let details = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: app.buttons["detail.play"])
+        XCTAssertEqual(XCTWaiter.wait(for: [details], timeout: 4), .completed,
+                       "One tap on Moonfin’s Close must return to the same details after the subtitle menu.")
     }
 
     @MainActor

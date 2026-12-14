@@ -1,6 +1,24 @@
 import ImageIO
 import XCTest
 
+private func screenshotColor(in app: XCUIApplication, at point: CGPoint) throws -> [UInt8] {
+    let data = app.screenshot().pngRepresentation
+    let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+    let bitmap = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    let screen = app.frame
+    let x = Int((point.x - screen.minX) * CGFloat(bitmap.width) / screen.width)
+    let y = Int((point.y - screen.minY) * CGFloat(bitmap.height) / screen.height)
+    let sample = try XCTUnwrap(bitmap.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
+    var rgba = [UInt8](repeating: 0, count: 4)
+    try rgba.withUnsafeMutableBytes { bytes in
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let context = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                              bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info))
+        context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+    }
+    return Array(rgba.prefix(3))
+}
+
 final class MoonfinUITests: XCTestCase {
     private let movie = "The Silent Coast"
     private let timeout: TimeInterval = 8
@@ -781,6 +799,36 @@ final class MoonfinUITests: XCTestCase {
     }
 
     #if os(iOS)
+    func testPlayerActionsHideAndReturnWithOnePictureTap() throws {
+        let app = launchDemo()
+        openMovie(in: app)
+        let play = element("detail.play", in: app)
+        XCTAssertTrue(play.waitForExistence(timeout: timeout))
+        play.tap()
+
+        let close = app.buttons["playback-close"]
+        let information = app.buttons["playback.information.open"]
+        XCTAssertTrue(close.waitForExistence(timeout: timeout))
+        XCTAssertTrue(information.waitForExistence(timeout: timeout))
+        let closePoint = CGPoint(x: close.frame.midX, y: close.frame.midY)
+        XCTAssertTrue(try screenshotColor(in: app, at: closePoint).allSatisfy { $0 > 120 })
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == false"), object: close)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: timeout), .completed,
+                       "The player actions should hide during ordinary playback.")
+        XCTAssertTrue(try screenshotColor(in: app, at: closePoint).allSatisfy { $0 < 20 })
+
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.54, dy: 0.42)).tap()
+        XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(try screenshotColor(in: app, at: closePoint).allSatisfy { $0 > 120 },
+                      "One picture tap should draw Moonfin’s Close alongside the native controls.")
+        let screen = app.frame
+        app.coordinate(withNormalizedOffset: CGVector(dx: (closePoint.x - screen.minX) / screen.width,
+                                                      dy: (closePoint.y - screen.minY) / screen.height)).tap()
+        let details = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: play)
+        XCTAssertEqual(XCTWaiter.wait(for: [details], timeout: 4), .completed)
+        XCTAssertTrue(app.staticTexts[movie].exists)
+    }
+
     func testFeaturedTitleDetailsOpenAndPlayTheBundledVideo() {
         continueAfterFailure = false
         let app = launchDemo()
@@ -3305,22 +3353,8 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
 
         let app = openFixtureAnalytics(fixture)
         func renderedColor(_ rowArtwork: XCUIElement, verticalOffset: CGFloat = 0) throws -> [UInt8] {
-            let data = app.screenshot().pngRepresentation
-            let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
-            let bitmap = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
-            let screen = app.frame
             let frame = rowArtwork.frame
-            let x = Int((frame.midX - screen.minX) * CGFloat(bitmap.width) / screen.width)
-            let y = Int((frame.midY + verticalOffset - screen.minY) * CGFloat(bitmap.height) / screen.height)
-            let sample = try XCTUnwrap(bitmap.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
-            var rgba = [UInt8](repeating: 0, count: 4)
-            try rgba.withUnsafeMutableBytes { bytes in
-                let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-                let context = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
-                                                      bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info))
-                context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-            }
-            return Array(rgba.prefix(3))
+            return try screenshotColor(in: app, at: CGPoint(x: frame.midX, y: frame.midY + verticalOffset))
         }
         func colorMatches(_ observed: [UInt8], _ expected: [UInt8]) -> Bool {
             zip(observed, expected).allSatisfy { abs(Int($0.0) - Int($0.1)) < 18 }

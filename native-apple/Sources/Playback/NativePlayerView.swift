@@ -188,6 +188,7 @@ struct NativePlayerView: View {
         let offersNavigation = !synchronized && session.offersNavigation
         let hasPlaybackInformation = session.playbackInformation != nil
         let showsNowPlaying = showsAudioNowPlaying
+        let playerActionsTopInset: CGFloat = usesPictureInPictureSurface ? 44 : 0
         let content = ZStack {
             Color.black.ignoresSafeArea()
             playbackSurface
@@ -325,7 +326,7 @@ struct NativePlayerView: View {
             }
             .padding()
             .padding(.trailing, session.request.isAudio ? 56 : 0)
-            .padding(.top, usesPictureInPictureSurface ? 44 : 0)
+            .padding(.top, playerActionsTopInset)
             #if os(iOS)
             .modifier(NativePlayerActionVisibility(visible: showsPlayerActions && !showsPrimarySubtitleDelay,
                                                    usesCompatibilityPlayback: hasCompatibilityPlayback))
@@ -360,14 +361,25 @@ struct NativePlayerView: View {
                     videoFitMenu
                 }
                 #endif
-                Button("Close Player", systemImage: "xmark") {
-                    close()
+                Button(action: close) {
+                    Label("Close Player", systemImage: "xmark")
+                        .labelStyle(.iconOnly)
+                        #if os(iOS)
+                        .frame(width: 44, height: 44)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .contentShape(.interaction, Rectangle())
+                        #endif
                 }
-                .labelStyle(.iconOnly)
+                #if os(iOS)
+                .buttonStyle(.plain)
+                .contentShape(.interaction, Rectangle())
+                #else
                 .buttonStyle(.glass)
+                #endif
                 .accessibilityIdentifier("playback-close")
             }
             .padding()
+            .padding(.top, playerActionsTopInset)
             #if os(iOS)
             .modifier(NativePlayerActionVisibility(visible: showsPlayerActions,
                                                    usesCompatibilityPlayback: hasCompatibilityPlayback))
