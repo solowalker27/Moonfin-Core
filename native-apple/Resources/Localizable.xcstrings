@@ -52219,6 +52219,53 @@
         }
       }
     },
+    "Emby Premiere required": {
+      "extractionState": "manual",
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cal Emby Premiere"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vaatii Emby Premieren"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Emby Premiere requis"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Emby Premiere richiesto"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Emby Premiere 필요"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Emby Premiere necessário"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Emby Premiere gerekli"
+          }
+        }
+      }
+    },
     "Emoji": {
       "extractionState": "manual",
       "localizations": {
@@ -76254,6 +76301,53 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tam Olarak Sakla"
+          }
+        }
+      }
+    },
+    "Keeps HDR video from looking dim and washed out when it's transcoded.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Evita que el vídeo HDR es vegi fosc i esvaït quan es transcodifica."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estää HDR-videon näyttämästä himmeältä ja haalistuneelta, kun se transkoodataan."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Évite que la vidéo HDR paraisse sombre et délavée lors du transcodage."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Evita che i video HDR appaiano scuri e sbiaditi quando vengono transcodificati."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HDR 영상을 트랜스코딩할 때 어둡고 색이 바래 보이지 않게 합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configure o mapeamento de tons para converter vídeos HDR em SDR"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HDR videonun dönüştürülürken soluk ve donuk görünmesini önler."
           }
         }
       }
@@ -131670,6 +131764,53 @@
         }
       }
     },
+    "Save anyway": {
+      "extractionState": "manual",
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desa igualment"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tallenna silti"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enregistrer quand même"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salva comunque"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "그래도 저장"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salvar mesmo assim"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yine de kaydet"
+          }
+        }
+      }
+    },
     "Saved Themes": {
       "extractionState": "manual",
       "localizations": {
@@ -156156,6 +156297,53 @@
           "stringUnit": {
             "state": "translated",
             "value": "本設備"
+          }
+        }
+      }
+    },
+    "This needs an active Emby Premiere subscription. Emby keeps the setting but won't use it until Premiere is active.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Això necessita una subscripció activa a Emby Premiere. Emby conserva la configuració, però no la farà servir fins que Premiere estigui actiu."
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tämä edellyttää voimassa olevaa Emby Premiere -tilausta. Emby tallentaa asetuksen, mutta ei ota sitä käyttöön, ennen kuin Premiere-tilaus on voimassa."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nécessite un abonnement Emby Premiere actif. Emby conserve le paramètre mais ne l'utilisera pas tant que Premiere n'est pas actif."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questa funzione richiede un abbonamento Emby Premiere attivo. Emby conserva l'impostazione ma non la userà finché Premiere non sarà attivo."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기능을 사용하려면 활성화된 Emby Premiere 구독이 필요합니다. 설정은 저장되지만 Premiere가 활성화될 때까지 사용되지 않습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta configuração requer Emby Premiere. Deseja salvar mesmo assim?"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bunun için etkin bir Emby Premiere aboneliği gerekir. Emby ayarı saklar ancak Premiere etkin olana kadar kullanmaz."
           }
         }
       }

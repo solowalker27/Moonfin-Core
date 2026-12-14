@@ -87,13 +87,15 @@ struct ServerAdministrationClient: Sendable {
     func administrationRequest(
         path: [String], query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil,
         accept: String = "application/json", contentType: String? = nil, isCurrent: CurrentScope? = nil,
-        notFoundError: (any Error)? = nil, timeout: TimeInterval? = nil, includeServerMessage: Bool = false
+        notFoundError: (any Error)? = nil, timeout: TimeInterval? = nil, includeServerMessage: Bool = false,
+        cacheControl: String? = nil
     ) async throws -> Data {
         try await confirmAdministrator(isCurrent)
         var request = try server.request(path: path, query: query, method: method, body: body)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         if let timeout { request.timeoutInterval = timeout }
         request.setValue(accept, forHTTPHeaderField: "Accept")
+        if let cacheControl { request.setValue(cacheControl, forHTTPHeaderField: "Cache-Control") }
         if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
         let data: Data
         do {

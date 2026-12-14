@@ -1713,6 +1713,175 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testEmbyToneMappingLoadsAdvertisedModesAndSavesFreshFlagsWithoutKey() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let options = "/media/Encoding/FullToneMapOptions"
+        let security = "/media/Plugins/SecurityInfo"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .emby) { request in
+            XCTAssertNil(request.url?.query)
+            if request.httpMethod == "GET" { try Self.assertReadRequest(request) }
+            let requests = await trace.record(request)
+            switch (request.url?.path, request.httpMethod) {
+            case ("/media/Users/current", "GET"): return Self.adminPolicy
+            case (options, "GET"):
+                return Data(#"{"Object":{"OptionsVisibility":{"IsSoftwareToneMappingAvailable":true,"IsAnyHardwareToneMappingAvailable":false},"FeatureRequiresPremiere":true}}"#.utf8)
+            case (security, "GET"):
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                return Data(#"{"IsMBSupporter":true,"SupporterKey":"synthetic-private-reference"}"#.utf8)
+            case (path, "GET"):
+                let reads = requests.filter { $0 == "GET \(path)" }.count
+                return try JSONSerialization.data(withJSONObject: [
+                    "EnableSoftwareToneMapping": false,
+                    "EnableHardwareToneMapping": true,
+                    "EnableTonemapping": true,
+                    "DownMixAudioBoost": reads == 1 ? 2 : 1.25,
+                    "HardwareAccelerationMode": reads,
+                    "TranscodingTempPath": "/media/cache",
+                    "Unknown": [NSNull(), reads],
+                ])
+            case (path, "POST"):
+                XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let original = try await client.encodingConfiguration(for: .emby)
+        let caps = try await client.embyToneMappingCapabilities()
+        XCTAssertTrue(caps.software && caps.requiresPremiere)
+        XCTAssertFalse(caps.hardware)
+        let before = await trace.paths
+        XCTAssertEqual(before, ["GET /media/Users/current", "GET \(path)", "GET /media/Users/current", "GET \(options)"])
+        let active = try await client.embyToneMappingPremiereIsActive()
+        XCTAssertTrue(active)
+        let saved = try await client.saveEncodingConfiguration([.embySoftwareToneMapping: .bool(true)], from: original, for: .emby)
+        XCTAssertEqual(saved.text(.embySoftwareToneMapping), "true")
+        let posts = await trace.posts
+        XCTAssertEqual(posts.count, 1)
+        let data = try XCTUnwrap(posts.first)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("synthetic-private-reference"))
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(body["EnableSoftwareToneMapping"] as? Bool, true)
+        XCTAssertEqual(body["EnableHardwareToneMapping"] as? Bool, true)
+        XCTAssertEqual(body["EnableTonemapping"] as? Bool, true)
+        XCTAssertNil(body["SupporterKey"])
+        XCTAssertEqual(body["DownMixAudioBoost"] as? Double, 1.25)
+        XCTAssertEqual(body["HardwareAccelerationMode"] as? Int, 2)
+        XCTAssertEqual(body["TranscodingTempPath"] as? String, "/media/cache")
+        XCTAssertEqual((body["Unknown"] as? [Any])?.last as? Int, 2)
+        let requests = await trace.paths
+        XCTAssertEqual(requests, [
+            "GET /media/Users/current", "GET \(path)",
+            "GET /media/Users/current", "GET \(options)",
+            "GET /media/Users/current", "GET \(security)",
+            "GET /media/Users/current", "GET \(options)",
+            "GET /media/Users/current", "GET \(security)",
+            "GET /media/Users/current", "GET \(path)",
+            "GET /media/Users/current", "POST \(path)",
+        ])
+    }
+
+    func testEmbyToneMappingRechecksEntitlementVisibilityAndCurrentScopeBeforePosting() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let options = "/media/Encoding/FullToneMapOptions"
+        let security = "/media/Plugins/SecurityInfo"
+        for scenario in ["inactive", "acknowledged", "ungated", "disable", "unadvertised", "malformed", "legacy", "revoked", "retired"] {
+            let trace = EncodingConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: .emby) { request in
+                let requests = await trace.record(request)
+                let reads = requests.filter { $0 == "GET \(path)" }.count
+                switch (request.url?.path, request.httpMethod) {
+                case ("/media/Users/current", "GET"):
+                    if scenario == "revoked", reads > 0 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case (path, "GET"):
+                    return try JSONSerialization.data(withJSONObject: ["EnableHardwareToneMapping": scenario == "disable"])
+                case (options, "GET"):
+                    if scenario == "legacy" { throw MediaServerError.http(404) }
+                    if scenario == "malformed" {
+                        return Data(#"{"Object":{"OptionsVisibility":{"IsAnyHardwareToneMappingAvailable":"true"}}}"#.utf8)
+                    }
+                    if scenario == "retired" { await scope.retire() }
+                    return try JSONSerialization.data(withJSONObject: ["Object": [
+                        "OptionsVisibility": ["IsAnyHardwareToneMappingAvailable": scenario != "unadvertised"],
+                        "FeatureRequiresPremiere": scenario != "ungated",
+                    ]])
+                case (security, "GET"):
+                    return Data(#"{"IsMBSupporter":false,"SupporterKey":"synthetic-private-reference"}"#.utf8)
+                case (path, "POST"):
+                    XCTAssertTrue(["acknowledged", "ungated", "disable"].contains(scenario))
+                    return Data()
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let original = try await client.encodingConfiguration(for: .emby, isCurrent: { scope.current })
+            let acknowledgement: Set<AdministrationEncodingField> = scenario == "acknowledged" ? [.embyHardwareToneMapping] : []
+            do {
+                _ = try await client.saveEncodingConfiguration([.embyHardwareToneMapping: .bool(scenario != "disable")],
+                                                                from: original, for: .emby,
+                                                                embyPremiereAcknowledged: acknowledgement,
+                                                                isCurrent: { scope.current })
+                XCTAssertTrue(["acknowledged", "ungated", "disable"].contains(scenario))
+            } catch AdministrationEmbyToneMappingError.premiereRequired(let fields) {
+                XCTAssertEqual(scenario, "inactive")
+                XCTAssertEqual(fields, [.embyHardwareToneMapping])
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["unadvertised", "malformed", "legacy"].contains(scenario))
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            }
+            let requests = await trace.paths
+            let posts = await trace.posts
+            XCTAssertEqual(requests.contains("GET \(options)"), scenario != "revoked")
+            XCTAssertEqual(requests.contains("GET \(security)"), ["inactive", "acknowledged"].contains(scenario))
+            if ["acknowledged", "ungated", "disable"].contains(scenario) {
+                XCTAssertEqual(requests.last, "POST \(path)")
+                let data = try XCTUnwrap(posts.first)
+                let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                XCTAssertEqual(payload["EnableHardwareToneMapping"] as? Bool, scenario != "disable")
+                XCTAssertNil(payload["SupporterKey"])
+            } else {
+                XCTAssertFalse(requests.contains("POST \(path)"))
+                XCTAssertEqual(requests.filter { $0 == "GET \(path)" }.count, 1)
+            }
+        }
+    }
+
+    func testJellyfinCannotReadOrWriteEmbyToneMapping() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/Me": return Self.adminPolicy
+            case path: return Data(#"{"EnableSoftwareToneMapping":true,"EnableTonemapping":true}"#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let original = try await client.encodingConfiguration()
+        XCTAssertEqual(original.text(.embySoftwareToneMapping), "false")
+        XCTAssertEqual(original.text(.toneMapping), "true")
+        do {
+            _ = try await client.embyToneMappingCapabilities()
+            XCTFail("Jellyfin cannot read the Emby tone mapping endpoint.")
+        } catch AdministrationConfigurationError.unsupported {}
+        do {
+            _ = try await client.embyToneMappingPremiereIsActive()
+            XCTFail("Jellyfin cannot read the Emby entitlement endpoint.")
+        } catch AdministrationConfigurationError.unsupported {}
+        do {
+            _ = try await client.saveEncodingConfiguration([.embySoftwareToneMapping: .bool(true)], from: original)
+            XCTFail("Jellyfin cannot write an Emby tone mapping flag.")
+        } catch AdministrationConfigurationError.unsupported {}
+        let requests = await trace.paths
+        XCTAssertEqual(requests, ["GET /media/Users/Me", "GET \(path)"])
+    }
+
     func testEmbyTranscodingTempPathUsesProviderFolderValidationAndFreshConfiguration() async throws {
         let path = "/media/System/Configuration/encoding"
         let directories = "/media/Environment/DirectoryContents"

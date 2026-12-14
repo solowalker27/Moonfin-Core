@@ -233,6 +233,16 @@ class EmbyEncoding(EncodingFixture, BRANDING["EmbyBrandingFixture"]):
         "Future": {"generation": 1, "items": [None, True, "keep"]},
     }
 
+    def do_GET(self):
+        target = urlsplit(self.path)
+        if target.path.removeprefix(self.prefix) != "/Encoding/FullToneMapOptions":
+            return super().do_GET()
+        with self.lock:
+            if target.query or not self.is_admin() or self.revoked:
+                self.encoding_rejections.append("Unexpected Emby capabilities lookup")
+                return self.reply({}, 403)
+            return self.reply({}, 404)
+
     def change_other_field(self):
         self.encoding["CodecConfigurations"][0]["Priority"] = 9
 
@@ -300,11 +310,79 @@ class EmbyTemporaryTranscodingFolder(EmbyEncoding):
         self.encoding["HardwareAccelerationMode"] = 1
 
 
+
+class EmbyToneMapping(EmbyEncoding):
+    hardware_only = False
+    active = False
+    capabilities = 0
+    premiere_reads = 0
+    test_reference = "fixture-entitlement-reference"
+    encoding = {
+        **EmbyEncoding.encoding,
+        "EnableSoftwareToneMapping": False,
+        "EnableHardwareToneMapping": True,
+        "TranscodingTempPath": "/emby/cache",
+    }
+
+    def do_GET(self):
+        target = urlsplit(self.path)
+        path = target.path.removeprefix(self.prefix)
+        if path not in {"/Encoding/FullToneMapOptions", "/Plugins/SecurityInfo"}:
+            return super().do_GET()
+        with self.lock:
+            if target.query or not self.is_admin() or self.revoked:
+                self.encoding_rejections.append("Unexpected protected Emby tone mapping lookup")
+                return self.reply({}, 403)
+            if path == "/Plugins/SecurityInfo":
+                if self.headers.get("Cache-Control") != "no-store":
+                    self.encoding_rejections.append("Premiere status requested without no-store")
+                    return self.reply({}, 400)
+                type(self).premiere_reads += 1
+                return self.reply({"IsMBSupporter": self.active, "SupporterKey": self.test_reference})
+            type(self).capabilities += 1
+            return self.reply({"Object": {
+                "OptionsVisibility": {"IsSoftwareToneMappingAvailable": not self.hardware_only,
+                                      "IsAnyHardwareToneMappingAvailable": self.hardware_only},
+                "FeatureRequiresPremiere": True,
+            }})
+
+    def encoding_control(self, command):
+        if command == "activate":
+            with self.lock:
+                type(self).active = True
+                return self.reply({})
+        if command != "state":
+            return super().encoding_control(command)
+        with self.lock:
+            return self.reply({"reads": self.encoding_reads, "posts": self.encoding_posts,
+                               "capabilities": self.capabilities, "premiere": self.premiere_reads,
+                               "hardwareOnly": self.hardware_only,
+                               "keyEchoed": any(self.test_reference in json.dumps(post) for post in self.encoding_posts),
+                               "rejected": self.encoding_rejections + self.rejected, "otherWrites": self.writes})
+
+    def change_other_field(self):
+        super().change_other_field()
+        self.encoding["DownMixAudioBoost"] = 1.25
+        self.encoding["HardwareAccelerationMode"] = 1
+        self.encoding["TranscodingTempPath"] = "/emby/concurrent-cache"
+
+
+class EmbyHardwareToneMapping(EmbyToneMapping):
+    hardware_only = True
+    encoding = {
+        **EmbyToneMapping.encoding,
+        "EnableSoftwareToneMapping": True,
+        "EnableHardwareToneMapping": False,
+    }
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     provider = parser.add_mutually_exclusive_group()
     provider.add_argument("--emby", action="store_true")
     provider.add_argument("--emby-temp", action="store_true")
+    provider.add_argument("--emby-tonemap", action="store_true")
+    provider.add_argument("--emby-hardware-tonemap", action="store_true")
     provider.add_argument("--hardware", action="store_true")
     provider.add_argument("--tone-mapping", action="store_true")
     provider.add_argument("--audio", action="store_true")
@@ -314,6 +392,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.emby:
         fixture = EmbyEncoding
+    elif args.emby_tonemap:
+        fixture = EmbyToneMapping
+    elif args.emby_hardware_tonemap:
+        fixture = EmbyHardwareToneMapping
     elif args.emby_temp:
         fixture = EmbyTemporaryTranscodingFolder
     elif args.paths:
