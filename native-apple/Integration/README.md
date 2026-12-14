@@ -778,6 +778,10 @@ Run `python3 native-apple/Integration/run-home-listening-fixture.py` and pass th
 
 Run `python3 native-apple/Integration/run-federated-listening-fixture.py` and set `TEST_RUNNER_MOONFIN_FEDERATED_FIXTURE_URL` to the printed loopback address. Set `TEST_RUNNER_MOONFIN_FEDERATED_LISTENING=1` for `FederatedSearchUITests/testFederatedContinueListeningOpensTheCurrentBookmarkOnlyOnItsAuthorizedOrigin`. The signed iPhone test uses two origins with colliding audio IDs, checks PIN cancellation and a denied origin, and plays the newer bookmark from the exact authorized source.
 
+## Home On Now
+
+Run `python3 native-apple/Integration/run-home-on-now-fixture.py` and set `TEST_RUNNER_MOONFIN_HOME_ON_NOW_URL` to its printed address for `LiveTVChannelPickerUITests/testHomeOnNowRejectsChangedAndRevokedAiringsBeforeTuningTheExactChannel`. The signed test exercises the direct card tap, the separate Details action, a replaced airing, a revoked lineup, and real HLS playback through the exact current tuner.
+
 ## Settings search
 
 Run `SettingsSearchUITests` on a signed iPhone simulator. Set `TEST_RUNNER_MOONFIN_ADMIN_BACKUPS_FIXTURE_URL` to the address printed by `python3 native-apple/Integration/run-admin-backups-fixture.py` to exercise the administrator and viewer profiles. The demo walkthrough covers playback, Home rows, and offline download destinations.

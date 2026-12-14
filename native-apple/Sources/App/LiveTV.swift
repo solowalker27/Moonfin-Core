@@ -86,6 +86,19 @@ struct LiveTVClient {
         return try await JSONDecoder().decode(Response<LiveTVItem>.self, from: server.send(request)).items
     }
 
+    func onNowRequest() throws -> URLRequest {
+        guard HomeOnNow.supports(session.kind), !session.token.isEmpty else { throw MediaServerError.invalidURL }
+        return try server.request(path: ["LiveTv", "Programs", "Recommended"], query: [
+            URLQueryItem(name: "Limit", value: String(HomeOnNow.limit)),
+            URLQueryItem(name: "IsAiring", value: "true"),
+        ])
+    }
+
+    func onNowPrograms() async throws -> [LiveTVProgram] {
+        let request = try onNowRequest()
+        return try await JSONDecoder().decode(Response<LiveTVProgram>.self, from: server.send(request)).items
+    }
+
     func channelsRequest() throws -> URLRequest {
         try server.request(path: ["LiveTv", "Channels"], query: [
             URLQueryItem(name: "AddCurrentProgram", value: "true"),
@@ -382,6 +395,9 @@ struct LiveTVProgramView: View {
     let program: LiveTVProgram
     let tune: () -> Void
     var requiresFreshSchedule = false
+    var allowsRecording = true
+    var watchInProgress = false
+    var watchAccessibilityIdentifier = ""
     @State private var scheduled = false
     @State private var scheduledSeries = false
     @State private var chooseSeries = false
@@ -396,32 +412,10 @@ struct LiveTVProgramView: View {
             }
             if program.isAiring(at: .now) {
                 Button("Watch Live", systemImage: "play.fill", action: tune)
+                    .disabled(watchInProgress)
+                    .accessibilityIdentifier(watchAccessibilityIdentifier)
             }
-            if scheduled || program.timerID?.isEmpty == false {
-                Label("Recording Scheduled", systemImage: "checkmark.circle")
-            } else if program.isAiring(at: .now), let channelID = program.channelID, !channelID.isEmpty {
-                LiveTVCurrentAiringRecordingButton(client: client, program: program, channelID: channelID,
-                                                  title: "Record", busy: $saving) { outcome in
-                    if outcome.recordedCurrentAiring { scheduled = true }
-                    message = outcome.message
-                }
-            } else if let end = program.end, end > .now {
-                Button("Record", systemImage: "record.circle") { record() }
-                    .disabled(saving)
-            }
-            if scheduledSeries || program.seriesTimerID?.isEmpty == false {
-                Label("Series Recording Scheduled", systemImage: "calendar.badge.checkmark")
-                if let timerID = program.seriesTimerID, !timerID.isEmpty {
-                    NavigationLink {
-                        LiveTVSeriesRecordingView(client: client, timerID: timerID, name: program.name)
-                    } label: {
-                        Label("Series Settings", systemImage: "calendar.badge.clock")
-                    }
-                }
-            } else if program.isSeries == true, let end = program.end, end > .now {
-                Button("Record Series", systemImage: "calendar.badge.plus") { chooseSeries = true }
-                    .disabled(saving)
-            }
+            if allowsRecording { recordingRows }
         }
         .navigationTitle(program.name)
         .confirmationDialog("Record Series", isPresented: $chooseSeries, titleVisibility: .visible) {
@@ -436,6 +430,35 @@ struct LiveTVProgramView: View {
         )) {
             Button("OK", role: .cancel) { message = nil }
         } message: { Text(message ?? "") }
+    }
+
+    @ViewBuilder
+    private var recordingRows: some View {
+        if scheduled || program.timerID?.isEmpty == false {
+            Label("Recording Scheduled", systemImage: "checkmark.circle")
+        } else if program.isAiring(at: .now), let channelID = program.channelID, !channelID.isEmpty {
+            LiveTVCurrentAiringRecordingButton(client: client, program: program, channelID: channelID,
+                                              title: "Record", busy: $saving) { outcome in
+                if outcome.recordedCurrentAiring { scheduled = true }
+                message = outcome.message
+            }
+        } else if let end = program.end, end > .now {
+            Button("Record", systemImage: "record.circle") { record() }
+                .disabled(saving)
+        }
+        if scheduledSeries || program.seriesTimerID?.isEmpty == false {
+            Label("Series Recording Scheduled", systemImage: "calendar.badge.checkmark")
+            if let timerID = program.seriesTimerID, !timerID.isEmpty {
+                NavigationLink {
+                    LiveTVSeriesRecordingView(client: client, timerID: timerID, name: program.name)
+                } label: {
+                    Label("Series Settings", systemImage: "calendar.badge.clock")
+                }
+            }
+        } else if program.isSeries == true, let end = program.end, end > .now {
+            Button("Record Series", systemImage: "calendar.badge.plus") { chooseSeries = true }
+                .disabled(saving)
+        }
     }
 
     private func record(seriesEpisodes: SeriesRecordingEpisodes? = nil) {

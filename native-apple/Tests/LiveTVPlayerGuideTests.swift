@@ -26,6 +26,124 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         }
     }
 
+    func testHomeOnNowUsesTheBoundedAuthenticatedRecommendationRoute() throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let session = onNowSession(kind: kind, token: "demo")
+            let request = try LiveTVClient(session: session).onNowRequest()
+            let url = try XCTUnwrap(request.url)
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), session.authorization)
+            XCTAssertEqual(url.path, "/prefix/LiveTv/Programs/Recommended")
+            XCTAssertEqual(Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value) }),
+                           ["Limit": "15", "IsAiring": "true"])
+        }
+        XCTAssertThrowsError(try LiveTVClient(session: onNowSession(kind: .plex, token: "demo")).onNowRequest())
+        XCTAssertThrowsError(try LiveTVClient(session: onNowSession(kind: .jellyfin, token: "")).onNowRequest())
+    }
+
+    func testHomeOnNowDefaultsOffAndDoesNotChangeAnotherProfileOrShelf() {
+        var layout = HomeLayout()
+        XCTAssertFalse(layout.isEnabled(row: HomeLayout.onNow, accountID: "first"))
+        layout.setEnabled(true, row: HomeLayout.onNow, accountID: "first")
+        let restored = HomeLayout(data: layout.data)
+        XCTAssertTrue(restored.isEnabled(row: HomeLayout.onNow, accountID: "first"))
+        XCTAssertFalse(restored.isEnabled(row: HomeLayout.onNow, accountID: "second"))
+        XCTAssertTrue(restored.isEnabled(row: HomeLayout.resume, accountID: "first"))
+    }
+
+    func testHomeOnNowKeepsOnlyCurrentRecommendationsFromTheUniqueAuthorizedLineup() throws {
+        let active = try program("alpha-now", from: -60, to: 60)
+        let beta = try program("beta-now", channel: "beta", from: -30, to: 10)
+        let stale = try program("gamma-recommendation", channel: "gamma", from: -10, to: 60)
+        let gamma = try program("gamma-current", channel: "gamma", from: -10, to: 60)
+        let duplicate = try program("delta-now", channel: "delta", from: -10, to: 60)
+        let lineup = try [
+            onNowChannel("alpha", current: active), onNowChannel("beta"), onNowChannel("gamma", current: gamma),
+            onNowChannel("delta"), onNowChannel("delta")
+        ]
+        let recommendations = try [
+            program("old", from: -200, to: 0), beta, active, active, stale, duplicate,
+            program("unknown", channel: "unlisted", from: -5, to: 25), program("next", from: 1, to: 50)
+        ]
+        let cards = HomeOnNow.cards(channels: lineup, recommendations: recommendations, at: now)
+        XCTAssertEqual(cards.map(\.program.id), [beta.id, active.id])
+        XCTAssertEqual(cards.map(\.channel.id), ["beta", "alpha"])
+    }
+
+    @MainActor
+    func testHomeOnNowRevalidatesExactAiringBeforeTuning() async throws {
+        let selected = try program("alpha-now", from: -45, to: 60)
+        let stable = try onNowChannel("alpha", current: selected)
+        let card = HomeOnNow.Card(channel: stable, program: selected)
+        let valid = try await HomeOnNow.validatedChannel(for: card, authorized: { true }, channels: { [stable] },
+            programs: { channel, timestamp in
+                XCTAssertEqual(channel, "alpha")
+                XCTAssertEqual(timestamp, self.now)
+                return [selected]
+            }, now: { self.now })
+        XCTAssertEqual(valid.id, "alpha")
+
+        let responses = try [
+            program("replacement", from: -45, to: 60), program("alpha-now", from: -40, to: 60),
+            program("alpha-now", channel: "foreign", from: -45, to: 60),
+            program("alpha-now", from: -45, to: 0),
+        ]
+        for response in responses {
+            do {
+                _ = try await HomeOnNow.validatedChannel(for: card, authorized: { true }, channels: { [stable] },
+                    programs: { _, _ in [response] }, now: { self.now })
+                XCTFail("A changed airing must not return a tuneable channel.")
+            } catch let error as HomeOnNow.Unavailable {
+                XCTAssertEqual(error, .airing)
+            }
+        }
+    }
+
+    @MainActor
+    func testHomeOnNowStopsAtRevokedLineupAndAtAnAccountRetiredDuringGuideRead() async throws {
+        let selected = try program("alpha-now", from: -45, to: 60)
+        let stable = try onNowChannel("alpha", current: selected)
+        let card = HomeOnNow.Card(channel: stable, program: selected)
+        do {
+            _ = try await HomeOnNow.validatedChannel(for: card, authorized: { true }, channels: { [] },
+                programs: { _, _ in XCTFail("The removed channel must not receive a guide request."); return [] },
+                now: { self.now })
+            XCTFail("An unlisted channel must not tune.")
+        } catch let error as HomeOnNow.Unavailable {
+            XCTAssertEqual(error, .lineup)
+        }
+
+        var revision = UUID()
+        let selectedRevision = revision
+        do {
+            _ = try await HomeOnNow.validatedChannel(for: card, authorized: { revision == selectedRevision }, channels: { [stable] },
+                programs: { _, _ in
+                    revision = UUID()
+                    return [selected]
+                }, now: { self.now })
+            XCTFail("A retired activation must not return its channel.")
+        } catch let error as HomeOnNow.Unavailable {
+            XCTAssertEqual(error, .profile)
+        }
+    }
+
+    private func onNowSession(kind: ServerKind, token: String) -> ServerSession {
+        ServerSession(baseURL: URL(string: "https://fixture.test/prefix")!, serverName: "Fixture",
+                      kind: kind, userID: "viewer", userName: "Viewer", token: token, deviceID: "device")
+    }
+
+    private func onNowChannel(_ id: String, current: LiveTVProgram? = nil) throws -> LiveTVItem {
+        var fields: [String: Any] = ["Id": id, "Name": id]
+        if let current {
+            fields["CurrentProgram"] = [
+                "Id": current.id, "Name": current.name, "ChannelId": current.channelID ?? "",
+                "StartDate": current.startDate ?? "", "EndDate": current.endDate ?? "",
+            ]
+        }
+        return try JSONDecoder().decode(LiveTVItem.self, from: JSONSerialization.data(withJSONObject: fields))
+    }
+
     func testExpiredAndOtherChannelsNeverAppearAsCurrentOrNext() throws {
         let rows = try [
             program("late", from: 1400, to: 2400),

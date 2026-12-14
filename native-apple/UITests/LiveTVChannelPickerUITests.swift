@@ -174,6 +174,146 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
+    func testHomeOnNowRejectsChangedAndRevokedAiringsBeforeTuningTheExactChannel() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_HOME_ON_NOW_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authorized Home On Now fixture and rolling HLS.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        let addressField = app.textFields["login.address"]
+        reveal(addressField, in: app)
+        tap(addressField)
+        addressField.typeText(address)
+        let username = app.textFields["login.username"]
+        reveal(username, in: app)
+        if username.frame.midY > app.frame.midY {
+            let aboveKeyboard = app.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.45))
+            aboveKeyboard.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.20)))
+        }
+        tap(username)
+        username.typeText("viewer")
+        reveal(app.buttons["login.signIn"], in: app)
+        tap(app.buttons["login.signIn"])
+
+        func seekState() async throws -> HomeOnNowState {
+            let (data, response) = try await URLSession.shared.data(from: url.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(HomeOnNowState.self, from: data)
+        }
+
+        func changeFixture(_ path: String) async throws {
+            var request = URLRequest(url: url.appending(path: "fixture/" + path))
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        let setting = app.switches["home.row.builtin:onNow"]
+        let form = app.collectionViews.containing(.switch, identifier: "home.activity.merge").firstMatch
+        for _ in 0..<15 where !setting.isHittable {
+            if form.exists { form.swipeUp() } else { app.swipeUp() }
+        }
+        XCTAssertTrue(setting.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(setting.value as? String, "0")
+        let before = try await seekState()
+        XCTAssertEqual(before.recommendations, 0)
+        XCTAssertTrue(before.lifecycle.isEmpty)
+        for _ in 0..<3 where setting.value as? String != "1" {
+            setting.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(setting.value as? String, "1", app.debugDescription)
+        tap(app.navigationBars["Edit Home"].buttons["Done"])
+
+        let alpha = app.buttons["home.onNow.program.alpha-program"]
+        let beta = app.buttons["home.onNow.program.beta-program"]
+        XCTAssertTrue(alpha.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(beta.exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["home.onNow.program.alpha-expired"].exists)
+        XCTAssertFalse(app.buttons["home.onNow.program.alpha-upcoming"].exists)
+        XCTAssertFalse(app.buttons["home.onNow.program.unknown-program"].exists)
+        XCTAssertTrue(alpha.label.contains("Alpha Program"))
+        XCTAssertTrue(alpha.label.contains("Alpha Channel"))
+
+        // The pinned Program destination tunes the channel. A stale card must fail in Home.
+        let unavailable = app.alerts["Couldn’t Watch Live"]
+        try await changeFixture("change-airing")
+        tap(alpha)
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 10), app.debugDescription)
+        let changed = try await seekState()
+        XCTAssertTrue(changed.lifecycle.isEmpty)
+        XCTAssertEqual(changed.scheduleChecks, ["alpha"])
+        tap(unavailable.buttons["OK"])
+
+        let replacement = app.buttons["home.onNow.program.alpha-replacement"]
+        XCTAssertTrue(replacement.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.navigationBars["Home"].exists)
+        replacement.press(forDuration: 0.8)
+        tap(app.buttons["Details"])
+        XCTAssertTrue(app.navigationBars["Alpha Replacement"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["home.onNow.watch"].exists)
+        XCTAssertTrue(app.staticTexts["Description for the current program."].exists)
+        let viewingDetails = try await seekState()
+        XCTAssertTrue(viewingDetails.lifecycle.isEmpty)
+        let listingsBeforeReturn = viewingDetails.recommendations
+        tap(app.navigationBars["Alpha Replacement"].buttons["BackButton"])
+        var returned = try await seekState()
+        for _ in 0..<40 where returned.recommendations <= listingsBeforeReturn {
+            try await Task.sleep(for: .milliseconds(100))
+            returned = try await seekState()
+        }
+        XCTAssertGreaterThan(returned.recommendations, listingsBeforeReturn)
+        XCTAssertTrue(beta.exists)
+
+        try await changeFixture("revoke-beta")
+        tap(beta)
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 10), app.debugDescription)
+        let revoked = try await seekState()
+        XCTAssertTrue(revoked.lifecycle.isEmpty)
+        XCTAssertEqual(revoked.scheduleChecks, ["alpha"])
+        tap(unavailable.buttons["OK"])
+
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.navigationBars["Home"].exists)
+        tap(replacement)
+        let close = app.buttons["playback-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 15), app.debugDescription)
+        var during = try await seekState()
+        for _ in 0..<45 where during.lifecycle.last != "start:alpha" || (during.segments["alpha"] ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(150))
+            during = try await seekState()
+        }
+        XCTAssertEqual(during.lifecycle, ["prepare:alpha", "start:alpha"])
+        XCTAssertEqual(during.scheduleChecks, ["alpha", "alpha"])
+        XCTAssertGreaterThan(during.segments["alpha"] ?? 0, 0)
+        XCTAssertEqual(during.segments["beta"], 0)
+        tap(close)
+        var final = try await seekState()
+        for _ in 0..<45 where final.lifecycle.last != "close:alpha" {
+            try await Task.sleep(for: .milliseconds(150))
+            final = try await seekState()
+        }
+        XCTAssertEqual(final.lifecycle, ["prepare:alpha", "start:alpha", "stop:alpha", "close:alpha"])
+        XCTAssertEqual(final.invalidRequests, 0)
+        XCTAssertEqual(final.recordingWrites, 0)
+    }
+
+    private struct HomeOnNowState: Decodable {
+        let lifecycle: [String]
+        let segments: [String: Int]
+        let invalidRequests: Int
+        let recordingWrites: Int
+        let recommendations: Int
+        let scheduleChecks: [String]
+    }
+
+    @MainActor
     private func livePreviewSample(_ preview: XCUIElement) throws -> (rgb: [UInt8], colored: Int) {
         let image = try XCTUnwrap(preview.screenshot().image.cgImage)
         let clip = CGRect(x: CGFloat(image.width) * 0.18, y: CGFloat(image.height) * 0.18,

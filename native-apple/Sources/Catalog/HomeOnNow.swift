@@ -1,0 +1,221 @@
+import SwiftUI
+
+enum HomeOnNow {
+    static let limit = 15
+
+    struct Card: Identifiable, Hashable {
+        let channel: LiveTVItem
+        let program: LiveTVProgram
+
+        var id: String { program.id }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.channel.id == rhs.channel.id && lhs.id == rhs.id && lhs.program.start == rhs.program.start
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(channel.id)
+            hasher.combine(id)
+            hasher.combine(program.start)
+        }
+    }
+
+    struct Scope: Hashable {
+        let session: ServerSession
+        let profileRevision: UUID
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(profileRevision)
+        }
+    }
+
+    struct Selection: Hashable {
+        let scope: Scope
+        let card: Card
+    }
+
+    enum Unavailable: Error {
+        case profile, lineup, airing
+    }
+
+    static func supports(_ kind: ServerKind) -> Bool {
+        kind == .jellyfin || kind == .emby
+    }
+
+    static func cards(channels: [LiveTVItem], recommendations: [LiveTVProgram], at now: Date) -> [Card] {
+        let channelsByID = Dictionary(grouping: channels, by: \.id)
+        let window = recommendations.prefix(limit)
+        let programsByID = Dictionary(grouping: window, by: \.id)
+        var seen = Set<String>()
+        return window.compactMap { program in
+            guard !program.id.isEmpty, program.isAiring(at: now),
+                  let channelID = program.channelID, !channelID.isEmpty,
+                  let matches = channelsByID[channelID], matches.count == 1, let channel = matches.first,
+                  programsByID[program.id]?.allSatisfy({ $0.channelID == channelID && $0.start == program.start }) == true,
+                  matchesCurrent(program, on: channel, at: now),
+                  seen.insert(program.id).inserted else { return nil }
+            return Card(channel: channel, program: program)
+        }
+    }
+
+    @MainActor
+    static func validatedChannel(
+        for card: Card, authorized: () -> Bool,
+        channels: () async throws -> [LiveTVItem],
+        programs: (String, Date) async throws -> [LiveTVProgram],
+        now: () -> Date = { .now }
+    ) async throws -> LiveTVItem {
+        try Task.checkCancellation()
+        guard authorized() else { throw Unavailable.profile }
+        guard !card.program.id.isEmpty, !card.channel.id.isEmpty, card.program.channelID == card.channel.id,
+              card.program.isAiring(at: now()) else { throw Unavailable.airing }
+        let lineup = try await channels()
+        try Task.checkCancellation()
+        guard authorized() else { throw Unavailable.profile }
+        let matches = lineup.filter { $0.id == card.channel.id }
+        guard matches.count == 1, let channel = matches.first else { throw Unavailable.lineup }
+        let guide = try await programs(channel.id, now())
+        try Task.checkCancellation()
+        guard authorized() else { throw Unavailable.profile }
+        let checkedAt = now()
+        let schedule = LiveTVOnNowSchedule(programs: guide, channelID: channel.id, at: checkedAt)
+        guard card.program.isAiring(at: checkedAt), let current = schedule.current,
+              current.id == card.id, current.start == card.program.start,
+              matchesCurrent(card.program, on: channel, at: checkedAt) else { throw Unavailable.airing }
+        return channel
+    }
+
+    @MainActor
+    static func watch(_ selection: Selection, authorized: () -> Bool, tune: (LiveTVItem, ServerSession) -> Void) async throws {
+        let session = selection.scope.session
+        let client = LiveTVClient(session: session)
+        let channel = try await validatedChannel(for: selection.card, authorized: authorized,
+            channels: client.channels, programs: client.playerGuidePrograms(channelID:at:))
+        try Task.checkCancellation()
+        guard authorized() else { throw Unavailable.profile }
+        tune(channel, session)
+    }
+
+    private static func matchesCurrent(_ program: LiveTVProgram, on channel: LiveTVItem, at now: Date) -> Bool {
+        guard let current = channel.currentProgram else { return true }
+        return current.id == program.id && current.start == program.start && current.isAiring(at: now)
+            && (current.channelID == nil || current.channelID == channel.id)
+    }
+}
+
+struct HomeOnNowShelf: View {
+    let cards: [HomeOnNow.Card]
+    let client: LiveTVClient
+    let watching: Bool
+    let watch: (HomeOnNow.Card) -> Void
+    let showDetails: (HomeOnNow.Card) -> Void
+
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("On Now")
+                .font(.title2.bold())
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, CatalogLayout.inset)
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
+                    ForEach(cards) { card in
+                        Button { watch(card) } label: { tile(card) }
+                            #if os(tvOS)
+                            .buttonStyle(.card)
+                            #else
+                            .buttonStyle(.plain)
+                            #endif
+                            .disabled(watching)
+                            .accessibilityLabel(Text("\(card.program.title), \(card.channel.label)"))
+                            .accessibilityHint("Watch Live")
+                            .accessibilityIdentifier("home.onNow.program." + card.id)
+                            .contextMenu {
+                                Button("Details", systemImage: "info.circle") { showDetails(card) }
+                            }
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.horizontal, CatalogLayout.inset)
+                #if os(tvOS)
+                .padding(.vertical, 10)
+                #endif
+            }
+            .scrollIndicators(.hidden)
+            .scrollTargetBehavior(.viewAligned)
+        }
+        #if os(tvOS)
+        .focusSection()
+        #endif
+    }
+
+    private func tile(_ card: HomeOnNow.Card) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            AsyncImage(url: client.channelArtwork(card.channel)) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFit().padding(12)
+                } else {
+                    Image(systemName: "tv").font(.title2).foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 78)
+            .background(.quaternary, in: .rect(cornerRadius: 13))
+            .accessibilityHidden(true)
+            Text(card.program.title)
+                .font(.headline)
+                .lineLimit(2)
+            Text(card.channel.label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(width: CatalogLayout.wideShelfWidth(sizeClass), alignment: .leading)
+    }
+}
+
+struct HomeOnNowProgramDetails: View {
+    let selection: HomeOnNow.Selection
+    let authorized: () -> Bool
+    let tune: (LiveTVItem, ServerSession) -> Void
+
+    @State private var request: Task<Void, Never>?
+    @State private var unavailable = false
+
+    private var client: LiveTVClient { .init(session: selection.scope.session) }
+
+    var body: some View {
+        LiveTVProgramView(client: client, program: selection.card.program, tune: watch,
+                          allowsRecording: false, watchInProgress: request != nil,
+                          watchAccessibilityIdentifier: "home.onNow.watch")
+            .onDisappear { request?.cancel() }
+            .modifier(HomeOnNowUnavailableAlert(shown: $unavailable))
+    }
+
+    private func watch() {
+        guard request == nil else { return }
+        request = Task {
+            defer { request = nil }
+            do {
+                try await HomeOnNow.watch(selection, authorized: authorized, tune: tune)
+            } catch where Task.isCancelled {
+                return
+            } catch {
+                unavailable = true
+            }
+        }
+    }
+}
+
+struct HomeOnNowUnavailableAlert: ViewModifier {
+    @Binding var shown: Bool
+
+    func body(content: Content) -> some View {
+        content.alert("Couldn’t Watch Live", isPresented: $shown) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The schedule or channel lineup may have changed. Check Home for the current airing.")
+        }
+    }
+}
