@@ -235,7 +235,7 @@ class EmbyEncoding(EncodingFixture, BRANDING["EmbyBrandingFixture"]):
 
     def do_GET(self):
         target = urlsplit(self.path)
-        if target.path.removeprefix(self.prefix) != "/Encoding/FullToneMapOptions":
+        if target.path.removeprefix(self.prefix) not in {"/Encoding/FullToneMapOptions", "/Encoding/CodecInformation/Video"}:
             return super().do_GET()
         with self.lock:
             if target.query or not self.is_admin() or self.revoked:
@@ -432,6 +432,40 @@ class EmbyHardwareAcceleration(EmbyEncoding):
         self.encoding["EnableHardwareToneMapping"] = True
 
 
+
+class EmbyAdvancedCodecs(EmbyHardwareAcceleration):
+    encoding = {
+        **EmbyHardwareAcceleration.encoding,
+        "HardwareAccelerationMode": 2,
+        "CodecConfigurations": [
+            {"CodecId": "qsv-h264-dec", "Priority": 90, "IsEnabled": True, "Vendor": {"Note": "decoder detail"}},
+            {"CodecId": "vaapi-h264-dec", "Priority": 80, "IsEnabled": False},
+            {"CodecId": "qsv-h264-enc", "Priority": 50, "IsEnabled": False},
+            {"CodecId": "hevc-dec", "Priority": 200, "IsEnabled": True},
+            {"CodecId": "future-private", "Priority": 777, "Vendor": {"Note": "keep"}},
+        ],
+    }
+    codecs = [
+        *EmbyHardwareAcceleration.codecs,
+        {"Id": "qsv-h264-enc", "Name": "Quick Sync H.264 encoder", "Direction": "Encoder", "MediaTypeName": "H.264",
+         "IsHardwareCodec": True, "DefaultPriority": 50, "IsEnabledByDefault": False},
+        {"Id": "hevc-dec", "Name": "HEVC decoder", "Direction": "Decoder", "MediaTypeName": "HEVC",
+         "IsHardwareCodec": True, "DefaultPriority": 70, "IsEnabledByDefault": True},
+        {"Id": "av1-dec", "Name": "AV1 decoder", "Direction": "Decoder", "MediaTypeName": "AV1",
+         "IsHardwareCodec": True, "DefaultPriority": 60, "IsEnabledByDefault": True},
+    ]
+
+    def encoding_control(self, command):
+        if command != "codec-conflict":
+            return super().encoding_control(command)
+        with self.lock:
+            self.encoding["CodecConfigurations"][0]["Priority"] = 51
+            return self.reply({})
+
+    def change_other_field(self):
+        self.encoding["DownMixAudioBoost"] = 1.5
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     provider = parser.add_mutually_exclusive_group()
@@ -440,6 +474,7 @@ if __name__ == "__main__":
     provider.add_argument("--emby-tonemap", action="store_true")
     provider.add_argument("--emby-hardware-tonemap", action="store_true")
     provider.add_argument("--emby-acceleration", action="store_true")
+    provider.add_argument("--emby-advanced-codecs", action="store_true")
     provider.add_argument("--hardware", action="store_true")
     provider.add_argument("--tone-mapping", action="store_true")
     provider.add_argument("--audio", action="store_true")
@@ -451,6 +486,8 @@ if __name__ == "__main__":
         fixture = EmbyEncoding
     elif args.emby_tonemap:
         fixture = EmbyToneMapping
+    elif args.emby_advanced_codecs:
+        fixture = EmbyAdvancedCodecs
     elif args.emby_acceleration:
         fixture = EmbyHardwareAcceleration
     elif args.emby_hardware_tonemap:

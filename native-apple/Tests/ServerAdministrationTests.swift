@@ -1713,6 +1713,157 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testEmbyAdvancedCodecEditsOnlyReorderTheirExactDecoderMediaGroup() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let catalog = "/media/Encoding/CodecInformation/Video"
+        let trace = EncodingConfigurationTrace()
+        let av = AdministrationEmbyCodecIdentity(id: "av", direction: .decoder, mediaType: "H.264")
+        let encoder = AdministrationEmbyCodecIdentity(id: "enc", direction: .encoder, mediaType: "H.264")
+        let client = makeClient(kind: .emby) { request in
+            let calls = await trace.record(request)
+            if request.httpMethod == "GET" { try Self.assertReadRequest(request) }
+            switch (request.url?.path, request.httpMethod) {
+            case ("/media/Users/current", "GET"): return Self.adminPolicy
+            case (catalog, "GET"):
+                return Data(#"[{"Id":"qsv","Name":"Quick Sync","IsHardwareCodec":true,"Direction":"Decoder","MediaTypeName":"H.264"},{"Id":"av","Name":"VA-API","IsHardwareCodec":true,"Direction":"Decoder","MediaTypeName":"H.264"},{"Id":"enc","Name":"Encoder","IsHardwareCodec":true,"Direction":"Encoder","MediaTypeName":"H.264"},{"Id":"hevc","IsHardwareCodec":true,"Direction":"Decoder","MediaTypeName":"HEVC"},{"Id":"new","IsHardwareCodec":true,"Direction":"Decoder","MediaTypeName":"AV1","DefaultPriority":60,"IsEnabledByDefault":true},{"Id":"software","IsHardwareCodec":false,"Direction":"Encoder","MediaTypeName":"H.264"}]"#.utf8)
+            case (path, "GET"):
+                let reads = calls.filter { $0 == "GET \(path)" }.count
+                return try JSONSerialization.data(withJSONObject: [
+                    "HardwareAccelerationMode": 2,
+                    "TranscodingTempPath": reads == 1 ? "/old" : "/concurrent",
+                    "CodecConfigurations": [
+                        ["CodecId": "qsv", "Priority": 90, "IsEnabled": true, "Opaque": ["retain", NSNull()]],
+                        ["CodecId": "av", "Priority": 80, "IsEnabled": false],
+                        ["CodecId": "enc", "Priority": 40, "IsEnabled": false],
+                        ["CodecId": "hevc", "Priority": 290, "IsEnabled": true],
+                        ["CodecId": "unknown", "Priority": 700, "Future": ["nested": true]],
+                    ],
+                ])
+            case (path, "POST"):
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let original = try await client.encodingConfiguration(for: .emby)
+        _ = try await client.saveEncodingConfiguration([:], from: original, for: .emby, embyCodecEdits: [
+            .move(av, .up, expectedGroup: ["qsv", "av"]),
+            .enabled(encoder, true),
+        ])
+        let posts = await trace.posts
+        XCTAssertEqual(posts.count, 1)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.first)) as? [String: Any])
+        XCTAssertEqual(body["HardwareAccelerationMode"] as? Int, 2)
+        XCTAssertEqual(body["TranscodingTempPath"] as? String, "/concurrent")
+        let list = try XCTUnwrap(body["CodecConfigurations"] as? [[String: Any]])
+        XCTAssertEqual(list.compactMap { $0["CodecId"] as? String }, ["qsv", "av", "enc", "hevc", "unknown", "new"])
+        XCTAssertEqual(list.compactMap { $0["Priority"] as? Int }, [99, 100, 40, 290, 700, 0])
+        XCTAssertEqual(list.compactMap { $0["IsEnabled"] as? Bool }, [true, false, true, true, false])
+        XCTAssertTrue((list[0]["Opaque"] as? [Any])?.last is NSNull)
+        XCTAssertEqual((list[4]["Future"] as? [String: Bool])?["nested"], true)
+        let calls = await trace.paths
+        XCTAssertEqual(calls, [
+            "GET /media/Users/current", "GET \(path)", "GET /media/Users/current", "GET \(catalog)",
+            "GET /media/Users/current", "GET \(path)", "GET /media/Users/current", "POST \(path)",
+        ])
+    }
+
+    func testEmbyAdvancedCodecEditsRejectCrossGroupAndConcurrentChanges() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let catalog = "/media/Encoding/CodecInformation/Video"
+        let av = AdministrationEmbyCodecIdentity(id: "av", direction: .decoder, mediaType: "H.264")
+        for scenario in ["list", "mode", "catalog", "wrongGroup", "boundary", "revoked", "retired"] {
+            let trace = EncodingConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(path)" }.count
+                switch (request.url?.path, request.httpMethod) {
+                case ("/media/Users/current", "GET"):
+                    if scenario == "revoked", reads > 0 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case (catalog, "GET"):
+                    if scenario == "retired" { await scope.retire() }
+                    let mediaType = scenario == "catalog" ? "HEVC" : "H.264"
+                    return try JSONSerialization.data(withJSONObject: [
+                        ["Id": "qsv", "IsHardwareCodec": true, "Direction": "Decoder", "MediaTypeName": "H.264"],
+                        ["Id": "av", "IsHardwareCodec": true, "Direction": "Decoder", "MediaTypeName": mediaType],
+                        ["Id": "enc", "IsHardwareCodec": true, "Direction": "Encoder", "MediaTypeName": "H.264"],
+                    ])
+                case (path, "GET"):
+                    return try JSONSerialization.data(withJSONObject: [
+                        "HardwareAccelerationMode": scenario == "mode" && reads > 1 ? 1 : 2,
+                        "CodecConfigurations": [
+                            ["CodecId": "qsv", "Priority": scenario == "list" && reads > 1 ? 17 : 90, "IsEnabled": true],
+                            ["CodecId": "av", "Priority": 80, "IsEnabled": false],
+                        ],
+                    ])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let original = try await client.encodingConfiguration(for: .emby, isCurrent: { scope.current })
+            let expected = scenario == "wrongGroup" ? ["qsv", "av", "enc"] : ["qsv", "av"]
+            let direction: AdministrationEmbyCodecMovement = scenario == "boundary" ? .down : .up
+            do {
+                _ = try await client.saveEncodingConfiguration([:], from: original, for: .emby,
+                                                                embyCodecEdits: [.move(av, direction, expectedGroup: expected)],
+                                                                isCurrent: { scope.current })
+                XCTFail("Stale or cross-group Emby codec edits must never reach the configuration POST.")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["list", "mode", "catalog", "wrongGroup", "boundary"].contains(scenario))
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains("POST \(path)"))
+            XCTAssertEqual(calls.contains("GET \(catalog)"), scenario != "revoked")
+        }
+    }
+
+    func testEmbyEnteringAdvancedSavesCodecEditsWithFreshDefaultsAndProtectsOtherModes() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let catalog = "/media/Encoding/CodecInformation/Video"
+        let codec = AdministrationEmbyCodecIdentity(id: "capture", direction: .decoder, mediaType: "AV1")
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .emby) { request in
+            await trace.record(request)
+            switch (request.url?.path, request.httpMethod) {
+            case ("/media/Users/current", "GET"): return Self.adminPolicy
+            case (catalog, "GET"):
+                return Data(#"[{"Id":"capture","IsHardwareCodec":true,"Direction":"Decoder","MediaTypeName":"AV1","DefaultPriority":90,"IsEnabledByDefault":false}]"#.utf8)
+            case (path, "GET"):
+                return Data(#"{"HardwareAccelerationMode":1,"CodecConfigurations":[],"EnableSoftwareToneMapping":true}"#.utf8)
+            case (path, "POST"): return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let original = try await client.encodingConfiguration(for: .emby)
+        for changes: [AdministrationEncodingField: AdministrationConfigurationEdit] in [
+            [:], [.embyHardwareAcceleration: .integer(0)],
+        ] {
+            do {
+                _ = try await client.saveEncodingConfiguration(changes, from: original, for: .emby,
+                                                                embyCodecEdits: [.enabled(codec, true)])
+                XCTFail("Only an Advanced Emby configuration can save codec preferences.")
+            } catch AdministrationConfigurationError.unsupported {}
+        }
+        let before = await trace.paths
+        XCTAssertEqual(before, ["GET /media/Users/current", "GET \(path)"])
+        let updated = try await client.saveEncodingConfiguration([.embyHardwareAcceleration: .integer(2)], from: original,
+                                                                  for: .emby, embyCodecEdits: [.enabled(codec, true)])
+        XCTAssertEqual(updated.embyHardwareMode, .advanced)
+        let posts = await trace.posts
+        XCTAssertEqual(posts.count, 1)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.first)) as? [String: Any])
+        let row = try XCTUnwrap((body["CodecConfigurations"] as? [[String: Any]])?.first)
+        XCTAssertEqual(row["CodecId"] as? String, "capture")
+        XCTAssertEqual(row["IsEnabled"] as? Bool, true)
+        XCTAssertEqual(row["Priority"] as? Int, 90)
+        XCTAssertEqual(body["EnableSoftwareToneMapping"] as? Bool, true)
+    }
+
     func testEmbyHardwareModeGatesOnlyNewAccelerationAndSeedsFreshAdvancedDefaults() async throws {
         let path = "/media/System/Configuration/encoding"
         let info = "/media/System/Info"

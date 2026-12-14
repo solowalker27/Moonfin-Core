@@ -2140,6 +2140,161 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyAdvancedCodecsEditOnlyTheSelectedHardwareGroups() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Emby Advanced codec or Jellyfin fixture.")
+        }
+        struct CodecReceipt: Decodable {
+            struct Payload: Decodable {
+                struct Codec: Decodable {
+                    let id: String
+                    let priority: Int
+                    let enabled: Bool?
+                    let vendor: [String: String]?
+                    enum CodingKeys: String, CodingKey {
+                        case id = "CodecId", priority = "Priority", enabled = "IsEnabled", vendor = "Vendor"
+                    }
+                }
+                let mode: Int
+                let codecs: [Codec]
+                let downmix: Double
+                enum CodingKeys: String, CodingKey {
+                    case mode = "HardwareAccelerationMode", codecs = "CodecConfigurations", downmix = "DownMixAudioBoost"
+                }
+            }
+            let reads: Int
+            let posts: [Payload]
+            let codecReads: Int?
+            let premiere: Int?
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func command(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("encoding-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> CodecReceipt {
+            try JSONDecoder().decode(CodecReceipt.self, from: try await command("state"))
+        }
+        func savedState() async throws -> CodecReceipt {
+            for _ in 0..<20 {
+                let receipt = try await state()
+                if !receipt.posts.isEmpty { return receipt }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            return try await state()
+        }
+
+        let emby = fixture.path.hasSuffix("/emby")
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons[emby ? "admin.emby.encoding.open" : "admin.encoding.open"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Transcoding"].waitForExistence(timeout: 10))
+
+        func control(_ id: String, _ action: String) -> XCUIElement {
+            let key = "admin.emby.encoding.codec.\(id).\(action)"
+            return action == "enabled" ? app.switches[key].firstMatch : app.buttons[key].firstMatch
+        }
+        let vaapiUp = control("vaapi-h264-dec", "moveUp")
+        let qsvUp = control("qsv-h264-dec", "moveUp")
+        let hevcUp = control("hevc-dec", "moveUp")
+        let hevcDown = control("hevc-dec", "moveDown")
+        let encoder = control("qsv-h264-enc", "enabled")
+        let newlyDetected = control("av1-dec", "enabled")
+        let save = app.buttons["admin.emby.encoding.save"].firstMatch
+        if !emby {
+            XCTAssertTrue(app.buttons["admin.encoding.field.HardwareAccelerationType"].waitForExistence(timeout: 10))
+            XCTAssertFalse(vaapiUp.exists || encoder.exists)
+            let untouched = try await state()
+            XCTAssertTrue(untouched.posts.isEmpty && untouched.rejected.isEmpty && untouched.otherWrites.isEmpty)
+            return
+        }
+        let mode = app.buttons["admin.emby.encoding.field.HardwareAccelerationMode"].firstMatch
+        XCTAssertTrue(mode.waitForExistence(timeout: 10))
+        guard vaapiUp.waitForExistence(timeout: 10) else {
+            return XCTFail("Emby Advanced should expose a move control for the second H.264 decoder.")
+        }
+        XCTAssertFalse(qsvUp.isEnabled)
+        XCTAssertTrue(vaapiUp.isEnabled)
+        XCTAssertFalse(hevcUp.isEnabled || hevcDown.isEnabled)
+        XCTAssertEqual(encoder.value as? String, "0")
+        XCTAssertEqual(newlyDetected.value as? String, "0")
+        XCTAssertFalse(control("libx264", "enabled").exists || control("future-private", "enabled").exists)
+        XCTAssertFalse(save.isEnabled)
+
+        tap(vaapiUp, in: app)
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == false"), object: vaapiUp)
+        XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 10), .completed)
+        XCTAssertTrue(qsvUp.isEnabled)
+        XCTAssertFalse(hevcUp.isEnabled || hevcDown.isEnabled)
+        let nativeSwitch = encoder.switches.firstMatch
+        if nativeSwitch.exists { tap(nativeSwitch, in: app) }
+        else { tap(encoder, in: app) }
+        XCTAssertEqual(encoder.value as? String, "1")
+        XCTAssertTrue(save.isEnabled)
+        let draft = try await state()
+        XCTAssertEqual(draft.reads, 1)
+        XCTAssertEqual(draft.codecReads, 1)
+        XCTAssertEqual(draft.premiere, 0)
+        XCTAssertTrue(draft.posts.isEmpty)
+        _ = try await command("concurrent")
+        tap(save, in: app)
+        let saved = try await savedState()
+        XCTAssertEqual(saved.reads, 2)
+        XCTAssertEqual(saved.codecReads, 2)
+        XCTAssertEqual(saved.premiere, 0)
+        XCTAssertEqual(saved.posts.count, 1)
+        let payload = try XCTUnwrap(saved.posts.first)
+        XCTAssertEqual(payload.mode, 2)
+        XCTAssertEqual(payload.downmix, 1.5)
+        let codecs = Dictionary(uniqueKeysWithValues: payload.codecs.map { ($0.id, $0) })
+        XCTAssertEqual(codecs["vaapi-h264-dec"]?.priority, 100)
+        XCTAssertEqual(codecs["qsv-h264-dec"]?.priority, 99)
+        XCTAssertEqual(codecs["qsv-h264-dec"]?.enabled, true)
+        XCTAssertEqual(codecs["qsv-h264-enc"]?.enabled, true)
+        XCTAssertEqual(codecs["qsv-h264-enc"]?.priority, 50)
+        XCTAssertEqual(codecs["hevc-dec"]?.priority, 200)
+        XCTAssertEqual(codecs["av1-dec"]?.priority, 0)
+        XCTAssertEqual(codecs["av1-dec"]?.enabled, false)
+        XCTAssertEqual(codecs["future-private"]?.priority, 777)
+        XCTAssertEqual(codecs["future-private"]?.vendor?["Note"], "keep")
+        XCTAssertEqual(codecs["qsv-h264-dec"]?.vendor?["Note"], "decoder detail")
+        XCTAssertNil(codecs["libx264"])
+
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: encoder)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
+        if nativeSwitch.exists { tap(nativeSwitch, in: app) }
+        else { tap(encoder, in: app) }
+        XCTAssertEqual(encoder.value as? String, "0")
+        _ = try await command("codec-conflict")
+        tap(save, in: app)
+        let conflict = app.staticTexts["Transcoding Settings Changed on the Server"].firstMatch
+        for _ in 0..<5 {
+            if conflict.exists { break }
+            app.swipeDown(velocity: .fast)
+        }
+        XCTAssertTrue(conflict.waitForExistence(timeout: 10))
+        let changed = try await state()
+        XCTAssertEqual(changed.reads, 3)
+        XCTAssertEqual(changed.posts.count, 1)
+        XCTAssertEqual(changed.codecReads, 3)
+        XCTAssertEqual(changed.premiere, 0)
+        XCTAssertTrue(changed.rejected.isEmpty && changed.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testEmbyHardwareAccelerationStagesModesAndSavesTheCoupledCodecList() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
@@ -2253,16 +2408,17 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         XCTAssertTrue(premiere.waitForExistence(timeout: 10))
         tap(premiere.buttons["Save anyway"].firstMatch, in: app)
         XCTAssertTrue(waitForMode("Advanced"))
+        XCTAssertTrue(app.switches["admin.emby.encoding.codec.qsv-h264-dec.enabled"].waitForExistence(timeout: 10))
         XCTAssertTrue(save.isEnabled)
         let draft = try await state()
         XCTAssertTrue(draft.posts.isEmpty)
-        XCTAssertEqual(draft.codecReads, 0)
+        XCTAssertEqual(draft.codecReads, 1)
         XCTAssertEqual(draft.premiere, 2)
         _ = try await call("concurrent")
         tap(save, in: app)
         let advanced = try await savedState(1)
         XCTAssertEqual(advanced.reads, 2)
-        XCTAssertEqual(advanced.codecReads, 1)
+        XCTAssertEqual(advanced.codecReads, 2)
         XCTAssertEqual(advanced.premiere, 3)
         let first = try XCTUnwrap(advanced.posts.first)
         XCTAssertEqual(first.mode, 2)
