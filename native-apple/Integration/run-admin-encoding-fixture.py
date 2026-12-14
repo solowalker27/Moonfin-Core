@@ -237,10 +237,74 @@ class EmbyEncoding(EncodingFixture, BRANDING["EmbyBrandingFixture"]):
         self.encoding["CodecConfigurations"][0]["Priority"] = 9
 
 
+
+class EmbyTemporaryTranscodingFolder(EmbyEncoding):
+    start = "/emby/cache"
+    selected = "/emby/cache/working + scratch"
+    directories = {
+        start: [{"Name": "Writable Local Cache", "Path": selected, "Type": "Directory"}],
+        selected: [],
+    }
+    encoding = {
+        **EmbyEncoding.encoding,
+        "TranscodingTempPath": start,
+        "FallbackFontPath": "/emby/provider-private-font",
+    }
+    directory_reads = []
+    validations = []
+
+    def do_GET(self):
+        target = urlsplit(self.path)
+        path = target.path.removeprefix(self.prefix)
+        if path != "/Environment/DirectoryContents":
+            return super().do_GET()
+        query = parse_qs(target.query)
+        directory = query.get("Path", [None])[0]
+        expected = {"IncludeFiles": ["false"], "IncludeDirectories": ["true"], "Path": [directory]}
+        with self.lock:
+            if not self.is_admin() or self.revoked or query != expected or directory not in self.directories:
+                self.encoding_rejections.append("Unexpected Emby directory listing")
+                return self.reply({}, 403)
+            self.directory_reads.append(directory)
+            return self.reply(self.directories[directory])
+
+    def do_POST(self):
+        target = urlsplit(self.path)
+        path = target.path.removeprefix(self.prefix)
+        if path != "/Environment/ValidatePath":
+            return super().do_POST()
+        with self.lock:
+            if target.query or not self.is_admin() or self.revoked or self.headers.get_content_type() != "application/json":
+                self.encoding_rejections.append("Unexpected Emby path validation")
+                return self.reply({}, 403)
+            value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            expected = {"Path": self.selected, "ValidateWriteable": True, "IsFile": False}
+            if value != expected or value.get("ValidateWriteable") is not True or value.get("IsFile") is not False:
+                self.encoding_rejections.append("Unexpected Emby path validation fields")
+                return self.reply({}, 400)
+            self.validations.append(value)
+            self.send_response(204)
+            self.end_headers()
+
+    def encoding_control(self, command):
+        if command != "state":
+            return super().encoding_control(command)
+        with self.lock:
+            return self.reply({"reads": self.encoding_reads, "posts": self.encoding_posts,
+                               "folderReads": self.directory_reads, "validations": self.validations,
+                               "rejected": self.encoding_rejections + self.rejected, "otherWrites": self.writes})
+
+    def change_other_field(self):
+        super().change_other_field()
+        self.encoding["DownMixAudioBoost"] = 1.25
+        self.encoding["HardwareAccelerationMode"] = 1
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     provider = parser.add_mutually_exclusive_group()
     provider.add_argument("--emby", action="store_true")
+    provider.add_argument("--emby-temp", action="store_true")
     provider.add_argument("--hardware", action="store_true")
     provider.add_argument("--tone-mapping", action="store_true")
     provider.add_argument("--audio", action="store_true")
@@ -250,6 +314,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.emby:
         fixture = EmbyEncoding
+    elif args.emby_temp:
+        fixture = EmbyTemporaryTranscodingFolder
     elif args.paths:
         fixture = JellyfinTranscodingPaths
     elif args.streaming:

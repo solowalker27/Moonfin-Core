@@ -20,7 +20,7 @@ enum AdministrationEncodingProvider: Equatable, Sendable {
              .encoderAppPath, .transcodingTempPath, .fallbackFontPath, .enableFallbackFont,
              .subtitleExtraction, .throttle, .segmentDeletion, .throttleDelay, .segmentKeep]
                 + Array(AdministrationJellyfinHardwareMode.dependentFields)
-        case .emby: [.throttle, .downmixBoost, .subtitleExtraction, .fontExtraction, .embyHevc, .maximumWidth]
+        case .emby: [.transcodingTempPath, .throttle, .downmixBoost, .subtitleExtraction, .fontExtraction, .embyHevc, .maximumWidth]
         }
     }
 
@@ -676,6 +676,9 @@ struct AdministrationEncodingSettingsView: View {
     }
 
     @ViewBuilder private var embyControls: some View {
+        withHelp(LocalizedStringResource("Where the transcoder keeps its working files. Leave it empty to use the server's data folder.")) {
+            folderPath(.transcodingTempPath, LocalizedStringResource("Transcoding temp path"))
+        }
         withHelp(LocalizedStringResource("Slows transcoding down once enough is buffered, to lower CPU use.")) {
             toggle(.throttle, LocalizedStringResource("Throttle buffering"))
         }

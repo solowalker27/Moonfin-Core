@@ -2140,6 +2140,139 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyTranscodingUsesItsWritableTemporaryFolder() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1", fixture.path.hasSuffix("/emby") else {
+            throw XCTSkip("Run with the isolated Emby paths fixture.")
+        }
+        struct TempReceipt: Decodable {
+            struct Validation: Decodable, Equatable {
+                let path: String
+                let writable: Bool
+                let isFile: Bool
+                enum CodingKeys: String, CodingKey {
+                    case path = "Path", writable = "ValidateWriteable", isFile = "IsFile"
+                }
+            }
+            struct Payload: Decodable {
+                struct Codec: Decodable {
+                    let id: String
+                    let priority: Int
+                    enum CodingKeys: String, CodingKey { case id = "CodecId", priority = "Priority" }
+                }
+                let temp: String
+                let boost: Double
+                let hardware: Int
+                let resolution: Int
+                let codecs: [Codec]
+                let fallbackFont: String
+                enum CodingKeys: String, CodingKey {
+                    case temp = "TranscodingTempPath", boost = "DownMixAudioBoost", hardware = "HardwareAccelerationMode"
+                    case resolution = "TranscodingMaxWidth", codecs = "CodecConfigurations", fallbackFont = "FallbackFontPath"
+                }
+            }
+            let reads: Int
+            let posts: [Payload]
+            let folderReads: [String]
+            let validations: [Validation]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func call(_ command: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("encoding-fixture/\(command)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> TempReceipt {
+            try JSONDecoder().decode(TempReceipt.self, from: try await call("state"))
+        }
+        func savedState() async throws -> TempReceipt {
+            for _ in 0..<20 {
+                let receipt = try await state()
+                if !receipt.posts.isEmpty { return receipt }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            return try await state()
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(app.buttons["login.type"], in: app)
+        tap(app.buttons["Emby"].firstMatch, in: app)
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["admin.emby.encoding.open"].firstMatch, in: app)
+
+        let navigationBar = app.navigationBars["Transcoding"]
+        XCTAssertTrue(navigationBar.waitForExistence(timeout: 10))
+        let temp = app.textFields["admin.emby.encoding.field.TranscodingTempPath"].firstMatch
+        guard temp.waitForExistence(timeout: 10) else {
+            return XCTFail("Emby Transcoding should show its native temporary folder.")
+        }
+        let start = "/emby/cache"
+        let selected = "/emby/cache/working + scratch"
+        XCTAssertEqual(temp.value as? String, start)
+        XCTAssertFalse(app.textFields["admin.encoding.field.TranscodingTempPath"].exists)
+        XCTAssertFalse(app.textFields["admin.emby.encoding.field.FallbackFontPath"].exists)
+        let save = app.buttons["admin.emby.encoding.save"].firstMatch
+        XCTAssertFalse(save.isEnabled)
+
+        let browse = app.buttons["admin.emby.encoding.browse.TranscodingTempPath"].firstMatch
+        tap(browse, in: app)
+        let sheet = app.navigationBars["Server Folder"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        tap(app.buttons["Writable Local Cache"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["No folders to display."].waitForExistence(timeout: 10))
+        tap(app.buttons["Use This Folder"].firstMatch, in: app)
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(temp.value as? String, selected)
+        XCTAssertTrue(save.isEnabled)
+
+        let draft = try await state()
+        let expected = TempReceipt.Validation(path: selected, writable: true, isFile: false)
+        XCTAssertEqual(draft.reads, 1)
+        XCTAssertEqual(draft.folderReads, [start, selected])
+        XCTAssertEqual(draft.validations, [expected])
+        XCTAssertTrue(draft.posts.isEmpty && draft.rejected.isEmpty && draft.otherWrites.isEmpty)
+        _ = try await call("concurrent")
+        tap(save, in: app)
+        let saved = try await savedState()
+        let boost = app.textFields["admin.emby.encoding.field.DownMixAudioBoost"].firstMatch
+        let presented = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1.25"), object: boost)
+        XCTAssertEqual(XCTWaiter.wait(for: [presented], timeout: 10), .completed)
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertEqual(saved.reads, 2)
+        XCTAssertEqual(saved.posts.count, 1)
+        XCTAssertEqual(saved.validations, [expected, expected])
+        let payload = try XCTUnwrap(saved.posts.first)
+        XCTAssertEqual(payload.temp, selected)
+        XCTAssertEqual(payload.boost, 1.25)
+        XCTAssertEqual(payload.hardware, 1)
+        XCTAssertEqual(payload.resolution, 2560)
+        XCTAssertEqual(payload.codecs.first?.id, "existing-encoder")
+        XCTAssertEqual(payload.codecs.first?.priority, 9)
+        XCTAssertEqual(payload.fallbackFont, "/emby/provider-private-font")
+        XCTAssertTrue(saved.rejected.isEmpty && saved.otherWrites.isEmpty)
+
+        _ = try await call("revoke")
+        tap(browse, in: app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["This account doesn’t have permission for that action."].waitForExistence(timeout: 10))
+        tap(app.buttons["Cancel"].firstMatch, in: app)
+        XCTAssertEqual(temp.value as? String, selected)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.reads, saved.reads)
+        XCTAssertEqual(revoked.posts.count, saved.posts.count)
+        XCTAssertEqual(revoked.folderReads, saved.folderReads)
+        XCTAssertEqual(revoked.validations, saved.validations)
+        XCTAssertTrue(revoked.rejected.isEmpty && revoked.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinTranscodingPathsUseServerFoldersAndSaveExplicitly() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

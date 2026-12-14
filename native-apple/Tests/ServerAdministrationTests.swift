@@ -1713,6 +1713,128 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testEmbyTranscodingTempPathUsesProviderFolderValidationAndFreshConfiguration() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let directories = "/media/Environment/DirectoryContents"
+        let validation = "/media/Environment/ValidatePath"
+        let trace = EncodingConfigurationTrace()
+        let selected = #"D:\Transcode & Preview"#
+        let client = makeClient(kind: .emby) { request in
+            let calls = await trace.record(request)
+            if request.httpMethod == "GET" { try Self.assertReadRequest(request) }
+            switch (request.url?.path, request.httpMethod) {
+            case ("/media/Users/current", "GET"): return Self.adminPolicy
+            case (directories, "GET"):
+                let url = try XCTUnwrap(request.url)
+                let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+                XCTAssertEqual(Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value) }),
+                               ["Path": #"D:\"#, "IncludeFiles": "false", "IncludeDirectories": "true"])
+                return try JSONSerialization.data(withJSONObject: [["Name": "Scratch", "Path": selected, "Type": "Directory"]])
+            case (path, "GET"):
+                let reads = calls.filter { $0 == "GET \(path)" }.count
+                return try JSONSerialization.data(withJSONObject: [
+                    "TranscodingTempPath": #"D:\Old cache"#,
+                    "DownMixAudioBoost": reads == 1 ? 2 : 1.25,
+                    "HardwareAccelerationMode": reads == 1 ? 2 : 1,
+                    "CodecConfigurations": [["CodecId": "existing-encoder", "Priority": reads]],
+                    "FallbackFontPath": "/future/font",
+                    "Unknown": [NSNull(), "future", reads],
+                ])
+            case (validation, "POST"), (path, "POST"):
+                XCTAssertNil(request.url?.query)
+                XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let original = try await client.encodingConfiguration(for: .emby)
+        XCTAssertEqual(original.text(.transcodingTempPath), #"D:\Old cache"#)
+        let folders = try await client.libraryFolders(path: #"D:\"#)
+        XCTAssertEqual(folders.map(\.path), [selected])
+        let updated = try await client.saveEncodingConfiguration([.transcodingTempPath: .string(selected)], from: original, for: .emby)
+        XCTAssertEqual(updated.text(.transcodingTempPath), selected)
+        XCTAssertEqual(updated.text(.downmixBoost), "1.25")
+        let posts = await trace.posts
+        XCTAssertEqual(posts.count, 2)
+        let documents = try posts.map { try XCTUnwrap(JSONSerialization.jsonObject(with: $0) as? [String: Any]) }
+        XCTAssertEqual(Set(documents[0].keys), ["Path", "ValidateWriteable", "IsFile"])
+        XCTAssertEqual(documents[0]["Path"] as? String, selected)
+        XCTAssertEqual(documents[0]["ValidateWriteable"] as? Bool, true)
+        XCTAssertEqual(documents[0]["IsFile"] as? Bool, false)
+        XCTAssertEqual(documents[1]["TranscodingTempPath"] as? String, selected)
+        XCTAssertEqual(documents[1]["FallbackFontPath"] as? String, "/future/font")
+        XCTAssertEqual(documents[1]["HardwareAccelerationMode"] as? Int, 1)
+        XCTAssertEqual((documents[1]["CodecConfigurations"] as? [[String: Any]])?.first?["Priority"] as? Int, 2)
+        XCTAssertEqual((documents[1]["Unknown"] as? [Any])?.last as? Int, 2)
+        let requests = await trace.paths
+        XCTAssertEqual(requests, [
+            "GET /media/Users/current", "GET \(path)",
+            "GET /media/Users/current", "GET \(directories)",
+            "GET /media/Users/current", "POST \(validation)",
+            "GET /media/Users/current", "GET \(path)",
+            "GET /media/Users/current", "POST \(path)",
+        ])
+    }
+
+    func testEmbyTranscodingTempPathRejectsUnavailableFoldersRetiredScopesAndConflicts() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let validation = "/media/Environment/ValidatePath"
+        for scenario in ["notWritable", "role", "retired", "conflict", "clear"] {
+            let trace = EncodingConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: .emby) { request in
+                let requests = await trace.record(request)
+                let reads = requests.filter { $0 == "GET \(path)" }.count
+                switch (request.url?.path, request.httpMethod) {
+                case ("/media/Users/current", "GET"):
+                    if scenario == "role", reads > 0 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case (path, "GET"):
+                    if scenario == "conflict", reads == 2 {
+                        return Data(#"{"TranscodingTempPath":"/concurrent","CodecConfigurations":null}"#.utf8)
+                    }
+                    return Data(#"{"TranscodingTempPath":"/source","CodecConfigurations":null}"#.utf8)
+                case (validation, "POST"):
+                    if scenario == "notWritable" { throw MediaServerError.http(400) }
+                    if scenario == "retired" { await scope.retire() }
+                    return Data()
+                case (path, "POST"):
+                    XCTAssertEqual(scenario, "clear")
+                    return Data()
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let original = try await client.encodingConfiguration(for: .emby, isCurrent: { scope.current })
+            do {
+                _ = try await client.saveEncodingConfiguration([.transcodingTempPath: .string(scenario == "clear" ? "" : "/requested")],
+                                                                from: original, for: .emby, isCurrent: { scope.current })
+                XCTAssertEqual(scenario, "clear")
+            } catch MediaServerError.http(400) {
+                XCTAssertEqual(scenario, "notWritable")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertEqual(scenario, "conflict")
+            }
+            let requests = await trace.paths
+            let posts = await trace.posts
+            XCTAssertEqual(requests.contains("POST \(validation)"), !["role", "clear"].contains(scenario))
+            XCTAssertEqual(requests.filter { $0 == "GET \(path)" }.count, ["conflict", "clear"].contains(scenario) ? 2 : 1)
+            if scenario == "clear" {
+                XCTAssertEqual(requests.last, "POST \(path)")
+                let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.first)) as? [String: Any])
+                XCTAssertEqual(payload["TranscodingTempPath"] as? String, "")
+                XCTAssertTrue(payload["CodecConfigurations"] is NSNull)
+            } else {
+                XCTAssertFalse(requests.contains("POST \(path)"))
+            }
+        }
+    }
+
     func testEmbyTranscodingRejectsJellyfinFontFieldsEvenWhenKeysArePresent() async throws {
         let path = "/media/System/Configuration/encoding"
         let trace = EncodingConfigurationTrace()
