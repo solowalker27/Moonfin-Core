@@ -59,6 +59,8 @@ The test uses different image colors in each file. It checks the per-profile Tri
 
 For Plex Filmstrip add `MOONFIN_STOCK_PLEX_TIMELINE_FILMSTRIP=YES` to the fixture and both Xcode test targets. Seed the disposable profile, then run `PlexTests/testStockPlexFilmstripReadsOnlyUniqueAuthorizedIndexedFiles` and `NativeMediaTrackUITests/testStockPlexFilmstripShowsExactAdjacentFilePreviews`. The test sets a 60-second forward skip and holds each drag around the split. It checks both files' pixels in the same strip and matches the two index requests on the original timeline. The hosted test also checks deduplication, the batch bound and the active-profile fence.
 
+For Plex Full Screen add `MOONFIN_STOCK_PLEX_TIMELINE_FULL_SCREEN=YES` to the fixture and both Xcode test targets. Seed the disposable profile, then run `NativeMediaTrackUITests/testStockPlexFullScreenPreviewFitsAboveThePictureAndBelowNativeTransport`. The signed test holds a cross-file drag in both directions, checks the fitted stock image and its black letterbox, and checks that AVKit’s Play control and Moonfin’s Close control stay visible. Releasing the drag removes the preview and keeps the original title clock.
+
 ## Remote playback device Search
 
 Run `python3 native-apple/Integration/run-remote-control-fixture.py --search` and set `TEST_RUNNER_MOONFIN_REMOTE_SEARCH_FIXTURE_URL` to the printed loopback address for `RemoteControlUITests/testRemoteSearchUsesTheKeyboardAndTargetsOnlyTheExplicitlySelectedDevice`. The fixture offers a Moonfin receiver for live replacements, a standard receiver for explicit Send, and a receiver with only one required capability.
@@ -525,8 +527,6 @@ Run the encoding fixture with `--streaming` for `AdministrationMediaSummaryUITes
 Run the encoding fixture with `--paths` for `AdministrationMediaSummaryUITests/testJellyfinTranscodingPathsUseServerFoldersAndSaveExplicitly`. It checks the read-only FFmpeg path, the server folder browser’s writable temporary folder and readable font folder, an explicit Save that preserves concurrent settings, and revoked administrator access. Run the same test with a fresh `--emby` fixture for provider isolation.
 
 Run the encoding fixture with `--emby-temp` for `AdministrationMediaSummaryUITests/testEmbyTranscodingUsesItsWritableTemporaryFolder`. It covers Emby’s writable temporary folder, an explicit Save preserving concurrent encoder settings, and denied folder discovery after administrator revocation.
-
-Run the encoding fixture with `--emby-tonemap` or `--emby-hardware-tonemap` for `AdministrationMediaSummaryUITests/testEmbyToneMappingUsesAdvertisedControlsAndExplicitPremiereChoice`. The cases exercise the advertised software or hardware toggle, an inactive Premiere prompt, a single explicit configuration Save, and revoked administrator access. Run the same test with the default Jellyfin fixture for provider isolation.
 
 Run `python3 native-apple/Integration/run-admin-branding-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_BRANDING_FIXTURE_URL` to the printed loopback URL for `AdministrationMediaSummaryUITests/testBrandingRequiresExplicitSavesAndPreservesFreshConfiguration`. Start a fresh fixture with `--emby` for the same case on Emby. The fixture verifies distinct saves for Jellyfin’s splash setting and web-client text, fresh server configuration, and a revoked administrator before the next write.
 

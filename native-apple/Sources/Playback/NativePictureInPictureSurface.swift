@@ -11,6 +11,7 @@ enum PlaybackSurfaceInteraction {
 struct NativePictureInPictureSurface: UIViewControllerRepresentable {
     let player: AVPlayer
     var videoFit = PlaybackVideoFit.fit
+    var scrubPreviewImage: CGImage?
     var onInteraction: ((PlaybackSurfaceInteraction) -> Void)?
 
     static func isEligible(isAudio: Bool, synchronized: Bool) -> Bool {
@@ -38,6 +39,11 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
         context.coordinator.fit = videoFit
         context.coordinator.onInteraction = onInteraction
         updateController(controller)
+        context.coordinator.updateScrubPreview(scrubPreviewImage, in: controller)
+    }
+
+    static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: Coordinator) {
+        coordinator.removeScrubPreview()
     }
 
     func updateController(_ controller: AVPlayerViewController) {
@@ -60,6 +66,46 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
         var onInteraction: ((PlaybackSurfaceInteraction) -> Void)?
         private var displayReadiness: NSKeyValueObservation?
         private var tapStartedOnControl = false
+        private var scrubPreviewHost: UIHostingController<VideoTimelineFullStoryboardCover>?
+
+        func updateScrubPreview(_ image: CGImage?, in controller: AVPlayerViewController) {
+            guard let image, let placement = controller.contentOverlayView else {
+                removeScrubPreview()
+                return
+            }
+
+            let cover = VideoTimelineFullStoryboardCover(image: image, onVisible: {})
+            if let host = scrubPreviewHost, host.view.superview === placement {
+                if host.rootView.image !== image { host.rootView = cover }
+                return
+            }
+
+            removeScrubPreview()
+            // AVKit places this overlay below its controls and above the video.
+            let host = UIHostingController(rootView: cover)
+            host.safeAreaRegions = []
+            host.view.backgroundColor = .clear
+            host.view.isUserInteractionEnabled = false
+            host.view.translatesAutoresizingMaskIntoConstraints = false
+            controller.addChild(host)
+            placement.addSubview(host.view)
+            NSLayoutConstraint.activate([
+                host.view.leadingAnchor.constraint(equalTo: placement.leadingAnchor),
+                host.view.trailingAnchor.constraint(equalTo: placement.trailingAnchor),
+                host.view.topAnchor.constraint(equalTo: placement.topAnchor),
+                host.view.bottomAnchor.constraint(equalTo: placement.bottomAnchor),
+            ])
+            host.didMove(toParent: controller)
+            scrubPreviewHost = host
+        }
+
+        func removeScrubPreview() {
+            guard let host = scrubPreviewHost else { return }
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+            scrubPreviewHost = nil
+        }
 
         func observeInteraction(in view: UIView) {
             let tap = UITapGestureRecognizer(target: self, action: #selector(transportTap))

@@ -395,7 +395,7 @@ struct VideoPlaybackTimeSettingsView: View {
                 .accessibilityIdentifier("settings.videoTimeline.plexSeekPreview")
             if enabled.wrappedValue {
                 Picker("Layout", selection: mode) {
-                    ForEach([VideoTimelineStoryboardMode.single, .strip]) { mode in
+                    ForEach([VideoTimelineStoryboardMode.single, .strip, .full]) { mode in
                         Text(mode.title).tag(mode)
                     }
                 }

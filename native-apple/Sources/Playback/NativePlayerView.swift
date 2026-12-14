@@ -30,6 +30,7 @@ struct NativePlayerView: View {
     @State private var actionChrome = PlaybackChromeVisibility()
     @State private var transportStatus = AVPlayer.TimeControlStatus.paused
     @State private var isTransportDragging = false
+    @State private var fullPlexStoryboardFrame: VideoTimelineFullStoryboardFrame?
     @State private var hasTappedVideoSurface = false
     @Environment(Accounts.self) private var accounts: Accounts?
     @State private var googleCastSelection: GoogleCastCoordinator.Selection?
@@ -394,6 +395,7 @@ struct NativePlayerView: View {
                                          sample: videoTimelineSample,
                                          seek: { await session.seekFromNavigation(to: $0) },
                                          storyboard: plexTimelineStoryboard,
+                                         fullStoryboard: $fullPlexStoryboardFrame,
                                          onInteraction: playerSurfaceInteracted)
         }
         #endif
@@ -779,7 +781,8 @@ struct NativePlayerView: View {
     @ViewBuilder private var nativePlaybackSurface: some View {
         #if os(iOS)
         if usesPictureInPictureSurface {
-            NativePictureInPictureSurface(player: session.player, videoFit: videoFitMode, onInteraction: playerSurfaceInteracted)
+            NativePictureInPictureSurface(player: session.player, videoFit: videoFitMode,
+                                          scrubPreviewImage: fullPlexPreviewImage, onInteraction: playerSurfaceInteracted)
         } else {
             VideoPlayer(player: session.player)
         }
@@ -849,11 +852,19 @@ struct NativePlayerView: View {
         guard let accounts, let active = accounts.active, active.kind == .plex,
               session.request.matchesServerSession(active) else { return nil }
         let layout = VideoPlaybackTimePreferences(data: videoTimelineData).layout(for: active.accountID)
-        guard layout.plexSeekPreview, layout.storyboard.mode.showsCompactOptions else { return nil }
+        guard layout.plexSeekPreview, layout.storyboard.mode.showsPreview,
+              layout.storyboard.mode != .full || (usesPictureInPictureSurface && !hasCompatibilityPlayback) else { return nil }
         let revision = accounts.activeProfileRevision
         return session.plexTimelineStoryboard {
             accounts.activeProfileRevision == revision && accounts.active.map(session.request.matchesServerSession) == true
         }
+    }
+
+    private var fullPlexPreviewImage: CGImage? {
+        guard let frame = fullPlexStoryboardFrame, showsVideoTimeline,
+              VideoPlaybackTimePreferences(data: videoTimelineData).layout(for: session.request.accountID).storyboard.mode == .full,
+              frame.canPresent(on: plexTimelineStoryboard?.scope, whileDragging: isTransportDragging) else { return nil }
+        return frame.image
     }
 
     private var canHidePlayerActions: Bool {

@@ -800,7 +800,7 @@ final class NativeMediaTrackUITests: XCTestCase {
     }
     @MainActor
     func testStockPlexTimelineShowsTheExactPartPreviewAndSeeksAcrossTheTitle() async throws {
-        try await verifyStockPlexTimelinePreview(filmstrip: false)
+        try await verifyStockPlexTimelinePreview(mode: .single)
     }
 
     @MainActor
@@ -808,11 +808,33 @@ final class NativeMediaTrackUITests: XCTestCase {
         guard ProcessInfo.processInfo.environment["MOONFIN_STOCK_PLEX_TIMELINE_FILMSTRIP"] == "YES" else {
             throw XCTSkip("Run the disposable Plex fixture in Filmstrip mode.")
         }
-        try await verifyStockPlexTimelinePreview(filmstrip: true)
+        try await verifyStockPlexTimelinePreview(mode: .filmstrip)
     }
 
     @MainActor
-    private func verifyStockPlexTimelinePreview(filmstrip: Bool) async throws {
+    func testStockPlexFullScreenPreviewFitsAboveThePictureAndBelowNativeTransport() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_STOCK_PLEX_TIMELINE_FULL_SCREEN"] == "YES" else {
+            throw XCTSkip("Run the disposable Plex fixture in Full Screen mode.")
+        }
+        try await verifyStockPlexTimelinePreview(mode: .fullScreen)
+    }
+
+    private enum StockPlexPreviewMode {
+        case single, filmstrip, fullScreen
+
+        var pickerValue: String {
+            switch self {
+            case .single: "Single Thumbnail"
+            case .filmstrip: "Filmstrip"
+            case .fullScreen: "Full Screen"
+            }
+        }
+    }
+
+    @MainActor
+    private func verifyStockPlexTimelinePreview(mode: StockPlexPreviewMode) async throws {
+        let filmstrip = mode == .filmstrip
+        let fullScreen = mode == .fullScreen
         let environment = ProcessInfo.processInfo.environment
         guard let endpoint = environment["MOONFIN_STOCK_PLEX_TIMELINE_URL"].flatMap(URL.init(string:)),
               let inspector = environment["MOONFIN_STOCK_PLEX_TIMELINE_INSPECTOR"].flatMap(URL.init(string:)),
@@ -839,7 +861,7 @@ final class NativeMediaTrackUITests: XCTestCase {
         app.launchArguments += ["-maximumBitrate", capped ? "8000000" : "0"]
         if filmstrip { app.launchArguments += ["-playback.skipForwardSeconds", "60"] }
         app.launch()
-        if !capped || filmstrip {
+        if !capped || mode != .single {
             tap(destination("Settings", in: app), in: app)
             let search = app.searchFields.firstMatch
             tap(search, in: app)
@@ -853,13 +875,15 @@ final class NativeMediaTrackUITests: XCTestCase {
             XCTAssertEqual(preview.value as? String, "0")
             tap(control.exists ? control : preview, in: app)
             XCTAssertEqual(preview.value as? String, "1")
-            if filmstrip {
+            if mode != .single {
                 let style = app.buttons["settings.videoTimeline.plexPreviewStyle"]
-                XCTAssertTrue(style.waitForExistence(timeout: 5), "Plex needs a Filmstrip preview style.")
+                XCTAssertTrue(style.waitForExistence(timeout: 5), "Plex needs a preview layout picker.")
                 XCTAssertEqual(style.value as? String, "Single Thumbnail")
                 tap(style, in: app)
-                tap(app.buttons["Filmstrip"].firstMatch, in: app)
-                XCTAssertEqual(style.value as? String, "Filmstrip")
+                let choice = app.buttons[mode.pickerValue].firstMatch
+                XCTAssertTrue(choice.waitForExistence(timeout: 5), "Plex needs the \(mode.pickerValue) preview layout.")
+                tap(choice, in: app)
+                XCTAssertEqual(style.value as? String, mode.pickerValue)
             }
             app.terminate()
             app.launch()
@@ -893,27 +917,69 @@ final class NativeMediaTrackUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(initial, 63)
         XCTAssertLessThan(initial, title.offset / 1_000)
 
-        func previewPixels(_ image: CGImage, within region: CGRect, yellow: Bool) throws -> Int {
-            let scaleX = Double(image.width) / app.frame.width
-            let scaleY = Double(image.height) / app.frame.height
-            let bounded = try XCTUnwrap(image.cropping(to: CGRect(x: region.minX * scaleX, y: region.minY * scaleY,
-                width: region.width * scaleX, height: region.height * scaleY).integral))
-            let width = 128, height = 64
+        func rgbPixels(_ image: CGImage, width: Int, height: Int) throws -> [UInt8] {
             var rgba = [UInt8](repeating: 0, count: width * height * 4)
             try rgba.withUnsafeMutableBytes { buffer in
                 let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: width, height: height,
                     bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
-                context.draw(bounded, in: CGRect(x: 0, y: 0, width: width, height: height))
+                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             }
-            return stride(from: 0, to: rgba.count, by: 4).filter { index in
-                if yellow {
-                    let yellowFrame = rgba[index] > 170 && rgba[index + 1] > 170 && rgba[index + 2] < 65
-                    let maroonFrame = rgba[index] >= 100 && rgba[index + 1] < 40 && rgba[index + 2] < 40
-                    return yellowFrame || (filmstrip && maroonFrame)
-                }
-                return rgba[index] < 65 && rgba[index + 1] > 170 && rgba[index + 2] > 170
-            }.count
+            return rgba
+        }
+
+        func cropped(_ image: CGImage, within region: CGRect) throws -> CGImage {
+            let scaleX = Double(image.width) / app.frame.width
+            let scaleY = Double(image.height) / app.frame.height
+            return try XCTUnwrap(image.cropping(to: CGRect(x: region.minX * scaleX, y: region.minY * scaleY,
+                width: region.width * scaleX, height: region.height * scaleY).integral))
+        }
+
+        func isPreviewColor(_ pixels: [UInt8], at index: Int, yellow: Bool) -> Bool {
+            let red = Int(pixels[index]), green = Int(pixels[index + 1]), blue = Int(pixels[index + 2])
+            let bright = fullScreen ? 80 : 170
+            if yellow {
+                let yellowFrame = red > bright && green > bright && abs(red - green) < 45 && blue < 65
+                let maroonFrame = red >= (fullScreen ? 45 : 100) && green < 40 && blue < 40
+                return yellowFrame || ((filmstrip || fullScreen) && maroonFrame)
+            }
+            return red < 65 && green > bright && blue > bright && abs(green - blue) < 45
+        }
+
+        func previewPixels(_ image: CGImage, within region: CGRect, yellow: Bool) throws -> Int {
+            let pixels = try rgbPixels(cropped(image, within: region), width: 128, height: 64)
+            return stride(from: 0, to: pixels.count, by: 4).filter { isPreviewColor(pixels, at: $0, yellow: yellow) }.count
+        }
+
+        func verifyCover(_ image: CGImage, yellow: Bool, nativeTransport: CGRect, close: CGRect) throws {
+            let width = 128
+            let height = Int((Double(image.height) / Double(image.width) * Double(width)).rounded())
+            let pixels = try rgbPixels(image, width: width, height: height)
+            let colorRows = (0..<height).filter { row in
+                let colorWidth = (0..<width).filter { column in
+                    isPreviewColor(pixels, at: (row * width + column) * 4, yellow: yellow)
+                }.count
+                return colorWidth >= 3 * width / 4
+            }
+            let first = try XCTUnwrap(colorRows.first)
+            let last = try XCTUnwrap(colorRows.last)
+            XCTAssertEqual(Double(last - first + 1) / Double(width), 9.0 / 16.0, accuracy: 0.065,
+                           "The full preview must aspect-fit the authored 16:9 picture in portrait.")
+            XCTAssertEqual(Double(first + last) / 2, Double(height) / 2, accuracy: 8,
+                           "The upper and lower letterboxes must center the preview in the picture bounds.")
+            for row in [max(0, first - 8), min(height - 1, last + 8)] {
+                let margin = (row * width + 4) * 4
+                XCTAssertLessThan(max(pixels[margin], max(pixels[margin + 1], pixels[margin + 2])), 35,
+                                  "The aspect-fit preview must leave black outside the picture.")
+            }
+            for (name, frame) in [("native Play", nativeTransport), ("Close", close)] {
+                let region = frame.insetBy(dx: frame.width * 0.12, dy: frame.height * 0.12)
+                let icon = try rgbPixels(cropped(image, within: region), width: 48, height: 48)
+                let whites = stride(from: 0, to: icon.count, by: 4).filter { index in
+                    icon[index] > 215 && icon[index + 1] > 215 && icon[index + 2] > 215
+                }.count
+                XCTAssertGreaterThan(whites, 30, "The \(name) control must remain visibly above the preview.")
+            }
         }
 
         let forwardTarget = UIDevice.current.userInterfaceIdiom == .pad ? 0.84 : 0.77
@@ -921,6 +987,8 @@ final class NativeMediaTrackUITests: XCTestCase {
                                                       ("backward", 0.42, false, title.parts[0])] {
             let current = try XCTUnwrap(seconds(slider.value as? String))
             let frame = slider.frame
+            let nativeTransportFrame = fullScreen ? nativePlay.frame : .zero
+            let closeFrame = fullScreen ? app.buttons["playback-close"].frame : .zero
             var arm = URLRequest(url: inspector.appending(path: "fixture/arm/\(phase)"))
             arm.httpMethod = "POST"
             let (_, armReply) = try await URLSession.shared.data(for: arm)
@@ -937,8 +1005,12 @@ final class NativeMediaTrackUITests: XCTestCase {
             attachment.lifetime = .keepAlways
             add(attachment)
             let previewArea = CGRect(x: 0, y: frame.minY, width: app.frame.width, height: 175)
-            XCTAssertGreaterThan(try previewPixels(screenshot, within: previewArea, yellow: yellow), 60,
-                                 "The rendered preview must come from the target file.")
+            if fullScreen {
+                try verifyCover(screenshot, yellow: yellow, nativeTransport: nativeTransportFrame, close: closeFrame)
+            } else {
+                XCTAssertGreaterThan(try previewPixels(screenshot, within: previewArea, yellow: yellow), 60,
+                                     "The rendered preview must come from the target file.")
+            }
             let requestPath = filmstrip ? "fixture/preview-requests/\(phase)" : "fixture/preview-requests"
             let (requestBytes, _) = try await URLSession.shared.data(from: inspector.appending(path: requestPath))
             let requests = try JSONDecoder().decode([[Int]].self, from: requestBytes)
@@ -951,7 +1023,7 @@ final class NativeMediaTrackUITests: XCTestCase {
                     fileTwo.contains { later in abs(title.offset + later[1] - earlier[1] - 60_000) <= 1 }
                 }, "Neighbors must resolve from the same whole-title time at the configured 60-second interval.")
             }
-            let receipt = try XCTUnwrap(requests.last { $0.count == 2 && $0[0] == expectedPart && (filmstrip || $0[1] >= 10_000) })
+            let receipt = try XCTUnwrap(requests.last { $0.count == 2 && $0[0] == expectedPart && (filmstrip || fullScreen || $0[1] >= 10_000) })
             let heldTarget = Double(receipt[1] + (yellow ? title.offset : 0)) / 1_000
             let landed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 guard slider.exists, let elapsed = seconds(slider.value as? String) else { return false }
@@ -964,6 +1036,7 @@ final class NativeMediaTrackUITests: XCTestCase {
             XCTAssertEqual(landing, .completed, "The committed seek from \(current) must land on the selected full movie clock. Displayed \(String(describing: elapsed)).")
             XCTAssertEqual(seconds(total.label), Int(totalSeconds))
             XCTAssertFalse(app.images["playback.videoTimeline.storyboard"].exists)
+            XCTAssertFalse(app.images["playback.videoTimeline.storyboard.full"].exists)
         }
         let close = app.buttons["playback-close"]
         if !close.isHittable { picture.tap() }

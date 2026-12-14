@@ -53,6 +53,7 @@ def main():
         arguments.error('Use an empty disposable directory and an iPhone simulator UUID.')
     direct = os.environ.get('MOONFIN_STOCK_PLEX_TIMELINE_DIRECT') == 'YES'
     filmstrip = os.environ.get('MOONFIN_STOCK_PLEX_TIMELINE_FILMSTRIP') == 'YES'
+    full_screen = os.environ.get('MOONFIN_STOCK_PLEX_TIMELINE_FULL_SCREEN') == 'YES'
     movies = create_stack(scratch, direct)
     print('Generated fixtures:', movies, flush=True)
 
@@ -184,7 +185,7 @@ def main():
                 end = time.monotonic() + 16
                 while time.monotonic() < end:
                     requests = preview_requests(start)
-                    matches = [value for value in requests if value[0] == expected_part and (filmstrip or value[1] >= 10_000)]
+                    matches = [value for value in requests if value[0] == expected_part and (filmstrip or full_screen or value[1] >= 10_000)]
                     if filmstrip:
                         earlier = [ms for part, ms in requests if part == int(parts[0]['id']) and ms >= 10_000]
                         later = [ms for part, ms in requests if part == int(parts[1]['id'])]
