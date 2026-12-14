@@ -403,6 +403,12 @@ struct HomeView: View {
         accounts.featureMoonbaseContext(for: catalog.server?.session)
     }
 
+    private var moonbaseOrderEndpoint: URL? {
+        guard kidsModePolicy.allows(.requests), let context = featureContext,
+              context.session == accounts.active else { return nil }
+        return context.companion?.baseURL ?? context.session.baseURL
+    }
+
     private var gamesContext: MoonbaseFeatureContext? {
         kidsModePolicy.enabled ? nil : featureContext
     }
@@ -748,7 +754,8 @@ struct HomeView: View {
 
     private func visibleRows(shelves: [String: CatalogModel.Shelf], additionalRows: Set<String>) -> [String] {
         let ids = availableRows.map(\.id) + catalog.shelves.map(\.id) + recommendationOptions.rowIDs
-        let preferred = layout.enabledRows(defaults: ids, accountID: accountID, mergingActivity: mergesActivity)
+        let preferred = layout.enabledRows(defaults: ids, accountID: accountID, mergingActivity: mergesActivity,
+                                           moonbaseOrderEndpoint: moonbaseOrderEndpoint)
         return kidsModePolicy.homeRows(preferred, libraries: catalog.libraries).filter { id in
             switch id {
             case HomeLayout.featured: !featuredTitles.isEmpty && mediaBarHeight != nil
@@ -913,7 +920,7 @@ struct HomeView: View {
         .sheet(isPresented: $editingLayout) {
             HomeLayoutEditor(accountID: accountID, rows: availableRows, customCatalog: catalog,
                              includesReleaseOptions: calendarAvailability != nil, externalRowsFeature: externalRowsFeature,
-                             includesLatestOptions: catalog.server != nil, includesSeasonalOptions: includesSeasonalOptions,
+                             moonbaseOrderEndpoint: moonbaseOrderEndpoint, includesLatestOptions: catalog.server != nil, includesSeasonalOptions: includesSeasonalOptions,
                              includesActivityMerge: true, includesActivityAction: allowsActivityAction,
                              imageTypeRows: imageTypeRows, allowsRowImageSync: homeSettingsSyncContext != nil,
                              retryRowImageSync: { rowImageSyncRetry += 1 },
@@ -1375,6 +1382,7 @@ struct HomeLayoutEditor: View {
     var customCatalog: CatalogModel? = nil
     var includesReleaseOptions = false
     var externalRowsFeature: ExternalHomeRowsFeature? = nil
+    var moonbaseOrderEndpoint: URL? = nil
     var includesLatestOptions = false
     var includesSeasonalOptions = false
     var includesActivityMerge = false
@@ -1403,7 +1411,7 @@ struct HomeLayoutEditor: View {
             Row(id: id, title: "Recommendation Row \(index + 1)")
         }
         let defaults = allRows.map(\.id)
-        let order = layout.rows(defaults: defaults, accountID: accountID)
+        let order = layout.rows(defaults: defaults, accountID: accountID, moonbaseOrderEndpoint: moonbaseOrderEndpoint)
         let customIDs = Set(layout.customRows(accountID: accountID).map(\.id))
         NavigationStack {
             List {
@@ -1533,12 +1541,18 @@ struct HomeLayoutEditor: View {
                                 HStack {
                                     Button("Move Up", systemImage: "arrow.up") {
                                         guard index > 0 else { return }
-                                        update { $0.move(row: id, aheadOf: order[index - 1], defaults: defaults, accountID: accountID) }
+                                        update {
+                                            $0.move(row: id, aheadOf: order[index - 1], defaults: defaults, accountID: accountID,
+                                                    moonbaseOrderEndpoint: moonbaseOrderEndpoint)
+                                        }
                                     }
                                     .disabled(index == 0)
                                     Button("Move Down", systemImage: "arrow.down") {
                                         guard index + 1 < order.count else { return }
-                                        update { $0.move(row: order[index + 1], aheadOf: id, defaults: defaults, accountID: accountID) }
+                                        update {
+                                            $0.move(row: order[index + 1], aheadOf: id, defaults: defaults, accountID: accountID,
+                                                    moonbaseOrderEndpoint: moonbaseOrderEndpoint)
+                                        }
                                     }
                                     .disabled(index + 1 == order.count)
                                     if customIDs.contains(id) {

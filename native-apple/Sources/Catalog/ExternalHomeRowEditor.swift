@@ -6,6 +6,8 @@ struct ExternalHomeRowsFeature {
     let supportsSettingsSync: Bool
     let profileRevision: UUID
 
+    var orderEndpoint: URL { client.companion?.baseURL ?? client.server.session.baseURL }
+
     @MainActor func isCurrent(in accounts: Accounts, accountID: String) -> Bool {
         guard !accounts.kidsMode.isEnabled, accounts.activeProfileRevision == profileRevision,
               let context = accounts.featureMoonbaseContext(for: accounts.active) else { return false }
@@ -165,7 +167,8 @@ struct ExternalHomeRowsEditor: View {
             .map(\.homeRowID).filter { homeOrderDefaults.contains($0) && layout.isEnabled(row: $0, accountID: accountID) }
         guard !linked.isEmpty, !builtins.isEmpty else { return [] }
         let eligible = Set(linked + builtins)
-        return layout.rows(defaults: homeOrderDefaults + linked, accountID: accountID).filter(eligible.contains)
+        return layout.rows(defaults: homeOrderDefaults + linked, accountID: accountID,
+                           moonbaseOrderEndpoint: feature.orderEndpoint).filter(eligible.contains)
     }
 
     private func isCurrent(_ starting: Data, using feature: ExternalHomeRowsFeature) -> Bool {
@@ -256,7 +259,7 @@ struct ExternalHomeRowsEditor: View {
         let starting = layoutData
         let client = MoonbaseHomeSettingsClient(server: feature.client.server, companion: feature.client.companion)
         do {
-            let result = try await client.synchronize(layout: HomeLayout(data: starting)) {
+            let result = try await client.synchronize(layout: HomeLayout(data: starting), peerOrderDefaults: homeOrderDefaults) {
                 kidsModePolicy.allows(.requests) && feature.isCurrent(in: accounts, accountID: accountID) && layoutData == starting
             }
             guard !Task.isCancelled, kidsModePolicy.allows(.requests), feature.isCurrent(in: accounts, accountID: accountID),
@@ -268,8 +271,14 @@ struct ExternalHomeRowsEditor: View {
             let imported = layout.importMoonbaseRows(result.incoming, accountID: accountID,
                                                      companionURL: feature.client.companion?.baseURL)
             let currentOrder = layout.externalRows(accountID: accountID).map(\.id).filter(previousIDs.contains)
+            let receivedMixedOrder = result.peerMixedOrder.map { rows in
+                layout.applyMoonbasePeerOrder(rows, endpoint: feature.orderEndpoint, defaults: homeOrderDefaults, accountID: accountID)
+            } ?? false
             layoutData = layout.data
             var messages: [String] = []
+            if receivedMixedOrder {
+                messages.append(String(localized: "Home row order imported from Moonbase."))
+            }
             if currentOrder != previousOrder {
                 messages.append(String(localized: "Linked row order imported from Moonbase."))
             }

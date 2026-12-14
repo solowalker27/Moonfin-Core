@@ -1271,6 +1271,117 @@ final class MoonbaseHomeSettingsTests: XCTestCase {
         return try JSONSerialization.data(withJSONObject: raw)
     }
 
+    @MainActor
+    func testReceivedMixedOrderRequiresAnUnchangedConcreteAndMatchingResolvedProfile() async throws {
+        let baseline = try mixedOrderEnvelope()
+        let session = session(.jellyfin)
+        let baselineObject = try MoonbaseHomeJSON.object(baseline)
+        let mobile = try XCTUnwrap(baselineObject["mobile"] as? [String: Any])
+        let originalRows = try XCTUnwrap(mobile["homeSections"] as? [[String: Any]])
+        let originalSections = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: baseline, profile: .mobile).sections)
+        let available = try originalSections.importedRows(owning: originalSections)
+        var layout = HomeLayout()
+        XCTAssertEqual(layout.importMoonbaseRows(available, accountID: session.accountID), 2)
+        layout.setEnabled(true, row: HomeLayout.genres, accountID: session.accountID)
+        let alpha = try XCTUnwrap(layout.linkedExternalRowOrder(accountID: session.accountID).first?.row)
+        let defaults = [HomeLayout.genres, HomeLayout.studios, alpha.chart.homeRowID]
+        let intended = [alpha.chart.homeRowID, HomeLayout.genres]
+        var rawSettings = baseline
+        var resolved = mobile
+        var settingsReads = 0
+        var race = false
+        var retired = false
+        var retireOnResolved = false
+        var requestMethods: [String] = []
+        let client = MoonbaseHomeSettingsClient(server: MediaServer(session: session), transport: { request in
+            requestMethods.append(try XCTUnwrap(request.httpMethod))
+            if request.url?.lastPathComponent == "Settings" {
+                settingsReads += 1
+                if race && settingsReads == 2 {
+                    var changed = try MoonbaseHomeJSON.object(self.mixedOrderEnvelope(changedGenres: true))
+                    changed["lastUpdated"] = baselineObject["lastUpdated"]
+                    return try JSONSerialization.data(withJSONObject: changed)
+                }
+                return rawSettings
+            }
+            XCTAssertTrue(request.url?.path.hasSuffix("/Moonfin/Settings/Resolved/mobile") == true)
+            if retireOnResolved { retired = true }
+            return try JSONSerialization.data(withJSONObject: resolved)
+        })
+
+        let valid = try await client.synchronize(layout: layout, peerOrderDefaults: defaults) { !retired }
+        XCTAssertEqual(valid.peerMixedOrder, intended)
+        XCTAssertEqual(settingsReads, 2)
+        XCTAssertEqual(layout.externalRows(accountID: session.accountID).count, 2)
+        XCTAssertEqual(Set(requestMethods), ["GET"])
+
+        resolved["homeSections"] = originalRows.filter { $0["type"] as? String != "genres" } +
+            [["type": "studios", "enabled": true, "order": 19]]
+        let partial = try await client.synchronize(layout: layout, peerOrderDefaults: defaults) { !retired }
+        XCTAssertNil(partial.peerMixedOrder)
+
+        resolved = mobile
+        rawSettings = try mixedOrderEnvelope(duplicateGenres: true)
+        resolved = try XCTUnwrap(try MoonbaseHomeJSON.object(rawSettings)["mobile"] as? [String: Any])
+        let ambiguous = try await client.synchronize(layout: layout, peerOrderDefaults: defaults) { !retired }
+        XCTAssertNil(ambiguous.peerMixedOrder)
+
+        settingsReads = 0
+        rawSettings = baseline
+        resolved = mobile
+        race = true
+        let unstable = try await client.synchronize(layout: layout, peerOrderDefaults: defaults) { !retired }
+        XCTAssertNil(unstable.peerMixedOrder)
+        XCTAssertEqual(settingsReads, 2)
+        race = false
+
+        var foreign = HomeLayout()
+        XCTAssertEqual(foreign.importMoonbaseRows(available, accountID: session.accountID,
+                                                  companionURL: URL(string: "https://elsewhere.example.test")), 2)
+        foreign.setEnabled(true, row: HomeLayout.genres, accountID: session.accountID)
+        let foreignRow = try XCTUnwrap(foreign.externalRows(accountID: session.accountID).first)
+        let wrongOwner = try await client.synchronize(layout: foreign,
+            peerOrderDefaults: [HomeLayout.genres, foreignRow.chart.homeRowID]) { !retired }
+        XCTAssertNil(wrongOwner.peerMixedOrder)
+
+        retireOnResolved = true
+        do {
+            _ = try await client.synchronize(layout: layout, peerOrderDefaults: defaults) { !retired }
+            XCTFail("A retired active profile received a placement change")
+        } catch is CancellationError {}
+        XCTAssertEqual(Set(requestMethods), ["GET"])
+    }
+
+    func testPeerMixedOrderPreservesNativeSlotsLocalMovesAndEndpointScope() throws {
+        let endpoint = try XCTUnwrap(URL(string: "https://media.example.test/root"))
+        let differentEndpoint = try XCTUnwrap(URL(string: "https://other.example.test/root"))
+        let account = "moonbase-peer-mixed"
+        let source = try XCTUnwrap(MoonbaseHomeLayoutSnapshot(envelope: mixedOrderEnvelope(), profile: .mobile).sections)
+        var layout = HomeLayout()
+        XCTAssertEqual(layout.importMoonbaseRows(try source.importedRows(owning: source), accountID: account), 2)
+        let alpha = try XCTUnwrap(layout.linkedExternalRowOrder(accountID: account).first?.row)
+        let alphaID = alpha.chart.homeRowID
+        let defaults = [HomeLayout.featured, HomeLayout.genres, HomeLayout.studios, alphaID, HomeLayout.resume]
+        let peerOrder = [alphaID, HomeLayout.genres]
+        let applied = [HomeLayout.featured, alphaID, HomeLayout.studios, HomeLayout.genres, HomeLayout.resume]
+        layout.setEnabled(true, row: HomeLayout.genres, accountID: account)
+        XCTAssertTrue(layout.applyMoonbasePeerOrder(peerOrder, endpoint: endpoint, defaults: defaults, accountID: account))
+        var reopened = HomeLayout(data: layout.data)
+        XCTAssertEqual(reopened.rows(defaults: defaults, accountID: account, moonbaseOrderEndpoint: endpoint), applied)
+        XCTAssertEqual(reopened.enabledRows(defaults: defaults, accountID: account, moonbaseOrderEndpoint: endpoint),
+                       [HomeLayout.featured, alphaID, HomeLayout.genres, HomeLayout.resume])
+        XCTAssertEqual(reopened.rows(defaults: defaults, accountID: account, moonbaseOrderEndpoint: differentEndpoint), defaults)
+        XCTAssertEqual(reopened.rows(defaults: defaults, accountID: "other", moonbaseOrderEndpoint: endpoint), defaults)
+        XCTAssertFalse(reopened.isEnabled(row: HomeLayout.studios, accountID: account))
+
+        reopened.move(row: HomeLayout.genres, aheadOf: alphaID, defaults: defaults, accountID: account,
+                      moonbaseOrderEndpoint: endpoint)
+        let manual = [HomeLayout.featured, HomeLayout.genres, alphaID, HomeLayout.studios, HomeLayout.resume]
+        XCTAssertEqual(reopened.rows(defaults: defaults, accountID: account, moonbaseOrderEndpoint: endpoint), manual)
+        XCTAssertFalse(reopened.applyMoonbasePeerOrder(peerOrder, endpoint: endpoint, defaults: defaults, accountID: account))
+        XCTAssertEqual(reopened.rows(defaults: defaults, accountID: account, moonbaseOrderEndpoint: endpoint), manual)
+    }
+
     private func envelope(revision: Int64, title: String = "Remote MDBList") throws -> Data {
         let custom: [String: Any] = [
             "kind": "pluginDynamic", "type": "none", "pluginSection": "custom_row_170", "pluginSource": "custom",

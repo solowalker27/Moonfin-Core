@@ -40,8 +40,14 @@ struct HomeLayout {
     static let rewatch = "builtin:rewatch"
     static let seasonal = "builtin:seasonal"
 
+    private struct PeerOrder: Codable {
+        let endpoint: URL
+        let rows: [String]
+    }
+
     private struct AccountLayout: Codable {
         var order: [String] = []
+        var peerOrder: PeerOrder?
         var hidden: Set<String> = []
         var pinned: Set<String> = []
         var explicitlyEnabled: Set<String>?
@@ -206,13 +212,14 @@ struct HomeLayout {
         accounts[accountID]?.pendingSeasonalPreferences = pending
     }
 
-    func rows(defaults: [String], accountID: String) -> [String] {
+    func rows(defaults: [String], accountID: String, moonbaseOrderEndpoint: URL? = nil) -> [String] {
         let available = Set(defaults)
-        return mergedOrder(defaults, accountID: accountID).filter { available.contains($0) }
+        return mergedOrder(defaults, accountID: accountID, moonbaseOrderEndpoint: moonbaseOrderEndpoint).filter(available.contains)
     }
 
-    func enabledRows(defaults: [String], accountID: String, mergingActivity: Bool = false) -> [String] {
-        rows(defaults: defaults, accountID: accountID).filter { row in
+    func enabledRows(defaults: [String], accountID: String, mergingActivity: Bool = false,
+                     moonbaseOrderEndpoint: URL? = nil) -> [String] {
+        rows(defaults: defaults, accountID: accountID, moonbaseOrderEndpoint: moonbaseOrderEndpoint).filter { row in
             (!mergingActivity || row != Self.nextUp) && isEnabled(row: row, accountID: accountID)
         }
     }
@@ -484,11 +491,29 @@ struct HomeLayout {
             row.hasPrefix(ExternalChart.homeRowPrefix) || HomeReleaseSection(rawValue: row) != nil || HomeGameShelf.containsRow(row) || HomeSupplement.allCases.contains { $0.id == row }
     }
 
-    mutating func move(row: String, aheadOf other: String?, defaults: [String], accountID: String) {
+    func allowsPeerHomeOrder(accountID: String) -> Bool {
+        accounts[accountID]?.order.isEmpty != false
+    }
+
+    mutating func applyMoonbasePeerOrder(_ peerRows: [String], endpoint: URL, defaults: [String], accountID: String) -> Bool {
+        let available = Set(defaults.filter { isEnabled(row: $0, accountID: accountID) })
+        let received = Set(peerRows)
+        guard allowsPeerHomeOrder(accountID: accountID), peerRows.count > 1,
+              received.count == peerRows.count, received.isSubset(of: available) else { return false }
+        if let previous = accounts[accountID]?.peerOrder, previous.endpoint == endpoint,
+           !Set(previous.rows).intersection(available).isSubset(of: received) { return false }
+
+        let before = rows(defaults: defaults, accountID: accountID, moonbaseOrderEndpoint: endpoint)
+        accounts[accountID, default: AccountLayout()].peerOrder = PeerOrder(endpoint: endpoint, rows: peerRows)
+        return rows(defaults: defaults, accountID: accountID, moonbaseOrderEndpoint: endpoint) != before
+    }
+
+    mutating func move(row: String, aheadOf other: String?, defaults: [String], accountID: String,
+                       moonbaseOrderEndpoint: URL? = nil) {
         let available = Set(defaults)
         guard available.contains(row), other != row,
               other.map({ available.contains($0) }) ?? true else { return }
-        var order = mergedOrder(defaults, accountID: accountID).filter { $0 != row }
+        var order = mergedOrder(defaults, accountID: accountID, moonbaseOrderEndpoint: moonbaseOrderEndpoint).filter { $0 != row }
         order.insert(row, at: other.flatMap { order.firstIndex(of: $0) } ?? order.endIndex)
         accounts[accountID, default: AccountLayout()].order = order
     }
@@ -514,8 +539,16 @@ struct HomeLayout {
         if let nextUpDefault { setNextUpWindow(nextUpDefault, accountID: accountID) }
     }
 
-    private func mergedOrder(_ defaults: [String], accountID: String) -> [String] {
+    private func mergedOrder(_ defaults: [String], accountID: String, moonbaseOrderEndpoint: URL?) -> [String] {
         var seen = Set<String>()
-        return ((accounts[accountID]?.order ?? []) + defaults).filter { seen.insert($0).inserted }
+        var result = ((accounts[accountID]?.order ?? []) + defaults).filter { seen.insert($0).inserted }
+        guard allowsPeerHomeOrder(accountID: accountID), let peer = accounts[accountID]?.peerOrder,
+              peer.endpoint == moonbaseOrderEndpoint else { return result }
+
+        let ordered = peer.rows.filter { seen.contains($0) && isEnabled(row: $0, accountID: accountID) }
+        let participants = Set(ordered)
+        let slots = result.indices.filter { participants.contains(result[$0]) }
+        for (slot, row) in zip(slots, ordered) { result[slot] = row }
+        return result
     }
 }

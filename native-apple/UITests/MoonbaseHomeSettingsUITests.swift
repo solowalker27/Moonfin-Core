@@ -1245,6 +1245,141 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
         XCTAssertEqual(confirmed.order, ["resume", "nextup", "Custom_Row_170", "Custom_Row_172"])
     }
 
+    @MainActor
+    func testSyncReceivesOwnedMixedOrderAndKeepsADeliberateLocalMove() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_HOME_ROW_PEER_MIXED_URL"],
+              let base = URL(string: address), base.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the signed Moonbase receiving mixed-order fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        var homeForm: CGRect?
+
+        func scrollIntoView(_ element: XCUIElement, towardTop: Bool = false) {
+            let form: CGRect
+            if let homeForm {
+                form = homeForm
+            } else {
+                let collection = app.collectionViews.containing(.switch, identifier: "home.activity.merge").firstMatch
+                form = collection.exists ? collection.frame : app.frame
+                homeForm = form
+            }
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let x = form.minX + form.width * 0.6 - app.frame.minX
+            let upper = origin.withOffset(CGVector(dx: x, dy: form.minY + form.height * 0.36 - app.frame.minY))
+            let lower = origin.withOffset(CGVector(dx: x, dy: form.minY + form.height * 0.78 - app.frame.minY))
+            for _ in 0..<16 {
+                if element.exists, form.insetBy(dx: 12, dy: 28).contains(CGPoint(x: element.frame.midX, y: element.frame.midY)) { return }
+                if towardTop { upper.press(forDuration: 0.08, thenDragTo: lower) }
+                else { lower.press(forDuration: 0.08, thenDragTo: upper) }
+            }
+        }
+
+        func tap(_ element: XCUIElement, scrolling: Bool = false, towardTop: Bool = false) {
+            if scrolling { scrollIntoView(element, towardTop: towardTop) }
+            XCTAssertTrue(element.waitForExistence(timeout: 10), app.debugDescription)
+            let inner = element.switches.firstMatch
+            if element.elementType == .switch, inner.exists, inner.isHittable { inner.tap() }
+            else { element.tap() }
+        }
+
+        func changePeer(_ phase: String) async throws {
+            let (_, response) = try await URLSession.shared.data(from: base.appending(path: "fixture/" + phase))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        }
+
+        func expectReads(_ reads: Int, races: Int? = nil) async throws {
+            let (data, response) = try await URLSession.shared.data(from: base.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            let state = try JSONDecoder().decode([String: Int].self, from: data)
+            XCTAssertEqual(state["writes"], 0)
+            XCTAssertEqual(state["reads"], reads)
+            if let races { XCTAssertEqual(state["races"], races) }
+        }
+
+        func openHomeForm() {
+            tap(app.buttons["home.options"])
+            tap(app.buttons["Edit Home"])
+            XCTAssertTrue(app.navigationBars["Edit Home"].waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func assertShelfOrder(_ first: String, _ second: String) {
+            tap(app.navigationBars["Edit Home"].buttons["Done"])
+            let firstShelf = app.staticTexts[first]
+            let secondShelf = app.staticTexts[second]
+            XCTAssertTrue(firstShelf.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertTrue(secondShelf.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertLessThan(firstShelf.frame.minY, secondShelf.frame.minY, app.debugDescription)
+            XCTAssertFalse(app.staticTexts["Studios"].exists, app.debugDescription)
+        }
+
+        signIn(to: address, in: app)
+        openHomeForm()
+        let manage = app.buttons["home.external-rows.manage"]
+        let sync = app.buttons["home.external-rows.sync"]
+        let back = app.navigationBars["External Rows"].buttons.firstMatch
+        let upToDate = app.staticTexts["External rows are up to date."]
+        let importedOrder = app.staticTexts["Home row order imported from Moonbase."]
+        tap(manage, scrolling: true)
+        tap(sync)
+        XCTAssertTrue(app.staticTexts["Imported 2 rows."].waitForExistence(timeout: 10), app.debugDescription)
+        let savedAlpha = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Alpha Picks")).firstMatch
+        let alphaID = try XCTUnwrap(savedAlpha.identifier.split(separator: ".").last)
+        let alphaToggleID = "home.row.external-chart:custom:" + alphaID
+        let genres = app.switches["home.row.builtin:genres"]
+        tap(back)
+        scrollIntoView(genres)
+        XCTAssertTrue(genres.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<3 where genres.value as? String != "1" {
+            genres.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(genres.value as? String, "1", app.debugDescription)
+        assertShelfOrder("Genres", "Alpha Picks")
+
+        try await changePeer("partial")
+        openHomeForm()
+        tap(manage, scrolling: true)
+        tap(sync)
+        XCTAssertTrue(upToDate.waitForExistence(timeout: 8), app.debugDescription)
+        try await expectReads(2)
+        tap(back)
+        assertShelfOrder("Genres", "Alpha Picks")
+
+        try await changePeer("raced")
+        openHomeForm()
+        tap(manage, scrolling: true)
+        tap(sync)
+        XCTAssertTrue(upToDate.waitForExistence(timeout: 8), app.debugDescription)
+        try await expectReads(3)
+        tap(back)
+        assertShelfOrder("Genres", "Alpha Picks")
+
+        try await changePeer("verified")
+        openHomeForm()
+        tap(manage, scrolling: true)
+        tap(sync)
+        XCTAssertTrue(importedOrder.waitForExistence(timeout: 8), app.debugDescription)
+        try await expectReads(4, races: 1)
+        tap(back)
+        assertShelfOrder("Alpha Picks", "Genres")
+
+        openHomeForm()
+        let moveAlphaDown = app.cells.containing(.switch, identifier: alphaToggleID).buttons["Move Down"].firstMatch
+        tap(moveAlphaDown, scrolling: true)
+        assertShelfOrder("Alpha Picks", "Genres")
+        try await changePeer("baseline")
+        openHomeForm()
+        tap(manage, scrolling: true)
+        tap(sync)
+        XCTAssertTrue(upToDate.waitForExistence(timeout: 8), app.debugDescription)
+        try await expectReads(5, races: 1)
+        tap(back)
+        assertShelfOrder("Alpha Picks", "Genres")
+    }
+
     private struct ActivityOrderState: Decodable {
         let merged: Bool
         let order: [String]

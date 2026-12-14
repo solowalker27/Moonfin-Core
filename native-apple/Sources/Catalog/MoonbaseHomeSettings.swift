@@ -301,6 +301,34 @@ struct MoonbaseHomeSections: Equatable, Sendable {
         }
     }
 
+    fileprivate func peerMixedOrder(available: Set<String>, linked: [MoonbaseLinkedRowOrderEntry]) throws -> [String]? {
+        guard !linked.isEmpty else { return nil }
+        let sections = try items()
+        let rankedSlots = sections.enumerated().flatMap { index, section in
+            MoonbaseHomeJSON.integer("order", in: section).map { [$0] } ?? (index == 0 ? [0] : [0, index])
+        }
+        let uniqueRanks = Dictionary(grouping: rankedSlots, by: { $0 })
+
+        func rank(_ target: MoonbaseHomeOrderEntry.Target) throws -> Int? {
+            guard let index = Self.orderIndex(of: target, in: sections) else { return nil }
+            let entry = MoonbaseHomeOrderEntry(target: target, receipt: try Self.receipt(for: sections[index]))
+            guard let value = Self.orderRank(entry), uniqueRanks[value]?.count == 1 else { return nil }
+            return value
+        }
+
+        let named = try linked.compactMap { entry -> (id: String, rank: Int)? in
+            let id = entry.row.chart.homeRowID
+            guard available.contains(id), let rank = try rank(.linked(entry.row)) else { return nil }
+            return (id, rank)
+        }
+        let builtins = try MoonbaseHomeOrderBuiltin.allCases.compactMap { row -> (id: String, rank: Int)? in
+            guard !row.isActivity, available.contains(row.homeRowID), let rank = try rank(.builtin(row)) else { return nil }
+            return (row.homeRowID, rank)
+        }
+        guard named.count == linked.count, !builtins.isEmpty else { return nil }
+        return (named + builtins).sorted { $0.rank < $1.rank }.map(\.id)
+    }
+
     fileprivate func mixedOrderPreview(homeOrder: [String], linked: [MoonbaseLinkedRowOrderEntry],
                                        activityMerged: Bool?) throws -> [MoonbaseHomeOrderEntry]? {
         guard Set(homeOrder).count == homeOrder.count else { throw MoonbaseHomeSyncError.linkedOrderChanged }
@@ -557,6 +585,7 @@ struct MoonbaseHomeSettingsClient {
         let published: Int
         var deferred = false
         var confirmedRemovals: [String: Data] = [:]
+        var peerMixedOrder: [String]? = nil
     }
 
     let server: MediaServer
@@ -751,28 +780,41 @@ struct MoonbaseHomeSettingsClient {
 
     @MainActor
     func synchronize(profile: MoonbaseHomeDeviceProfile = .current, layout: HomeLayout,
-                     canPublish: () -> Bool) async throws -> Receipt {
+                     peerOrderDefaults: [String] = [], canPublish: () -> Bool) async throws -> Receipt {
         func checkScope() throws {
             try Task.checkCancellation()
             guard canPublish() else { throw CancellationError() }
         }
 
-        func readReceipt(owning sections: MoonbaseHomeSections? = nil, deferred: Bool = false,
-                         confirmedRemovals: [String: Data] = [:]) async throws -> Receipt {
+        let accountID = server.session.accountID
+        func readReceipt(owning sections: MoonbaseHomeSections? = nil, verifyingOrderWith proof: MoonbaseHomeLayoutSnapshot? = nil,
+                         deferred: Bool = false, confirmedRemovals: [String: Data] = [:]) async throws -> Receipt {
             try checkScope()
-            let incoming = try await resolved(profile, owning: sections)
+            let resolved = try await resolvedHomeSections(profile)
             try checkScope()
-            return Receipt(incoming: incoming, published: 0, deferred: deferred, confirmedRemovals: confirmedRemovals)
+            let incoming = try resolved?.importedRows(owning: sections) ?? []
+            var result = Receipt(incoming: incoming, published: 0, deferred: deferred, confirmedRemovals: confirmedRemovals)
+            if let proof, let sections, resolved == sections, !peerOrderDefaults.isEmpty,
+               layout.allowsPeerHomeOrder(accountID: accountID) {
+                let linked = layout.linkedExternalRowOrder(accountID: accountID, companionURL: companion?.baseURL)
+                let visible = Set(peerOrderDefaults.filter { layout.isEnabled(row: $0, accountID: accountID) })
+                if let order = try sections.peerMixedOrder(available: visible, linked: linked) {
+                    // A resolved response can race another writer or fall back to an inherited layout.
+                    let current = try? await snapshot(profile)
+                    try checkScope()
+                    if let current, proof.matchesRevision(of: current) { result.peerMixedOrder = order }
+                }
+            }
+            return result
         }
 
         try checkScope()
-        let accountID = server.session.accountID
         let rows = layout.externalRows(accountID: accountID)
         let unlinked = rows.filter { $0.linkedMoonbaseSectionID == nil }
         let removals = layout.pendingMoonbaseExternalRemovals(accountID: accountID)
         guard !unlinked.isEmpty || !removals.isEmpty else {
             let proof = try? await snapshot(profile)
-            return try await readReceipt(owning: proof?.revision == nil ? nil : proof?.sections)
+            return try await readReceipt(owning: proof?.revision == nil ? nil : proof?.sections, verifyingOrderWith: proof)
         }
         guard let initial = try await snapshot(profile), let revision = initial.revision, revision > 0,
               let remote = initial.sections else {
@@ -930,13 +972,11 @@ struct MoonbaseHomeSettingsClient {
         }
     }
 
-    private func resolved(_ profile: MoonbaseHomeDeviceProfile, owning owned: MoonbaseHomeSections? = nil)
-        async throws -> [MoonbaseHomeSections.ImportedRow] {
+    private func resolvedHomeSections(_ profile: MoonbaseHomeDeviceProfile) async throws -> MoonbaseHomeSections? {
         do {
-            let raw = try await settingsJSON(.resolved(profile))
-            return try MoonbaseHomeSections.fromProfile(raw)?.importedRows(owning: owned) ?? []
+            return try MoonbaseHomeSections.fromProfile(await settingsJSON(.resolved(profile)))
         } catch MediaServerError.http(404) {
-            return []
+            return nil
         }
     }
 }

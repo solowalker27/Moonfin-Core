@@ -733,6 +733,10 @@ Run `python3 native-apple/Integration/run-home-row-mixed-order-fixture.py` and p
 
 Run `python3 native-apple/Integration/run-home-activity-order-fixture.py` and set `TEST_RUNNER_MOONFIN_HOME_ROW_ACTIVITY_ORDER_URL` to its printed loopback address for `MoonbaseHomeSettingsUITests/testMixedHomeOrderPublishesMergedActivityAsAnAdjacentPairAndRejectsStaleMode`. The test verifies atomic pair placement, rejection of a stale grouping value at the same revision, and recovery of one confirmed write without another POST.
 
+## Moonbase incoming mixed Home row order
+
+Run `python3 native-apple/Integration/run-home-row-peer-mixed-fixture.py` and pass its printed address as `TEST_RUNNER_MOONFIN_HOME_ROW_PEER_MIXED_URL` to `MoonbaseHomeSettingsUITests/testSyncReceivesOwnedMixedOrderAndKeepsADeliberateLocalMove`. The signed iPhone test checks the visible Home shelves after a partial response, an observed race, a fully verified peer order, and a deliberate local move. The fixture records zero companion writes.
+
 ## Settings search
 
 Run `SettingsSearchUITests` on a signed iPhone simulator. Set `TEST_RUNNER_MOONFIN_ADMIN_BACKUPS_FIXTURE_URL` to the address printed by `python3 native-apple/Integration/run-admin-backups-fixture.py` to exercise the administrator and viewer profiles. The demo walkthrough covers playback, Home rows, and offline download destinations.
