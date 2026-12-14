@@ -376,6 +376,62 @@ class EmbyHardwareToneMapping(EmbyToneMapping):
     }
 
 
+
+class EmbyHardwareAcceleration(EmbyEncoding):
+    codec_reads = 0
+    premiere_reads = 0
+    encoding = {
+        **EmbyEncoding.encoding,
+        "HardwareAccelerationMode": 0,
+        "CodecConfigurations": [],
+        "EnableSoftwareToneMapping": True,
+        "EnableHardwareToneMapping": False,
+        "TranscodingTempPath": "/emby/cache",
+    }
+    codecs = [
+        {"Id": "qsv-h264-dec", "Name": "Quick Sync H.264", "Direction": "Decoder", "MediaTypeName": "H.264",
+         "IsHardwareCodec": True, "DefaultPriority": 90, "IsEnabledByDefault": True},
+        {"Id": "vaapi-h264-dec", "Name": "VA-API H.264", "Direction": "Decoder", "MediaTypeName": "H.264",
+         "IsHardwareCodec": True, "DefaultPriority": 80, "IsEnabledByDefault": False},
+        {"Id": "libx264", "Name": "libx264", "Direction": "Encoder", "MediaTypeName": "H.264",
+         "IsHardwareCodec": False, "DefaultPriority": 60, "IsEnabledByDefault": True},
+    ]
+
+    def do_GET(self):
+        target = urlsplit(self.path)
+        path = target.path.removeprefix(self.prefix)
+        if path not in {"/System/Info", "/Encoding/CodecInformation/Video", "/Plugins/SecurityInfo"}:
+            return super().do_GET()
+        with self.lock:
+            if target.query or not self.is_admin() or self.revoked:
+                self.encoding_rejections.append("Unexpected protected Emby hardware request")
+                return self.reply({}, 403)
+            if path == "/System/Info":
+                return self.reply({"Id": "fixture-emby", "ServerName": "Emby fixture", "Version": "4.10.0.4",
+                                   "OperatingSystem": "Linux", "HardwareAccelerationRequiresPremiere": True})
+            if path == "/Plugins/SecurityInfo":
+                if self.headers.get("Cache-Control") != "no-store":
+                    self.encoding_rejections.append("Premiere status requested without no-store")
+                    return self.reply({}, 400)
+                type(self).premiere_reads += 1
+                return self.reply({"IsMBSupporter": False, "SupporterKey": "fixture-entitlement-reference"})
+            type(self).codec_reads += 1
+            return self.reply(self.codecs)
+
+    def encoding_control(self, command):
+        if command != "state":
+            return super().encoding_control(command)
+        with self.lock:
+            return self.reply({"reads": self.encoding_reads, "posts": self.encoding_posts,
+                               "codecReads": self.codec_reads, "premiere": self.premiere_reads,
+                               "rejected": self.encoding_rejections + self.rejected, "otherWrites": self.writes})
+
+    def change_other_field(self):
+        self.encoding["DownMixAudioBoost"] = 1.25
+        self.encoding["TranscodingTempPath"] = "/emby/concurrent-cache"
+        self.encoding["EnableHardwareToneMapping"] = True
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     provider = parser.add_mutually_exclusive_group()
@@ -383,6 +439,7 @@ if __name__ == "__main__":
     provider.add_argument("--emby-temp", action="store_true")
     provider.add_argument("--emby-tonemap", action="store_true")
     provider.add_argument("--emby-hardware-tonemap", action="store_true")
+    provider.add_argument("--emby-acceleration", action="store_true")
     provider.add_argument("--hardware", action="store_true")
     provider.add_argument("--tone-mapping", action="store_true")
     provider.add_argument("--audio", action="store_true")
@@ -394,6 +451,8 @@ if __name__ == "__main__":
         fixture = EmbyEncoding
     elif args.emby_tonemap:
         fixture = EmbyToneMapping
+    elif args.emby_acceleration:
+        fixture = EmbyHardwareAcceleration
     elif args.emby_hardware_tonemap:
         fixture = EmbyHardwareToneMapping
     elif args.emby_temp:

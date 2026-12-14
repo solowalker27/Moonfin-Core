@@ -1713,6 +1713,143 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testEmbyHardwareModeGatesOnlyNewAccelerationAndSeedsFreshAdvancedDefaults() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let info = "/media/System/Info"
+        let security = "/media/Plugins/SecurityInfo"
+        let catalog = "/media/Encoding/CodecInformation/Video"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .emby) { request in
+            XCTAssertNil(request.url?.query)
+            if request.httpMethod == "GET" { try Self.assertReadRequest(request) }
+            let requests = await trace.record(request)
+            switch (request.url?.path, request.httpMethod) {
+            case ("/media/Users/current", "GET"): return Self.adminPolicy
+            case (info, "GET"): return Data(#"{"HardwareAccelerationRequiresPremiere":true}"#.utf8)
+            case (security, "GET"):
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                return Data(#"{"IsMBSupporter":false,"SupporterKey":"synthetic-private-reference"}"#.utf8)
+            case (catalog, "GET"):
+                return Data(#"[{"Id":"qsv-dec","IsHardwareCodec":true,"DefaultPriority":80,"IsEnabledByDefault":true},{"Id":"vaapi-enc","IsHardwareCodec":true},{"Id":"x264","IsHardwareCodec":false,"DefaultPriority":99,"IsEnabledByDefault":true}]"#.utf8)
+            case (path, "GET"):
+                let reads = requests.filter { $0 == "GET \(path)" }.count
+                return try JSONSerialization.data(withJSONObject: [
+                    "HardwareAccelerationMode": 0, "CodecConfigurations": [],
+                    "EnableSoftwareToneMapping": true, "DownMixAudioBoost": reads == 1 ? 2 : 1.25,
+                    "TranscodingTempPath": "/kept/temp", "Unknown": [NSNull(), reads],
+                ])
+            case (path, "POST"):
+                XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let original = try await client.encodingConfiguration(for: .emby)
+        XCTAssertEqual(original.text(.embyHardwareAcceleration), "0")
+        let edits: [AdministrationEncodingField: AdministrationConfigurationEdit] = [.embyHardwareAcceleration: .integer(2)]
+        do {
+            _ = try await client.saveEncodingConfiguration(edits, from: original, for: .emby, embyHardwarePremiereAcknowledged: .automatic)
+            XCTFail("An acknowledgement for a different hardware mode must not allow Advanced.")
+        } catch AdministrationEmbyHardwareError.premiereRequired(let mode) {
+            XCTAssertEqual(mode, .advanced)
+        }
+        let blocked = await trace.paths
+        XCTAssertEqual(blocked, [
+            "GET /media/Users/current", "GET \(path)", "GET /media/Users/current", "GET \(info)", "GET /media/Users/current", "GET \(security)",
+        ])
+        let updated = try await client.saveEncodingConfiguration(edits, from: original, for: .emby,
+                                                                  embyHardwarePremiereAcknowledged: .advanced)
+        XCTAssertEqual(updated.text(.embyHardwareAcceleration), "2")
+        let posts = await trace.posts
+        XCTAssertEqual(posts.count, 1)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.first)) as? [String: Any])
+        XCTAssertEqual(body["HardwareAccelerationMode"] as? Int, 2)
+        XCTAssertEqual(body["DownMixAudioBoost"] as? Double, 1.25)
+        XCTAssertEqual(body["EnableSoftwareToneMapping"] as? Bool, true)
+        XCTAssertEqual(body["TranscodingTempPath"] as? String, "/kept/temp")
+        XCTAssertEqual((body["Unknown"] as? [Any])?.last as? Int, 2)
+        XCTAssertNil(body["SupporterKey"])
+        let codecs = try XCTUnwrap(body["CodecConfigurations"] as? [[String: Any]])
+        XCTAssertEqual(codecs.compactMap { $0["CodecId"] as? String }, ["qsv-dec", "vaapi-enc"])
+        XCTAssertEqual(codecs.compactMap { $0["Priority"] as? Int }, [80, 0])
+        XCTAssertEqual(codecs.compactMap { $0["IsEnabled"] as? Bool }, [true, false])
+        let paths = await trace.paths
+        XCTAssertEqual(Array(paths.dropFirst(blocked.count)), [
+            "GET /media/Users/current", "GET \(info)",
+            "GET /media/Users/current", "GET \(security)",
+            "GET /media/Users/current", "GET \(catalog)",
+            "GET /media/Users/current", "GET \(path)",
+            "GET /media/Users/current", "POST \(path)",
+        ])
+    }
+
+    func testEmbyHardwareModeKeepsKnownAdvancedEntriesAndClearsOnlyCurrentCodecList() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let catalog = "/media/Encoding/CodecInformation/Video"
+        for scenario in ["seed", "missingCatalog", "clear", "conflict", "revoked", "retired"] {
+            let trace = EncodingConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: .emby) { request in
+                let requests = await trace.record(request)
+                let reads = requests.filter { $0 == "GET \(path)" }.count
+                switch (request.url?.path, request.httpMethod) {
+                case ("/media/Users/current", "GET"):
+                    if scenario == "revoked", reads > 0 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case (catalog, "GET"):
+                    if scenario == "missingCatalog" { throw MediaServerError.http(404) }
+                    return Data(#"[{"Id":"saved","IsHardwareCodec":true,"DefaultPriority":99,"IsEnabledByDefault":true},{"Id":"new","IsHardwareCodec":true,"DefaultPriority":100,"IsEnabledByDefault":true}]"#.utf8)
+                case (path, "GET"):
+                    if scenario == "retired", reads == 2 { await scope.retire() }
+                    let changing = ["seed", "missingCatalog"].contains(scenario)
+                    return try JSONSerialization.data(withJSONObject: [
+                        "HardwareAccelerationMode": changing ? 1 : 2,
+                        "CodecConfigurations": [["CodecId": "saved", "Priority": scenario == "conflict" && reads == 2 ? 100 : 44,
+                                                 "IsEnabled": false, "Extension": ["keep", NSNull()]]],
+                    ])
+                case (path, "POST"):
+                    return Data()
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let original = try await client.encodingConfiguration(for: .emby, isCurrent: { scope.current })
+            do {
+                let selected = ["seed", "missingCatalog"].contains(scenario) ? 2 : 0
+                _ = try await client.saveEncodingConfiguration([.embyHardwareAcceleration: .integer(selected)],
+                                                                from: original, for: .emby, isCurrent: { scope.current })
+                XCTAssertTrue(["seed", "clear"].contains(scenario))
+            } catch MediaServerError.http(404) {
+                XCTAssertEqual(scenario, "missingCatalog")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertEqual(scenario, "conflict")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            }
+            let requests = await trace.paths
+            let posts = await trace.posts
+            XCTAssertEqual(requests.contains("GET \(catalog)"), ["seed", "missingCatalog"].contains(scenario))
+            if ["seed", "clear"].contains(scenario) {
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.first)) as? [String: Any])
+                let codecs = try XCTUnwrap(body["CodecConfigurations"] as? [[String: Any]])
+                if scenario == "seed" {
+                    XCTAssertEqual(body["HardwareAccelerationMode"] as? Int, 2)
+                    XCTAssertEqual(codecs.compactMap { $0["CodecId"] as? String }, ["saved", "new"])
+                    XCTAssertEqual(codecs.compactMap { $0["Priority"] as? Int }, [44, 0])
+                    XCTAssertEqual(codecs.compactMap { $0["IsEnabled"] as? Bool }, [false, false])
+                    XCTAssertTrue((codecs.first?["Extension"] as? [Any])?.last is NSNull)
+                } else {
+                    XCTAssertEqual(body["HardwareAccelerationMode"] as? Int, 0)
+                    XCTAssertTrue(codecs.isEmpty)
+                }
+            } else {
+                XCTAssertFalse(requests.contains("POST \(path)"))
+            }
+        }
+    }
+
     func testEmbyToneMappingLoadsAdvertisedModesAndSavesFreshFlagsWithoutKey() async throws {
         let path = "/media/System/Configuration/encoding"
         let options = "/media/Encoding/FullToneMapOptions"

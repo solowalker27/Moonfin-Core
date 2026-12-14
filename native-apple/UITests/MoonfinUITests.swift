@@ -2140,6 +2140,173 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyHardwareAccelerationStagesModesAndSavesTheCoupledCodecList() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with isolated Emby hardware acceleration or Jellyfin encoding fixtures.")
+        }
+        struct Receipt: Decodable {
+            struct Payload: Decodable {
+                struct Codec: Decodable, Equatable {
+                    let id: String
+                    let priority: Int
+                    let enabled: Bool
+                    enum CodingKeys: String, CodingKey { case id = "CodecId", priority = "Priority", enabled = "IsEnabled" }
+                }
+                let mode: Int
+                let codecs: [Codec]
+                let downmix: Double
+                let temp: String
+                let softwareToneMap: Bool
+                let hardwareToneMap: Bool
+                let width: Int
+                enum CodingKeys: String, CodingKey {
+                    case mode = "HardwareAccelerationMode", codecs = "CodecConfigurations", downmix = "DownMixAudioBoost"
+                    case temp = "TranscodingTempPath", softwareToneMap = "EnableSoftwareToneMapping"
+                    case hardwareToneMap = "EnableHardwareToneMapping", width = "TranscodingMaxWidth"
+                }
+            }
+            let reads: Int
+            let posts: [Payload]
+            let codecReads: Int?
+            let premiere: Int?
+            let rejected: [String]
+            let otherWrites: [Write]
+            struct Write: Decodable { let method: String }
+        }
+        func call(_ command: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("encoding-fixture/\(command)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> Receipt {
+            try JSONDecoder().decode(Receipt.self, from: try await call("state"))
+        }
+        func savedState(_ count: Int) async throws -> Receipt {
+            for _ in 0..<20 {
+                let receipt = try await state()
+                if receipt.posts.count == count { return receipt }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            return try await state()
+        }
+
+        let emby = fixture.path.hasSuffix("/emby")
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons[emby ? "admin.emby.encoding.open" : "admin.encoding.open"].firstMatch, in: app)
+
+        XCTAssertTrue(app.navigationBars["Transcoding"].waitForExistence(timeout: 10))
+        let mode = app.buttons["admin.emby.encoding.field.HardwareAccelerationMode"].firstMatch
+        if !emby {
+            XCTAssertTrue(app.buttons["admin.encoding.field.HardwareAccelerationType"].waitForExistence(timeout: 10))
+            XCTAssertFalse(mode.exists)
+            let untouched = try await state()
+            XCTAssertTrue(untouched.posts.isEmpty && untouched.rejected.isEmpty && untouched.otherWrites.isEmpty)
+            return
+        }
+        guard mode.waitForExistence(timeout: 10) else {
+            return XCTFail("Emby Transcoding should show its native hardware acceleration mode selector.")
+        }
+        func select(_ label: String) -> Bool {
+            let option = app.buttons[label].firstMatch
+            tap(mode, in: app)
+            if !option.waitForExistence(timeout: 3) {
+                mode.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+            }
+            guard option.waitForExistence(timeout: 5), option.isHittable else { return false }
+            option.tap()
+            return true
+        }
+        func waitForMode(_ label: String) -> Bool {
+            let matches = NSPredicate(format: "value == %@ OR label CONTAINS %@", label, label)
+            return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: matches, object: mode)], timeout: 10) == .completed
+        }
+        let save = app.buttons["admin.emby.encoding.save"].firstMatch
+        let premiere = app.alerts["Emby Premiere required"]
+        XCTAssertTrue(waitForMode("Off"))
+        XCTAssertFalse(save.isEnabled)
+        let original = try await state()
+        XCTAssertEqual(original.codecReads, 0)
+        XCTAssertEqual(original.premiere, 0)
+        guard select("Advanced") else { return XCTFail("Advanced should be a hardware acceleration option.") }
+        XCTAssertTrue(premiere.waitForExistence(timeout: 10))
+        tap(premiere.buttons["Cancel"].firstMatch, in: app)
+        XCTAssertTrue(waitForMode("Off"))
+        XCTAssertFalse(save.isEnabled)
+        let cancelled = try await state()
+        XCTAssertTrue(cancelled.posts.isEmpty)
+        XCTAssertEqual(cancelled.codecReads, 0)
+        XCTAssertEqual(cancelled.premiere, 1)
+
+        guard select("Advanced") else { return XCTFail("Advanced should remain available after cancellation.") }
+        XCTAssertTrue(premiere.waitForExistence(timeout: 10))
+        tap(premiere.buttons["Save anyway"].firstMatch, in: app)
+        XCTAssertTrue(waitForMode("Advanced"))
+        XCTAssertTrue(save.isEnabled)
+        let draft = try await state()
+        XCTAssertTrue(draft.posts.isEmpty)
+        XCTAssertEqual(draft.codecReads, 0)
+        XCTAssertEqual(draft.premiere, 2)
+        _ = try await call("concurrent")
+        tap(save, in: app)
+        let advanced = try await savedState(1)
+        XCTAssertEqual(advanced.reads, 2)
+        XCTAssertEqual(advanced.codecReads, 1)
+        XCTAssertEqual(advanced.premiere, 3)
+        let first = try XCTUnwrap(advanced.posts.first)
+        XCTAssertEqual(first.mode, 2)
+        XCTAssertEqual(first.codecs, [
+            Receipt.Payload.Codec(id: "qsv-h264-dec", priority: 90, enabled: true),
+            Receipt.Payload.Codec(id: "vaapi-h264-dec", priority: 80, enabled: false),
+        ])
+        XCTAssertEqual(first.downmix, 1.25)
+        XCTAssertEqual(first.temp, "/emby/concurrent-cache")
+        XCTAssertTrue(first.softwareToneMap && first.hardwareToneMap)
+        XCTAssertEqual(first.width, 2560)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: mode)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
+
+        guard select("Automatic") else { return XCTFail("Automatic should be offered after saving Advanced.") }
+        XCTAssertTrue(waitForMode("Automatic"))
+        XCTAssertFalse(premiere.exists)
+        let automaticDraft = try await state()
+        XCTAssertEqual(automaticDraft.posts.count, 1)
+        tap(save, in: app)
+        let automatic = try await savedState(2)
+        XCTAssertEqual(automatic.reads, 3)
+        XCTAssertEqual(automatic.posts.last?.mode, 1)
+        XCTAssertEqual(automatic.posts.last?.codecs, [])
+        XCTAssertEqual(automatic.codecReads, advanced.codecReads)
+        XCTAssertEqual(automatic.premiere, advanced.premiere)
+        XCTAssertTrue(automatic.rejected.isEmpty && automatic.otherWrites.isEmpty)
+        let available = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: mode)
+        XCTAssertEqual(XCTWaiter.wait(for: [available], timeout: 10), .completed)
+
+        guard select("Off") else { return XCTFail("Off should remain available in Automatic mode.") }
+        XCTAssertTrue(waitForMode("Off"))
+        _ = try await call("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let revoked = try await state()
+        XCTAssertEqual(revoked.reads, automatic.reads)
+        XCTAssertEqual(revoked.posts.count, automatic.posts.count)
+        XCTAssertEqual(revoked.codecReads, automatic.codecReads)
+        XCTAssertEqual(revoked.premiere, automatic.premiere)
+        XCTAssertTrue(revoked.rejected.isEmpty && revoked.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testEmbyToneMappingUsesAdvertisedControlsAndExplicitPremiereChoice() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

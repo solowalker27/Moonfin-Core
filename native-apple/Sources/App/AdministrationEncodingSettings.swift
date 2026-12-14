@@ -22,7 +22,7 @@ enum AdministrationEncodingProvider: Equatable, Sendable {
                 + Array(AdministrationJellyfinHardwareMode.dependentFields)
         case .emby:
             [.transcodingTempPath, .throttle, .downmixBoost, .subtitleExtraction, .fontExtraction, .embyHevc, .maximumWidth,
-             .embySoftwareToneMapping, .embyHardwareToneMapping]
+             .embySoftwareToneMapping, .embyHardwareToneMapping, .embyHardwareAcceleration, .embyCodecConfigurations]
         }
     }
 
@@ -59,6 +59,8 @@ enum AdministrationEncodingField: String, Sendable {
     case hardwareEncoding = "EnableHardwareEncoding"
     case h264LowPower = "EnableIntelLowPowerH264HwEncoder"
     case hevcLowPower = "EnableIntelLowPowerHevcHwEncoder"
+    case embyHardwareAcceleration = "HardwareAccelerationMode"
+    case embyCodecConfigurations = "CodecConfigurations"
     case embySoftwareToneMapping = "EnableSoftwareToneMapping"
     case embyHardwareToneMapping = "EnableHardwareToneMapping"
     case toneMapping = "EnableTonemapping"
@@ -202,6 +204,7 @@ enum AdministrationEncodingField: String, Sendable {
         case (.hardwareAcceleration, .string(let text)): AdministrationJellyfinHardwareMode(rawValue: text) != nil
         case (.vaapiDevice, .string), (.qsvDevice, .string), (.transcodingTempPath, .string),
              (.fallbackFontPath, .string), (.hardwareDecodingCodecs, .strings): true
+        case (.embyHardwareAcceleration, .integer(let mode)): AdministrationEmbyHardwareMode(rawValue: mode) != nil
         case (.threads, .integer(let count)): Self.threadCounts.contains(count)
         case (.maximumWidth, .integer(let width)): Self.widths.contains(width)
         case (_, .decimal(let number)): number.isFinite && decimalBounds?.contains(number) == true
@@ -215,7 +218,7 @@ enum AdministrationEncodingField: String, Sendable {
         if isSwitch { return .bool(text == "true") }
         return switch self {
         case .h264, .h265, .muxingQueue, .throttleDelay, .segmentKeep: .integer(clampedNumber(text))
-        case .threads, .maximumWidth: Int(text).map(AdministrationConfigurationEdit.integer)
+        case .threads, .maximumWidth, .embyHardwareAcceleration: Int(text).map(AdministrationConfigurationEdit.integer)
         case .downmixBoost: .decimal(Self.clampedDownmix(text, for: provider))
         case .vppBrightness, .vppContrast, .toneDesaturation, .tonePeak, .toneParameter:
             clampedDecimal(text).map(AdministrationConfigurationEdit.decimal)
@@ -249,6 +252,11 @@ struct AdministrationEncodingConfiguration: Sendable {
                 return ""
             }
         }
+        if field == .embyHardwareAcceleration {
+            guard let data = baseline[field] else { return "0" }
+            do { return String(try decoder.decode(Int?.self, from: data) ?? 0) }
+            catch { return "" }
+        }
         if field == .maximumWidth {
             guard let data = baseline[field] else { return "0" }
             if let width = try? decoder.decode(Int.self, from: data) { return String(width) }
@@ -263,6 +271,10 @@ struct AdministrationEncodingConfiguration: Sendable {
         if let number = try? decoder.decode(Int.self, from: data) { return String(number) }
         if let number = try? decoder.decode(Double.self, from: data) { return String(number) }
         return ""
+    }
+
+    var embyHardwareMode: AdministrationEmbyHardwareMode? {
+        Int(text(.embyHardwareAcceleration)).flatMap(AdministrationEmbyHardwareMode.init(rawValue:))
     }
 
     var hardwareCodecs: [String]? {
@@ -295,6 +307,62 @@ struct AdministrationEncodingConfiguration: Sendable {
             return proposed == mode.projectedCodecs(original: hardwareCodecs, draft: proposed)
         }
         return true
+    }
+}
+
+enum AdministrationEmbyHardwareMode: Int, CaseIterable, Sendable {
+    case off = 0
+    case automatic = 1
+    case advanced = 2
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .off: LocalizedStringResource("Off")
+        case .automatic: LocalizedStringResource("Automatic")
+        case .advanced: LocalizedStringResource("Advanced")
+        }
+    }
+}
+
+enum AdministrationEmbyHardwareError: Error {
+    case premiereRequired(AdministrationEmbyHardwareMode)
+}
+
+private struct AdministrationEmbyHardwareCodec: Decodable, Sendable {
+    let id: String?
+    let hardware: Bool?
+    let defaultPriority: Int?
+    let enabledByDefault: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id = "Id", hardware = "IsHardwareCodec", defaultPriority = "DefaultPriority", enabledByDefault = "IsEnabledByDefault"
+    }
+}
+
+private enum AdministrationEmbyCodecPlan {
+    case clear
+    case seed([AdministrationEmbyHardwareCodec])
+
+    func configurations(from saved: Any?) throws -> [[String: Any]] {
+        switch self {
+        case .clear:
+            return []
+        case .seed(let codecs):
+            let original: [[String: Any]]
+            if saved == nil || saved is NSNull {
+                original = []
+            } else {
+                guard let entries = saved as? [[String: Any]] else { throw AdministrationConfigurationError.changed }
+                original = entries
+            }
+            var seen = Set(original.compactMap { $0["CodecId"] as? String })
+            let additions: [[String: Any]] = codecs.compactMap { codec in
+                guard codec.hardware == true, let id = codec.id, !id.isEmpty, seen.insert(id).inserted else { return nil }
+                return ["CodecId": id, "Priority": original.isEmpty ? codec.defaultPriority ?? 0 : 0,
+                        "IsEnabled": original.isEmpty && codec.enabledByDefault == true]
+            }
+            return original + additions
+        }
     }
 }
 
@@ -348,6 +416,32 @@ enum AdministrationEmbyToneMappingError: Error {
 extension ServerAdministrationClient {
     private static let encodingPath = ["System", "Configuration", "encoding"]
 
+    func embyHardwareRequiresPremiere(isCurrent: @escaping CurrentScope = { true }) async throws -> Bool {
+        guard providerKind == .emby else { throw AdministrationConfigurationError.unsupported }
+        struct HardwareStatus: Decodable {
+            let requiresPremiere: Bool?
+            enum CodingKeys: String, CodingKey { case requiresPremiere = "HardwareAccelerationRequiresPremiere" }
+        }
+        let data = try await administrationRequest(path: ["System", "Info"], isCurrent: isCurrent)
+        return try JSONDecoder().decode(HardwareStatus.self, from: data).requiresPremiere == true
+    }
+
+    private func plannedEmbyHardwareCodecs(_ edit: AdministrationConfigurationEdit?,
+                                           from original: AdministrationEncodingConfiguration,
+                                           acknowledged: AdministrationEmbyHardwareMode?,
+                                           isCurrent: @escaping CurrentScope) async throws -> AdministrationEmbyCodecPlan? {
+        guard case .integer(let rawMode)? = edit, let mode = AdministrationEmbyHardwareMode(rawValue: rawMode),
+              mode != original.embyHardwareMode else { return nil }
+        let previous = original.embyHardwareMode ?? .off
+        if previous == .off, mode != .off, try await embyHardwareRequiresPremiere(isCurrent: isCurrent) {
+            let active = try await embyToneMappingPremiereIsActive(isCurrent: isCurrent)
+            guard active || acknowledged == mode else { throw AdministrationEmbyHardwareError.premiereRequired(mode) }
+        }
+        guard mode == .advanced else { return .clear }
+        let data = try await administrationRequest(path: ["Encoding", "CodecInformation", "Video"], isCurrent: isCurrent)
+        return .seed(try JSONDecoder().decode([AdministrationEmbyHardwareCodec].self, from: data))
+    }
+
     func embyToneMappingCapabilities(isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationEmbyToneMappingCapabilities {
         guard providerKind == .emby else { throw AdministrationConfigurationError.unsupported }
         do {
@@ -379,6 +473,7 @@ extension ServerAdministrationClient {
                                    from original: AdministrationEncodingConfiguration,
                                    for provider: AdministrationEncodingProvider = .jellyfin,
                                    embyPremiereAcknowledged: Set<AdministrationEncodingField> = [],
+                                   embyHardwarePremiereAcknowledged: AdministrationEmbyHardwareMode? = nil,
                                    isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationEncodingConfiguration {
         guard AdministrationEncodingProvider(providerKind) == provider else { throw AdministrationConfigurationError.unsupported }
         guard original.provider == provider, original.accountID == currentAccountID,
@@ -412,6 +507,8 @@ extension ServerAdministrationClient {
                 }
             }
         }
+        let codecPlan = try await plannedEmbyHardwareCodecs(edits[.embyHardwareAcceleration], from: original,
+                                                            acknowledged: embyHardwarePremiereAcknowledged, isCurrent: isCurrent)
         for field in AdministrationEncodingField.folderPaths {
             if case .string(let path)? = edits[field], !path.isEmpty {
                 try await validateLibraryFolder(path, writable: field.needsWritableFolder, isCurrent: isCurrent)
@@ -426,6 +523,13 @@ extension ServerAdministrationClient {
             guard current[.hardwareAcceleration] == original.baseline[.hardwareAcceleration] else {
                 throw AdministrationConfigurationError.changed
             }
+        }
+        if let codecPlan {
+            let coupled: [AdministrationEncodingField] = [.embyHardwareAcceleration, .embyCodecConfigurations]
+            let current = try AdministrationConfigurationDocument.fragments(coupled, in: values)
+            guard coupled.allSatisfy({ current[$0] == original.baseline[$0] }) else { throw AdministrationConfigurationError.changed }
+            let key = AdministrationEncodingField.embyCodecConfigurations.rawValue
+            values[key] = try codecPlan.configurations(from: values[key])
         }
         if try AdministrationConfigurationDocument.merge(edits, baseline: original.baseline, into: &values) {
             try await postAdministrationConfiguration(values, to: Self.encodingPath, isCurrent: isCurrent)
@@ -460,6 +564,7 @@ struct AdministrationEncodingSettingsView: View {
 
     private enum PremierePrompt {
         case enable(Field)
+        case hardwareMode(AdministrationEmbyHardwareMode)
         case save(Set<Field>)
     }
 
@@ -486,6 +591,8 @@ struct AdministrationEncodingSettingsView: View {
     @State private var checkingPremiere: Task<Void, Never>?
     @State private var premierePrompt: PremierePrompt?
     @State private var embyPremiereAcknowledged: Set<Field> = []
+    @State private var embyHardwarePremiereRequired: Bool?
+    @State private var embyHardwarePremiereAcknowledged: AdministrationEmbyHardwareMode?
 
     private var edits: [Field: AdministrationConfigurationEdit] {
         guard let original else { return [:] }
@@ -535,6 +642,7 @@ struct AdministrationEncodingSettingsView: View {
                             Section("Paths") { jellyfinPathControls }
                             Section("Streaming") { jellyfinStreamingControls }
                         case .emby:
+                            embyHardwareControls
                             Section { embyControls }
                             embyToneMappingControls
                         }
@@ -592,13 +700,7 @@ struct AdministrationEncodingSettingsView: View {
             Button("Cancel", role: .cancel) {}
             Button("Save anyway") {
                 guard let prompt, isCurrent() else { return }
-                switch prompt {
-                case .enable(let field):
-                    draft[field] = "true"
-                    embyPremiereAcknowledged.insert(field)
-                case .save(let fields):
-                    embyPremiereAcknowledged.formUnion(fields)
-                }
+                applyPremiereChoice(prompt, acknowledged: true)
             }
         } message: {
             Text("This needs an active Emby Premiere subscription. Emby keeps the setting but won't use it until Premiere is active.")
@@ -799,6 +901,31 @@ struct AdministrationEncodingSettingsView: View {
         number(.segmentKeep, LocalizedStringResource("Segment keep (seconds)"))
     }
 
+    @ViewBuilder private var embyHardwareControls: some View {
+        if embyHardwarePremiereRequired != nil {
+            let selected = draft[.embyHardwareAcceleration, default: "0"]
+            let selection = Binding(get: { draft[.embyHardwareAcceleration, default: "0"] }, set: stageEmbyHardwareMode)
+            Section {
+                Picker("Hardware acceleration", selection: selection) {
+                    ForEach(AdministrationEmbyHardwareMode.allCases, id: \.rawValue) { mode in
+                        Text(mode.title).tag(String(mode.rawValue))
+                    }
+                    if Int(selected).flatMap(AdministrationEmbyHardwareMode.init(rawValue:)) == nil {
+                        Text("Select").tag(selected).disabled(true)
+                    }
+                }
+                .disabled(checkingPremiere != nil)
+                .accessibilityIdentifier(identifier(.embyHardwareAcceleration))
+            } header: {
+                Text("Hardware Acceleration")
+            } footer: {
+                if original?.embyHardwareMode == .advanced, selected != String(AdministrationEmbyHardwareMode.advanced.rawValue) {
+                    Text("Saving Off or Automatic clears Advanced hardware codec preferences.")
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var embyControls: some View {
         withHelp(LocalizedStringResource("Where the transcoder keeps its working files. Leave it empty to use the server's data folder.")) {
             folderPath(.transcodingTempPath, LocalizedStringResource("Transcoding temp path"))
@@ -849,19 +976,48 @@ struct AdministrationEncodingSettingsView: View {
             if !enabled { embyPremiereAcknowledged.remove(field) }
             return
         }
+        checkPremiere(.enable(field))
+    }
+
+    private func stageEmbyHardwareMode(_ selected: String) {
+        guard checkingPremiere == nil, premierePrompt == nil, isCurrent(),
+              let embyHardwarePremiereRequired, let raw = Int(selected), let mode = AdministrationEmbyHardwareMode(rawValue: raw) else { return }
+        let previous = Int(draft[.embyHardwareAcceleration, default: "0"]).flatMap(AdministrationEmbyHardwareMode.init(rawValue:))
+        guard previous != mode else { return }
+        if embyHardwarePremiereRequired, (previous ?? .off) == .off, mode != .off {
+            checkPremiere(.hardwareMode(mode))
+        } else {
+            applyPremiereChoice(.hardwareMode(mode), acknowledged: false)
+        }
+    }
+
+    private func checkPremiere(_ prompt: PremierePrompt) {
         checkingPremiere = Task {
             defer { checkingPremiere = nil }
             do {
                 let active = try await client.embyToneMappingPremiereIsActive(isCurrent: isCurrent)
                 guard !Task.isCancelled, isCurrent() else { return }
-                if active { draft[field] = "true" }
-                else { premierePrompt = .enable(field) }
+                if active { applyPremiereChoice(prompt, acknowledged: false) }
+                else { premierePrompt = prompt }
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled, isCurrent() else { return }
                 report(error, saving: true)
             }
+        }
+    }
+
+    private func applyPremiereChoice(_ prompt: PremierePrompt, acknowledged: Bool) {
+        switch prompt {
+        case .enable(let field):
+            draft[field] = "true"
+            if acknowledged { embyPremiereAcknowledged.insert(field) }
+        case .hardwareMode(let mode):
+            draft[.embyHardwareAcceleration] = String(mode.rawValue)
+            embyHardwarePremiereAcknowledged = acknowledged ? mode : nil
+        case .save(let fields):
+            if acknowledged { embyPremiereAcknowledged.formUnion(fields) }
         }
     }
 
@@ -948,6 +1104,7 @@ struct AdministrationEncodingSettingsView: View {
         draftHardwareCodecs = configuration.hardwareCodecs ?? []
         original = configuration
         embyPremiereAcknowledged = []
+        embyHardwarePremiereAcknowledged = nil
         premierePrompt = nil
         issue = nil
     }
@@ -960,6 +1117,8 @@ struct AdministrationEncodingSettingsView: View {
         saved = false
         embyToneMapping = .unavailable
         embyPremiereAcknowledged = []
+        embyHardwarePremiereRequired = nil
+        embyHardwarePremiereAcknowledged = nil
         premierePrompt = nil
         revision += 1
     }
@@ -969,12 +1128,11 @@ struct AdministrationEncodingSettingsView: View {
         do {
             let loaded = try await client.encodingConfiguration(for: provider, isCurrent: isCurrent)
             if provider == .emby {
-                do {
-                    embyToneMapping = try await client.embyToneMappingCapabilities(isCurrent: isCurrent)
-                } catch {
-                    if error is CancellationError { throw error }
-                    if case MediaServerError.http(let status) = error, status == 401 || status == 403 { throw error }
-                    embyToneMapping = .unavailable
+                embyToneMapping = try await optionalEmbyCapability {
+                    try await client.embyToneMappingCapabilities(isCurrent: isCurrent)
+                } ?? .unavailable
+                embyHardwarePremiereRequired = try await optionalEmbyCapability {
+                    try await client.embyHardwareRequiresPremiere(isCurrent: isCurrent)
                 }
             }
             guard !Task.isCancelled, isCurrent() else { return }
@@ -987,11 +1145,21 @@ struct AdministrationEncodingSettingsView: View {
         }
     }
 
+    private func optionalEmbyCapability<Value: Sendable>(_ request: () async throws -> Value) async throws -> Value? {
+        do { return try await request() }
+        catch {
+            if error is CancellationError { throw error }
+            if case MediaServerError.http(let status) = error, status == 401 || status == 403 { throw error }
+            return nil
+        }
+    }
+
     private func save() {
         let changes = edits
         guard let original, saving == nil, checkingPremiere == nil, premierePrompt == nil,
               !changes.isEmpty, isCurrent() else { return }
         let acknowledged = embyPremiereAcknowledged
+        let hardwareAcknowledged = embyHardwarePremiereAcknowledged
         issue = nil
         saved = false
         saving = Task {
@@ -999,6 +1167,7 @@ struct AdministrationEncodingSettingsView: View {
             do {
                 let updated = try await client.saveEncodingConfiguration(changes, from: original,
                                                                           for: provider, embyPremiereAcknowledged: acknowledged,
+                                                                          embyHardwarePremiereAcknowledged: hardwareAcknowledged,
                                                                           isCurrent: isCurrent)
                 guard !Task.isCancelled, isCurrent() else { return }
                 present(updated)
@@ -1006,6 +1175,9 @@ struct AdministrationEncodingSettingsView: View {
             } catch AdministrationEmbyToneMappingError.premiereRequired(let fields) {
                 guard !Task.isCancelled, isCurrent() else { return }
                 premierePrompt = .save(fields)
+            } catch AdministrationEmbyHardwareError.premiereRequired(let mode) {
+                guard !Task.isCancelled, isCurrent() else { return }
+                premierePrompt = .hardwareMode(mode)
             } catch is CancellationError {
                 return
             } catch {
@@ -1023,6 +1195,8 @@ struct AdministrationEncodingSettingsView: View {
             draftHardwareCodecs = []
             embyToneMapping = .unavailable
             embyPremiereAcknowledged = []
+            embyHardwarePremiereRequired = nil
+            embyHardwarePremiereAcknowledged = nil
             premierePrompt = nil
         }
         issue = failure
