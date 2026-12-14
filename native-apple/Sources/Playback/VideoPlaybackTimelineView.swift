@@ -21,6 +21,7 @@ struct VideoTimelineStoryboardSource {
     let sourceDuration: Double?
     let thumbnail: (Double) async -> CGImage?
     let filmstrip: ([Double]) async -> [Double: CGImage]
+    var scrubActions: VideoTimelineScrubActions? = nil
 }
 
 struct VideoTimelineFullStoryboardFrame {
@@ -111,7 +112,7 @@ private struct VideoPlaybackTimelineView: View {
     @State private var target: Double?
     @State private var isEditing = false
     @State private var isSeeking = false
-    @State private var scrubID: UUID?
+    @State private var activeScrub: (id: UUID, actions: VideoTimelineScrubActions)?
     @State private var storyboardFrame: (request: VideoTimelineStoryboardRequest, image: CGImage)?
 
     let layout: VideoPlaybackTimeLayout
@@ -145,7 +146,7 @@ private struct VideoPlaybackTimelineView: View {
                         guard !Task.isCancelled, isEditing else { return }
                         if fullScreen {
                             fullStoryboard?.wrappedValue = image.map {
-                                VideoTimelineFullStoryboardFrame(scope: request.scope, image: $0, scrubID: scrubID)
+                                VideoTimelineFullStoryboardFrame(scope: request.scope, image: $0, scrubID: activeScrub?.id)
                             }
                         } else {
                             storyboardFrame = image.map { (request, $0) }
@@ -226,7 +227,7 @@ private struct VideoPlaybackTimelineView: View {
                         .accessibilityIdentifier("playback.videoTimeline.storyboard")
                         .position(x: Self.trackInset + frame.midX, y: previewTop + frame.midY)
                         .onAppear {
-                            if isEditing, let scrubID { scrubActions?.previewReady(scrubID) }
+                            if isEditing, let activeScrub { activeScrub.actions.previewReady(activeScrub.id) }
                         }
                 }
             }
@@ -266,7 +267,7 @@ private struct VideoPlaybackTimelineView: View {
         isEditing = active
         onInteraction(.drag(active))
         if active {
-            scrubID = scrubActions?.begin()
+            if let scrubActions, let id = scrubActions.begin() { activeScrub = (id, scrubActions) }
         } else {
             clearStoryboard()
             if target == nil { cancelScrub() }
@@ -280,8 +281,8 @@ private struct VideoPlaybackTimelineView: View {
     }
 
     private func cancelScrub() {
-        if let scrubID { scrubActions?.cancel(scrubID) }
-        scrubID = nil
+        if let activeScrub { activeScrub.actions.cancel(activeScrub.id) }
+        activeScrub = nil
     }
 
     private func updateTarget(_ position: Double) {
@@ -293,10 +294,10 @@ private struct VideoPlaybackTimelineView: View {
         guard let target, !isSeeking else { return }
         isSeeking = true
         onInteraction(.controls)
-        let scrub = scrubID
-        scrubID = nil
+        let scrub = activeScrub
+        activeScrub = nil
         Task {
-            if let scrub, let scrubActions { await scrubActions.seek(scrub, target) }
+            if let scrub { await scrub.actions.seek(scrub.id, target) }
             else { await seek(target) }
             self.target = nil
             isSeeking = false
@@ -402,6 +403,8 @@ struct VideoPlaybackTimeSettingsView: View {
                 .pickerStyle(.menu)
                 .accessibilityValue(Text(mode.wrappedValue.title))
                 .accessibilityIdentifier("settings.videoTimeline.plexPreviewStyle")
+                Toggle("Pause While Scrubbing", isOn: selection(\.pauseWhileScrubbing))
+                    .accessibilityIdentifier("settings.videoTimeline.pauseWhileScrubbing")
             }
         }
     }

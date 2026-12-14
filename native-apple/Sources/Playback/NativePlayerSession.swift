@@ -258,6 +258,23 @@ final class NativePlayerSession {
     @ObservationIgnored private var navigationClient: PlaybackNavigationClient?
     @ObservationIgnored private var navigationImageGenerator: AVAssetImageGenerator?
     @ObservationIgnored private var navigationResumeRate: Float?
+    #if os(iOS)
+    private struct PlexTimelineScrub {
+        let id = UUID()
+        let generation: Int
+        let sessionID: String
+        let sourceID: String
+        let rate: Float
+    }
+    @ObservationIgnored private var plexTimelineScrub: PlexTimelineScrub?
+    #endif
+
+    private var hasTemporaryNavigationPause: Bool {
+        #if os(iOS)
+        if plexTimelineScrub != nil { return true }
+        #endif
+        return navigationResumeRate != nil
+    }
     @ObservationIgnored private var unpauseRewindPosition: Double?
     @ObservationIgnored private var audiobookSleepTimer = AudiobookSleepTimer()
     @ObservationIgnored private var audiobookSleepFinishedAt: Double?
@@ -598,7 +615,7 @@ final class NativePlayerSession {
     }
 
     func setVideoPlaybackSpeed(_ speed: PlaybackVideoSpeed) {
-        guard !seeking, navigationResumeRate == nil, videoPlaybackSpeedOptions.contains(speed),
+        guard !seeking, !hasTemporaryNavigationPause, videoPlaybackSpeedOptions.contains(speed),
               videoPlaybackSpeed != speed else { return }
         #if MOONFIN_AETHER_COMPATIBILITY
         if let playback = compatibilityPlayback {
@@ -1117,7 +1134,47 @@ final class NativePlayerSession {
         }, filmstrip: { [weak self] positions in
             await self?.plexIndexedFilmstrip(at: positions, sessionID: sessionID, sourceID: sourceID,
                                              isCurrentProfile: isCurrentProfile) ?? [:]
-        })
+        }, scrubActions: VideoTimelineScrubActions(begin: { [weak self] in
+            guard isCurrentProfile() else { return nil }
+            return self?.beginPlexTimelineScrub(sessionID: sessionID, sourceID: sourceID)
+        }, previewReady: { _ in }, seek: { [weak self] id, position in
+            guard let self else { return }
+            if isCurrentProfile(), let scrub = plexTimelineScrub, scrub.id == id, isCurrentPlexTimelineScrub(scrub) {
+                await seekFromNavigation(to: position)
+            }
+            finishPlexTimelineScrub(id, isCurrentProfile: isCurrentProfile())
+        }, cancel: { [weak self] id in
+            self?.finishPlexTimelineScrub(id, isCurrentProfile: isCurrentProfile())
+        }))
+    }
+
+    private func beginPlexTimelineScrub(sessionID: String, sourceID: String) -> UUID? {
+        guard !hasTemporaryNavigationPause, !isLoading, !seeking, !isFinished, prompt == nil,
+              player.currentItem != nil, player.timeControlStatus != .paused,
+              let stream, stream.sessionID == sessionID, stream.sourceID == sourceID,
+              stream.plexMedia?.indexedPreviewPath(itemID: request.itemID, sourcePosition: navigationPosition) != nil else {
+            return nil
+        }
+        let rate = player.rate > 0 ? player.rate : player.defaultRate
+        let scrub = PlexTimelineScrub(generation: generation, sessionID: sessionID, sourceID: sourceID, rate: rate)
+        plexTimelineScrub = scrub
+        unpauseRewindPosition = nil
+        player.pause()
+        return scrub.id
+    }
+
+    private func isCurrentPlexTimelineScrub(_ scrub: PlexTimelineScrub) -> Bool {
+        scrub.generation == generation && stream?.sessionID == scrub.sessionID && stream?.sourceID == scrub.sourceID
+    }
+
+    private func finishPlexTimelineScrub(_ id: UUID, isCurrentProfile: Bool) {
+        guard let scrub = plexTimelineScrub, scrub.id == id else { return }
+        defer { plexTimelineScrub = nil }
+        guard !Task.isCancelled, isCurrentProfile, isCurrentPlexTimelineScrub(scrub),
+              !isLoading, !seeking, !isFinished, prompt == nil, navigationResumeRate == nil,
+              player.currentItem != nil, player.timeControlStatus == .paused else { return }
+        unpauseRewindPosition = nil
+        player.playImmediately(atRate: scrub.rate)
     }
 
     private func plexIndexedFilmstrip(at positions: [Double], sessionID: String, sourceID: String,
@@ -1242,6 +1299,9 @@ final class NativePlayerSession {
         navigationImageGenerator?.cancelAllCGImageGeneration()
         navigationImageGenerator = nil
         navigationResumeRate = nil
+        #if os(iOS)
+        plexTimelineScrub = nil
+        #endif
         navigation = PlaybackNavigationMetadata()
         currentAudioChapter = nil
         confirmedMusicLibrary = false
@@ -1819,7 +1879,7 @@ final class NativePlayerSession {
                     }
                     self.updateLivePlaybackIntent()
                     guard !self.isLoading, !self.seeking, !self.isFinished,
-                          self.prompt == nil, self.navigationResumeRate == nil else { return }
+                          self.prompt == nil, !self.hasTemporaryNavigationPause else { return }
                     self.considerUnpauseRewind()
                     if self.player.rate == 0 { self.onActivity?() }
                 }

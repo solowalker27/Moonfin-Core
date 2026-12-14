@@ -61,6 +61,8 @@ For Plex Filmstrip add `MOONFIN_STOCK_PLEX_TIMELINE_FILMSTRIP=YES` to the fixtur
 
 For Plex Full Screen add `MOONFIN_STOCK_PLEX_TIMELINE_FULL_SCREEN=YES` to the fixture and both Xcode test targets. Seed the disposable profile, then run `NativeMediaTrackUITests/testStockPlexFullScreenPreviewFitsAboveThePictureAndBelowNativeTransport`. The signed test holds a cross-file drag in both directions, checks the fitted stock image and its black letterbox, and checks that AVKit’s Play control and Moonfin’s Close control stay visible. Releasing the drag removes the preview and keeps the original title clock.
 
+For Plex Pause While Scrubbing use `MOONFIN_STOCK_PLEX_TIMELINE_SCRUB_PAUSE=on` or `off` in the fixture and both Xcode test targets. Seed the disposable profile and run `NativeMediaTrackUITests/testStockPlexPauseWhileScrubbingPreservesTheOriginalTransportState`. The generated video has a small moving marker away from the thumbnail. The test samples that marker while the drag is held, checks both settings, and verifies that releasing a cross-file seek resumes playing video and keeps previously paused video paused.
+
 ## Remote playback device Search
 
 Run `python3 native-apple/Integration/run-remote-control-fixture.py --search` and set `TEST_RUNNER_MOONFIN_REMOTE_SEARCH_FIXTURE_URL` to the printed loopback address for `RemoteControlUITests/testRemoteSearchUsesTheKeyboardAndTargetsOnlyTheExplicitlySelectedDevice`. The fixture offers a Moonfin receiver for live replacements, a standard receiver for explicit Send, and a receiver with only one required capability.

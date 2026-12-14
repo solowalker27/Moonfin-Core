@@ -391,10 +391,12 @@ struct NativePlayerView: View {
         }
         #if os(iOS)
         .overlay {
+            let storyboard = plexTimelineStoryboard
             VideoPlaybackTimelineOverlay(accountID: session.request.accountID, isVisible: showsVideoTimeline,
                                          sample: videoTimelineSample,
                                          seek: { await session.seekFromNavigation(to: $0) },
-                                         storyboard: plexTimelineStoryboard,
+                                         storyboard: storyboard,
+                                         scrubActions: usesPictureInPictureSurface && !hasCompatibilityPlayback ? storyboard?.scrubActions : nil,
                                          fullStoryboard: $fullPlexStoryboardFrame,
                                          onInteraction: playerSurfaceInteracted)
         }

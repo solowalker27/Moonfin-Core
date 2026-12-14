@@ -819,6 +819,19 @@ final class NativeMediaTrackUITests: XCTestCase {
         try await verifyStockPlexTimelinePreview(mode: .fullScreen)
     }
 
+    @MainActor
+    func testStockPlexPauseWhileScrubbingPreservesTheOriginalTransportState() async throws {
+        guard let setting = ProcessInfo.processInfo.environment["MOONFIN_STOCK_PLEX_TIMELINE_SCRUB_PAUSE"],
+              let policy = StockPlexScrubPausePolicy(rawValue: setting) else {
+            throw XCTSkip("Run the disposable Plex fixture with its moving source marker.")
+        }
+        try await verifyStockPlexTimelinePreview(mode: .single, scrubPause: policy)
+    }
+
+    private enum StockPlexScrubPausePolicy: String {
+        case on, off
+    }
+
     private enum StockPlexPreviewMode {
         case single, filmstrip, fullScreen
 
@@ -832,7 +845,8 @@ final class NativeMediaTrackUITests: XCTestCase {
     }
 
     @MainActor
-    private func verifyStockPlexTimelinePreview(mode: StockPlexPreviewMode) async throws {
+    private func verifyStockPlexTimelinePreview(mode: StockPlexPreviewMode,
+                                                scrubPause: StockPlexScrubPausePolicy? = nil) async throws {
         let filmstrip = mode == .filmstrip
         let fullScreen = mode == .fullScreen
         let environment = ProcessInfo.processInfo.environment
@@ -861,7 +875,7 @@ final class NativeMediaTrackUITests: XCTestCase {
         app.launchArguments += ["-maximumBitrate", capped ? "8000000" : "0"]
         if filmstrip { app.launchArguments += ["-playback.skipForwardSeconds", "60"] }
         app.launch()
-        if !capped || mode != .single {
+        if (scrubPause == nil && (!capped || mode != .single)) || scrubPause == .off {
             tap(destination("Settings", in: app), in: app)
             let search = app.searchFields.firstMatch
             tap(search, in: app)
@@ -870,11 +884,21 @@ final class NativeMediaTrackUITests: XCTestCase {
             let preview = app.switches["settings.videoTimeline.plexSeekPreview"]
             XCTAssertTrue(preview.waitForExistence(timeout: 5), app.debugDescription)
             XCTAssertEqual(preview.value as? String, "1")
-            let control = preview.switches.firstMatch
-            tap(control.exists ? control : preview, in: app)
-            XCTAssertEqual(preview.value as? String, "0")
-            tap(control.exists ? control : preview, in: app)
-            XCTAssertEqual(preview.value as? String, "1")
+            if scrubPause == nil {
+                let control = preview.switches.firstMatch
+                tap(control.exists ? control : preview, in: app)
+                XCTAssertEqual(preview.value as? String, "0")
+                tap(control.exists ? control : preview, in: app)
+                XCTAssertEqual(preview.value as? String, "1")
+            }
+            if scrubPause == .off {
+                let pause = app.switches["settings.videoTimeline.pauseWhileScrubbing"]
+                XCTAssertTrue(pause.waitForExistence(timeout: 5), "The Plex profile needs Pause While Scrubbing.")
+                XCTAssertEqual(pause.value as? String, "1")
+                let control = pause.switches.firstMatch
+                tap(control.exists ? control : pause, in: app)
+                XCTAssertEqual(pause.value as? String, "0")
+            }
             if mode != .single {
                 let style = app.buttons["settings.videoTimeline.plexPreviewStyle"]
                 XCTAssertTrue(style.waitForExistence(timeout: 5), "Plex needs a preview layout picker.")
@@ -899,21 +923,24 @@ final class NativeMediaTrackUITests: XCTestCase {
         if !slider.exists { picture.tap() }
         XCTAssertTrue(slider.waitForExistence(timeout: 8))
         let nativePause = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Pause")).firstMatch
-        if !nativePause.isHittable { picture.tap() }
-        let transport: XCUICoordinate
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            XCTAssertTrue(nativePause.waitForExistence(timeout: 5))
-            let frame = nativePause.frame
-            XCTAssertFalse(frame.isEmpty)
-            transport = app.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: frame.midX, dy: frame.midY))
-        } else {
-            transport = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        }
-        transport.tap()
         let nativePlay = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Play")).firstMatch
-        if !nativePlay.waitForExistence(timeout: 2), nativePause.isHittable { transport.tap() }
-        XCTAssertTrue(nativePlay.waitForExistence(timeout: 5))
+        func pauseTransport() {
+            if !nativePause.isHittable { picture.tap() }
+            let transport: XCUICoordinate
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                XCTAssertTrue(nativePause.waitForExistence(timeout: 5))
+                let frame = nativePause.frame
+                XCTAssertFalse(frame.isEmpty)
+                transport = app.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+            } else {
+                transport = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            }
+            transport.tap()
+            if !nativePlay.waitForExistence(timeout: 2), nativePause.isHittable { transport.tap() }
+            XCTAssertTrue(nativePlay.waitForExistence(timeout: 5))
+        }
+        if scrubPause == nil { pauseTransport() }
 
         let totalSeconds = Double(title.duration) / 1_000
         func seconds(_ text: String?) -> Int? {
@@ -928,6 +955,24 @@ final class NativeMediaTrackUITests: XCTestCase {
             XCTAssertLessThan(initial, Int(totalSeconds))
         } else {
             XCTAssertLessThan(initial, title.offset / 1_000)
+        }
+
+        func advances(from earlier: Int) -> XCTNSPredicateExpectation {
+            XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard slider.exists, let now = seconds(slider.value as? String) else { return false }
+                return now > earlier
+            }, object: nil)
+        }
+        func waitForAdvancingClock(from earlier: Int, attempts: Int) -> Bool {
+            for _ in 0..<attempts {
+                if !slider.exists { picture.tap() }
+                if XCTWaiter.wait(for: [advances(from: earlier)], timeout: 2.5) == .completed { return true }
+            }
+            return false
+        }
+        if scrubPause != nil {
+            XCTAssertTrue(waitForAdvancingClock(from: initial, attempts: 6),
+                          "The stock video must be playing before starting the first scrub.")
         }
 
         func rgbPixels(_ image: CGImage, width: Int, height: Int) throws -> [UInt8] {
@@ -954,7 +999,7 @@ final class NativeMediaTrackUITests: XCTestCase {
             if yellow {
                 let yellowFrame = red > bright && green > bright && abs(red - green) < 45 && blue < 65
                 let maroonFrame = red >= (fullScreen ? 45 : 100) && green < 40 && blue < 40
-                return yellowFrame || ((filmstrip || fullScreen) && maroonFrame)
+                return yellowFrame || ((filmstrip || fullScreen || scrubPause != nil) && maroonFrame)
             }
             return red < 65 && green > bright && blue > bright && abs(green - blue) < 45
         }
@@ -995,12 +1040,25 @@ final class NativeMediaTrackUITests: XCTestCase {
             }
         }
 
+        func movingMarkerWhitePixels(_ image: CGImage) throws -> Int {
+            let pictureHeight = app.frame.width * 9 / 16
+            let region = CGRect(x: app.frame.width * 0.127, y: app.frame.midY + pictureHeight * 0.246,
+                                width: app.frame.width * 0.247, height: pictureHeight * 0.105)
+            let pixels = try rgbPixels(cropped(image, within: region), width: 96, height: 40)
+            return stride(from: 0, to: pixels.count, by: 4).filter { index in
+                let red = Int(pixels[index]), green = Int(pixels[index + 1]), blue = Int(pixels[index + 2])
+                return red > 125 && green > 125 && blue > 125 && abs(red - green) < 22 && abs(green - blue) < 22
+            }.count
+        }
+
         let forwardTarget = UIDevice.current.userInterfaceIdiom == .pad ? 0.84 : 0.77
         let checks: [(String, Double, Bool, Int)] = [("forward", forwardTarget, true, title.parts[1]),
                                                       ("backward", 0.42, false, title.parts[0])]
         let startsInSecondFile = UIDevice.current.userInterfaceIdiom == .pad && initial >= title.offset / 1_000
         let orderedChecks = startsInSecondFile ? Array(checks.reversed()) : checks
-        for (phase, target, yellow, expectedPart) in orderedChecks {
+        for (index, (phase, target, yellow, expectedPart)) in orderedChecks.enumerated() {
+            let wasPlaying = index == 0
+            if scrubPause != nil && !wasPlaying { pauseTransport() }
             let current = try XCTUnwrap(seconds(slider.value as? String))
             let frame = slider.frame
             let nativeTransportFrame = fullScreen ? nativePlay.frame : .zero
@@ -1027,6 +1085,22 @@ final class NativeMediaTrackUITests: XCTestCase {
                 XCTAssertGreaterThan(try previewPixels(screenshot, within: previewArea, yellow: yellow), 60,
                                      "The rendered preview must come from the target file.")
             }
+            if let scrubPause {
+                var motion = [try movingMarkerWhitePixels(screenshot)]
+                for index in 1...3 {
+                    let url = inspector.appending(path: "fixture/motion/\(phase)/\(index)")
+                    let (bytes, response) = try await URLSession.shared.data(from: url)
+                    XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+                    motion.append(try movingMarkerWhitePixels(XCTUnwrap(UIImage(data: bytes)?.cgImage)))
+                }
+                let shift = try XCTUnwrap(motion.max()) - XCTUnwrap(motion.min())
+                print("Plex moving marker during \(phase), preference \(scrubPause.rawValue): \(motion)")
+                if scrubPause == .on || !wasPlaying {
+                    XCTAssertLessThan(shift, 25, "The actual video must remain paused while scrubbing.")
+                } else {
+                    XCTAssertGreaterThan(shift, 100, "The actual video must move when pause while scrubbing is off.")
+                }
+            }
             let requestPath = filmstrip ? "fixture/preview-requests/\(phase)" : "fixture/preview-requests"
             let (requestBytes, _) = try await URLSession.shared.data(from: inspector.appending(path: requestPath))
             let requests = try JSONDecoder().decode([[Int]].self, from: requestBytes)
@@ -1039,7 +1113,7 @@ final class NativeMediaTrackUITests: XCTestCase {
                     fileTwo.contains { later in abs(title.offset + later[1] - earlier[1] - 60_000) <= 1 }
                 }, "Neighbors must resolve from the same whole-title time at the configured 60-second interval.")
             }
-            let receipt = try XCTUnwrap(requests.last { $0.count == 2 && $0[0] == expectedPart && (filmstrip || fullScreen || $0[1] >= 10_000) })
+            let receipt = try XCTUnwrap(requests.last { $0.count == 2 && $0[0] == expectedPart && (filmstrip || fullScreen || scrubPause != nil || $0[1] >= 10_000) })
             let heldTarget = Double(receipt[1] + (yellow ? title.offset : 0)) / 1_000
             let landed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 guard slider.exists, let elapsed = seconds(slider.value as? String) else { return false }
@@ -1053,6 +1127,18 @@ final class NativeMediaTrackUITests: XCTestCase {
             XCTAssertEqual(seconds(total.label), Int(totalSeconds))
             XCTAssertFalse(app.images["playback.videoTimeline.storyboard"].exists)
             XCTAssertFalse(app.images["playback.videoTimeline.storyboard.full"].exists)
+            if scrubPause != nil {
+                let current = try XCTUnwrap(elapsed)
+                if wasPlaying {
+                    XCTAssertTrue(waitForAdvancingClock(from: current, attempts: 4),
+                                  "A playing video's original source clock must resume after the seek.")
+                } else {
+                    let movement = advances(from: current)
+                    movement.isInverted = true
+                    XCTAssertEqual(XCTWaiter.wait(for: [movement], timeout: 2.5), .completed,
+                                   "An already-paused video's original source clock must stay paused after the seek.")
+                }
+            }
         }
         let close = app.buttons["playback-close"]
         if !close.isHittable { picture.tap() }

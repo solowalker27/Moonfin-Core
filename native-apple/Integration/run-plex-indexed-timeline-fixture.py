@@ -25,7 +25,7 @@ def run(*args):
     return subprocess.check_output(args, stderr=subprocess.PIPE)
 
 
-def create_stack(scratch, direct):
+def create_stack(scratch, direct, moving_marker):
     movies = scratch / 'movies'
     stem = f'{MOVIE} (2026)'
     folder = movies / stem
@@ -34,9 +34,14 @@ def create_stack(scratch, direct):
     for index, (before, after, duration) in enumerate(clips, 1):
         extension = 'mp4' if direct else 'mkv'
         output = folder / f'{stem} - pt{index}.{extension}'
+        filters = [f"drawbox=x=0:y=0:w=iw:h=ih:color={after}:t=fill:enable='gte(t,10)'"]
+        if moving_marker:
+            for bit, x in enumerate((0.13, 0.149, 0.184, 0.251)):
+                width = 0.015 * (1 << bit)
+                filters.append(f"drawbox=x=iw*{x}:y=ih*0.74:w=iw*{width}:h=ih*0.13:color=white:t=fill:enable='bitand(floor(t*8),{1 << bit})'")
         run('ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', f'color=c={before}:s=960x540:r=24',
             '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', str(duration),
-            '-vf', f"drawbox=x=0:y=0:w=iw:h=ih:color={after}:t=fill:enable='gte(t,10)'",
+            '-vf', ','.join(filters),
             '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '48', '-pix_fmt', 'yuv420p',
             '-c:a', 'aac', *(['-movflags', '+faststart'] if direct else []), str(output))
     return movies
@@ -54,7 +59,8 @@ def main():
     direct = os.environ.get('MOONFIN_STOCK_PLEX_TIMELINE_DIRECT') == 'YES'
     filmstrip = os.environ.get('MOONFIN_STOCK_PLEX_TIMELINE_FILMSTRIP') == 'YES'
     full_screen = os.environ.get('MOONFIN_STOCK_PLEX_TIMELINE_FULL_SCREEN') == 'YES'
-    movies = create_stack(scratch, direct)
+    moving_marker = os.environ.get('MOONFIN_STOCK_PLEX_TIMELINE_SCRUB_PAUSE') in ('on', 'off')
+    movies = create_stack(scratch, direct, moving_marker)
     print('Generated fixtures:', movies, flush=True)
 
     with tempfile.TemporaryDirectory(prefix='owned-plex-config-', dir=scratch) as temp:
@@ -185,7 +191,7 @@ def main():
                 end = time.monotonic() + 16
                 while time.monotonic() < end:
                     requests = preview_requests(start)
-                    matches = [value for value in requests if value[0] == expected_part and (filmstrip or full_screen or value[1] >= 10_000)]
+                    matches = [value for value in requests if value[0] == expected_part and (filmstrip or full_screen or moving_marker or value[1] >= 10_000)]
                     if filmstrip:
                         earlier = [ms for part, ms in requests if part == int(parts[0]['id']) and ms >= 10_000]
                         later = [ms for part, ms in requests if part == int(parts[1]['id'])]
@@ -198,6 +204,11 @@ def main():
                         frame = scratch / f'{phase}-held-preview.png'
                         run('xcrun', 'simctl', 'io', device, 'screenshot', '--type=png', str(frame))
                         print('Captured held stock preview for', phase, matches[-1], flush=True)
+                        if moving_marker:
+                            for index, delay in enumerate((0.31, 0.43, 0.51), 1):
+                                time.sleep(delay)
+                                sample = scratch / f'{phase}-held-motion-{index}.png'
+                                run('xcrun', 'simctl', 'io', device, 'screenshot', '--type=png', str(sample))
                         return
                     time.sleep(0.05)
 
@@ -235,6 +246,14 @@ def main():
                         if phase not in armed_offsets:
                             return self.send_error(404)
                         return self.body(json.dumps(preview_requests(armed_offsets[phase])).encode())
+                    if moving_marker and incoming.path.startswith('/fixture/motion/'):
+                        motion = re.fullmatch(r'/fixture/motion/(forward|backward)/([1-3])', incoming.path)
+                        if not motion:
+                            return self.send_error(400)
+                        frame = scratch / f'{motion[1]}-held-motion-{motion[2]}.png'
+                        if not frame.exists():
+                            return self.send_error(404)
+                        return self.body(frame.read_bytes(), 'image/png')
                     if incoming.path.startswith('/fixture/capture/'):
                         phase = incoming.path.rsplit('/', 1)[-1]
                         if phase not in expected_parts:

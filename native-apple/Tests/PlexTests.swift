@@ -477,4 +477,56 @@ final class PlexTests: XCTestCase {
         XCTAssertEqual(finalReads, reads)
     }
 
+    @MainActor
+    func testStockPlexScrubRestoresThePlaybackRateOnlyInTheAuthorizedLogicalSession() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["MOONFIN_STOCK_PLEX_TIMELINE_SCRUB_PAUSE"] != nil,
+              let endpoint = env["MOONFIN_STOCK_PLEX_TIMELINE_URL"].flatMap(URL.init(string:)),
+              let inspector = env["MOONFIN_STOCK_PLEX_TIMELINE_INSPECTOR"].flatMap(URL.init(string:)),
+              endpoint.scheme == "http", endpoint.host() == "127.0.0.1",
+              inspector.scheme == "http", inspector.host() == "127.0.0.1" else {
+            throw XCTSkip("Run the disposable Plex fixture with its moving source marker.")
+        }
+        struct Movie: Decodable {
+            let item: String
+            let offset: Int
+        }
+        let (data, _) = try await URLSession.shared.data(from: inspector.appending(path: "fixture/title"))
+        let movie = try JSONDecoder().decode(Movie.self, from: data)
+        let server = ServerSession(baseURL: endpoint, serverName: "Moonfin Stock Timeline Audit", kind: .plex,
+            userID: "plex-stock-timeline", userName: "Generated fixture", token: "disposable-sidecar-token", deviceID: "moonfin-stock-timeline")
+        let request = PlaybackRequest(title: "Generated fixture", itemID: movie.item, serverURL: endpoint,
+            userID: server.userID, authorization: server.authorization, accessToken: server.token, usesJellyfinEDL: false,
+            resumeTicks: 630_000_000, deviceID: server.deviceID,
+            maxStreamingBitrate: env["MOONFIN_STOCK_PLEX_TIMELINE_DIRECT"] == "YES" ? nil : 8_000_000,
+            serverKind: .plex, accountID: server.accountID, unpauseRewind: .ten)
+        let session = NativePlayerSession(request: request)
+        defer { session.stop() }
+        await session.start()
+        var profileIsCurrent = true
+        let storyboard = try XCTUnwrap(session.plexTimelineStoryboard { profileIsCurrent })
+        let actions = try XCTUnwrap(storyboard.scrubActions)
+        session.player.playImmediately(atRate: 1.25)
+        let drag = try XCTUnwrap(actions.begin())
+        XCTAssertEqual(session.player.timeControlStatus, .paused)
+        let sought = Double(movie.offset) / 1_000 + 22.75
+        await actions.seek(drag, sought)
+        XCTAssertNil(session.prompt)
+        XCTAssertEqual(session.player.rate, 1.25, accuracy: 0.01)
+        XCTAssertEqual(session.navigationPosition, sought, accuracy: 0.35)
+
+        session.player.pause()
+        XCTAssertNil(actions.begin())
+        await session.seekFromNavigation(to: 63)
+        XCTAssertEqual(session.navigationPosition, 63, accuracy: 0.35)
+        XCTAssertEqual(session.player.timeControlStatus, .paused)
+
+        session.player.playImmediately(atRate: 1)
+        let stale = try XCTUnwrap(actions.begin())
+        profileIsCurrent = false
+        actions.cancel(stale)
+        XCTAssertEqual(session.player.timeControlStatus, .paused)
+        XCTAssertEqual(session.navigationPosition, 63, accuracy: 0.35)
+    }
+
 }
