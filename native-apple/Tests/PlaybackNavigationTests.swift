@@ -531,4 +531,19 @@ final class PlaybackNavigationTests: XCTestCase {
         XCTAssertEqual(VideoPlaybackTimePreferences(data: reopened.data).layout(for: "first"), previous)
     }
 
+    func testPlexSeekPreviewIsAnIndependentProfileOptIn() throws {
+        let previous = Data(#"{"old":{"enabled":"true","storyboardMode":"single"}}"#.utf8)
+        var preferences = VideoPlaybackTimePreferences(data: previous)
+        XCTAssertTrue(preferences.layout(for: "old").isEnabled)
+        XCTAssertFalse(preferences.layout(for: "old").plexSeekPreview)
+        var personal = preferences.layout(for: "plex")
+        personal.isEnabled = true
+        personal.plexSeekPreview = true
+        preferences.set(personal, for: "plex")
+        let stored = VideoPlaybackTimePreferences(data: preferences.data)
+        XCTAssertTrue(stored.layout(for: "plex").plexSeekPreview)
+        XCTAssertFalse(stored.layout(for: "old").plexSeekPreview)
+        XCTAssertFalse(stored.layout(for: nil).plexSeekPreview)
+    }
+
 }

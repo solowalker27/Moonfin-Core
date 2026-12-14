@@ -96,6 +96,58 @@ final class PlexMultipartTests: XCTestCase {
         XCTAssertEqual(timeline["duration"], "180046")
     }
 
+    func testIndexedPlexPreviewResolvesTheExactVersionFileAndSourceTime() throws {
+        let metadata = """
+        {"MediaContainer":{"Metadata":[{"type":"movie","ratingKey":"23070","Media":[
+          {"id":31042,"Part":[
+            {"id":401,"key":"/library/parts/401/a.mkv","duration":20021,"indexes":"sd"},
+            {"id":402,"key":"/library/parts/402/b.mkv","duration":24021,"indexes":"sd"}]},
+          {"id":31043,"duration":19000,"Part":[
+            {"id":403,"key":"/library/parts/403/alternate.mkv","duration":19000,"indexes":"sd"}]}
+        ]}]}}
+        """
+        func media(_ metadata: String, source: String = "31042") throws -> PlexCatalog.Playable {
+            try PlexCatalog.decodePlayback(Data(metadata.utf8), preferredID: source)
+        }
+        let split = try media(metadata)
+        XCTAssertEqual(split.indexedPreviewPath(itemID: "23070", sourcePosition: 0), "/library/parts/401/indexes/sd/0")
+        XCTAssertEqual(split.indexedPreviewPath(itemID: "23070", sourcePosition: 20.020), "/library/parts/401/indexes/sd/20020")
+        XCTAssertEqual(split.indexedPreviewPath(itemID: "23070", sourcePosition: 20.021), "/library/parts/402/indexes/sd/0")
+        XCTAssertEqual(split.indexedPreviewPath(itemID: "23070", sourcePosition: 34.021), "/library/parts/402/indexes/sd/14000")
+        XCTAssertEqual(split.indexedPreviewPath(itemID: "23070", sourcePosition: 44.042), "/library/parts/402/indexes/sd/24020")
+        XCTAssertNil(split.indexedPreviewPath(itemID: "23071", sourcePosition: 20.021))
+        for invalid in [-1, Double.nan, Double.infinity, 44.043] {
+            XCTAssertNil(split.indexedPreviewPath(itemID: "23070", sourcePosition: invalid))
+        }
+        let alternate = try media(metadata, source: "31043")
+        XCTAssertEqual(alternate.indexedPreviewPath(itemID: "23070", sourcePosition: 14), "/library/parts/403/indexes/sd/14000")
+        let unindexed = try media(metadata.replacingOccurrences(of: #""duration":24021,"indexes":"sd""#,
+                                                                 with: #""duration":24021,"indexes":"other""#))
+        XCTAssertEqual(unindexed.indexedPreviewPath(itemID: "23070", sourcePosition: 14), "/library/parts/401/indexes/sd/14000")
+        XCTAssertNil(unindexed.indexedPreviewPath(itemID: "23070", sourcePosition: 34.021))
+        let duplicates = try media(metadata.replacingOccurrences(of: #""id":31043"#, with: #""id":31042"#))
+        XCTAssertNil(duplicates.indexedPreviewPath(itemID: "23070", sourcePosition: 14))
+        let arbitrary = try media(metadata.replacingOccurrences(of: "/library/parts/402/b.mkv", with: "https://elsewhere.example/library/parts/402/b.mkv"))
+        XCTAssertNil(arbitrary.indexedPreviewPath(itemID: "23070", sourcePosition: 14))
+    }
+
+    func testIndexedPlexPreviewRejectsUnauthorizedAndRedirectedImages() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let inspector = env["MOONFIN_STOCK_PLEX_TIMELINE_INSPECTOR"].flatMap(URL.init(string:)),
+              inspector.scheme == "http", inspector.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable preview denial fixture.")
+        }
+        for path in ["fixture/redirect", "fixture/unauthorized"] {
+            var request = URLRequest(url: inspector.appending(path: path))
+            PlexLinkClient.configure(&request, deviceID: "preview-denial-fixture", token: "disposable-sidecar-token")
+            let image = await PlaybackNavigationImages.indexedPlex(request)
+            XCTAssertNil(image)
+        }
+        let (receipt, _) = try await URLSession.shared.data(from: inspector.appending(path: "fixture/denied-receipt"))
+        let attempts = try JSONDecoder().decode([String: Int].self, from: receipt)
+        XCTAssertEqual(attempts["redirectTarget"], 0)
+    }
+
     @MainActor
     func testNativePlayerAdvancesSplitFilesAndReportsOneLogicalSession() async throws {
         let file = try XCTUnwrap(Bundle.main.url(forResource: "Demo", withExtension: "mp4"))

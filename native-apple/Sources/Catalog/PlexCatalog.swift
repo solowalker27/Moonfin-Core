@@ -30,17 +30,33 @@ enum PlexCatalog {
             var selectedAudioID: Int?
             var id: Int?
             var size: Int64?
+            var hasPreviewIndex = false
         }
 
         let sourceID: String?
         var parts: [Part]
         let runtime: Double?
         let mediaIndex: Int
+        var indexedPreviewItemID: String?
 
         var partKey: String { parts[0].key }
 
         func partIndex(at seconds: Double) -> Int {
             parts.lastIndex { $0.offset <= seconds } ?? 0
+        }
+
+        func indexedPreviewPath(itemID: String, sourcePosition: Double) -> String? {
+            guard indexedPreviewItemID == itemID, let runtime, sourcePosition.isFinite,
+                  sourcePosition >= 0, sourcePosition <= runtime, !parts.isEmpty else { return nil }
+            let index = partIndex(at: sourcePosition)
+            let part = parts[index]
+            let end = parts.indices.contains(index + 1) ? parts[index + 1].offset : runtime
+            guard part.hasPreviewIndex, let partID = part.id, partID > 0,
+                  let startMilliseconds = Int64(exactly: (part.offset * 1_000).rounded()), startMilliseconds >= 0,
+                  let endMilliseconds = Int64(exactly: (end * 1_000).rounded()), endMilliseconds > startMilliseconds,
+                  let sourceMilliseconds = Int64(exactly: (sourcePosition * 1_000).rounded()) else { return nil }
+            let localMilliseconds = min(endMilliseconds - 1, max(startMilliseconds, sourceMilliseconds)) - startMilliseconds
+            return "/library/parts/\(partID)/indexes/sd/\(localMilliseconds)"
         }
     }
 
@@ -394,11 +410,23 @@ enum PlexCatalog {
                 throw PlaybackFailure(String(localized: "The Plex files changed. Reopen the title and choose tracks again."))
             }
         }
+        let indexedPreviewItemID: String?
+        if entries?.count == 1, let itemID = item.ratingKey, itemID.isPlexNumber,
+           item.type == "movie" || item.type == "episode",
+           let sourceID = source.id, versions.filter({ $0.id == sourceID }).count == 1,
+           parts.contains(where: \.hasPreviewIndex), Set(parts.compactMap(\.id)).count == parts.count,
+           parts.allSatisfy({ PlexPreplayFile(partID: $0.id, key: $0.key) != nil }) {
+            indexedPreviewItemID = itemID
+        } else {
+            indexedPreviewItemID = nil
+        }
         if parts.count == 1 {
             let runtime = (source.duration ?? item.duration ?? first.duration).map { Double($0) / 1_000 }
             let part = Playable.Part(key: first.key, offset: 0, subtitles: first.subtitles, preplayAudio: first.preplayAudio,
-                                     selectedAudioID: first.selectedAudioID, id: first.id, size: first.size)
-            return Playable(sourceID: source.id.map(String.init), parts: [part], runtime: runtime, mediaIndex: index)
+                                     selectedAudioID: first.selectedAudioID, id: first.id, size: first.size,
+                                     hasPreviewIndex: first.hasPreviewIndex)
+            return Playable(sourceID: source.id.map(String.init), parts: [part], runtime: runtime,
+                            mediaIndex: index, indexedPreviewItemID: indexedPreviewItemID)
         }
 
         let durations = parts.map { part -> Int64? in
@@ -415,11 +443,12 @@ enum PlexCatalog {
             guard !total.overflow else { throw MediaServerError.invalidResponse }
             playableParts.append(Playable.Part(key: part.key, offset: Double(offset) / 1_000,
                                                subtitles: part.subtitles, preplayAudio: part.preplayAudio,
-                                               selectedAudioID: part.selectedAudioID, id: part.id, size: part.size))
+                                               selectedAudioID: part.selectedAudioID, id: part.id, size: part.size,
+                                               hasPreviewIndex: part.hasPreviewIndex))
             offset = total.partialValue
         }
         return Playable(sourceID: source.id.map(String.init), parts: playableParts,
-                        runtime: Double(offset) / 1_000, mediaIndex: index)
+                        runtime: Double(offset) / 1_000, mediaIndex: index, indexedPreviewItemID: indexedPreviewItemID)
     }
 
     static func url(base: URL, path: String, query: [URLQueryItem] = [], token: String? = nil) throws -> URL {
@@ -712,9 +741,10 @@ enum PlexCatalog {
         let subtitles: [PlexSubtitleStream]
         let preplayAudio: PlexPreplayAudio?
         let selectedAudioID: Int?
+        let hasPreviewIndex: Bool
 
         enum CodingKeys: String, CodingKey {
-            case id, key, duration, size
+            case id, key, duration, size, indexes
             case streams = "Stream"
         }
 
@@ -723,6 +753,7 @@ enum PlexCatalog {
             id = (try? fields.decode(Int.self, forKey: .id)) ?? (try? fields.decode(String.self, forKey: .id)).flatMap(Int.init)
             key = try fields.decode(String.self, forKey: .key)
             duration = try? fields.decode(Int64.self, forKey: .duration)
+            hasPreviewIndex = (try? fields.decode(String.self, forKey: .indexes)) == "sd"
             let bytes = (try? fields.decode(Int64.self, forKey: .size))
                 ?? (try? fields.decode(String.self, forKey: .size)).flatMap(Int64.init)
             size = bytes.flatMap { $0 > 0 ? $0 : nil }

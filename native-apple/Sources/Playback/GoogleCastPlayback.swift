@@ -56,9 +56,7 @@ extension PlaybackRequest {
     }
 
     func belongsToGoogleCastProfile(_ session: ServerSession) -> Bool {
-        canOfferGoogleCast && serverKind == session.kind && serverURL == session.baseURL
-            && accountID == session.accountID && userID == session.userID && deviceID == session.deviceID
-            && accessToken == session.token && authorization == session.authorization
+        canOfferGoogleCast && matchesServerSession(session)
     }
 }
 

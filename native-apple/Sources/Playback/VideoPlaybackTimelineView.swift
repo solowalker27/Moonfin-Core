@@ -348,6 +348,7 @@ struct VideoPlaybackTimeSettingsView: View {
     let accountID: String
     let canEdit: () -> Bool
     var supportsStoryboardPreviews = false
+    var supportsPlexSeekPreview = false
     var moonbaseSync: VideoPlaybackTimeSyncView? = nil
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var data = Data()
 
@@ -359,6 +360,9 @@ struct VideoPlaybackTimeSettingsView: View {
                     .accessibilityIdentifier("settings.videoTimeline.enabled")
                 if supportsStoryboardPreviews && showTimeline.wrappedValue {
                     storyboardControls
+                } else if supportsPlexSeekPreview && showTimeline.wrappedValue {
+                    Toggle("Trick Play", isOn: selection(\.plexSeekPreview))
+                        .accessibilityIdentifier("settings.videoTimeline.plexSeekPreview")
                 }
             } footer: {
                 Text("Adds a second progress bar with your chosen time labels to the standard iPhone and iPad video player.")

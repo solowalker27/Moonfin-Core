@@ -23,6 +23,7 @@ struct NativePlayerView: View {
     @State private var channelError: String?
     #if os(iOS)
     @AppStorage(PlaybackVideoFitPreferences.storageKey) private var videoFitData = Data()
+    @AppStorage(VideoPlaybackTimePreferences.storageKey) private var videoTimelineData = Data()
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @FocusState private var playerKeyboardFocused: Bool
     @State private var keyboardFocusRequest = UUID()
@@ -30,7 +31,7 @@ struct NativePlayerView: View {
     @State private var transportStatus = AVPlayer.TimeControlStatus.paused
     @State private var isTransportDragging = false
     @State private var hasTappedVideoSurface = false
-    @Environment(Accounts.self) private var castAccounts: Accounts?
+    @Environment(Accounts.self) private var accounts: Accounts?
     @State private var googleCastSelection: GoogleCastCoordinator.Selection?
     @State private var castingSelection: GoogleCastCoordinator.Selection?
     #endif
@@ -392,6 +393,7 @@ struct NativePlayerView: View {
             VideoPlaybackTimelineOverlay(accountID: session.request.accountID, isVisible: showsVideoTimeline,
                                          sample: videoTimelineSample,
                                          seek: { await session.seekFromNavigation(to: $0) },
+                                         storyboard: plexTimelineStoryboard,
                                          onInteraction: playerSurfaceInteracted)
         }
         #endif
@@ -651,7 +653,7 @@ struct NativePlayerView: View {
     private var offersGoogleCast: Bool {
         guard GoogleCastCoordinator.shared != nil, !synchronized, !hasCompatibilityPlayback,
               !kidsModePolicy.enabled, session.offersGoogleCast,
-              let account = castAccounts?.active else { return false }
+              let account = accounts?.active else { return false }
         return session.request.belongsToGoogleCastProfile(account)
     }
 
@@ -660,13 +662,13 @@ struct NativePlayerView: View {
             googleCastSelection = owner
             return
         }
-        guard offersGoogleCast, let accounts = castAccounts, let account = accounts.active else { return }
+        guard offersGoogleCast, let accounts = accounts, let account = accounts.active else { return }
         googleCastSelection = .init(accountID: account.accountID, itemID: session.request.itemID,
                                     revision: accounts.activeProfileRevision)
     }
 
     private func authorizesGoogleCast(_ selection: GoogleCastCoordinator.Selection) -> Bool {
-        guard let accounts = castAccounts, let account = accounts.active else { return false }
+        guard let accounts = accounts, let account = accounts.active else { return false }
         return !accounts.kidsMode.isEnabled && !synchronized && !hasCompatibilityPlayback
             && accounts.activeProfileRevision == selection.revision && account.accountID == selection.accountID
             && session.request.itemID == selection.itemID && session.request.belongsToGoogleCastProfile(account)
@@ -841,6 +843,17 @@ struct NativePlayerView: View {
         guard let duration = session.navigationDuration else { return nil }
         return VideoPlaybackTimelineSample(position: session.navigationPosition, duration: duration,
                                            seekRange: 0...duration, rate: Double(session.videoPlaybackSpeed.rawValue))
+    }
+
+    private var plexTimelineStoryboard: VideoTimelineStoryboardSource? {
+        guard let accounts, let active = accounts.active, active.kind == .plex,
+              session.request.matchesServerSession(active) else { return nil }
+        let layout = VideoPlaybackTimePreferences(data: videoTimelineData).layout(for: active.accountID)
+        guard layout.plexSeekPreview, layout.storyboard.mode == .single else { return nil }
+        let revision = accounts.activeProfileRevision
+        return session.plexTimelineStoryboard {
+            accounts.activeProfileRevision == revision && accounts.active.map(session.request.matchesServerSession) == true
+        }
     }
 
     private var canHidePlayerActions: Bool {

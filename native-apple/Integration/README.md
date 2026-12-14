@@ -44,6 +44,19 @@ Set `MOONFIN_LIVE_PLEX_URL` to that fixture's loopback address in the Xcode test
 
 The direct-play and universal HLS tests passed on an iPhone 18 Pro simulator against unclaimed ARM64 Plex Media Server 1.43.6.11212.
 
+## Plex indexed Video Timeline
+
+Run the generator with a cached official Plex Media Server image, Docker, FFmpeg and an available iPhone simulator. Use a new empty directory for each run.
+
+```sh
+stock_scratch=$(mktemp -d)
+MOONFIN_STOCK_PLEX_TIMELINE_DIRECT=YES python3 native-apple/Integration/run-plex-indexed-timeline-fixture.py "$stock_scratch" SIMULATOR_ID
+```
+
+Add the printed `MOONFIN_STOCK_PLEX_TIMELINE_URL` and `MOONFIN_STOCK_PLEX_TIMELINE_INSPECTOR` variables to both Xcode test targets. Set `MOONFIN_STOCK_PLEX_TIMELINE_DIRECT=YES` for both targets. First run `PlexTests/testSeedDisposableStockPlexTimelineProfile`, then run `PlexTests/testStockPlexTimelineSeeksToExactOriginalTimesAcrossBothFiles` and `NativeMediaTrackUITests/testStockPlexTimelineShowsTheExactPartPreviewAndSeeksAcrossTheTitle` on the same simulator. `PlexMultipartTests/testIndexedPlexPreviewRejectsUnauthorizedAndRedirectedImages` uses the same fixture. Omit `MOONFIN_STOCK_PLEX_TIMELINE_DIRECT` from both commands to use generated MKV files and a capped HLS session.
+
+The test uses different image colors in each file. It checks the per-profile Trick Play switch on Direct Play, renders the exact target file’s preview during forward and backward drags, and verifies source-time navigation across both files. The hosted tests check exact media identity and file-local offsets, plus rejection of unauthorized images and redirects. Stop the fixture to release its own server and network. The generator archives the Plex logs and captured images in the chosen directory.
+
 ## Remote playback device Search
 
 Run `python3 native-apple/Integration/run-remote-control-fixture.py --search` and set `TEST_RUNNER_MOONFIN_REMOTE_SEARCH_FIXTURE_URL` to the printed loopback address for `RemoteControlUITests/testRemoteSearchUsesTheKeyboardAndTargetsOnlyTheExplicitlySelectedDevice`. The fixture offers a Moonfin receiver for live replacements, a standard receiver for explicit Send, and a receiver with only one required capability.

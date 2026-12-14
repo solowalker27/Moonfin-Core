@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import XCTest
 @testable import MoonfinNative
@@ -343,4 +344,83 @@ final class PlexTests: XCTestCase {
         XCTAssertTrue(query.contains(URLQueryItem(name: "duration", value: "10000")))
         XCTAssertTrue(query.contains(URLQueryItem(name: "X-Plex-Session-Identifier", value: "stream")))
     }
+    @MainActor
+    func testSeedDisposableStockPlexTimelineProfile() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let endpoint = environment["MOONFIN_STOCK_PLEX_TIMELINE_URL"].flatMap(URL.init(string:)),
+              endpoint.scheme == "http", endpoint.host == "127.0.0.1" else {
+            throw XCTSkip("Seed only the assigned simulator with the disposable stock Plex timeline profile.")
+        }
+        let session = ServerSession(baseURL: endpoint, serverName: "Moonfin Stock Timeline Audit", kind: .plex,
+            userID: "plex-stock-timeline", userName: "Generated fixture", token: "disposable-sidecar-token", deviceID: "moonfin-stock-timeline")
+        let defaults = UserDefaults.standard
+        var style = NativeDetailStylePreferences(data: defaults.data(forKey: NativeDetailStylePreferences.storageKey) ?? Data())
+        style.set(.premiere, for: session.accountID)
+        defaults.set(style.data, forKey: NativeDetailStylePreferences.storageKey)
+        let storageKey = VideoPlaybackTimePreferences.storageKey
+        var layouts = defaults.data(forKey: storageKey).flatMap { try? JSONDecoder().decode([String: [String: String]].self, from: $0) } ?? [:]
+        layouts[session.accountID] = ["enabled": "true", "storyboardMode": "single", "plexSeekPreview": "true"]
+        defaults.set(try JSONEncoder().encode(layouts), forKey: storageKey)
+        defaults.set("useThisProfile", forKey: "startupAccountBehavior")
+        defaults.set(session.accountID, forKey: "preferredStartupAccount")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(true, forKey: "finishedWelcome")
+        let accounts = Accounts(demo: false, defaults: defaults)
+        try accounts.add(session)
+        XCTAssertEqual(accounts.active, session)
+    }
+
+    @MainActor
+    func testStockPlexTimelineSeeksToExactOriginalTimesAcrossBothFiles() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let endpoint = env["MOONFIN_STOCK_PLEX_TIMELINE_URL"].flatMap(URL.init(string:)),
+              let inspector = env["MOONFIN_STOCK_PLEX_TIMELINE_INSPECTOR"].flatMap(URL.init(string:)),
+              endpoint.scheme == "http", endpoint.host() == "127.0.0.1",
+              inspector.scheme == "http", inspector.host() == "127.0.0.1" else {
+            throw XCTSkip("Run the disposable stock Plex indexed preview fixture.")
+        }
+        struct Movie: Decodable {
+            let item: String
+            let parts: [Int]
+            let offset: Int
+            let duration: Int
+        }
+        let (data, _) = try await URLSession.shared.data(from: inspector.appending(path: "fixture/title"))
+        let movie = try JSONDecoder().decode(Movie.self, from: data)
+        XCTAssertEqual(movie.parts.count, 2)
+        let sourceBoundary = Double(movie.offset) / 1_000
+        let sourceRuntime = Double(movie.duration) / 1_000
+        let capped = env["MOONFIN_STOCK_PLEX_TIMELINE_DIRECT"] != "YES"
+        let resume = 63.0
+        let server = ServerSession(baseURL: endpoint, serverName: "Moonfin Stock Timeline Audit", kind: .plex,
+            userID: "plex-stock-timeline", userName: "Generated fixture", token: "disposable-sidecar-token", deviceID: "moonfin-stock-timeline")
+        let request = PlaybackRequest(title: "Generated fixture", itemID: movie.item, serverURL: endpoint,
+            userID: server.userID, authorization: server.authorization, accessToken: server.token, usesJellyfinEDL: false,
+            resumeTicks: Int64(resume * 10_000_000), deviceID: server.deviceID,
+            maxStreamingBitrate: capped ? 8_000_000 : nil, serverKind: .plex, accountID: server.accountID)
+        let session = NativePlayerSession(request: request, startsPaused: true)
+        defer { session.stop() }
+        await session.start()
+        XCTAssertNil(session.prompt)
+        XCTAssertEqual(session.navigationPosition, resume, accuracy: 0.25)
+        for sourcePosition in [sourceBoundary + 23.25, 42.5, resume] {
+            await session.seekFromNavigation(to: sourcePosition)
+            let part = sourcePosition >= sourceBoundary ? 1 : 0
+            let local = sourcePosition - (part == 1 ? sourceBoundary : 0)
+            XCTAssertNil(session.prompt)
+            XCTAssertFalse(session.isFinished)
+            XCTAssertEqual(session.navigationDuration, sourceRuntime)
+            XCTAssertEqual(session.navigationPosition, sourcePosition, accuracy: 0.25)
+            XCTAssertEqual(session.player.currentTime().seconds, local, accuracy: 0.25)
+            let asset = try XCTUnwrap(session.player.currentItem?.asset as? AVURLAsset)
+            if capped {
+                let query = try XCTUnwrap(URLComponents(url: asset.url, resolvingAgainstBaseURL: false)?.queryItems)
+                XCTAssertEqual(query.first { $0.name == "partIndex" }?.value, String(part))
+            } else {
+                XCTAssertTrue(asset.url.path.hasPrefix("/library/parts/\(movie.parts[part])/"))
+            }
+            print("Stock Plex source clock \(session.navigationPosition), file \(movie.parts[part]), local \(session.player.currentTime().seconds)")
+        }
+    }
+
 }

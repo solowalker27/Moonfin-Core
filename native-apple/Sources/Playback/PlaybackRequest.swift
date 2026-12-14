@@ -39,6 +39,12 @@ struct PlaybackRequest: Identifiable {
 }
 
 extension PlaybackRequest {
+    func matchesServerSession(_ session: ServerSession) -> Bool {
+        serverKind == session.kind && serverURL == session.baseURL && accountID == session.accountID
+            && userID == session.userID && deviceID == session.deviceID
+            && accessToken == session.token && authorization == session.authorization
+    }
+
     var supportsTimedNextUpPreview: Bool {
         #if os(iOS)
         serverURL != nil && localURL == nil && !isAudio && !isLive && cinemaPreroll == nil

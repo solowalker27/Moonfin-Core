@@ -1,12 +1,29 @@
 import AVFoundation
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 
 enum PlaybackNavigationImages {
     static func remote(_ request: URLRequest) async -> CGImage? {
         guard let (data, response) = try? await PlaybackHTTP.data(for: request),
-              response.statusCode == 200, data.count <= 8 * 1_048_576,
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              response.statusCode == 200, data.count <= 8 * 1_048_576 else { return nil }
+        return image(from: data)
+    }
+
+    static func indexedPlex(_ request: URLRequest) async -> CGImage? {
+        guard let (bytes, response) = try? await MediaServer.stream(for: request, allowsRedirects: false),
+              response.statusCode == 200, response.mimeType == "image/jpeg",
+              let data = try? await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
+                                                               limit: 2 * 1_048_576,
+                                                               oversizedError: URLError(.dataLengthExceedsMaximum)) else {
+            return nil
+        }
+        return image(from: data, expectedType: .jpeg)
+    }
+
+    private static func image(from data: Data, expectedType: UTType? = nil) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              expectedType == nil || CGImageSourceGetType(source).map({ $0 as String }) == expectedType?.identifier,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int, (1...8192).contains(width),
               let height = properties[kCGImagePropertyPixelHeight] as? Int, (1...(24_000_000 / width)).contains(height) else {

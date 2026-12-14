@@ -45,6 +45,7 @@ struct VideoPlaybackTimeLayout: Equatable {
     }
 
     var isEnabled = false
+    var plexSeekPreview = false
     var pauseWhileScrubbing = true
     var storyboard = VideoTimelineStoryboardPreferences()
     private var slots: [Position: VideoPlaybackTimeSlot] = [:]
@@ -168,6 +169,7 @@ struct VideoPlaybackTimePreferences {
         var layout = VideoPlaybackTimeLayout()
         guard let accountID, let saved = fields[accountID] else { return layout }
         layout.isEnabled = saved["enabled"] == "true"
+        layout.plexSeekPreview = saved["plexSeekPreview"] == "true"
         layout.pauseWhileScrubbing = saved["pauseWhileScrubbing"] != "false"
         layout.storyboard = VideoTimelineStoryboardPreferences(
             sizePercent: saved["storyboardSizePercent"].flatMap(Int.init) ?? layout.storyboard.sizePercent,
@@ -185,6 +187,7 @@ struct VideoPlaybackTimePreferences {
 
     mutating func set(_ layout: VideoPlaybackTimeLayout, for accountID: String) {
         fields[accountID, default: [:]]["enabled"] = String(layout.isEnabled)
+        fields[accountID, default: [:]]["plexSeekPreview"] = String(layout.plexSeekPreview)
         fields[accountID, default: [:]]["pauseWhileScrubbing"] = String(layout.pauseWhileScrubbing)
         fields[accountID, default: [:]]["storyboardSizePercent"] = String(layout.storyboard.sizePercent)
         fields[accountID, default: [:]]["storyboardDistancePercent"] = String(layout.storyboard.distancePercent)

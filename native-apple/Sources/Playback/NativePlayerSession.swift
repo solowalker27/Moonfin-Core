@@ -1104,6 +1104,41 @@ final class NativePlayerSession {
         if secondary != secondarySubtitleText { secondarySubtitleText = secondary }
     }
 
+    #if os(iOS)
+    func plexTimelineStoryboard(isCurrentProfile: @escaping () -> Bool) -> VideoTimelineStoryboardSource? {
+        guard request.serverKind == .plex, request.localURL == nil, !request.isAudio, !request.isLive,
+              let stream, let sessionID = stream.sessionID, let scope = UUID(uuidString: sessionID),
+              let sourceID = stream.sourceID, let media = stream.plexMedia, media.sourceID == sourceID,
+              media.indexedPreviewItemID == request.itemID, let duration = media.runtime, duration > 0,
+              isCurrentProfile() else { return nil }
+        return VideoTimelineStoryboardSource(scope: scope, sourceDuration: duration, thumbnail: { [weak self] position in
+            await self?.plexIndexedPreview(at: position, sessionID: sessionID, sourceID: sourceID,
+                                           isCurrentProfile: isCurrentProfile)
+        }, filmstrip: { _ in [:] })
+    }
+
+    private func plexIndexedPreview(at position: Double, sessionID: String, sourceID: String,
+                                    isCurrentProfile: () -> Bool) async -> CGImage? {
+        guard isCurrentProfile(), let server, server.baseURL == request.serverURL,
+              ["http", "https"].contains(server.baseURL.scheme?.lowercased() ?? ""),
+              server.baseURL.user == nil, server.baseURL.password == nil,
+              let deviceID = request.deviceID, !deviceID.isEmpty, !request.accessToken.isEmpty,
+              let stream, stream.sessionID == sessionID, stream.sourceID == sourceID,
+              let path = stream.plexMedia?.indexedPreviewPath(itemID: request.itemID, sourcePosition: position),
+              let address = try? PlexCatalog.url(base: server.baseURL, path: path),
+              PlaybackHTTP.sameOrigin(server.baseURL, address) else { return nil }
+        let attempt = generation
+        var imageRequest = URLRequest(url: address, timeoutInterval: 15)
+        PlexLinkClient.configure(&imageRequest, deviceID: deviceID, token: request.accessToken)
+        imageRequest.setValue("image/jpeg", forHTTPHeaderField: "Accept")
+        let image = await PlaybackNavigationImages.indexedPlex(imageRequest)
+        guard !Task.isCancelled, generation == attempt, isCurrentProfile(), self.server?.baseURL == server.baseURL,
+              self.stream?.sessionID == sessionID, self.stream?.sourceID == sourceID,
+              self.stream?.plexMedia?.indexedPreviewPath(itemID: request.itemID, sourcePosition: position) == path else { return nil }
+        return image
+    }
+    #endif
+
     func navigationPreview(for image: PlaybackPreviewImage) async -> CGImage? {
         guard let request = navigationClient?.previewRequest(image) else { return nil }
         return await PlaybackNavigationImages.remote(request)

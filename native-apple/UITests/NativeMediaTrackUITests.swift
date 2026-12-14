@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 
 #if os(iOS)
+import UIKit
 import Vision
 
 final class NativeMediaTrackUITests: XCTestCase {
@@ -797,5 +798,142 @@ final class NativeMediaTrackUITests: XCTestCase {
         )
         return XCTWaiter.wait(for: [currentSelection], timeout: 6) == .completed
     }
+    @MainActor
+    func testStockPlexTimelineShowsTheExactPartPreviewAndSeeksAcrossTheTitle() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let endpoint = environment["MOONFIN_STOCK_PLEX_TIMELINE_URL"].flatMap(URL.init(string:)),
+              let inspector = environment["MOONFIN_STOCK_PLEX_TIMELINE_INSPECTOR"].flatMap(URL.init(string:)),
+              endpoint.scheme == "http", endpoint.host == "127.0.0.1",
+              inspector.scheme == "http", inspector.host == "127.0.0.1" else {
+            throw XCTSkip("Run the disposable stock Plex indexed preview fixture.")
+        }
+        continueAfterFailure = false
+        let capped = environment["MOONFIN_STOCK_PLEX_TIMELINE_DIRECT"] != "YES"
+        struct Title: Decodable {
+            let item: String
+            let parts: [Int]
+            let offset: Int
+            let duration: Int
+        }
+        let (metadata, _) = try await URLSession.shared.data(from: inspector.appending(path: "fixture/title"))
+        let title = try JSONDecoder().decode(Title.self, from: metadata)
+        XCTAssertEqual(title.parts.count, 2)
+        let app = XCUIApplication()
+        let profile = "plex|\(endpoint.absoluteString)|plex-stock-timeline"
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", profile, "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-mergeOpenServerLibraries", "NO", "-resumePlayback", "YES"]
+        app.launchArguments += ["-maximumBitrate", capped ? "8000000" : "0"]
+        app.launch()
+        if !capped {
+            tap(destination("Settings", in: app), in: app)
+            let search = app.searchFields.firstMatch
+            tap(search, in: app)
+            search.typeText("video timeline")
+            tap(app.buttons["settings.search.result.video-timeline"], in: app)
+            let preview = app.switches["settings.videoTimeline.plexSeekPreview"]
+            XCTAssertTrue(preview.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertEqual(preview.value as? String, "1")
+            let control = preview.switches.firstMatch
+            tap(control.exists ? control : preview, in: app)
+            XCTAssertEqual(preview.value as? String, "0")
+            tap(control.exists ? control : preview, in: app)
+            XCTAssertEqual(preview.value as? String, "1")
+            app.terminate()
+            app.launch()
+        }
+        tap(destination("Home", in: app), in: app)
+        tap(app.buttons["catalog.item.\(title.item)"].firstMatch, in: app)
+        let play = app.buttons["detail.play"]
+        for _ in 0..<6 where !play.isHittable { app.swipeDown() }
+        tap(play, in: app)
+
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.6))
+        let slider = app.sliders["playback.videoTimeline.slider"]
+        if !slider.exists { picture.tap() }
+        XCTAssertTrue(slider.waitForExistence(timeout: 8))
+        let nativePause = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Pause")).firstMatch
+        if !nativePause.isHittable { picture.tap() }
+        let transport = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        transport.tap()
+        let nativePlay = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Play")).firstMatch
+        if !nativePlay.waitForExistence(timeout: 2), nativePause.isHittable { transport.tap() }
+        XCTAssertTrue(nativePlay.waitForExistence(timeout: 5))
+
+        let totalSeconds = Double(title.duration) / 1_000
+        func seconds(_ text: String?) -> Int? {
+            let units = text?.split(separator: ":").compactMap { Int($0) } ?? []
+            return units.count >= 2 ? units.reduce(0) { $0 * 60 + $1 } : nil
+        }
+        let total = app.staticTexts["playback.videoTimeline.belowRight"]
+        XCTAssertEqual(seconds(total.label), Int(totalSeconds))
+        let initial = try XCTUnwrap(seconds(slider.value as? String))
+        XCTAssertGreaterThanOrEqual(initial, 63)
+        XCTAssertLessThan(initial, title.offset / 1_000)
+
+        func previewPixels(_ image: CGImage, within region: CGRect, yellow: Bool) throws -> Int {
+            let scaleX = Double(image.width) / app.frame.width
+            let scaleY = Double(image.height) / app.frame.height
+            let bounded = try XCTUnwrap(image.cropping(to: CGRect(x: region.minX * scaleX, y: region.minY * scaleY,
+                width: region.width * scaleX, height: region.height * scaleY).integral))
+            let width = 128, height = 64
+            var rgba = [UInt8](repeating: 0, count: width * height * 4)
+            try rgba.withUnsafeMutableBytes { buffer in
+                let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: width, height: height,
+                    bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+                context.draw(bounded, in: CGRect(x: 0, y: 0, width: width, height: height))
+            }
+            return stride(from: 0, to: rgba.count, by: 4).filter { index in
+                if yellow { return rgba[index] > 170 && rgba[index + 1] > 170 && rgba[index + 2] < 65 }
+                return rgba[index] < 65 && rgba[index + 1] > 170 && rgba[index + 2] > 170
+            }.count
+        }
+
+        for (phase, target, yellow, expectedPart) in [("forward", 0.77, true, title.parts[1]),
+                                                      ("backward", 0.42, false, title.parts[0])] {
+            let current = try XCTUnwrap(seconds(slider.value as? String))
+            let frame = slider.frame
+            var arm = URLRequest(url: inspector.appending(path: "fixture/arm/\(phase)"))
+            arm.httpMethod = "POST"
+            let (_, armReply) = try await URLSession.shared.data(for: arm)
+            XCTAssertEqual((armReply as? HTTPURLResponse)?.statusCode, 202)
+            let zero = app.coordinate(withNormalizedOffset: .zero)
+            let start = zero.withOffset(CGVector(dx: frame.minX + Double(current) / totalSeconds * frame.width, dy: frame.midY))
+            let end = zero.withOffset(CGVector(dx: frame.minX + target * frame.width, dy: frame.midY))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 6)
+            let (imageBytes, imageResponse) = try await URLSession.shared.data(from: inspector.appending(path: "fixture/capture/\(phase)"))
+            XCTAssertEqual((imageResponse as? HTTPURLResponse)?.statusCode, 200, "Expected a real captured preview for \(phase).")
+            let screenshot = try XCTUnwrap(UIImage(data: imageBytes)?.cgImage)
+            let attachment = XCTAttachment(data: imageBytes, uniformTypeIdentifier: "public.png")
+            attachment.name = "Plex \(phase) preview while dragging"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            let previewArea = CGRect(x: 0, y: frame.minY, width: app.frame.width, height: 175)
+            XCTAssertGreaterThan(try previewPixels(screenshot, within: previewArea, yellow: yellow), 60,
+                                 "The rendered preview must come from the target file.")
+            let (requestBytes, _) = try await URLSession.shared.data(from: inspector.appending(path: "fixture/preview-requests"))
+            let requests = try JSONDecoder().decode([[Int]].self, from: requestBytes)
+            let receipt = try XCTUnwrap(requests.last { $0.count == 2 && $0[0] == expectedPart && $0[1] >= 10_000 })
+            let heldTarget = Double(receipt[1] + (yellow ? title.offset : 0)) / 1_000
+            let landed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard slider.exists, let elapsed = seconds(slider.value as? String) else { return false }
+                return yellow ? elapsed > title.offset / 1_000 && elapsed < Int(totalSeconds)
+                              : elapsed > 0 && elapsed < title.offset / 1_000
+            }, object: nil)
+            let landing = XCTWaiter.wait(for: [landed], timeout: 10)
+            let elapsed = slider.exists ? seconds(slider.value as? String) : nil
+            print("Indexed Plex \(phase) committed source clock \(String(describing: elapsed)), held source clock \(heldTarget)")
+            XCTAssertEqual(landing, .completed, "The committed seek from \(current) must land on the selected full movie clock. Displayed \(String(describing: elapsed)).")
+            XCTAssertEqual(seconds(total.label), Int(totalSeconds))
+            XCTAssertFalse(app.images["playback.videoTimeline.storyboard"].exists)
+        }
+        let close = app.buttons["playback-close"]
+        if !close.isHittable { picture.tap() }
+        tap(close, in: app)
+        let details = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: play)
+        XCTAssertEqual(XCTWaiter.wait(for: [details], timeout: 5), .completed)
+    }
+
 }
 #endif
