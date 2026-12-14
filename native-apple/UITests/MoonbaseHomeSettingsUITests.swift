@@ -1625,6 +1625,112 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
         let races: Int
     }
 
+    @MainActor
+    func testOptInContinueListeningPagesAndResumesTheExactAudioTitle() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_HOME_LISTENING_URL"],
+              let base = URL(string: address), base.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the signed Home Continue Listening fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO",
+                               "-resumePlayback", "YES"]
+        app.launch()
+
+        func tap(_ element: XCUIElement) {
+            XCTAssertTrue(element.waitForExistence(timeout: 10), app.debugDescription)
+            element.tap()
+        }
+
+        func state() async throws -> HomeListeningState {
+            let (data, response) = try await URLSession.shared.data(from: base.appending(path: "_fixture/listening"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(HomeListeningState.self, from: data)
+        }
+
+        func openHomeEditor() {
+            tap(app.buttons["home.options"])
+            tap(app.buttons["Edit Home"])
+            XCTAssertTrue(app.navigationBars["Edit Home"].waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func scrollToListening(_ element: XCUIElement) {
+            let editor = app.collectionViews.containing(.switch, identifier: "home.activity.merge").firstMatch
+            let form = editor.exists ? editor.frame : app.frame
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let x = form.minX + form.width * 0.6 - app.frame.minX
+            let upper = origin.withOffset(CGVector(dx: x, dy: form.minY + form.height * 0.36 - app.frame.minY))
+            let lower = origin.withOffset(CGVector(dx: x, dy: form.minY + form.height * 0.78 - app.frame.minY))
+            for _ in 0..<15 {
+                if element.exists, form.insetBy(dx: 12, dy: 30).contains(CGPoint(x: element.frame.midX, y: element.frame.midY)) { break }
+                lower.press(forDuration: 0.08, thenDragTo: upper)
+            }
+        }
+
+        func setListening(_ element: XCUIElement, to value: String) {
+            for _ in 0..<3 where element.value as? String != value {
+                element.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+            }
+            XCTAssertEqual(element.value as? String, value, app.debugDescription)
+        }
+
+        signIn(to: address, in: app)
+        openHomeEditor()
+        let initial = try await state()
+        XCTAssertEqual(initial.offsets, [])
+        XCTAssertEqual(initial.playbackInfo, 0)
+        let setting = app.switches["home.row.builtin:resumeAudio"]
+        scrollToListening(setting)
+        XCTAssertTrue(setting.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(setting.value as? String, "0")
+        setListening(setting, to: "1")
+        tap(app.navigationBars["Edit Home"].buttons["Done"])
+
+        let heading = app.staticTexts["catalog.shelf.heading.builtin:resumeAudio"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 12), app.debugDescription)
+        let first = app.buttons["catalog.item.fixture-audiobook"].firstMatch
+        XCTAssertTrue(first.exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["catalog.item.fixture-listening-video"].exists)
+        XCTAssertFalse(app.buttons["catalog.item.fixture-listening-finished"].exists)
+        tap(app.buttons["home.listening.loadMore"])
+        XCTAssertTrue(app.buttons["catalog.item.fixture-listening-second"].waitForExistence(timeout: 8), app.debugDescription)
+        let paged = try await state()
+        XCTAssertEqual(paged.offsets, [0, 3])
+        XCTAssertEqual(paged.playbackInfo, 0)
+
+        tap(first)
+        let resume = app.buttons["detail.play"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(resume.label.contains("Resume"), app.debugDescription)
+        tap(resume)
+        XCTAssertTrue(app.staticTexts["playback.audio.title"].waitForExistence(timeout: 14), app.debugDescription)
+        XCTAssertEqual(app.staticTexts["playback.audio.title"].label, "The Music Fixture")
+        XCTAssertFalse(app.buttons["playback.audio.controls"].exists)
+        var playing = try await state()
+        for _ in 0..<30 where playing.starts.isEmpty || playing.streams == 0 {
+            try await Task.sleep(for: .milliseconds(200))
+            playing = try await state()
+        }
+        XCTAssertEqual(playing.playbackInfo, 1)
+        XCTAssertGreaterThan(playing.streams, 0)
+        XCTAssertEqual(playing.starts.first?.id, "fixture-audiobook")
+        XCTAssertEqual(playing.starts.first?.ticks, 160_000_000)
+        tap(app.buttons["playback-close"])
+    }
+
+    private struct HomeListeningState: Decodable {
+        struct Start: Decodable {
+            let id: String
+            let ticks: Int64
+        }
+
+        let offsets: [Int]
+        let starts: [Start]
+        let playbackInfo: Int
+        let streams: Int
+    }
+
     private struct ActivityOrderState: Decodable {
         let merged: Bool
         let order: [String]

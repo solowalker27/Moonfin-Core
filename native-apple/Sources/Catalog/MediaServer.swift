@@ -142,6 +142,7 @@ struct MediaServer: Sendable {
         case peopleSearch(String)
         case detail(String)
         case resume(startIndex: Int?, limit: Int = 18)
+        case resumeAudio(startIndex: Int, limit: Int = HomeListeningPage.pageSize, compact: Bool = false)
         case nextUp(startIndex: Int?, limit: Int = 18, excludesResumable: Bool = false, cutoff: Date? = nil)
         case recentlyPlayedEpisodes
         case seriesPlaybackHistory([String])
@@ -334,6 +335,16 @@ struct MediaServer: Sendable {
         case .resume(let offset, let limit):
             return try get(isEmby ? items + ["Resume"] : ["UserItems", "Resume"], ("MediaTypes", "Video"),
                 ("StartIndex", offset.map(String.init)), ("Limit", String(limit)), ("Fields", cardFields + ",UserData"))
+        case .resumeAudio(let offset, let limit, let compact):
+            guard HomeListeningPage.supports(session.kind), offset >= 0, (1...60).contains(limit) else {
+                throw MediaServerError.invalidURL
+            }
+            guard !session.token.isEmpty else { throw MediaServerError.http(401) }
+            let audioFields = "UserData,Artists,AlbumArtist"
+            return try get(isEmby ? items + ["Resume"] : ["UserItems", "Resume"], ("MediaTypes", "Audio"),
+                ("StartIndex", String(offset)), ("Limit", String(limit)),
+                ("Fields", compact ? audioFields : cardFields + "," + audioFields),
+                ("EnableImageTypes", "Primary"), ("ImageTypeLimit", "1"))
         case .nextUp(let offset, let limit, let excludesResumable, let cutoff):
             let fields = excludesResumable ? cardFields + ",UserData,SeriesId,DateCreated" : cardFields
             return try get(["Shows", "NextUp"], ("UserId", session.userID), ("StartIndex", offset.map(String.init)),

@@ -5,6 +5,79 @@ import XCTest
 final class HomeLayoutTests: XCTestCase {
     private let defaults = ["builtin:resume", "builtin:latest", "library:movies", "library:shows"]
 
+    // test/data/services/row_query_fields_test.dart
+    func testContinueListeningRequestUsesAuthenticatedAudioResumeAndArtistFields() throws {
+        func session(_ kind: ServerKind, token: String? = nil) -> ServerSession {
+            let suffix = kind == .emby ? "/root/emby" : "/root"
+            return ServerSession(baseURL: URL(string: "https://fixture.example.test" + suffix)!, serverName: "Fixture",
+                                 kind: kind, userID: "viewer", userName: "Viewer",
+                                 token: token ?? "fixture-\(kind.rawValue)", deviceID: "phone")
+        }
+        for kind in [ServerKind.jellyfin, .emby] {
+            let session = session(kind)
+            let server = MediaServer(session: session)
+            for compact in [false, true] {
+                let request = try server.request(for: .resumeAudio(startIndex: 6, limit: 18, compact: compact))
+                let url = try XCTUnwrap(request.url)
+                let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+                let values = Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") })
+                XCTAssertEqual(url.path, kind == .jellyfin ? "/root/UserItems/Resume" : "/root/emby/Users/viewer/Items/Resume")
+                XCTAssertEqual(values["MediaTypes"], "Audio")
+                XCTAssertEqual(values["StartIndex"], "6")
+                XCTAssertEqual(values["Limit"], "18")
+                let fields = Set((values["Fields"] ?? "").split(separator: ",").map(String.init))
+                XCTAssertTrue(fields.isSuperset(of: ["Artists", "AlbumArtist", "UserData"]))
+                XCTAssertEqual(fields.contains("Overview"), !compact)
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("Token=\"fixture-\(kind.rawValue)\"") == true)
+
+                let video = try server.request(for: .resume(startIndex: 0))
+                let videoQuery = try XCTUnwrap(URLComponents(url: try XCTUnwrap(video.url), resolvingAgainstBaseURL: false)?.queryItems)
+                XCTAssertEqual(videoQuery.first { $0.name == "MediaTypes" }?.value, "Video")
+                XCTAssertFalse(videoQuery.first { $0.name == "Fields" }?.value?.contains("Artists") == true)
+            }
+        }
+        XCTAssertThrowsError(try MediaServer(session: session(.plex)).request(for: .resumeAudio(startIndex: 0)))
+        XCTAssertThrowsError(try MediaServer(session: session(.jellyfin, token: "")).request(for: .resumeAudio(startIndex: 0))) {
+            guard case MediaServerError.http(401) = $0 else { return XCTFail("Expected an authenticated profile.") }
+        }
+    }
+
+    func testContinueListeningPagesRawOffsetsWhileFilteringAndDeduplicatingBookmarks() {
+        let music = MediaItem(id: "audio", name: "Track", type: "Audio", runtimeTicks: 100, artists: ["Artist"],
+                              userData: .init(positionTicks: 23, played: false))
+        let movie = MediaItem(id: "video", name: "Movie", type: "Movie", runtimeTicks: 100,
+                              userData: .init(positionTicks: 23, played: false))
+        let finished = MediaItem(id: "finished", name: "Old Book", type: "AudioBook", runtimeTicks: 100,
+                                 userData: .init(positionTicks: 99, played: true))
+        let book = MediaItem(id: "book", name: "Book", type: "AudioBook", runtimeTicks: 100,
+                             userData: .init(positionTicks: 12, played: false))
+        var shelf = HomeListeningPage()
+        shelf.append(MediaPage(items: [music, movie, finished], total: 5))
+        XCTAssertEqual(shelf.items.map(\.id), ["audio"])
+        XCTAssertEqual(shelf.items.first?.metadata, "Artist")
+        XCTAssertEqual(shelf.nextOffset, 3)
+        shelf.append(MediaPage(items: [music, book], total: 5))
+        XCTAssertEqual(shelf.items.map(\.id), ["audio", "book"])
+        XCTAssertNil(shelf.nextOffset)
+        shelf.append(MediaPage(items: [movie], total: 100))
+        XCTAssertEqual(shelf.items.map(\.id), ["audio", "book"])
+
+        var emptyPage = HomeListeningPage()
+        emptyPage.append(MediaPage(items: [], total: 50))
+        XCTAssertNil(emptyPage.nextOffset)
+    }
+
+    // lib/preference/home_section_config.dart
+    func testContinueListeningVisibilityStartsOffAndIsLocalToTheAccount() {
+        let row = HomeLayout.resumeAudio
+        var layout = HomeLayout()
+        XCTAssertFalse(layout.isEnabled(row: row, accountID: "owner"))
+        layout.setEnabled(true, row: row, accountID: "owner")
+        let saved = HomeLayout(data: layout.data)
+        XCTAssertTrue(saved.isEnabled(row: row, accountID: "owner"))
+        XCTAssertFalse(saved.isEnabled(row: row, accountID: "guest"))
+    }
+
     // lib/preference/home_section_config.dart
     func testNewRowsAppendAfterSavedOrderAndKeepTheirDefaultVisibility() {
         var layout = HomeLayout()

@@ -150,6 +150,8 @@ enum PlexCatalog {
                 return route("/library/people/\(person)/media")
             }
             return try route(metadata(id), ("includeGuids", "1"), ("includeChapters", "1"))
+        case .resumeAudio:
+            throw MediaServerError.invalidURL
         case .resume, .nextUp:
             // Plex supplies both shelves in one hub. Page only after splitting the rows.
             return route("/hubs/continueWatching/items")

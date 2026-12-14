@@ -23,6 +23,12 @@ struct HomeView: View {
         let revision: Int
     }
 
+    private struct ListeningLoad: Equatable {
+        let session: ServerSession
+        let profileRevision: UUID
+        let homeRevision: Int
+    }
+
     private struct FeaturedExternalLoad: Equatable {
         let context: MoonbaseFeatureContext
         let charts: [ExternalChart]
@@ -140,6 +146,9 @@ struct HomeView: View {
     @State private var featuredRatings: (FeaturedRatingsLoad, [MediaBarMDBListClient.Title: MediaBarMDBListClient.Scores])?
     @State private var editingLayout = false
     @State private var activityPaging: CombinedHomeActivityPaging?
+    @State private var listeningResult: (ListeningLoad, HomeListeningPage)?
+    @State private var listeningPageTask: Task<Void, Never>?
+    @State private var listeningPageFailed = false
     @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
     @State private var recommendations: [HomeRecommendationShelf] = []
     @State private var rewatchItems: [MediaItem] = []
@@ -246,6 +255,18 @@ struct HomeView: View {
 
     private var localNextUpWindow: HomeNextUpWindow {
         layout.nextUpWindow(accountID: accountID)
+    }
+
+    private var listeningLoad: ListeningLoad? {
+        guard !kidsModePolicy.enabled, layout.isEnabled(row: HomeLayout.resumeAudio, accountID: accountID),
+              catalog.homeRevision > 0, let session = catalog.server?.session, accounts.active == session,
+              HomeListeningPage.supports(session.kind), !session.token.isEmpty else { return nil }
+        return ListeningLoad(session: session, profileRevision: accounts.activeProfileRevision, homeRevision: catalog.homeRevision)
+    }
+
+    private var listeningSnapshot: HomeListeningPage? {
+        guard let (request, snapshot) = listeningResult, request == listeningLoad else { return nil }
+        return snapshot
     }
 
     private var localResumeItems: [MediaItem] {
@@ -641,9 +662,12 @@ struct HomeView: View {
             HomeLayoutEditor.Row(id: HomeLayout.featured, title: "Featured"),
             HomeLayoutEditor.Row(id: HomeLayout.pinnedLibraries, title: "Pinned Libraries"),
             HomeLayoutEditor.Row(id: HomeLayout.resume, title: "Continue Watching"),
-            HomeLayoutEditor.Row(id: HomeLayout.nextUp, title: "Next Up"),
-            HomeLayoutEditor.Row(id: HomeLayout.latest, title: "Recently Added")
+            HomeLayoutEditor.Row(id: HomeLayout.nextUp, title: "Next Up")
         ]
+        if let server = catalog.server, HomeListeningPage.supports(server.session.kind) {
+            builtins.append(.init(id: HomeLayout.resumeAudio, title: String(localized: "Continue Listening")))
+        }
+        builtins.append(.init(id: HomeLayout.latest, title: "Recently Added"))
         if catalog.server != nil {
             builtins.append(.init(id: HomeLayout.recentlyReleased, title: "Recently Released"))
         }
@@ -705,6 +729,15 @@ struct HomeView: View {
                 ? visibility.continueWatching(shelf.items, accountID: accountID) : shelf.items)
             if !titles.isEmpty {
                 shelves[shelf.id] = CatalogModel.Shelf(title: shelf.title, items: titles, wide: shelf.wide, stableID: shelf.id)
+            }
+        }
+        if let listening = listeningSnapshot {
+            let items = listening.items.map(catalog.resolved).filter(HomeListeningPage.isResumableAudio)
+            let visible = visibility.continueWatching(items, accountID: accountID)
+            if !visible.isEmpty || listening.nextOffset != nil {
+                shelves[HomeLayout.resumeAudio] = CatalogModel.Shelf(
+                    title: String(localized: "Continue Listening"), items: visible, stableID: HomeLayout.resumeAudio
+                )
             }
         }
         for section in enabledSupplements {
@@ -982,12 +1015,15 @@ struct HomeView: View {
         .task(id: recentLoad(for: .added)) { await loadRecentShelves(.added) }
         .task(id: recentLoad(for: .released)) { await loadRecentShelves(.released) }
         .task(id: genreLoad) { await loadGenres(genreLoad) }
+        .task(id: listeningLoad) { await loadListening(listeningLoad) }
         .task(id: studioLoad) { await loadStudios(studioLoad) }
         .onDisappear {
             activityPaging?.cancel()
             cancelLatestPages()
             genrePage?.cancel()
             genrePage = nil
+            listeningPageTask?.cancel()
+            listeningPageTask = nil
         }
         .task(id: calendarContext) { await checkCalendarAvailability(calendarContext) }
         .task(id: releaseLoad) { await loadCalendarReleases(request: releaseLoad) }
@@ -1096,6 +1132,42 @@ struct HomeView: View {
         }
     }
 
+    private func loadListening(_ request: ListeningLoad?) async {
+        guard !Task.isCancelled, request == listeningLoad else { return }
+        listeningPageTask?.cancel()
+        listeningPageTask = nil
+        listeningPageFailed = false
+        guard let request else { listeningResult = nil; return }
+        guard let first = try? await HomeListeningPage.load(from: MediaServer(session: request.session), offset: 0),
+              !Task.isCancelled, request == listeningLoad else { return }
+        var snapshot = HomeListeningPage()
+        snapshot.append(first)
+        listeningResult = (request, snapshot)
+    }
+
+    private func loadMoreListening() {
+        guard listeningPageTask == nil, let request = listeningLoad,
+              var snapshot = listeningSnapshot, let offset = snapshot.nextOffset else { return }
+        listeningPageFailed = false
+        listeningPageTask = Task {
+            defer { if !Task.isCancelled { listeningPageTask = nil } }
+            let page = try? await HomeListeningPage.load(from: MediaServer(session: request.session), offset: offset)
+            guard !Task.isCancelled, request == listeningLoad else { return }
+            guard let page else {
+                listeningPageFailed = true
+                return
+            }
+            snapshot.append(page)
+            listeningResult = (request, snapshot)
+        }
+    }
+
+    private func openListeningItem(_ item: MediaItem) {
+        guard let snapshot = listeningSnapshot, snapshot.items.contains(where: { $0.id == item.id }),
+              HomeListeningPage.isResumableAudio(item) else { return }
+        open(item)
+    }
+
     private func loadSupplements(_ sections: Set<HomeSupplement>) async {
         guard let server = catalog.server else { return }
         let results = await withTaskGroup(of: (HomeSupplement, [MediaItem]).self) { group in
@@ -1188,6 +1260,16 @@ struct HomeView: View {
     }
 
     private func catalogShelf(_ shelf: CatalogModel.Shelf, row: String) -> some View {
+        if row == HomeLayout.resumeAudio {
+            return MediaShelf(
+                catalog: catalog, shelf: shelf, open: openListeningItem, hideFromContinueWatching: hide,
+                rowStyle: rowStyle, imageType: rowImageType(row),
+                loadMore: listeningSnapshot?.nextOffset != nil ? loadMoreListening : nil,
+                loadingMore: listeningPageTask != nil, retryingMore: listeningPageFailed,
+                loadMoreIdentifier: "home.listening.loadMore", hideActionTitle: "Hide from Continue Listening"
+            )
+        }
+
         let paging = row == HomeLayout.resume ? currentActivityPaging : nil
         let playsOnSelect = (row == HomeLayout.resume || row == HomeLayout.nextUp) && playsActivityOnSelect
         return MediaShelf(

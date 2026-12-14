@@ -762,6 +762,10 @@ Run `python3 native-apple/Integration/run-home-activity-setting-fixture.py` and 
 
 Run `python3 native-apple/Integration/run-home-row-peer-activity-fixture.py` and pass its printed address as `TEST_RUNNER_MOONFIN_HOME_ROW_PEER_ACTIVITY_URL` to `MoonbaseHomeSettingsUITests/testSyncReceivesSplitAndGroupedActivityOnlyWithVerifiedProfileMode`. The signed iPhone workflow checks visible split and merged Home rows, inherited and stale grouping responses, and a subsequent local Move Down. The companion receives zero settings writes.
 
+## Home Continue Listening
+
+Run `python3 native-apple/Integration/run-home-listening-fixture.py` and pass the printed address as `TEST_RUNNER_MOONFIN_HOME_LISTENING_URL` to `MoonbaseHomeSettingsUITests/testOptInContinueListeningPagesAndResumesTheExactAudioTitle`. The signed iPhone test checks opt-in, the separate audio query, paging by the raw server offset, and existing native Music playback from the exact saved position.
+
 ## Settings search
 
 Run `SettingsSearchUITests` on a signed iPhone simulator. Set `TEST_RUNNER_MOONFIN_ADMIN_BACKUPS_FIXTURE_URL` to the address printed by `python3 native-apple/Integration/run-admin-backups-fixture.py` to exercise the administrator and viewer profiles. The demo walkthrough covers playback, Home rows, and offline download destinations.

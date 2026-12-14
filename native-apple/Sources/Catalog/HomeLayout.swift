@@ -32,6 +32,7 @@ struct HomeLayout {
     static let featured = "builtin:featured"
     static let pinnedLibraries = "builtin:pinned"
     static let resume = "builtin:resume"
+    static let resumeAudio = "builtin:resumeAudio"
     static let nextUp = "builtin:next"
     static let latest = "builtin:latest"
     static let recentlyReleased = "builtin:recentlyReleased"
@@ -501,7 +502,8 @@ struct HomeLayout {
     }
 
     private func requiresOptIn(_ row: String) -> Bool {
-        row == Self.genres || row == Self.studios || row == Self.recentlyReleased || row == Self.seasonal || row == SiloHomeRows.collectionsRowID || row.hasPrefix(SiloHomeRows.curatedPrefix) ||
+        row == Self.resumeAudio || row == Self.genres || row == Self.studios || row == Self.recentlyReleased ||
+            row == Self.seasonal || row == SiloHomeRows.collectionsRowID || row.hasPrefix(SiloHomeRows.curatedPrefix) ||
             row.hasPrefix(SeerrManagedShelf.homeRowPrefix) ||
             row.hasPrefix(ExternalChart.homeRowPrefix) || HomeReleaseSection(rawValue: row) != nil || HomeGameShelf.containsRow(row) || HomeSupplement.allCases.contains { $0.id == row }
     }

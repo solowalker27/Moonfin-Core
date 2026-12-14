@@ -124,6 +124,8 @@ struct MediaShelf: View {
     var loadMore: (() -> Void)? = nil
     var loadingMore = false
     var retryingMore = false
+    var loadMoreIdentifier = "home.activity.loadMore"
+    var hideActionTitle: LocalizedStringKey = "Hide from Continue Watching"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -149,7 +151,7 @@ struct MediaShelf: View {
                         }
                     }
                     .disabled(loadingMore)
-                    .accessibilityIdentifier("home.activity.loadMore")
+                    .accessibilityIdentifier(loadMoreIdentifier)
                 }
             }
             .padding(.horizontal, CatalogLayout.inset)
@@ -163,7 +165,7 @@ struct MediaShelf: View {
                                 .accessibilityIdentifier("home.activity.open-details")
                         }
                         if let hideFromContinueWatching, canHideFromContinueWatching(item) {
-                            Button("Hide from Continue Watching", systemImage: "eye.slash") {
+                            Button(hideActionTitle, systemImage: "eye.slash") {
                                 hideFromContinueWatching(item)
                             }
                         }
