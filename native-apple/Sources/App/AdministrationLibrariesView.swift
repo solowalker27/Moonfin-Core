@@ -358,16 +358,28 @@ private struct AdministrationNewLibrary: View {
     }
 }
 
-private struct AdministrationLibraryFolderPicker: View {
+struct AdministrationLibraryFolderPicker: View {
     let client: ServerAdministrationClient
     let selected: (String) -> Void
+    private let writable: Bool
+    private let isCurrent: ServerAdministrationClient.CurrentScope?
     @Environment(\.dismiss) private var dismiss
     @State private var path: String?
-    @State private var typedPath = ""
+    @State private var typedPath: String
     @State private var entries: [AdministrationLibraryFolder] = []
     @State private var loading = false
     @State private var selecting = false
     @State private var failure: String?
+
+    init(client: ServerAdministrationClient, path: String? = nil, writable: Bool = false,
+         isCurrent: ServerAdministrationClient.CurrentScope? = nil, selected: @escaping (String) -> Void) {
+        self.client = client
+        self.writable = writable
+        self.isCurrent = isCurrent
+        self.selected = selected
+        _path = State(initialValue: path)
+        _typedPath = State(initialValue: path ?? "")
+    }
 
     var body: some View {
         NavigationStack {
@@ -402,6 +414,9 @@ private struct AdministrationLibraryFolderPicker: View {
             .navigationTitle("Server Folder")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .task(id: path) { await load() }
+            .onChange(of: isCurrent?() ?? true) { _, current in
+                if !current { dismiss() }
+            }
         }
     }
 
@@ -411,7 +426,7 @@ private struct AdministrationLibraryFolderPicker: View {
         failure = nil
         entries = []
         do {
-            let results = try await client.libraryFolders(path: requested)
+            let results = try await client.libraryFolders(path: requested, isCurrent: isCurrent)
             guard requested == path, !Task.isCancelled else { return }
             entries = results.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             loading = false
@@ -424,7 +439,7 @@ private struct AdministrationLibraryFolderPicker: View {
 
     private func goUp(from path: String) async {
         do {
-            let parent = try await client.libraryParentPath(path)
+            let parent = try await client.libraryParentPath(path, isCurrent: isCurrent)
             if self.path == path { self.path = parent == path ? nil : parent }
         } catch {
             failure = error.localizedDescription
@@ -437,7 +452,8 @@ private struct AdministrationLibraryFolderPicker: View {
         failure = nil
         defer { selecting = false }
         do {
-            try await client.validateLibraryFolder(path)
+            try await client.validateLibraryFolder(path, writable: writable, isCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent?() ?? true else { return }
             selected(path)
         } catch {
             failure = error.localizedDescription

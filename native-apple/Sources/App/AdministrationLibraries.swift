@@ -62,7 +62,7 @@ extension ServerAdministrationClient {
         _ = try await administrationRequest(path: ["Library", "VirtualFolders"], query: query, method: "DELETE")
     }
 
-    func libraryFolders(path: String?) async throws -> [AdministrationLibraryFolder] {
+    func libraryFolders(path: String?, isCurrent: CurrentScope? = nil) async throws -> [AdministrationLibraryFolder] {
         let data: Data
         if let path {
             let query = [
@@ -70,27 +70,27 @@ extension ServerAdministrationClient {
                 URLQueryItem(name: isEmby ? "IncludeFiles" : "includeFiles", value: "false"),
                 URLQueryItem(name: isEmby ? "IncludeDirectories" : "includeDirectories", value: "true")
             ]
-            data = try await administrationRequest(path: ["Environment", "DirectoryContents"], query: query)
+            data = try await administrationRequest(path: ["Environment", "DirectoryContents"], query: query, isCurrent: isCurrent)
         } else {
-            data = try await administrationRequest(path: ["Environment", "Drives"])
+            data = try await administrationRequest(path: ["Environment", "Drives"], isCurrent: isCurrent)
         }
         return try JSONDecoder().decode(AdministrationRecords<AdministrationLibraryFolder>.self, from: data).items
             .filter { !$0.path.isEmpty }
     }
 
-    func libraryParentPath(_ path: String) async throws -> String? {
+    func libraryParentPath(_ path: String, isCurrent: CurrentScope? = nil) async throws -> String? {
         let query = [URLQueryItem(name: isEmby ? "Path" : "path", value: path)]
-        let data = try await administrationRequest(path: ["Environment", "ParentPath"], query: query)
+        let data = try await administrationRequest(path: ["Environment", "ParentPath"], query: query, isCurrent: isCurrent)
         if let decoded = try? JSONDecoder().decode(String?.self, from: data) { return decoded.isEmpty ? nil : decoded }
         let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty || text == "null" ? nil : text
     }
 
-    func validateLibraryFolder(_ path: String) async throws {
+    func validateLibraryFolder(_ path: String, writable: Bool = false, isCurrent: CurrentScope? = nil) async throws {
         let body = try JSONSerialization.data(withJSONObject: [
-            isEmby ? "ValidateWriteable" : "ValidateWritable": false, "Path": path, "IsFile": false
+            isEmby ? "ValidateWriteable" : "ValidateWritable": writable, "Path": path, "IsFile": false
         ])
-        _ = try await administrationRequest(path: ["Environment", "ValidatePath"], method: "POST", body: body)
+        _ = try await administrationRequest(path: ["Environment", "ValidatePath"], method: "POST", body: body, isCurrent: isCurrent)
     }
 
     private func libraryName(_ input: String) throws -> String {

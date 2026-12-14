@@ -2140,6 +2140,192 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinTranscodingPathsUseServerFoldersAndSaveExplicitly() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the isolated Jellyfin paths or Emby encoding fixture.")
+        }
+        struct PathReceipt: Decodable {
+            struct Validation: Decodable, Equatable {
+                let path: String
+                let writable: Bool
+                let isFile: Bool
+                enum CodingKeys: String, CodingKey {
+                    case path = "Path", writable = "ValidateWritable", isFile = "IsFile"
+                }
+            }
+            struct Payload: Decodable {
+                let ffmpeg: String
+                let temp: String
+                let font: String
+                let fallback: Bool
+                let retention: Int
+                let seek: String
+                let hardware: String
+                enum CodingKeys: String, CodingKey {
+                    case ffmpeg = "EncoderAppPathDisplay", temp = "TranscodingTempPath", font = "FallbackFontPath"
+                    case fallback = "EnableFallbackFont", retention = "SegmentKeepSeconds"
+                    case seek = "HlsAudioSeekStrategy", hardware = "HardwareAccelerationType"
+                }
+            }
+            let reads: Int
+            let posts: [Payload]
+            let folderReads: [String]?
+            let validations: [Validation]?
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func call(_ command: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("encoding-fixture/\(command)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> PathReceipt {
+            try JSONDecoder().decode(PathReceipt.self, from: try await call("state"))
+        }
+
+        func savedState() async throws -> PathReceipt {
+            for _ in 0..<20 {
+                let receipt = try await state()
+                if !receipt.posts.isEmpty { return receipt }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            return try await state()
+        }
+
+        let emby = fixture.path.hasSuffix("/emby")
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons[emby ? "admin.emby.encoding.open" : "admin.encoding.open"].firstMatch, in: app)
+        let navigationBar = app.navigationBars["Transcoding"]
+        XCTAssertTrue(navigationBar.waitForExistence(timeout: 10))
+
+        func reveal(_ row: XCUIElement) -> Bool {
+            for _ in 0..<8 {
+                if row.exists, row.isHittable, row.frame.minY > navigationBar.frame.maxY, row.frame.maxY < app.frame.maxY - 28 {
+                    return true
+                }
+                if row.exists, row.frame.minY <= navigationBar.frame.maxY { app.swipeDown(velocity: .slow) }
+                else { app.swipeUp(velocity: .slow) }
+            }
+            return row.isHittable
+        }
+        func chooseFolder(with browse: XCUIElement, listing name: String) -> Bool {
+            guard reveal(browse) else { return false }
+            browse.tap()
+            let folderSheet = app.navigationBars["Server Folder"]
+            guard folderSheet.waitForExistence(timeout: 10) else { return false }
+            let folder = app.buttons[name].firstMatch
+            guard folder.waitForExistence(timeout: 10), folder.isHittable else { return false }
+            folder.tap()
+            guard app.staticTexts["No folders to display."].waitForExistence(timeout: 10) else { return false }
+            let use = app.buttons["Use This Folder"].firstMatch
+            guard use.waitForExistence(timeout: 10), use.isHittable else { return false }
+            use.tap()
+            return folderSheet.waitForNonExistence(timeout: 10)
+        }
+
+        let ffmpeg = app.staticTexts["admin.encoding.field.EncoderAppPathDisplay"].firstMatch
+        let temp = app.textFields["admin.encoding.field.TranscodingTempPath"].firstMatch
+        let font = app.textFields["admin.encoding.field.FallbackFontPath"].firstMatch
+        let fallback = app.switches["admin.encoding.field.EnableFallbackFont"].firstMatch
+        let browseTemp = app.buttons["admin.encoding.browse.TranscodingTempPath"].firstMatch
+        let browseFont = app.buttons["admin.encoding.browse.FallbackFontPath"].firstMatch
+        let save = app.buttons["admin.encoding.save"].firstMatch
+        if emby {
+            XCTAssertTrue(app.textFields["admin.emby.encoding.field.DownMixAudioBoost"].waitForExistence(timeout: 10))
+            XCTAssertFalse(ffmpeg.exists || temp.exists || font.exists || fallback.exists || browseTemp.exists || browseFont.exists)
+            let untouched = try await state()
+            XCTAssertEqual(untouched.reads, 1)
+            XCTAssertTrue(untouched.posts.isEmpty && untouched.rejected.isEmpty && untouched.otherWrites.isEmpty)
+            return
+        }
+        guard reveal(ffmpeg) else { return XCTFail("Jellyfin Transcoding should show its read-only FFmpeg path.") }
+        XCTAssertEqual(ffmpeg.label, "/fixture/ffmpeg")
+        XCTAssertFalse(app.textFields["admin.encoding.field.EncoderAppPathDisplay"].exists)
+        XCTAssertEqual(temp.value as? String, "/encoding/default-temp")
+        XCTAssertEqual(font.value as? String, "/encoding/default-font")
+        XCTAssertFalse(save.isEnabled)
+
+        guard chooseFolder(with: browseTemp, listing: "Writable Cache") else {
+            return XCTFail("Choose the server’s writable transcoding folder.")
+        }
+        XCTAssertEqual(temp.value as? String, "/encoding/default-temp/cache")
+        guard chooseFolder(with: browseFont, listing: "Read Only Fonts") else {
+            return XCTFail("Choose the server’s readable font folder.")
+        }
+        XCTAssertEqual(font.value as? String, "/encoding/default-font/fonts")
+        guard reveal(fallback) else { return XCTFail("The fallback-font switch should be reachable.") }
+        let nativeSwitch = fallback.switches.firstMatch
+        if nativeSwitch.exists && nativeSwitch.isHittable { nativeSwitch.tap() }
+        if fallback.value as? String != "1" {
+            fallback.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(fallback.value as? String, "1")
+        let draft = try await state()
+        let expectedPaths = [
+            PathReceipt.Validation(path: "/encoding/default-temp/cache", writable: true, isFile: false),
+            PathReceipt.Validation(path: "/encoding/default-font/fonts", writable: false, isFile: false),
+        ]
+        XCTAssertEqual(draft.reads, 1)
+        XCTAssertEqual(draft.validations, expectedPaths)
+        XCTAssertEqual(draft.folderReads, [
+            "/encoding/default-temp", "/encoding/default-temp/cache",
+            "/encoding/default-font", "/encoding/default-font/fonts",
+        ])
+        XCTAssertTrue(draft.posts.isEmpty && draft.rejected.isEmpty && draft.otherWrites.isEmpty)
+
+        _ = try await call("concurrent")
+        tap(save, in: app)
+        let saved = try await savedState()
+        let updatedFfmpeg = NSPredicate(format: "label == %@", "/fixture/ffmpeg-updated")
+        let presented = XCTNSPredicateExpectation(predicate: updatedFfmpeg, object: ffmpeg)
+        XCTAssertEqual(XCTWaiter.wait(for: [presented], timeout: 10), .completed)
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertEqual(saved.reads, 2)
+        XCTAssertEqual(saved.posts.count, 1)
+        let payload = try XCTUnwrap(saved.posts.first)
+        XCTAssertEqual(payload.ffmpeg, "/fixture/ffmpeg-updated")
+        XCTAssertEqual(payload.temp, "/encoding/default-temp/cache")
+        XCTAssertEqual(payload.font, "/encoding/default-font/fonts")
+        XCTAssertTrue(payload.fallback)
+        XCTAssertEqual(payload.retention, 330)
+        XCTAssertEqual(payload.seek, "TranscodeAudio")
+        XCTAssertEqual(payload.hardware, "nvenc")
+        XCTAssertEqual(saved.validations, expectedPaths + expectedPaths)
+        XCTAssertTrue(saved.rejected.isEmpty && saved.otherWrites.isEmpty)
+
+        guard reveal(browseTemp) else { return XCTFail("The saved temp path should remain available to browse.") }
+        browseTemp.tap()
+        let folderSheet = app.navigationBars["Server Folder"]
+        guard folderSheet.waitForExistence(timeout: 10) else { return XCTFail("The server folder sheet should reopen.") }
+        XCTAssertTrue(app.staticTexts["No folders to display."].waitForExistence(timeout: 10))
+        let afterCheckout = try await state()
+        XCTAssertEqual(afterCheckout.folderReads?.last, "/encoding/default-temp/cache")
+        _ = try await call("revoke")
+        tap(app.buttons["Use This Folder"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["This account doesn’t have permission for that action."].waitForExistence(timeout: 10))
+        XCTAssertTrue(folderSheet.exists)
+        tap(app.buttons["Cancel"].firstMatch, in: app)
+        XCTAssertFalse(save.isEnabled)
+        let revoked = try await state()
+        XCTAssertEqual(revoked.reads, saved.reads)
+        XCTAssertEqual(revoked.posts.count, saved.posts.count)
+        XCTAssertEqual(revoked.validations, saved.validations)
+        XCTAssertTrue(revoked.rejected.isEmpty && revoked.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinStreamingSavesBooleanAndBoundedTimingFields() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

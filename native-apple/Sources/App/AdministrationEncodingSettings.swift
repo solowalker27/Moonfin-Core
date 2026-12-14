@@ -17,6 +17,7 @@ enum AdministrationEncodingProvider: Equatable, Sendable {
         case .jellyfin:
             [.hevc, .av1, .preset, .h265, .h264, .threads, .deinterlace, .doubleRate, .hardwareAcceleration,
              .audioVbr, .downmixBoost, .stereoDownmix, .hlsAudioSeek, .muxingQueue,
+             .encoderAppPath, .transcodingTempPath, .fallbackFontPath, .enableFallbackFont,
              .subtitleExtraction, .throttle, .segmentDeletion, .throttleDelay, .segmentKeep]
                 + Array(AdministrationJellyfinHardwareMode.dependentFields)
         case .emby: [.throttle, .downmixBoost, .subtitleExtraction, .fontExtraction, .embyHevc, .maximumWidth]
@@ -74,6 +75,14 @@ enum AdministrationEncodingField: String, Sendable {
     case segmentDeletion = "EnableSegmentDeletion"
     case throttleDelay = "ThrottleDelaySeconds"
     case segmentKeep = "SegmentKeepSeconds"
+    case encoderAppPath = "EncoderAppPathDisplay"
+    case transcodingTempPath = "TranscodingTempPath"
+    case fallbackFontPath = "FallbackFontPath"
+    case enableFallbackFont = "EnableFallbackFont"
+
+    fileprivate static let folderPaths: [Self] = [.transcodingTempPath, .fallbackFontPath]
+
+    fileprivate var needsWritableFolder: Bool { self == .transcodingTempPath }
 
     private static let presets = ["auto", "veryslow", "slower", "slow", "medium", "fast",
                                   "faster", "veryfast", "superfast", "ultrafast"]
@@ -167,7 +176,7 @@ enum AdministrationEncodingField: String, Sendable {
     fileprivate var isSwitch: Bool {
         switch self {
         case .hevc, .av1, .doubleRate, .throttle, .subtitleExtraction, .fontExtraction, .embyHevc, .audioVbr, .segmentDeletion,
-             .hevc10Bit, .vp910Bit, .hevcRext10Bit, .hevcRext12Bit, .enhancedNvdec, .preferNativeDecoder,
+             .enableFallbackFont, .hevc10Bit, .vp910Bit, .hevcRext10Bit, .hevcRext12Bit, .enhancedNvdec, .preferNativeDecoder,
              .hardwareEncoding, .h264LowPower, .hevcLowPower, .toneMapping, .vppToneMapping, .videoToolboxToneMapping: true
         default: false
         }
@@ -184,7 +193,8 @@ enum AdministrationEncodingField: String, Sendable {
         case (.stereoDownmix, .string(let text)): Self.stereoAlgorithms.contains(text)
         case (.hlsAudioSeek, .string(let text)): Self.hlsAudioSeekStrategies.contains(text)
         case (.hardwareAcceleration, .string(let text)): AdministrationJellyfinHardwareMode(rawValue: text) != nil
-        case (.vaapiDevice, .string), (.qsvDevice, .string), (.hardwareDecodingCodecs, .strings): true
+        case (.vaapiDevice, .string), (.qsvDevice, .string), (.transcodingTempPath, .string),
+             (.fallbackFontPath, .string), (.hardwareDecodingCodecs, .strings): true
         case (.threads, .integer(let count)): Self.threadCounts.contains(count)
         case (.maximumWidth, .integer(let width)): Self.widths.contains(width)
         case (_, .decimal(let number)): number.isFinite && decimalBounds?.contains(number) == true
@@ -202,7 +212,7 @@ enum AdministrationEncodingField: String, Sendable {
         case .downmixBoost: .decimal(Self.clampedDownmix(text, for: provider))
         case .vppBrightness, .vppContrast, .toneDesaturation, .tonePeak, .toneParameter:
             clampedDecimal(text).map(AdministrationConfigurationEdit.decimal)
-        case .preset, .deinterlace, .hardwareAcceleration, .vaapiDevice, .qsvDevice,
+        case .preset, .deinterlace, .hardwareAcceleration, .vaapiDevice, .qsvDevice, .transcodingTempPath, .fallbackFontPath,
              .toneAlgorithm, .toneMode, .toneRange, .stereoDownmix, .hlsAudioSeek: .string(text)
         default: nil
         }
@@ -309,6 +319,11 @@ extension ServerAdministrationClient {
         guard original.acceptsModeEdits(modeEdits, selecting: acceleration) else {
             throw AdministrationConfigurationError.unsupported
         }
+        for field in AdministrationEncodingField.folderPaths {
+            if case .string(let path)? = edits[field], !path.isEmpty {
+                try await validateLibraryFolder(path, writable: field.needsWritableFolder, isCurrent: isCurrent)
+            }
+        }
         var values = try await readAdministrationConfiguration(Self.encodingPath, isCurrent: isCurrent)
         if changesHlsAudioSeek, !(values[AdministrationEncodingField.hlsAudioSeek.rawValue] is String) {
             throw AdministrationConfigurationError.changed
@@ -350,6 +365,11 @@ struct AdministrationEncodingSettingsView: View {
 
     private enum DiscardAction { case back, revert, reload }
 
+    private struct FolderChoice: Identifiable {
+        let id = UUID()
+        let field: Field
+    }
+
     let client: ServerAdministrationClient
     let provider: AdministrationEncodingProvider
     let isCurrent: ServerAdministrationClient.CurrentScope
@@ -363,6 +383,7 @@ struct AdministrationEncodingSettingsView: View {
     @State private var saving: Task<Void, Never>?
     @State private var revision = 0
     @State private var discard: DiscardAction?
+    @State private var browsingPath: FolderChoice?
 
     private var edits: [Field: AdministrationConfigurationEdit] {
         guard let original else { return [:] }
@@ -409,6 +430,7 @@ struct AdministrationEncodingSettingsView: View {
                             Section("Encoding") { jellyfinControls }
                             jellyfinToneMappingControls
                             Section("Audio") { jellyfinAudioControls }
+                            Section("Paths") { jellyfinPathControls }
                             Section("Streaming") { jellyfinStreamingControls }
                         case .emby:
                             Section { embyControls }
@@ -459,6 +481,18 @@ struct AdministrationEncodingSettingsView: View {
                 }
             }
             Button("Keep Editing", role: .cancel) {}
+        }
+        .sheet(item: $browsingPath) { choice in
+            if isCurrent() {
+                let field = choice.field
+                let path = draft[field, default: ""]
+                AdministrationLibraryFolderPicker(client: client, path: path.isEmpty ? nil : path,
+                                                  writable: field.needsWritableFolder, isCurrent: isCurrent) { selected in
+                    guard browsingPath?.id == choice.id, isCurrent() else { return }
+                    draft[field] = selected
+                    browsingPath = nil
+                }
+            }
         }
         .task(id: revision) { await load() }
         .onDisappear { saving?.cancel() }
@@ -600,6 +634,37 @@ struct AdministrationEncodingSettingsView: View {
             }
         }
         number(.muxingQueue, LocalizedStringResource("Max muxing queue size"))
+    }
+
+    @ViewBuilder private var jellyfinPathControls: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("FFmpeg path")
+            let path = draft[.encoderAppPath, default: ""]
+            Text(verbatim: path.isEmpty ? "—" : path)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier(identifier(.encoderAppPath))
+        }
+        folderPath(.transcodingTempPath, LocalizedStringResource("Transcoding temp path"))
+        folderPath(.fallbackFontPath, LocalizedStringResource("Fallback font path"))
+        toggle(.enableFallbackFont, LocalizedStringResource("Enable fallback font"))
+    }
+
+    private func folderPath(_ field: Field, _ title: LocalizedStringResource) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+            HStack {
+                TextField(text: binding(field)) { Text("Server Folder Path") }
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityLabel(Text(title))
+                    .accessibilityIdentifier(identifier(field))
+                Button("Browse", systemImage: "folder") { browsingPath = FolderChoice(field: field) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .accessibilityHint(Text(title))
+                    .accessibilityIdentifier("\(provider.accessibilityPrefix).browse.\(field.rawValue)")
+            }
+        }
     }
 
     @ViewBuilder private var jellyfinStreamingControls: some View {

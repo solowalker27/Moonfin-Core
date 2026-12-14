@@ -7,7 +7,7 @@ from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
 import runpy
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 BRANDING = runpy.run_path(str(Path(__file__).with_name("run-admin-branding-fixture.py")))
@@ -151,6 +151,76 @@ class JellyfinStreamingEncoding(JellyfinAudioEncoding):
     }
 
 
+
+class JellyfinTranscodingPaths(JellyfinStreamingEncoding):
+    encoding = {
+        **JellyfinStreamingEncoding.encoding,
+        "EncoderAppPathDisplay": "/fixture/ffmpeg",
+        "TranscodingTempPath": "/encoding/default-temp",
+        "FallbackFontPath": "/encoding/default-font",
+        "EnableFallbackFont": False,
+    }
+    folder_reads = []
+    validations = []
+    directories = {
+        "/encoding/default-temp": [{"Name": "Writable Cache", "Path": "/encoding/default-temp/cache", "Type": "Directory"}],
+        "/encoding/default-temp/cache": [],
+        "/encoding/default-font": [{"Name": "Read Only Fonts", "Path": "/encoding/default-font/fonts", "Type": "Directory"}],
+        "/encoding/default-font/fonts": [],
+    }
+
+    def do_GET(self):
+        target = urlsplit(self.path)
+        path = target.path.removeprefix(self.prefix)
+        if path != "/Environment/DirectoryContents":
+            return super().do_GET()
+        query = parse_qs(target.query)
+        directory = query.get("path", [None])[0]
+        expected = {"includeFiles": ["false"], "includeDirectories": ["true"], "path": [directory]}
+        with self.lock:
+            if not self.is_admin() or self.revoked or query != expected or directory not in self.directories:
+                self.encoding_rejections.append("Unexpected directory listing")
+                return self.reply({}, 403)
+            self.folder_reads.append(directory)
+            return self.reply(self.directories[directory])
+
+    def do_POST(self):
+        target = urlsplit(self.path)
+        path = target.path.removeprefix(self.prefix)
+        if path != "/Environment/ValidatePath":
+            return super().do_POST()
+        with self.lock:
+            if target.query or not self.is_admin() or self.revoked or self.headers.get_content_type() != "application/json":
+                self.encoding_rejections.append("Unexpected path validation")
+                return self.reply({}, 403)
+            value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            expected = {
+                "/encoding/default-temp/cache": {"Path": "/encoding/default-temp/cache", "ValidateWritable": True, "IsFile": False},
+                "/encoding/default-font/fonts": {"Path": "/encoding/default-font/fonts", "ValidateWritable": False, "IsFile": False},
+            }
+            proposed = expected.get(value.get("Path"))
+            if proposed != value or type(value.get("ValidateWritable")) is not bool or value.get("IsFile") is not False:
+                self.encoding_rejections.append("Unexpected path validation fields")
+                return self.reply({}, 400)
+            self.validations.append(value)
+            self.send_response(204)
+            self.end_headers()
+
+    def encoding_control(self, command):
+        if command != "state":
+            return super().encoding_control(command)
+        with self.lock:
+            return self.reply({"reads": self.encoding_reads, "posts": self.encoding_posts,
+                               "folderReads": self.folder_reads, "validations": self.validations,
+                               "rejected": self.encoding_rejections + self.rejected, "otherWrites": self.writes})
+
+    def change_other_field(self):
+        super().change_other_field()
+        self.encoding["EncoderAppPathDisplay"] = "/fixture/ffmpeg-updated"
+        self.encoding["SegmentKeepSeconds"] = 330
+        self.encoding["HlsAudioSeekStrategy"] = "TranscodeAudio"
+
+
 class EmbyEncoding(EncodingFixture, BRANDING["EmbyBrandingFixture"]):
     encoding = {
         "EnableHevcEncoding": False,
@@ -176,9 +246,12 @@ if __name__ == "__main__":
     provider.add_argument("--audio", action="store_true")
     provider.add_argument("--legacy-audio", action="store_true")
     provider.add_argument("--streaming", action="store_true")
+    provider.add_argument("--paths", action="store_true")
     args = parser.parse_args()
     if args.emby:
         fixture = EmbyEncoding
+    elif args.paths:
+        fixture = JellyfinTranscodingPaths
     elif args.streaming:
         fixture = JellyfinStreamingEncoding
     elif args.audio:

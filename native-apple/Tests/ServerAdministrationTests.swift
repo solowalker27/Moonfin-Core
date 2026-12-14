@@ -1581,6 +1581,166 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testJellyfinTranscodingPathsValidateExactFolderTypesAndPreserveReadOnlyValues() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let validation = "/media/Environment/ValidatePath"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            XCTAssertNil(request.url?.query)
+            let requests = await trace.record(request)
+            switch (request.url?.path, request.httpMethod) {
+            case ("/media/Users/Me", "GET"): return Self.adminPolicy
+            case (path, "GET"):
+                let reads = requests.filter { $0 == "GET \(path)" }.count
+                return try JSONSerialization.data(withJSONObject: [
+                    "EncoderAppPathDisplay": reads == 1 ? "/fixture/ffmpeg" : "/fixture/concurrent-ffmpeg",
+                    "TranscodingTempPath": "/old/temp",
+                    "FallbackFontPath": "/old/fonts",
+                    "EnableFallbackFont": false,
+                    "HlsAudioSeekStrategy": "TranscodeAudio",
+                    "SegmentKeepSeconds": 180,
+                    "Unknown": [NSNull(), "future", reads],
+                ])
+            case (validation, "POST"), (path, "POST"):
+                XCTAssertEqual(request.cachePolicy, .reloadIgnoringLocalCacheData)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+
+        let original = try await client.encodingConfiguration()
+        XCTAssertEqual(original.text(.encoderAppPath), "/fixture/ffmpeg")
+        XCTAssertEqual(original.text(.transcodingTempPath), "/old/temp")
+        XCTAssertEqual(original.text(.fallbackFontPath), "/old/fonts")
+        for invalid: [AdministrationEncodingField: AdministrationConfigurationEdit] in [
+            [.encoderAppPath: .string("/client/fake-ffmpeg")],
+            [.transcodingTempPath: .bool(true)],
+            [.fallbackFontPath: .integer(3)],
+            [.enableFallbackFont: .string("true")],
+        ] {
+            do {
+                _ = try await client.saveEncodingConfiguration(invalid, from: original)
+                XCTFail("An unrecognized or read-only encoding path must never be sent.")
+            } catch AdministrationConfigurationError.unsupported {}
+        }
+        let beforeSave = await trace.paths
+        XCTAssertEqual(beforeSave, ["GET /media/Users/Me", "GET \(path)"])
+
+        let temp = "/absolute/Temp & Cache"
+        let font = #"D:\Fonts & Scripts"#
+        let saved = try await client.saveEncodingConfiguration([
+            .transcodingTempPath: .string(temp), .fallbackFontPath: .string(font), .enableFallbackFont: .bool(true),
+        ], from: original)
+        XCTAssertEqual(saved.text(.encoderAppPath), "/fixture/concurrent-ffmpeg")
+        let posts = await trace.posts
+        XCTAssertEqual(posts.count, 3)
+        let bodies = try posts.map { try XCTUnwrap(JSONSerialization.jsonObject(with: $0) as? [String: Any]) }
+        XCTAssertEqual(bodies[0]["Path"] as? String, temp)
+        XCTAssertEqual(bodies[0]["ValidateWritable"] as? Bool, true)
+        XCTAssertEqual(bodies[0]["IsFile"] as? Bool, false)
+        XCTAssertEqual(bodies[1]["Path"] as? String, font)
+        XCTAssertEqual(bodies[1]["ValidateWritable"] as? Bool, false)
+        XCTAssertEqual(bodies[1]["IsFile"] as? Bool, false)
+        XCTAssertEqual(bodies[2]["EncoderAppPathDisplay"] as? String, "/fixture/concurrent-ffmpeg")
+        XCTAssertEqual(bodies[2]["TranscodingTempPath"] as? String, temp)
+        XCTAssertEqual(bodies[2]["FallbackFontPath"] as? String, font)
+        XCTAssertEqual(bodies[2]["EnableFallbackFont"] as? Bool, true)
+        XCTAssertEqual(bodies[2]["HlsAudioSeekStrategy"] as? String, "TranscodeAudio")
+        XCTAssertEqual(bodies[2]["SegmentKeepSeconds"] as? Int, 180)
+        XCTAssertEqual((bodies[2]["Unknown"] as? [Any])?.last as? Int, 2)
+        let requests = await trace.paths
+        XCTAssertEqual(requests, [
+            "GET /media/Users/Me", "GET \(path)",
+            "GET /media/Users/Me", "POST \(validation)",
+            "GET /media/Users/Me", "POST \(validation)",
+            "GET /media/Users/Me", "GET \(path)",
+            "GET /media/Users/Me", "POST \(path)",
+        ])
+    }
+
+    func testJellyfinTranscodingPathsRejectInvalidAndRetiredSavesAndAllowClearing() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let validation = "/media/Environment/ValidatePath"
+        for scenario in ["invalid", "retired", "role", "clear"] {
+            let trace = EncodingConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: .jellyfin) { request in
+                let requests = await trace.record(request)
+                switch (request.url?.path, request.httpMethod) {
+                case ("/media/Users/Me", "GET"):
+                    if scenario == "role", requests.contains("GET \(path)") {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case (path, "GET"):
+                    return Data(#"{"TranscodingTempPath":"/old/temp","FallbackFontPath":null,"Unknown":"keep"}"#.utf8)
+                case (validation, "POST"):
+                    if scenario == "retired" { await scope.retire(); return Data() }
+                    throw MediaServerError.http(400)
+                case (path, "POST"):
+                    XCTAssertEqual(scenario, "clear")
+                    return Data()
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let original = try await client.encodingConfiguration(isCurrent: { scope.current })
+            do {
+                _ = try await client.saveEncodingConfiguration([.transcodingTempPath: .string(scenario == "clear" ? "" : "/candidate")],
+                                                                from: original, isCurrent: { scope.current })
+                XCTAssertEqual(scenario, "clear")
+            } catch MediaServerError.http(400) {
+                XCTAssertEqual(scenario, "invalid")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            }
+            let requests = await trace.paths
+            let posts = await trace.posts
+            if scenario == "clear" {
+                XCTAssertFalse(requests.contains("POST \(validation)"))
+                let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.first)) as? [String: Any])
+                XCTAssertEqual(payload["TranscodingTempPath"] as? String, "")
+                XCTAssertTrue(payload["FallbackFontPath"] is NSNull)
+                XCTAssertEqual(payload["Unknown"] as? String, "keep")
+            } else {
+                XCTAssertFalse(requests.contains("POST \(path)"))
+                XCTAssertEqual(requests.filter { $0 == "GET \(path)" }.count, 1)
+                XCTAssertEqual(requests.contains("POST \(validation)"), scenario != "role")
+            }
+        }
+    }
+
+    func testEmbyTranscodingRejectsJellyfinFontFieldsEvenWhenKeysArePresent() async throws {
+        let path = "/media/System/Configuration/encoding"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .emby) { request in
+            await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/current": return Self.adminPolicy
+            case path:
+                return Data(#"{"EncoderAppPathDisplay":"/foreign","TranscodingTempPath":"/temp","FallbackFontPath":"/fonts","EnableFallbackFont":true}"#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let original = try await client.encodingConfiguration(for: .emby)
+        XCTAssertEqual(original.text(.encoderAppPath), "")
+        XCTAssertEqual(original.text(.fallbackFontPath), "")
+        for edits: [AdministrationEncodingField: AdministrationConfigurationEdit] in [
+            [.fallbackFontPath: .string("/new")],
+            [.enableFallbackFont: .bool(false)],
+        ] {
+            do {
+                _ = try await client.saveEncodingConfiguration(edits, from: original, for: .emby)
+                XCTFail("Emby must not write Jellyfin fallback font settings.")
+            } catch AdministrationConfigurationError.unsupported {}
+        }
+        let requests = await trace.paths
+        XCTAssertEqual(requests, ["GET /media/Users/current", "GET \(path)"])
+    }
+
     func testJellyfinStreamingUsesExactBooleansAndBoundedTimersInFreshConfiguration() async throws {
         let path = "/media/System/Configuration/encoding"
         let trace = EncodingConfigurationTrace()
