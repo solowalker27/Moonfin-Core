@@ -916,7 +916,8 @@ final class NativeMediaTrackUITests: XCTestCase {
             }.count
         }
 
-        for (phase, target, yellow, expectedPart) in [("forward", 0.77, true, title.parts[1]),
+        let forwardTarget = UIDevice.current.userInterfaceIdiom == .pad ? 0.84 : 0.77
+        for (phase, target, yellow, expectedPart) in [("forward", forwardTarget, true, title.parts[1]),
                                                       ("backward", 0.42, false, title.parts[0])] {
             let current = try XCTUnwrap(seconds(slider.value as? String))
             let frame = slider.frame
