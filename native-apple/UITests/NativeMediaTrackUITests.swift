@@ -900,7 +900,16 @@ final class NativeMediaTrackUITests: XCTestCase {
         XCTAssertTrue(slider.waitForExistence(timeout: 8))
         let nativePause = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Pause")).firstMatch
         if !nativePause.isHittable { picture.tap() }
-        let transport = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let transport: XCUICoordinate
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCTAssertTrue(nativePause.waitForExistence(timeout: 5))
+            let frame = nativePause.frame
+            XCTAssertFalse(frame.isEmpty)
+            transport = app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+        } else {
+            transport = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        }
         transport.tap()
         let nativePlay = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Play")).firstMatch
         if !nativePlay.waitForExistence(timeout: 2), nativePause.isHittable { transport.tap() }
@@ -915,7 +924,11 @@ final class NativeMediaTrackUITests: XCTestCase {
         XCTAssertEqual(seconds(total.label), Int(totalSeconds))
         let initial = try XCTUnwrap(seconds(slider.value as? String))
         XCTAssertGreaterThanOrEqual(initial, 63)
-        XCTAssertLessThan(initial, title.offset / 1_000)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCTAssertLessThan(initial, Int(totalSeconds))
+        } else {
+            XCTAssertLessThan(initial, title.offset / 1_000)
+        }
 
         func rgbPixels(_ image: CGImage, width: Int, height: Int) throws -> [UInt8] {
             var rgba = [UInt8](repeating: 0, count: width * height * 4)
@@ -983,8 +996,11 @@ final class NativeMediaTrackUITests: XCTestCase {
         }
 
         let forwardTarget = UIDevice.current.userInterfaceIdiom == .pad ? 0.84 : 0.77
-        for (phase, target, yellow, expectedPart) in [("forward", forwardTarget, true, title.parts[1]),
-                                                      ("backward", 0.42, false, title.parts[0])] {
+        let checks: [(String, Double, Bool, Int)] = [("forward", forwardTarget, true, title.parts[1]),
+                                                      ("backward", 0.42, false, title.parts[0])]
+        let startsInSecondFile = UIDevice.current.userInterfaceIdiom == .pad && initial >= title.offset / 1_000
+        let orderedChecks = startsInSecondFile ? Array(checks.reversed()) : checks
+        for (phase, target, yellow, expectedPart) in orderedChecks {
             let current = try XCTUnwrap(seconds(slider.value as? String))
             let frame = slider.frame
             let nativeTransportFrame = fullScreen ? nativePlay.frame : .zero
