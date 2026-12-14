@@ -1382,6 +1382,167 @@ final class MoonbaseHomeSettingsTests: XCTestCase {
         XCTAssertEqual(reopened.rows(defaults: defaults, accountID: account, moonbaseOrderEndpoint: endpoint), manual)
     }
 
+    @MainActor
+    func testActivityGroupingImportUsesTypedProfileBooleanAndCurrentScope() async throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let session = session(kind)
+            var response = #"{"mergeContinueWatchingNextUp":true}"#
+            var current = true
+            var retireOnRead = false
+            let client = MoonbaseHomeSettingsClient(server: MediaServer(session: session), transport: { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("MediaBrowser ") == true)
+                if request.url?.lastPathComponent == "Ping" {
+                    return Data(#"{"installed":true,"settingsSyncEnabled":true}"#.utf8)
+                }
+                XCTAssertTrue(request.url?.path.hasSuffix("/Moonfin/Settings/Resolved/mobile") == true)
+                if retireOnRead { current = false }
+                return Data(response.utf8)
+            })
+            let tv = try client.request(.publishActivityGrouping(.tv, true))
+            XCTAssertTrue(tv.url?.path.hasSuffix("/Moonfin/Settings/Profile/tv") == true)
+            let body = try MoonbaseHomeJSON.object(XCTUnwrap(tv.httpBody))
+            let fields = try XCTUnwrap(body["profile"] as? [String: Any])
+            XCTAssertEqual(Set(fields.keys), ["mergeContinueWatchingNextUp"])
+            XCTAssertEqual(MoonbaseHomeJSON.boolean("mergeContinueWatchingNextUp", in: fields), true)
+            let merged = try await client.readActivityGrouping(profile: .mobile) { current }
+            XCTAssertEqual(merged, true)
+            response = #"{"mergeContinueWatchingNextUp":false}"#
+            let split = try await client.readActivityGrouping(profile: .mobile) { current }
+            XCTAssertEqual(split, false)
+            response = #"{"mergeContinueWatchingNextUp":null}"#
+            let inheritedMissing = try await client.readActivityGrouping(profile: .mobile) { current }
+            XCTAssertNil(inheritedMissing)
+            response = #"{"mergeContinueWatchingNextUp":1}"#
+            do {
+                _ = try await client.readActivityGrouping(profile: .mobile) { current }
+                XCTFail("A numeric value was interpreted as the typed setting.")
+            } catch MediaServerError.invalidResponse {}
+
+            response = #"{"mergeContinueWatchingNextUp":true}"#
+            retireOnRead = true
+            do {
+                _ = try await client.readActivityGrouping(profile: .mobile) { current }
+                XCTFail("A retired profile received the grouping preference.")
+            } catch is CancellationError {}
+        }
+
+        let unavailable = MoonbaseHomeSettingsClient(server: MediaServer(session: session(.plex)), transport: { _ in
+            XCTFail("A provider without the pinned grouping contract made a request.")
+            throw MediaServerError.invalidResponse
+        })
+        do {
+            _ = try await unavailable.readActivityGrouping(profile: .mobile) { true }
+            XCTFail("A provider without the pinned contract was used.")
+        } catch MediaServerError.http(403) {}
+    }
+
+    @MainActor
+    func testActivityGroupingPublishesOnlyTheApprovedBooleanAndReconcilesAnUncertainReadback() async throws {
+        let base = session(.jellyfin)
+        var revision = 92
+        var stored: Bool? = nil
+        var supports = true
+        var current = true
+        var writes = 0
+        var loseReadback = false
+        var retireOnSettings = false
+        let client = MoonbaseHomeSettingsClient(server: MediaServer(session: base), transport: { request in
+            switch request.url?.lastPathComponent {
+            case "Ping":
+                return try JSONSerialization.data(withJSONObject: ["installed": true, "settingsSyncEnabled": supports])
+            case "Settings":
+                if retireOnSettings { current = false }
+                if loseReadback, writes == 1 {
+                    loseReadback = false
+                    throw MediaServerError.http(503)
+                }
+                let profile: [String: Any] = ["mergeContinueWatchingNextUp": stored.map { $0 as Any } ?? NSNull(),
+                                               "homeSections": [["type": "resume", "order": 13]], "opaque": ["keep"]]
+                return try JSONSerialization.data(withJSONObject: [
+                    "lastUpdated": revision, "mobile": profile, "global": ["mergeContinueWatchingNextUp": false]
+                ])
+            case "mobile" where request.httpMethod == "POST":
+                writes += 1
+                XCTAssertTrue(request.url?.path.hasSuffix("/Moonfin/Settings/Profile/mobile") == true)
+                let body = try MoonbaseHomeJSON.object(XCTUnwrap(request.httpBody))
+                XCTAssertEqual(Set(body.keys), ["clientId", "profile"])
+                let profile = try XCTUnwrap(body["profile"] as? [String: Any])
+                XCTAssertEqual(Set(profile.keys), ["mergeContinueWatchingNextUp"])
+                XCTAssertEqual(MoonbaseHomeJSON.boolean("mergeContinueWatchingNextUp", in: profile), false)
+                stored = false
+                revision += 1
+                return Data(#"{"success":true}"#.utf8)
+            default:
+                throw MediaServerError.invalidResponse
+            }
+        })
+
+        let missing = try await client.prepareActivityGrouping(false, profile: .mobile) { current }
+        let approved = try XCTUnwrap(missing, "An inherited default still needs explicit ownership of the requested field")
+        XCTAssertEqual(writes, 0)
+        let otherClient = MoonbaseHomeSettingsClient(server: MediaServer(session: session(.emby)), transport: { _ in
+            XCTFail("An approval from a different profile reached the network.")
+            throw MediaServerError.invalidResponse
+        })
+        do {
+            try await otherClient.publishActivityGrouping(approved) { true }
+            XCTFail("A publication approval crossed authenticated profiles.")
+        } catch is CancellationError {}
+
+        stored = true
+        do {
+            try await client.publishActivityGrouping(approved) { current }
+            XCTFail("A peer changed the value at the same revision after preview.")
+        } catch { XCTAssertFalse(error is CancellationError) }
+        XCTAssertEqual(writes, 0)
+
+        let fresh = try await client.prepareActivityGrouping(false, profile: .mobile) { current }
+        let refreshed = try XCTUnwrap(fresh)
+        supports = false
+        do {
+            try await client.publishActivityGrouping(refreshed) { current }
+            XCTFail("Revoked Settings Sync capability allowed a POST.")
+        } catch MediaServerError.http(403) {}
+        XCTAssertEqual(writes, 0)
+        supports = true
+
+        retireOnSettings = true
+        do {
+            try await client.publishActivityGrouping(refreshed) { current }
+            XCTFail("A retired account allowed a POST.")
+        } catch is CancellationError {}
+        XCTAssertEqual(writes, 0)
+        current = true
+        retireOnSettings = false
+
+        loseReadback = true
+        do {
+            try await client.publishActivityGrouping(refreshed) { current }
+            XCTFail("An unconfirmed write appeared successful.")
+        } catch MediaServerError.http(503) {}
+        XCTAssertEqual(writes, 1)
+        XCTAssertEqual(stored, false)
+        let retry = try await client.prepareActivityGrouping(false, profile: .mobile) { current }
+        XCTAssertNil(retry)
+        XCTAssertEqual(writes, 1)
+    }
+
+    func testActivityGroupingSyncOptInIsPerAccountAndPreservesLegacyDefaults() throws {
+        let legacy = Data(#"{"mine":{"order":[],"hidden":[],"pinned":[],"mergesContinueWatchingAndNextUp":true}}"#.utf8)
+        var layout = HomeLayout(data: legacy)
+        XCTAssertTrue(layout.mergesContinueWatchingAndNextUp(accountID: "mine"))
+        XCTAssertFalse(layout.syncsActivityGrouping(accountID: "mine"))
+        XCTAssertFalse(layout.mergesContinueWatchingAndNextUp(accountID: "different"))
+        layout.setSyncsActivityGrouping(true, accountID: "mine")
+        var reopened = HomeLayout(data: layout.data)
+        XCTAssertTrue(reopened.syncsActivityGrouping(accountID: "mine"))
+        XCTAssertFalse(reopened.syncsActivityGrouping(accountID: "different"))
+        reopened.setSyncsActivityGrouping(false, accountID: "mine")
+        XCTAssertFalse(reopened.syncsActivityGrouping(accountID: "mine"))
+        XCTAssertTrue(reopened.mergesContinueWatchingAndNextUp(accountID: "mine"))
+    }
+
     private func envelope(revision: Int64, title: String = "Remote MDBList") throws -> Data {
         let custom: [String: Any] = [
             "kind": "pluginDynamic", "type": "none", "pluginSection": "custom_row_170", "pluginSource": "custom",

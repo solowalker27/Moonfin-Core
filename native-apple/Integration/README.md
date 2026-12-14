@@ -739,6 +739,10 @@ Run `python3 native-apple/Integration/run-home-activity-order-fixture.py` and se
 
 Run `python3 native-apple/Integration/run-home-row-peer-mixed-fixture.py` and pass its printed address as `TEST_RUNNER_MOONFIN_HOME_ROW_PEER_MIXED_URL` to `MoonbaseHomeSettingsUITests/testSyncReceivesOwnedMixedOrderAndKeepsADeliberateLocalMove`. The signed iPhone test checks the visible Home shelves after a partial response, an observed race, a fully verified peer order, and a deliberate local move. The fixture records zero companion writes.
 
+## Moonbase activity grouping sync
+
+Run `python3 native-apple/Integration/run-home-activity-setting-fixture.py` and pass its printed address as `TEST_RUNNER_MOONFIN_HOME_ACTIVITY_SETTING_URL` to `MoonbaseHomeSettingsUITests/testActivityGroupingSyncIsOptInAndPublishesOnlyAfterFreshConfirmation`. The signed iPhone workflow covers opt-in import, stale and revoked confirmations, and one exact authorized write that preserves the rest of the layout and other profiles.
+
 ## Settings search
 
 Run `SettingsSearchUITests` on a signed iPhone simulator. Set `TEST_RUNNER_MOONFIN_ADMIN_BACKUPS_FIXTURE_URL` to the address printed by `python3 native-apple/Integration/run-admin-backups-fixture.py` to exercise the administrator and viewer profiles. The demo walkthrough covers playback, Home rows, and offline download destinations.

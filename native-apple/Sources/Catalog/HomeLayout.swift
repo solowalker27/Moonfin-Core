@@ -63,6 +63,7 @@ struct HomeLayout {
         var latestOptions: FederatedHomeLatest.Options?
         var recentlyReleasedSeriesType: RecentlyReleasedSeriesType?
         var mergesContinueWatchingAndNextUp: Bool?
+        var syncsActivityGrouping: Bool?
         var activityDefaultAction: String?
         var nextUpMaxDays: Int?
         var genreOptions: FederatedHomeGenres.Options?
@@ -222,6 +223,14 @@ struct HomeLayout {
         rows(defaults: defaults, accountID: accountID, moonbaseOrderEndpoint: moonbaseOrderEndpoint).filter { row in
             (!mergingActivity || row != Self.nextUp) && isEnabled(row: row, accountID: accountID)
         }
+    }
+
+    func syncsActivityGrouping(accountID: String) -> Bool {
+        accounts[accountID]?.syncsActivityGrouping == true
+    }
+
+    mutating func setSyncsActivityGrouping(_ enabled: Bool, accountID: String) {
+        accounts[accountID, default: AccountLayout()].syncsActivityGrouping = enabled ? true : nil
     }
 
     func mergesContinueWatchingAndNextUp(accountID: String) -> Bool {

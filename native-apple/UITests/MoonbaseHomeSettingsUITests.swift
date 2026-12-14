@@ -1380,6 +1380,118 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
         assertShelfOrder("Alpha Picks", "Genres")
     }
 
+    @MainActor
+    func testActivityGroupingSyncIsOptInAndPublishesOnlyAfterFreshConfirmation() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_HOME_ACTIVITY_SETTING_URL"],
+              let base = URL(string: address), base.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the signed Moonbase activity-grouping fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+
+        func tap(_ element: XCUIElement) {
+            XCTAssertTrue(element.waitForExistence(timeout: 10), app.debugDescription)
+            element.tap()
+        }
+
+        func setSwitch(_ element: XCUIElement, to expected: String) {
+            XCTAssertTrue(element.waitForExistence(timeout: 10), app.debugDescription)
+            for _ in 0..<3 where element.value as? String != expected {
+                element.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+            }
+            XCTAssertEqual(element.value as? String, expected, app.debugDescription)
+        }
+
+        func changeFixture(_ phase: String) async throws {
+            let (_, response) = try await URLSession.shared.data(from: base.appending(path: "fixture/" + phase))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        }
+
+        func state() async throws -> ActivityGroupingState {
+            let (data, response) = try await URLSession.shared.data(from: base.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(ActivityGroupingState.self, from: data)
+        }
+
+        signIn(to: address, in: app)
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        let arrangement = app.switches["home.activity.merge"]
+        XCTAssertTrue(arrangement.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(arrangement.value as? String, "0")
+        let localDefault = try await state()
+        XCTAssertTrue(localDefault.merged)
+        XCTAssertEqual(localDefault.reads, 0)
+        XCTAssertEqual(localDefault.writes, 0)
+
+        tap(app.buttons["home.activity.sync.open"])
+        XCTAssertTrue(app.navigationBars["Activity Grouping Sync"].waitForExistence(timeout: 8), app.debugDescription)
+        let optIn = app.switches["home.activity.sync.enabled"]
+        XCTAssertTrue(optIn.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(optIn.value as? String, "0")
+        let importSetting = app.buttons["home.activity.sync.import"]
+        let publish = app.buttons["home.activity.sync.publish"]
+        XCTAssertFalse(importSetting.exists)
+        XCTAssertFalse(publish.exists)
+
+        setSwitch(optIn, to: "1")
+        tap(importSetting)
+        XCTAssertTrue(app.staticTexts["Imported from Moonbase."].waitForExistence(timeout: 8), app.debugDescription)
+        let grouping = app.switches["home.activity.sync.merge"]
+        XCTAssertEqual(grouping.value as? String, "1")
+        let imported = try await state()
+        XCTAssertTrue(imported.merged)
+        XCTAssertEqual(imported.reads, 1)
+        XCTAssertEqual(imported.writes, 0)
+
+        setSwitch(grouping, to: "0")
+        let confirm = app.alerts["Publish Activity Grouping?"]
+        let failure = app.alerts["Couldn’t Sync Activity Grouping"]
+        tap(publish)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(confirm.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Separate Rows")).firstMatch.exists)
+        try await changeFixture("stale")
+        tap(confirm.buttons["Publish"])
+        XCTAssertTrue(failure.waitForExistence(timeout: 8), app.debugDescription)
+        let stale = try await state()
+        XCTAssertTrue(stale.merged)
+        XCTAssertEqual(stale.writes, 0)
+        tap(failure.buttons["OK"])
+
+        tap(publish)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8), app.debugDescription)
+        try await changeFixture("revoke")
+        tap(confirm.buttons["Publish"])
+        XCTAssertTrue(failure.waitForExistence(timeout: 8), app.debugDescription)
+        let revoked = try await state()
+        XCTAssertTrue(revoked.merged)
+        XCTAssertEqual(revoked.writes, 0)
+        tap(failure.buttons["OK"])
+
+        try await changeFixture("restore")
+        tap(publish)
+        tap(confirm.buttons["Publish"])
+        XCTAssertTrue(app.staticTexts["Published to Moonbase."].waitForExistence(timeout: 8), app.debugDescription)
+        let saved = try await state()
+        XCTAssertFalse(saved.merged)
+        XCTAssertEqual(saved.writes, 1)
+        XCTAssertEqual(saved.reads, 1)
+        XCTAssertTrue(saved.preserved)
+
+        tap(app.navigationBars["Activity Grouping Sync"].buttons.firstMatch)
+        XCTAssertEqual(arrangement.value as? String, "0")
+    }
+
+    private struct ActivityGroupingState: Decodable {
+        let merged: Bool
+        let writes: Int
+        let reads: Int
+        let preserved: Bool
+    }
+
     private struct ActivityOrderState: Decodable {
         let merged: Bool
         let order: [String]

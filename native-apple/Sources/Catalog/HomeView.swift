@@ -514,6 +514,11 @@ struct HomeView: View {
         return context
     }
 
+    private var activityGroupingSyncContext: MoonbaseFeatureContext? {
+        guard let context = homeSettingsSyncContext, MoonbaseActivityGrouping.supports(context.session.kind) else { return nil }
+        return context
+    }
+
     private var rowImageSyncLoad: RowImageSyncLoad? {
         guard scenePhase == .active, layout.syncsRowImages(accountID: accountID),
               let context = homeSettingsSyncContext else { return nil }
@@ -925,7 +930,8 @@ struct HomeView: View {
                              imageTypeRows: imageTypeRows, allowsRowImageSync: homeSettingsSyncContext != nil,
                              retryRowImageSync: { rowImageSyncRetry += 1 },
                              allowsSeasonalSync: homeSettingsSyncContext != nil, retrySeasonalSync: { seasonalSyncRetry += 1 },
-                             latestSettingsAccounts: accounts, onLatestSettingsSaved: {
+                             activityGroupingSyncContext: activityGroupingSyncContext, homeSettingsAccounts: accounts,
+                             onLatestSettingsSaved: {
                                  cancelLatestPages()
                                  recentShelves.removeAll()
                                  await catalog.loadHome(force: true)
@@ -1392,7 +1398,8 @@ struct HomeLayoutEditor: View {
     var retryRowImageSync: () -> Void = {}
     var allowsSeasonalSync = false
     var retrySeasonalSync: () -> Void = {}
-    var latestSettingsAccounts: Accounts? = nil
+    var activityGroupingSyncContext: MoonbaseFeatureContext? = nil
+    var homeSettingsAccounts: Accounts? = nil
     var onLatestSettingsSaved: (() async -> Void)? = nil
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @Environment(\.dismiss) private var dismiss
@@ -1424,6 +1431,15 @@ struct HomeLayoutEditor: View {
                                 update { $0.setMergesContinueWatchingAndNextUp(enabled, accountID: accountID) }
                             })
                             .accessibilityIdentifier("home.activity.merge")
+                            if let context = activityGroupingSyncContext, let accounts = homeSettingsAccounts {
+                                NavigationLink {
+                                    HomeActivityGroupingSyncView(accounts: accounts, context: context,
+                                                                 profileRevision: accounts.activeProfileRevision)
+                                } label: {
+                                    Label("Activity Grouping Sync", systemImage: "arrow.triangle.2.circlepath")
+                                }
+                                .accessibilityIdentifier("home.activity.sync.open")
+                            }
                         }
                         if includesActivityAction {
                             Picker("Default Action", selection: Binding {
@@ -1477,7 +1493,7 @@ struct HomeLayoutEditor: View {
                 }
                 if includesLatestOptions {
                     Section("Recent Shelves") {
-                        if let server = customCatalog?.server, let accounts = latestSettingsAccounts,
+                        if let server = customCatalog?.server, let accounts = homeSettingsAccounts,
                            let onSaved = onLatestSettingsSaved, LatestLibraryVisibilityClient.supports(server.session.kind),
                            accounts.active == server.session {
                             NavigationLink {

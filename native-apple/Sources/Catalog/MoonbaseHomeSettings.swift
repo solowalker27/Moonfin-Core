@@ -26,7 +26,7 @@ struct MoonbaseHomeLayoutSnapshot: Equatable {
         revision = MoonbaseHomeJSON.positiveRevision(in: settings)
         let device = MoonbaseHomeJSON.value(profile.rawValue, in: settings) as? [String: Any]
         sections = try device.flatMap { try MoonbaseHomeSections.fromProfile($0) }
-        activityMerged = device.flatMap { MoonbaseHomeJSON.boolean("mergeContinueWatchingNextUp", in: $0) }
+        activityMerged = device.flatMap { MoonbaseHomeJSON.boolean(MoonbaseActivityGrouping.field, in: $0) }
         seasonal = try MoonbaseSeasonalPreferences.fromProfile(device ?? [:])
     }
 
@@ -578,6 +578,7 @@ struct MoonbaseHomeSettingsClient {
         case publishSeasonalPreferences(MoonbaseHomeDeviceProfile, MoonbaseSeasonalPreferences, MoonbaseHomeSections?)
         case publishMusicPlaybackTime(MoonbaseHomeDeviceProfile, MusicPlaybackTimeDisplay)
         case publishVideoPlaybackTime(MoonbaseVideoTimeChoices)
+        case publishActivityGrouping(MoonbaseHomeDeviceProfile, Bool)
     }
 
     struct Receipt {
@@ -620,6 +621,9 @@ struct MoonbaseHomeSettingsClient {
         case .publishVideoPlaybackTime(let choices):
             guard !choices.slots.isEmpty else { throw MediaServerError.invalidResponse }
             request = try profileRequest(.mobile, fields: choices.wire)
+        case .publishActivityGrouping(let profile, let merged):
+            guard MoonbaseActivityGrouping.supports(server.session.kind) else { throw MediaServerError.http(403) }
+            request = try profileRequest(profile, fields: [MoonbaseActivityGrouping.field: merged])
         }
         if let authorization = request.value(forHTTPHeaderField: "Authorization"), authorization.hasPrefix("Emby ") {
             request.setValue("MediaBrowser " + authorization.dropFirst("Emby ".count), forHTTPHeaderField: "Authorization")
