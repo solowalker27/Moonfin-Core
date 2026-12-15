@@ -775,7 +775,7 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(element("playback.information.method", in: app).value as? String, "Direct Play")
         app.navigationBars["Playback Info"].buttons["Done"].tap()
 
-        let close = app.playerCloseControl
+        let close = app.revealPlayerCloseControl()
         XCTAssertTrue(close.waitForExistence(timeout: timeout), app.debugDescription)
         close.tap()
         XCTAssertTrue(close.waitForNonExistence(timeout: timeout))
