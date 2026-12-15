@@ -26,6 +26,13 @@ class OnNowFixture(Base):
     def do_GET(self):
         target = urlsplit(self.path)
         query = parse_qs(target.query)
+        if self.server.on_now_image_types and {"a" * 32, "b" * 32}.intersection(target.path.split("/")):
+            with self.server.lock:
+                self.server.state["programmeDetails"].append(target.path)
+            return self.reply(403)
+        if self.server.on_now_image_types and target.path.startswith("/Items/") and "/Images/" in target.path:
+            if target.path not in ("/Items/alpha/Images/Primary", "/Items/beta/Images/Primary"):
+                return self.scoped_programme_art(target.path, query)
         if self.server.on_now_artwork:
             if target.path == "/fixture/on-now-artwork-redirect-target":
                 with self.server.lock:
@@ -51,6 +58,19 @@ class OnNowFixture(Base):
                     for item in items:
                         if item["Id"] != "beta-program" or self.server.airing_changed:
                             item["ImageTags"] = {"Primary": item["Id"] + "-primary"}
+                if self.server.on_now_image_types and not is_probe:
+                    for item in items:
+                        owner = item["Id"]
+                        item["ImageTags"] = {"Primary": owner + "-primary"}
+                        item["BackdropImageTags"] = [owner + "-backdrop", owner + "-unused-backdrop"]
+                        item["SeriesId"] = "a" * 32
+                        item["SeriesPrimaryImageTag"] = "foreign-series"
+                        item["ParentPrimaryImageItemId"] = "b" * 32
+                        item["ParentPrimaryImageTag"] = "foreign-parent"
+                        if owner in ("alpha-program", "alpha-replacement"):
+                            item["ImageTags"].update(Thumb=owner + "-thumb", Banner=owner + "-banner")
+                    # Deliberately differs from channel-number order and keeps invalid items around the current ones.
+                    items = [alpha[0], beta, alpha[1], alpha[2], unknown]
             return self.reply(200, {"Items": items})
         if target.path == "/LiveTv/Channels":
             if not self.authenticated() or query.get("UserId") != ["viewer"]:
@@ -68,11 +88,41 @@ class OnNowFixture(Base):
             key = "scheduleChecks" if query.get("EnableTotalRecordCount") == ["false"] else "playbackScheduleChecks"
             with self.server.lock:
                 self.server.state[key].append(query.get("ChannelIds", [""])[0])
-        if self.server.on_now_artwork and target.path.startswith("/LiveTv/Programs/"):
+        if (self.server.on_now_artwork or self.server.on_now_image_types) and target.path.startswith("/LiveTv/Programs/"):
             with self.server.lock:
                 self.server.state["programmeDetails"].append(target.path)
             return self.reply(404)
         return super().do_GET()
+
+    def scoped_programme_art(self, path, query):
+        parts = path.strip("/").split("/")
+        owner = parts[1]
+        kind = "/".join(parts[3:])
+        variants = {
+            "Primary": ("primary", shared["PROGRAM_PRIMARY"]),
+            "Thumb": ("thumb", shared["PARENT_THUMB"]),
+            "Banner": ("banner", shared["PARENT_PRIMARY"]),
+            "Backdrop/0": ("backdrop", shared["SERIES_PRIMARY"]),
+        }
+        if owner not in ("alpha-program", "alpha-replacement", "beta-program") or kind not in variants:
+            return self.reject()
+        if owner == "beta-program" and kind in ("Thumb", "Banner"):
+            return self.reject()
+        part, image = variants[kind]
+        if not self.authenticated() or query != {
+            "tag": [owner + "-" + part], "maxWidth": ["640"], "maxHeight": ["640"],
+        }:
+            return self.reject()
+        with self.server.lock:
+            self.server.state["artworkTypes"].append(owner + ":" + kind)
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(image)))
+        self.end_headers()
+        try:
+            self.wfile.write(image)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def recommendation_image(self, item_id, image_type, query):
         if (image_type != "Primary" or not self.authenticated() or "Authorization" not in self.headers or query != {
@@ -120,7 +170,9 @@ class OnNowFixture(Base):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=("jellyfin", "emby"), default="jellyfin")
-    parser.add_argument("--programme-artwork", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--programme-artwork", action="store_true")
+    modes.add_argument("--programme-image-types", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-home-on-now-hls-") as temp:
         folder = Path(temp)
@@ -129,6 +181,7 @@ if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", 0), OnNowFixture) as server:
         server.provider = args.provider
         server.on_now_artwork = args.programme_artwork
+        server.on_now_image_types = args.programme_image_types
         server.release_old_artwork = Event()
         # This fixture reuses the ordinary tuner and guide methods with all extra guide modes off.
         for flag in ("standalone_guide_artwork", "standalone_guide_gap", "standalone_guide_library_artwork",
@@ -156,5 +209,7 @@ if __name__ == "__main__":
                             artwork={"alpha": 0, "beta": 0})
         if server.on_now_artwork:
             server.state.update(programmeImages=[], programmeDetails=[], redirectTargetHits=0, releasedArtwork=False)
+        if server.on_now_image_types:
+            server.state.update(artworkTypes=[], programmeDetails=[])
         print(f"MOONFIN_HOME_ON_NOW_URL=http://127.0.0.1:{server.server_port}", flush=True)
         server.serve_forever()

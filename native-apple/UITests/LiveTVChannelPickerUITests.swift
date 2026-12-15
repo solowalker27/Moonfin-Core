@@ -2542,10 +2542,171 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(finished.recordingWrites, 0)
     }
 
+    @MainActor
+    func testClassicOnNowImageTypesAreIndependentAndKeepProviderOrder() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_HOME_ON_NOW_IMAGE_TYPES_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authorized Home On Now image types fixture.")
+        }
+        continueAfterFailure = false
+        let provider = ProcessInfo.processInfo.environment["MOONFIN_HOME_ON_NOW_IMAGE_TYPES_PROVIDER"] == "emby" ? "Emby" : "Jellyfin"
+        let app = launchHome(provider: provider, address: address,
+                             extraArguments: ["-homeRowsStyle", "v1", "-alwaysAuthenticateSavedProfiles", "NO",
+                                              "-showServerMessagesButton", "NO"])
+        let alpha = app.buttons["home.onNow.program.alpha-program"]
+        let beta = app.buttons["home.onNow.program.beta-program"]
+        let editForm = app.collectionViews.containing(.switch, identifier: "home.activity.merge").firstMatch
+
+        func receipt() async throws -> HomeOnNowState {
+            let (data, response) = try await URLSession.shared.data(from: url.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(HomeOnNowState.self, from: data)
+        }
+
+        func openEditor() {
+            tap(app.buttons["home.options"])
+            tap(app.buttons["Edit Home"])
+        }
+
+        func setRow(_ id: String, enabled: Bool) {
+            let toggle = app.switches["home.row.builtin:" + id]
+            for _ in 0..<15 where !toggle.isHittable {
+                if editForm.exists { editForm.swipeUp() } else { app.swipeUp() }
+            }
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5), app.debugDescription)
+            let value = enabled ? "1" : "0"
+            for _ in 0..<3 where toggle.value as? String != value {
+                toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+            }
+            XCTAssertEqual(toggle.value as? String, value)
+        }
+
+        func chooseImage(_ value: String, for row: String, keeping otherRow: String,
+                         value otherValue: String, afterRowToggle: Bool = false) {
+            let artworkSettings = app.descendants(matching: .any)["home.imageTypes"].firstMatch
+            for _ in 0..<12 where !artworkSettings.isHittable {
+                let viewport = editForm.exists ? editForm : app
+                if afterRowToggle { viewport.swipeDown() } else { viewport.swipeUp() }
+            }
+            XCTAssertTrue(artworkSettings.isHittable, app.debugDescription)
+            tap(artworkSettings)
+
+            func picker(for row: String, returningUp: Bool = false) -> XCUIElement {
+                let item = app.descendants(matching: .any)["home.imageTypes.row.builtin:" + row].firstMatch
+                for _ in 0..<6 {
+                    if item.isHittable { break }
+                    if returningUp { app.swipeDown() } else { app.swipeUp() }
+                }
+                XCTAssertTrue(item.waitForExistence(timeout: 5), "The authorized Classic On Now row needs its own native artwork choice.")
+                return item
+            }
+
+            func assertChoice(_ choice: String, on item: XCUIElement) {
+                let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label ENDSWITH %@", choice), object: item)
+                XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 6), .completed, item.debugDescription)
+            }
+
+            let item = picker(for: row)
+            tap(item)
+            tap(app.buttons[value])
+            assertChoice(value, on: item)
+            assertChoice(otherValue, on: picker(for: otherRow, returningUp: otherRow == "liveTV"))
+            tap(app.navigationBars["Image Type per Row"].buttons["BackButton"])
+        }
+
+        func finishEditor() {
+            tap(app.navigationBars["Edit Home"].buttons["Done"])
+            XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 8))
+        }
+
+        func exactPixels(_ card: XCUIElement, colors: [[Int]]) throws {
+            XCTAssertTrue(card.waitForExistence(timeout: 12))
+            reveal(card, in: app)
+            let shelf = app.scrollViews.containing(.button, identifier: card.identifier).firstMatch
+            if card.frame.maxX > app.frame.maxX - 2 { shelf.swipeLeft() }
+            if card.frame.minX < app.frame.minX + 2 { shelf.swipeRight() }
+            var expected = 0
+            for _ in 0..<12 where expected < colors.count {
+                let rgb = try livePreviewSample(card.screenshot()).rgb
+                expected = colors.filter { color in
+                    stride(from: 0, to: rgb.count, by: 3).filter { index in
+                        zip(rgb[index..<index + 3], color).allSatisfy { abs(Int($0) - $1) <= 20 }
+                    }.count >= 5
+                }.count
+            }
+            XCTAssertEqual(expected, colors.count, "Expected programme image colors for \(card.label).")
+        }
+
+        func capture(_ name: String) {
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        let primary = [[39, 119, 222], [44, 182, 88], [236, 59, 37], [239, 199, 58]]
+        let thumb = [[49, 106, 212], [58, 220, 164], [95, 44, 157], [171, 79, 27]]
+        let banner = [[37, 141, 182], [91, 70, 197], [216, 61, 125], [228, 205, 35]]
+        let backdrop = [[31, 194, 201], [63, 182, 92], [153, 38, 173], [196, 97, 25]]
+
+        openEditor()
+        setRow("onNow", enabled: true)
+        finishEditor()
+        XCTAssertTrue(beta.waitForExistence(timeout: 12))
+        XCTAssertTrue(alpha.waitForExistence(timeout: 12))
+        XCTAssertLessThan(beta.frame.minX, alpha.frame.minX, "The server recommended Beta ahead of Alpha.")
+        try exactPixels(alpha, colors: primary)
+        let initialWidth = alpha.frame.width
+        let initialHeight = alpha.frame.height
+        let initial = try await receipt()
+        XCTAssertEqual(Set(initial.artworkTypes ?? []), ["alpha-program:Primary", "beta-program:Primary"])
+
+        openEditor()
+        chooseImage("Thumbnail", for: "onNow", keeping: "liveTV", value: "Default")
+        finishEditor()
+        try exactPixels(beta, colors: backdrop)
+        try exactPixels(alpha, colors: thumb)
+        XCTAssertEqual(alpha.frame.width, initialWidth, accuracy: 1)
+        XCTAssertEqual(alpha.frame.height, initialHeight, accuracy: 1)
+        let spokenTitle = alpha.label.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        XCTAssertTrue(spokenTitle.contains("Alpha Program") && spokenTitle.contains("12 Alpha Channel"), alpha.label)
+        capture("Standalone On Now Thumbnail and preserved programme caption")
+
+        openEditor()
+        setRow("onNow", enabled: false)
+        chooseImage("Banner", for: "liveTV", keeping: "onNow", value: "Thumbnail", afterRowToggle: true)
+        setRow("liveTV", enabled: true)
+        finishEditor()
+        XCTAssertTrue(app.staticTexts["home.liveTV.onNow"].waitForExistence(timeout: 12))
+        try exactPixels(beta, colors: backdrop)
+        try exactPixels(alpha, colors: banner)
+        capture("Bundled Live TV On Now Banner and preserved programme caption")
+
+        openEditor()
+        setRow("onNow", enabled: true)
+        chooseImage("Default", for: "onNow", keeping: "liveTV", value: "Banner", afterRowToggle: true)
+        finishEditor()
+        XCTAssertTrue(app.staticTexts["home.onNow.standalone"].waitForExistence(timeout: 12))
+        XCTAssertFalse(app.staticTexts["home.liveTV.onNow"].exists)
+        try exactPixels(alpha, colors: primary)
+        XCTAssertEqual(alpha.frame.width, initialWidth, accuracy: 1)
+        XCTAssertEqual(alpha.frame.height, initialHeight, accuracy: 1)
+
+        let final = try await receipt()
+        XCTAssertEqual(Set(final.artworkTypes ?? []), ["alpha-program:Primary", "beta-program:Primary",
+                                                       "alpha-program:Thumb", "alpha-program:Banner", "beta-program:Backdrop/0"])
+        XCTAssertEqual(final.programmeDetails, [])
+        XCTAssertTrue(final.lifecycle.isEmpty)
+        XCTAssertTrue(final.scheduleChecks.isEmpty)
+        XCTAssertEqual(final.invalidRequests, 0)
+        XCTAssertEqual(final.recordingWrites, 0)
+    }
+
     private struct HomeOnNowState: Decodable {
         let lifecycle: [String]
         let artwork: [String: Int]?
         let programmeImages: [String]?
+        let artworkTypes: [String]?
         let programmeDetails: [String]?
         let redirectTargetHits: Int?
         let releasedArtwork: Bool?

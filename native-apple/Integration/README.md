@@ -965,6 +965,8 @@ Run `python3 native-apple/Integration/run-home-on-now-fixture.py` and set `TEST_
 
 Add `--programme-artwork --provider jellyfin` or `--programme-artwork --provider emby` to that fixture and use its URL as `TEST_RUNNER_MOONFIN_HOME_ON_NOW_ARTWORK_URL`. Set `TEST_RUNNER_MOONFIN_HOME_ON_NOW_ARTWORK_PROVIDER=emby` for that provider. `testHomeOnNowShowsAuthorizedRecommendedArtworkAndKeepsItsExactTune` checks real artwork in the enabled Home shelf, channel logo fallback, stale responses, refused redirects, no programme detail read, and exact explicit HLS Watch Live.
 
+Use `--programme-image-types` instead for the Classic per-row artwork case and set `TEST_RUNNER_MOONFIN_HOME_ON_NOW_IMAGE_TYPES_URL` to the fixture URL. The optional `TEST_RUNNER_MOONFIN_HOME_ON_NOW_IMAGE_TYPES_PROVIDER=emby` selects Emby. `testClassicOnNowImageTypesAreIndependentAndKeepProviderOrder` verifies distinct bundled and standalone artwork choices, the exact own image/Backdrop request, stable card size and provider order, and zero tuning while changing the artwork setting.
+
 ## Live TV Home hub
 
 Run `python3 native-apple/Integration/run-live-tv-home-fixture.py` and pass the printed address as `TEST_RUNNER_MOONFIN_LIVE_TV_HOME_URL` for `LiveTVChannelPickerUITests/testHomeLiveTVCompositeUsesAvailabilityAndTunesOnlyTheAuthorizedFavorite`. The signed iPhone test covers the bounded Edit Home checks, the bundled and standalone On Now placements, Guide and Home using the same channel order, and HLS playback through the exact authorized favorite.

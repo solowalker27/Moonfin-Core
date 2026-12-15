@@ -751,7 +751,8 @@ struct HomeView: View {
     private var imageTypeRows: [HomeLayoutEditor.Row] {
         guard rowStyle == .classic else { return [] }
         let catalogRowIDs: Set<String> = [HomeLayout.resume, HomeLayout.nextUp, HomeLayout.latest,
-                                          HomeLayout.recentlyReleased, HomeLayout.rewatch, HomeLayout.seasonal]
+                                          HomeLayout.recentlyReleased, HomeLayout.rewatch, HomeLayout.seasonal,
+                                          HomeLayout.onNow, HomeLayout.liveTV]
         let shelves = visibleShelves
         let musicLibraries = Set(catalog.libraries.filter { ["music", "audiobooks"].contains($0.collectionType ?? "") }
             .map { HomeLayout.latestInLibrary($0.id) })
@@ -926,7 +927,7 @@ struct HomeView: View {
                             } else if row == HomeLayout.liveTV, let scope = liveTVScope, let liveTV {
                                 liveTVSection(liveTV, onNow: onNow, scope: scope)
                             } else if row == HomeLayout.onNow, let scope = liveTVScope {
-                                onNowShelf(onNow, scope: scope, heading: "home.onNow.standalone")
+                                onNowShelf(onNow, scope: scope, row: HomeLayout.onNow, heading: "home.onNow.standalone")
                             } else if row == HomeLayout.resumeAudio, !listening.isEmpty {
                                 FederatedHomeActivityShelf(title: "Continue Listening", identifier: "home.federated-listening",
                                     hits: listening, catalog: catalog, open: openSharedListeningHit, rowStyle: rowStyle,
@@ -1202,7 +1203,7 @@ struct HomeView: View {
                 playLiveTV(item, scope.session, isLive)
             }
             if liveTVOptions.showsBundledOnNow, !onNow.isEmpty {
-                onNowShelf(onNow, scope: scope, heading: "home.liveTV.onNow")
+                onNowShelf(onNow, scope: scope, row: HomeLayout.liveTV, heading: "home.liveTV.onNow")
             }
             if !favorites.isEmpty {
                 HomeFavoriteChannelsShelf(channels: favorites, client: client, watching: liveTVWatch != nil) { channel in
@@ -1213,11 +1214,15 @@ struct HomeView: View {
         }
     }
 
-    private func onNowShelf(_ cards: [HomeOnNow.Card], scope: HomeLiveTV.Scope, heading: String) -> some View {
-        HomeOnNowShelf(cards: cards, client: .init(session: scope.session), headingIdentifier: heading,
-                       watching: liveTVWatch != nil) { artwork in
-            liveTVLoad?.scope == scope && artwork.time.contains(.now)
-                && liveTVSnapshot?.cards.first { $0.id == artwork.programID }?.primaryArtwork == artwork
+    private func onNowShelf(_ cards: [HomeOnNow.Card], scope: HomeLiveTV.Scope, row: String, heading: String) -> some View {
+        func imageType() -> NativeHomeRowImageType? {
+            rowStyle == .classic ? rowImageType(row) : nil
+        }
+        return HomeOnNowShelf(cards: cards, client: .init(session: scope.session), headingIdentifier: heading,
+                              imageType: imageType(), watching: liveTVWatch != nil) { artwork in
+            let showsShelf = row == HomeLayout.onNow ? liveTVOptions.showsStandalone : liveTVOptions.showsBundledOnNow
+            return showsShelf && liveTVLoad?.scope == scope && artwork.time.contains(.now)
+                && liveTVSnapshot?.cards.first { $0.id == artwork.programID }?.artwork(for: imageType()) == artwork
         } watch: { card in
             guard scope == liveTVScope, liveTVWatch == nil, liveTVOptions.isEnabled else { return }
             liveTVWatch = .airing(.init(scope: scope, card: card))
@@ -1709,6 +1714,13 @@ struct HomeLayoutEditor: View {
         }
         let defaults = allRows.map(\.id)
         let availability = liveTVAvailability
+        let availableImageRows = imageTypeRows.filter { row in
+            switch row.id {
+            case HomeLayout.onNow: availability == .airing
+            case HomeLayout.liveTV: availability.hasLineup
+            default: true
+            }
+        }
         let order = layout.rows(defaults: defaults, accountID: accountID, moonbaseOrderEndpoint: moonbaseOrderEndpoint)
             .filter { availability.hasLineup || ($0 != HomeLayout.liveTV && $0 != HomeLayout.onNow) }
         let customIDs = Set(layout.customRows(accountID: accountID).map(\.id))
@@ -1826,10 +1838,10 @@ struct HomeLayoutEditor: View {
                         .accessibilityIdentifier("home.external-rows.manage")
                     }
                 }
-                if !imageTypeRows.isEmpty {
+                if !availableImageRows.isEmpty {
                     Section {
                         NavigationLink {
-                            HomeRowImageTypesView(rows: imageTypeRows, accountID: accountID,
+                            HomeRowImageTypesView(rows: availableImageRows, accountID: accountID,
                                                   allowsSync: allowsRowImageSync, retrySync: retryRowImageSync)
                         } label: {
                             Label("Image Type per Row", systemImage: "photo.on.rectangle")

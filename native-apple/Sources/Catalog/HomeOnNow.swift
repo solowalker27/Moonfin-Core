@@ -9,12 +9,21 @@ enum HomeOnNow {
 
         var id: String { program.id }
 
-        var primaryArtwork: Artwork? {
+        func artwork(for imageType: NativeHomeRowImageType?) -> Artwork? {
             guard !id.isEmpty, !channel.id.isEmpty, program.channelID == channel.id,
-                  let start = program.start, let end = program.end, start < end,
-                  let tag = program.imageTags?["Primary"],
-                  !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            return Artwork(programID: id, channelID: channel.id, time: start..<end, tag: tag)
+                  let start = program.start, let end = program.end, start < end else { return nil }
+            let types: [LiveTVClient.ArtworkImageType] = switch imageType {
+            case .none, .poster: [.primary]
+            case .thumb: [.thumb, .backdrop, .primary]
+            case .banner: [.banner, .thumb, .backdrop, .primary]
+            }
+            for type in types {
+                let tag = type == .backdrop ? program.backdropImageTags?.first : program.imageTags?[type.rawValue]
+                if let tag, !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return Artwork(programID: id, channelID: channel.id, time: start..<end, type: type, tag: tag)
+                }
+            }
+            return nil
         }
 
         static func == (lhs: Self, rhs: Self) -> Bool {
@@ -32,6 +41,7 @@ enum HomeOnNow {
         let programID: String
         let channelID: String
         let time: Range<Date>
+        let type: LiveTVClient.ArtworkImageType
         let tag: String
     }
 
@@ -113,6 +123,7 @@ struct HomeOnNowShelf: View {
     let cards: [HomeOnNow.Card]
     let client: LiveTVClient
     let headingIdentifier: String
+    let imageType: NativeHomeRowImageType?
     let watching: Bool
     let authorizesArtwork: (HomeOnNow.Artwork) -> Bool
     let watch: (HomeOnNow.Card) -> Void
@@ -162,7 +173,7 @@ struct HomeOnNowShelf: View {
     private func tile(_ card: HomeOnNow.Card) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             let logo = client.channelArtwork(card.channel)
-            if let artwork = card.primaryArtwork, authorizesArtwork(artwork) {
+            if let artwork = card.artwork(for: imageType), authorizesArtwork(artwork) {
                 HomeOnNowArtworkView(client: client, artwork: artwork, logo: logo) { authorizesArtwork(artwork) }
                     .id(artwork)
             } else {

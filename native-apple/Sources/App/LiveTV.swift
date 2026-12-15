@@ -2,6 +2,15 @@ import Foundation
 import SwiftUI
 
 struct LiveTVProgram: Decodable, Identifiable {
+    struct BackdropImageTags: Decodable {
+        let first: String?
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            first = (try? container.decode([String].self))?.first
+        }
+    }
+
     let id: String
     let name: String
     let episodeTitle: String?
@@ -20,6 +29,7 @@ struct LiveTVProgram: Decodable, Identifiable {
     let isKids: Bool?
     let isPremiere: Bool?
     let imageTags: [String: String]?
+    let backdropImageTags: BackdropImageTags?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", episodeTitle = "EpisodeTitle", season = "ParentIndexNumber"
@@ -27,6 +37,7 @@ struct LiveTVProgram: Decodable, Identifiable {
         case timerID = "TimerId", seriesTimerID = "SeriesTimerId", channelID = "ChannelId"
         case isMovie = "IsMovie", isSeries = "IsSeries", isSports = "IsSports"
         case isNews = "IsNews", isKids = "IsKids", isPremiere = "IsPremiere", imageTags = "ImageTags"
+        case backdropImageTags = "BackdropImageTags"
     }
 
     var episodeLine: String {
@@ -93,15 +104,17 @@ struct LiveTVClient {
         return server.artwork(for: item, wide: false)
     }
 
-    private enum ArtworkImageType: String {
+    enum ArtworkImageType: String {
         case primary = "Primary"
         case thumb = "Thumb"
+        case banner = "Banner"
+        case backdrop = "Backdrop"
     }
 
     @MainActor
     func onNowArtwork(for artwork: HomeOnNow.Artwork, isCurrent: () -> Bool) async throws -> CGImage? {
         guard HomeOnNow.supports(session.kind), !session.token.isEmpty else { return nil }
-        return try await artworkImage(ownerID: artwork.programID, tag: artwork.tag, type: .primary, isCurrent: isCurrent)
+        return try await artworkImage(ownerID: artwork.programID, tag: artwork.tag, type: artwork.type, isCurrent: isCurrent)
     }
 
     #if os(tvOS)
@@ -214,7 +227,8 @@ struct LiveTVClient {
     @MainActor
     private func artworkImage(ownerID: String, tag: String, type: ArtworkImageType,
                               isCurrent: () -> Bool) async throws -> CGImage? {
-        var image = try server.request(path: ["Items", ownerID, "Images", type.rawValue], query: [
+        let imagePath = ["Items", ownerID, "Images", type.rawValue]
+        var image = try server.request(path: type == .backdrop ? imagePath + ["0"] : imagePath, query: [
             URLQueryItem(name: "tag", value: tag),
             URLQueryItem(name: "maxWidth", value: "640"),
             URLQueryItem(name: "maxHeight", value: "640"),
