@@ -3733,6 +3733,112 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyHDHomeRunRemovalConfirmsHardwareIdentityAndNeverRepeatsARequest() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_EMBY_HDHR_REMOVAL_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Emby HDHomeRun removal fixture.")
+        }
+        struct RemovalReceipt: Decodable {
+            let configReads: Int
+            let typeReads: Int
+            let posts: [String]
+            let hostIds: [String]
+            let devices: [String: String]
+            let unexpected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("emby-hdhr-removal-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> RemovalReceipt {
+            try JSONDecoder().decode(RemovalReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(app.buttons["login.type"], in: app)
+        tap(app.buttons["Emby"].firstMatch, in: app)
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["admin.emby.livetv.tuners"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Tuner Devices"].waitForExistence(timeout: 10))
+        let chosenID = "hd+remove &live"
+        let chosen = app.buttons["admin.emby.livetv.tuner.hdhomerun.edit.\(chosenID)"].firstMatch
+        let peer = app.buttons["admin.emby.livetv.tuner.hdhomerun.edit.peer-hd"].firstMatch
+        XCTAssertTrue(chosen.waitForExistence(timeout: 10))
+        XCTAssertTrue(peer.exists)
+        let initial = try await state()
+
+        let dialog = app.alerts["Delete tuner device"].firstMatch
+        @MainActor
+        func stage(_ row: XCUIElement, id: String, containing source: String) -> Bool {
+            row.swipeLeft()
+            let action = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                "admin.emby.livetv.tuner.hdhomerun.delete.\(id)", "Delete tuner device")).firstMatch
+            guard action.waitForExistence(timeout: 10) else {
+                XCTFail("A configured Emby HDHomeRun tuner should offer explicit removal.")
+                return false
+            }
+            action.tap()
+            XCTAssertTrue(dialog.waitForExistence(timeout: 10))
+            XCTAssertTrue(dialog.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Same HDHomeRun")).firstMatch.exists)
+            XCTAssertTrue(dialog.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", source)).firstMatch.exists)
+            return dialog.exists
+        }
+        guard stage(chosen, id: chosenID, containing: "10.0.0.40") else { return }
+        let staged = try await state()
+        XCTAssertEqual(staged.configReads, initial.configReads)
+        XCTAssertTrue(staged.posts.isEmpty)
+        dialog.buttons["Cancel"].tap()
+        let canceled = try await state()
+        XCTAssertEqual(canceled.configReads, initial.configReads)
+        XCTAssertEqual(canceled.hostIds, initial.hostIds)
+        XCTAssertTrue(canceled.posts.isEmpty)
+
+        guard stage(chosen, id: chosenID, containing: "10.0.0.40") else { return }
+        dialog.buttons["Delete"].tap()
+        for _ in 0..<48 where chosen.exists { try await Task.sleep(for: .milliseconds(250)) }
+        XCTAssertFalse(chosen.exists)
+        XCTAssertTrue(peer.exists)
+        XCTAssertTrue(app.staticTexts["Independent playlist"].exists)
+        let removed = try await state()
+        XCTAssertEqual(removed.posts, [chosenID])
+        XCTAssertEqual(removed.hostIds, ["peer-hd", "playlist"])
+        XCTAssertEqual(removed.devices, ["peer-hd": "10000002", "playlist": "playlist-device"])
+        XCTAssertEqual(removed.configReads, initial.configReads + 2)
+        XCTAssertEqual(removed.typeReads, initial.typeReads)
+        XCTAssertTrue(removed.unexpected.isEmpty && removed.otherWrites.isEmpty)
+
+        guard stage(peer, id: "peer-hd", containing: "10.0.0.41") else { return }
+        _ = try await request("stale")
+        dialog.buttons["Delete"].tap()
+        XCTAssertTrue(app.staticTexts["Tuner changed on the server"].waitForExistence(timeout: 10))
+        let stale = try await state()
+        XCTAssertEqual(stale.posts, removed.posts)
+        XCTAssertEqual(stale.configReads, removed.configReads + 1)
+        XCTAssertEqual(stale.devices["peer-hd"], "10000004")
+
+        tap(app.buttons["admin.emby.livetv.tuners.refresh"].firstMatch, in: app)
+        XCTAssertTrue(peer.waitForExistence(timeout: 10))
+        guard stage(peer, id: "peer-hd", containing: "10.0.0.41") else { return }
+        let beforeDenial = try await state()
+        _ = try await request("revoke")
+        dialog.buttons["Delete"].tap()
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.posts, beforeDenial.posts)
+        XCTAssertEqual(denied.configReads, beforeDenial.configReads)
+        XCTAssertEqual(denied.hostIds, beforeDenial.hostIds)
+        XCTAssertTrue(denied.unexpected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testEmbyM3UPickerStagesOnlyAReadOnlyValidatedServerFileUntilSave() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_EMBY_M3U_PICKER_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

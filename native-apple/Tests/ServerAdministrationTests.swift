@@ -2011,6 +2011,77 @@ final class ServerAdministrationTests: XCTestCase {
                                      "GET /media/Users/current"])
     }
 
+    func testEmbyHDHomeRunRemovalUsesTheExactConfigurationAndHardwareIdentity() async throws {
+        let configuration = "/media/System/Configuration/livetv"
+        let delete = "/media/LiveTv/TunerHosts/Delete"
+        let selectedID = "hd+remove &live"
+        let selected = #"{"Id":"hd+remove &live","Type":"hdhomerun","FriendlyName":"Shared name","Url":"10.0.0.30","DeviceId":"10000001"}"#
+        let peer = #"{"Id":"other-hardware","Type":"hdhomerun","FriendlyName":"Shared name","Url":"10.0.0.31","DeviceId":"10000002"}"#
+        let playlist = #"{"Id":"playlist","Type":"m3u","Url":"/mnt/playlist.m3u"}"#
+        for scenario in ["confirmed", "response lost", "retained after response", "hardware changed",
+                         "id case changed", "hardware unknown", "wrong requested kind", "profile retired", "role revoked"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/current"):
+                    if scenario == "role revoked", calls.contains("GET \(configuration)") {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", configuration):
+                    let reads = calls.filter { $0 == "GET \(configuration)" }.count
+                    var rows = [peer, playlist]
+                    if !calls.contains("POST \(delete)") || scenario == "retained after response" {
+                        let target: String
+                        switch scenario {
+                        case "hardware unknown": target = selected.replacingOccurrences(of: "10000001", with: "")
+                        case "hardware changed" where reads > 1:
+                            target = selected.replacingOccurrences(of: "10000001", with: "10000003")
+                        case "id case changed" where reads > 1:
+                            target = selected.replacingOccurrences(of: selectedID, with: selectedID.uppercased())
+                        default: target = selected
+                        }
+                        rows.insert(target, at: 0)
+                    }
+                    return Data("{\"TunerHosts\":[\(rows.joined(separator: ","))]}".utf8)
+                case ("POST", delete):
+                    XCTAssertNil(request.httpBody)
+                    let parts = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+                    XCTAssertEqual(parts?.queryItems, [URLQueryItem(name: "Id", value: selectedID)])
+                    if scenario != "confirmed" { throw MediaServerError.http(503) }
+                    return Data()
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let inventory = try await client.embyTunerInventory()
+            let target = try XCTUnwrap(inventory.first)
+            do {
+                let kind: AdministrationEmbyTunerKind = scenario == "wrong requested kind" ? .m3u : .hdHomeRun
+                let remaining = try await client.removeEmbyTuner(target, kind: kind, isCurrent: { scenario != "profile retired" })
+                XCTAssertTrue(["confirmed", "response lost"].contains(scenario), "\(scenario)")
+                XCTAssertEqual(remaining.map(\.id), ["other-hardware", "playlist"])
+            } catch AdministrationEmbyTunerError.removalUnconfirmed {
+                XCTAssertEqual(scenario, "retained after response")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["hardware changed", "id case changed"].contains(scenario), "\(scenario)")
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertTrue(["hardware unknown", "wrong requested kind"].contains(scenario), "\(scenario)")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "profile retired")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role revoked")
+            }
+            let calls = await trace.paths
+            let posted = ["confirmed", "response lost", "retained after response"].contains(scenario)
+            XCTAssertEqual(calls.filter { $0 == "POST \(delete)" }.count, posted ? 1 : 0, scenario)
+            if posted {
+                XCTAssertEqual(Array(calls.suffix(4)), ["GET /media/Users/current", "POST \(delete)",
+                                                        "GET /media/Users/current", "GET \(configuration)"])
+            }
+        }
+    }
+
     func testEmbyM3URemovalPostsOnlyTheSelectedIDAndConfirmsWithOneCompleteReadback() async throws {
         let config = "/media/System/Configuration/livetv"
         let delete = "/media/LiveTv/TunerHosts/Delete"
@@ -2054,7 +2125,7 @@ final class ServerAdministrationTests: XCTestCase {
             let original = try XCTUnwrap(configured.first)
             XCTAssertEqual(original.id, selectedID)
             do {
-                let remaining = try await client.removeEmbyM3UTuner(original)
+                let remaining = try await client.removeEmbyTuner(original, kind: .m3u)
                 XCTAssertTrue(["success", "lost response"].contains(outcome))
                 XCTAssertEqual(remaining.map(\.id), ["other"])
                 XCTAssertEqual(remaining.first?.friendlyName, "Shared Name")
@@ -2102,7 +2173,7 @@ final class ServerAdministrationTests: XCTestCase {
             let inventory = try await client.embyTunerInventory()
             let selection = try XCTUnwrap(inventory.first)
             do {
-                _ = try await client.removeEmbyM3UTuner(selection, isCurrent: { scenario != "retired" })
+                _ = try await client.removeEmbyTuner(selection, kind: .m3u, isCurrent: { scenario != "retired" })
                 XCTFail("A stale or unauthorized selection must never be removed.")
             } catch is CancellationError {
                 XCTAssertEqual(scenario, "retired")

@@ -235,12 +235,12 @@ extension ServerAdministrationClient {
         return tuner
     }
 
-    func removeEmbyM3UTuner(_ tuner: AdministrationEmbyConfiguredTuner,
-                           isCurrent: @escaping CurrentScope = { true }) async throws -> [AdministrationEmbyConfiguredTuner] {
-        guard providerKind == .emby, tuner.isM3U else { throw AdministrationConfigurationError.unsupported }
+    func removeEmbyTuner(_ tuner: AdministrationEmbyConfiguredTuner, kind: AdministrationEmbyTunerKind,
+                         isCurrent: @escaping CurrentScope = { true }) async throws -> [AdministrationEmbyConfiguredTuner] {
+        guard providerKind == .emby, tuner.removalKind == kind else { throw AdministrationConfigurationError.unsupported }
         guard tuner.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
         let rows = try await embyTunerDocuments(requiringCompleteInventory: true, isCurrent: isCurrent)
-        guard let record = embyTunerRecord(tuner.id, kind: .m3u, in: rows),
+        guard let record = embyTunerRecord(tuner.id, kind: kind, in: rows),
               let current = AdministrationEmbyConfiguredTuner(values: record, accountID: currentAccountID),
               current.matchesTarget(tuner) else { throw AdministrationConfigurationError.changed }
 

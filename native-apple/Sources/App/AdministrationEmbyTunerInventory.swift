@@ -10,7 +10,13 @@ struct AdministrationEmbyConfiguredTuner: Sendable {
     private let sourceIdentity: SHA256.Digest
     private let deviceID: String?
 
-    var isM3U: Bool { type == "m3u" }
+    var removalKind: AdministrationEmbyTunerKind? {
+        switch AdministrationEmbyTunerKind(rawValue: type) {
+        case .m3u: .m3u
+        case .hdHomeRun where deviceID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false: .hdHomeRun
+        default: nil
+        }
+    }
 
     init?(values: [String: Any], accountID: String) {
         guard let id = values["Id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
@@ -156,7 +162,8 @@ struct AdministrationEmbyTunerInventoryView: View {
             Button("Cancel", role: .cancel) { removalCandidate = nil }
             Button("Delete", role: .destructive) { remove(tuner) }
         } message: { tuner in
-            let name = tuner.friendlyName.isEmpty ? String(localized: "M3U Tuner") : tuner.friendlyName
+            let kindName = tuner.removalKind == .hdHomeRun ? String(localized: "HDHomeRun") : String(localized: "M3U Tuner")
+            let name = tuner.friendlyName.isEmpty ? kindName : tuner.friendlyName
             if tuner.displaySource.isEmpty {
                 Text("Delete \(name) from this server?")
             } else {
@@ -169,8 +176,8 @@ struct AdministrationEmbyTunerInventoryView: View {
 
     private func inventoryRow(_ tuner: AdministrationEmbyConfiguredTuner,
                               among tuners: [AdministrationEmbyConfiguredTuner]) -> some View {
-        let canRemove = removalFailure == nil && tuner.isM3U
-            && tuners.filter { $0.id.caseInsensitiveCompare(tuner.id) == .orderedSame }.count == 1
+        let unique = tuners.filter { $0.id.caseInsensitiveCompare(tuner.id) == .orderedSame }.count == 1
+        let removalKind = removalFailure == nil && unique ? tuner.removalKind : nil
         return Group {
             if let kind = AdministrationEmbyTunerKind(rawValue: tuner.type), removalFailure == nil {
                 NavigationLink {
@@ -188,16 +195,17 @@ struct AdministrationEmbyTunerInventoryView: View {
         }
         #if os(iOS)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if canRemove { removalAction(tuner).tint(.red) }
+            if let removalKind { removalAction(tuner, kind: removalKind).tint(.red) }
         }
         #else
         .contextMenu {
-            if canRemove { removalAction(tuner, role: .destructive) }
+            if let removalKind { removalAction(tuner, kind: removalKind, role: .destructive) }
         }
         #endif
     }
 
-    private func removalAction(_ tuner: AdministrationEmbyConfiguredTuner, role: ButtonRole? = nil) -> some View {
+    private func removalAction(_ tuner: AdministrationEmbyConfiguredTuner, kind: AdministrationEmbyTunerKind,
+                               role: ButtonRole? = nil) -> some View {
         Button(role: role) {
             guard isCurrent(), removal == nil, removalFailure == nil else { return }
             removalCandidate = tuner
@@ -205,16 +213,16 @@ struct AdministrationEmbyTunerInventoryView: View {
         } label: {
             Label("Delete tuner device", systemImage: "trash")
         }
-        .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.delete.\(tuner.id)")
+        .accessibilityIdentifier("\(kind.accessibilityPrefix).delete.\(tuner.id)")
     }
 
     private func remove(_ tuner: AdministrationEmbyConfiguredTuner) {
         removalCandidate = nil
-        guard isCurrent(), removal == nil, removalFailure == nil else { return }
+        guard let kind = tuner.removalKind, isCurrent(), removal == nil, removalFailure == nil else { return }
         removal = Task {
             defer { removal = nil }
             do {
-                let remaining = try await client.removeEmbyM3UTuner(tuner, isCurrent: isCurrent)
+                let remaining = try await client.removeEmbyTuner(tuner, kind: kind, isCurrent: isCurrent)
                 guard !Task.isCancelled, isCurrent() else { return }
                 state = .loaded(remaining)
             } catch is CancellationError {
