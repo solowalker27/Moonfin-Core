@@ -66,6 +66,7 @@ struct VideoPlaybackTimelineOverlay: View {
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var data = Data()
     let accountID: String?
     let isVisible: Bool
+    var actionBounds: Anchor<CGRect>? = nil
     let sample: () -> VideoPlaybackTimelineSample?
     let seek: (Double) async -> Void
     var storyboard: VideoTimelineStoryboardSource? = nil
@@ -79,7 +80,8 @@ struct VideoPlaybackTimelineOverlay: View {
         if layout.isEnabled, isVisible {
             GeometryReader { geometry in
                 let isWide = geometry.size.width > geometry.size.height
-                let topInset: CGFloat = 110
+                // The iPhone action bar can wrap to two rows in portrait.
+                let topInset = max(110, actionBounds.map { geometry[$0].maxY } ?? 0)
                 let bottomReserve = min(150, geometry.size.height / 5)
                 // Reserve space for AVKit's play, rewind, and fast-forward controls in landscape.
                 let sideLane = (geometry.size.width - 390) / 2

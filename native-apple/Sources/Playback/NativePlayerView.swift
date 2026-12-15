@@ -439,12 +439,15 @@ struct NativePlayerView: View {
             }
             .padding()
             .padding(.top, playerActionsTopInset)
+            #if os(iOS)
+            .anchorPreference(key: NativePlayerActionBounds.self, value: .bounds) { $0 }
+            #endif
         }
         #if os(iOS)
-        .overlay {
+        .overlayPreferenceValue(NativePlayerActionBounds.self) { actionBounds in
             let storyboard = plexTimelineStoryboard
             VideoPlaybackTimelineOverlay(accountID: session.request.accountID, isVisible: showsVideoTimeline,
-                                         sample: videoTimelineSample,
+                                         actionBounds: actionBounds, sample: videoTimelineSample,
                                          seek: { await session.seekFromNavigation(to: $0) },
                                          storyboard: storyboard,
                                          scrubActions: usesPictureInPictureSurface && !hasCompatibilityPlayback ? storyboard?.scrubActions : nil,
@@ -1131,6 +1134,14 @@ struct NativePlayerView: View {
 }
 
 #if os(iOS)
+private struct NativePlayerActionBounds: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
 private struct NativePlayerActionVisibility: ViewModifier {
     let visible: Bool
     let usesCompatibilityPlayback: Bool

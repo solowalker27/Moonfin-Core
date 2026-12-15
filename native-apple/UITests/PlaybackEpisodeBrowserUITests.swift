@@ -310,6 +310,45 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try await verifyStockPlexToolbarFrames(in: app, landscape: false)
     }
 
+    func testStockPlexPortraitTimelineLeavesTheEpisodeAudioMenuVisibleAndUsable() async throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = try await openStockPlexToolbarEpisode(showsTimeline: true)
+        defer { app.terminate() }
+        let audio = app.buttons["playback.audioTracks"]
+        let timeline = app.sliders["playback.videoTimeline.slider"]
+        let nativePause = app.buttons["Pause"].firstMatch
+        try await expectToolbar("The crowded episode should show the optional timeline and audio action.") {
+            timeline.exists && audio.exists
+        }
+
+        let labels = ["aboveRight", "belowLeft", "belowRight"].map { app.staticTexts["playback.videoTimeline." + $0] }
+        let card = labels.filter(\.exists).reduce(timeline.frame) { $0.union($1.frame) }.insetBy(dx: -16, dy: -10)
+        let audioFrame = audio.frame
+        let audioWasDrawn = app.showsPlaybackControl(in: audioFrame)
+        captureStockToolbar("Portrait timeline and audio before the tap")
+        let hit = audio.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.50))
+        hit.tap()
+        let japanese = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Japanese")).firstMatch
+        let menuOpened = japanese.waitForExistence(timeout: 4)
+        captureStockToolbar("Portrait audio action after the tap")
+        XCTAssertFalse(card.intersects(audioFrame), "Timeline card \(card) covers Audio Track \(audioFrame).")
+        XCTAssertTrue(audioWasDrawn, "Audio Track is in the hierarchy, but its visible glyph is covered.")
+        guard menuOpened else {
+            XCTFail("Tapping the Audio Track glyph should open the alternate audio menu.")
+            return
+        }
+        tap(japanese)
+        expectValue("Japanese", on: audio)
+
+        try await expectToolbar("Native controls, the app timeline, and audio should hide together.", timeout: 10) {
+            !nativePause.exists && !timeline.exists && !app.showsPlaybackControl(in: audioFrame)
+        }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60)).tap()
+        try await expectToolbar("One picture tap should show native Pause, the optional slider, and the visible audio action.") {
+            nativePause.exists && timeline.exists && audio.exists && app.showsPlaybackControl(in: audio.frame)
+        }
+    }
+
     func testStockPlexLandscapeEpisodeToolbarKeepsAirPlayAndSpeedSeparate() async throws {
         let app = try await openStockPlexToolbarEpisode(showsTimeline: true)
         defer { XCUIDevice.shared.orientation = .portrait }
