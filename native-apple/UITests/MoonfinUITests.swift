@@ -2417,6 +2417,235 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testChildArtworkDownloadersKeepMixedEditsInTheirSelectedScope() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let raw = environment["MOONFIN_ADMIN_LIBRARY_CHILD_ARTWORK_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Season and Episode artwork fixture.")
+        }
+        let emby = environment["MOONFIN_ADMIN_LIBRARY_CHILD_ARTWORK_PROVIDER"] == "emby"
+        let tmdb = "TheMovieDb"
+        let tvdb = "TheTVDB"
+        let omdb = "The Open Movie Database"
+        let first = emby ? tvdb : tmdb
+        let moved = emby ? tmdb : omdb
+        let group = "admin.library.artworkFetchers"
+
+        struct Options: Decodable, Equatable {
+            struct Row: Decodable, Equatable {
+                struct ImageOption: Decodable, Equatable {
+                    let type: String
+                    let limit: Int
+                    let width: Int?
+                    enum CodingKeys: String, CodingKey { case type = "Type", limit = "Limit", width = "MinWidth" }
+                }
+                let type: String
+                let enabled: [String]
+                let priority: [String?]
+                let metadata: [String]
+                let metadataPriority: [String?]
+                let images: [ImageOption]
+                enum CodingKeys: String, CodingKey {
+                    case type = "Type", enabled = "ImageFetchers", priority = "ImageFetcherOrder"
+                    case metadata = "MetadataFetchers", metadataPriority = "MetadataFetcherOrder", images = "ImageOptions"
+                }
+            }
+            struct Folder: Decodable, Equatable {
+                let path: String
+                let network: String?
+                enum CodingKeys: String, CodingKey { case path = "Path", network = "NetworkPath" }
+            }
+            let rows: [Row]?
+            let paths: [Folder]
+            let interval: Int
+            enum CodingKeys: String, CodingKey { case rows = "TypeOptions", paths = "PathInfos", interval = "AutomaticRefreshIntervalDays" }
+            func row(_ type: String) -> Row? { rows?.first { $0.type == type } }
+        }
+        struct Change: Decodable {
+            let id: String
+            let options: Options
+            enum CodingKeys: String, CodingKey { case id = "Id", options = "LibraryOptions" }
+        }
+        struct Library: Decodable, Equatable {
+            let id: String
+            let locations: [String]
+            let options: Options
+            enum CodingKeys: String, CodingKey { case id = "ItemId", locations = "Locations", options = "LibraryOptions" }
+        }
+        struct State: Decodable {
+            let events: [String]
+            let posts: [Change]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+            let libraries: [Library]
+        }
+        func request(_ action: String) async throws -> Data {
+            let route = fixture.appendingPathComponent("library-child-artwork-fixture/\(action)")
+            let (data, response) = try await URLSession.shared.data(from: route)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> State {
+            try JSONDecoder().decode(State.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["Manage Libraries"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
+        tap(app.buttons.containing(.staticText, identifier: "Fixture Series").firstMatch, in: app)
+        tap(app.buttons[group].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Series Artwork Downloaders"].waitForExistence(timeout: 10))
+        let picker = app.segmentedControls["\(group).scope"]
+        guard picker.waitForExistence(timeout: 10) else {
+            return XCTFail("The Series artwork editor should offer the separately advertised Season and Episode scopes.")
+        }
+        let season = picker.buttons["Season"]
+        let episode = picker.buttons["Episode"]
+        XCTAssertTrue(picker.buttons["Series"].exists)
+        let mainSwitch = app.switches["\(group).\(first)"].firstMatch
+        let movedSwitch = app.switches["\(group).\(moved)"].firstMatch
+        let up = app.buttons["\(group).\(moved).moveUp"].firstMatch
+        let down = app.buttons["\(group).\(moved).moveDown"].firstMatch
+        let save = app.buttons["\(group).save"].firstMatch
+        let discard = app.buttons["\(group).discard"].firstMatch
+        let reload = app.buttons["Reload Settings"].firstMatch
+        let inherited = app.staticTexts["This library uses the server’s default artwork downloaders."]
+
+        tap(season, in: app)
+        XCTAssertTrue(app.navigationBars["Season Artwork Downloaders"].waitForExistence(timeout: 10))
+        XCTAssertTrue(mainSwitch.waitForExistence(timeout: 10))
+        let episodeOnly = app.switches["\(group).\(emby ? "Image Capture" : "Screen Grabber")"].firstMatch
+        XCTAssertFalse(episodeOnly.exists)
+        XCTAssertEqual(app.switches["\(group).FanArt"].exists, emby)
+        if !emby {
+            XCTAssertTrue(inherited.waitForExistence(timeout: 10))
+            XCTAssertFalse(mainSwitch.isEnabled || save.isEnabled)
+            let defaults = try await state()
+            XCTAssertNil(defaults.libraries.first?.options.row("Season"))
+            XCTAssertTrue(defaults.posts.isEmpty)
+            _ = try await request("configure")
+            tap(reload, in: app)
+            XCTAssertTrue(inherited.waitForNonExistence(timeout: 10))
+            XCTAssertTrue(mainSwitch.waitForExistence(timeout: 10))
+            XCTAssertEqual(app.switches.matching(NSPredicate(format: "identifier BEGINSWITH %@", "\(group)."))
+                .allElementsBoundByIndex.map(\.identifier), ["\(group).\(tmdb)"])
+            XCTAssertFalse(app.buttons["\(group).\(tmdb).moveDown"].exists)
+        }
+        XCTAssertEqual(mainSwitch.value as? String, "1")
+        let initial = try await state()
+        XCTAssertTrue(initial.posts.isEmpty)
+
+        @MainActor func setSwitch(_ control: XCUIElement, enabled: Bool) async throws {
+            let target = enabled ? "1" : "0"
+            if control.value as? String == target { return }
+            let width = control.frame.width
+            let hasPriority = app.buttons["\(control.identifier).moveDown"].exists
+            let inset = hasPriority ? 48.0 : 22.0
+            control.coordinate(withNormalizedOffset: CGVector(dx: width > 100 ? (width - inset) / width : 0.5, dy: 0.5)).tap()
+            for _ in 0..<20 {
+                if control.value as? String == target { return }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTAssertEqual(control.value as? String, target)
+        }
+        try await setSwitch(mainSwitch, enabled: false)
+        XCTAssertFalse(picker.isEnabled)
+        tap(discard, in: app)
+        XCTAssertTrue(picker.isEnabled)
+        XCTAssertEqual(mainSwitch.value as? String, "1")
+        let discarded = try await state()
+        XCTAssertEqual(discarded.events, initial.events)
+        XCTAssertTrue(discarded.posts.isEmpty)
+
+        try await setSwitch(mainSwitch, enabled: false)
+        _ = try await request("concurrent")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Season Artwork Downloaders Saved"].waitForExistence(timeout: 10))
+        let firstSave = try await state()
+        XCTAssertEqual(firstSave.events, initial.events + ["catalog", "read", "post Season", "read"])
+        XCTAssertEqual(firstSave.posts.count, 1)
+        let seasonSave = try XCTUnwrap(firstSave.posts.first)
+        let seasonRow = try XCTUnwrap(seasonSave.options.row("Season"))
+        XCTAssertEqual(seasonSave.id, "fixture+series")
+        XCTAssertEqual(seasonSave.options.rows?.map(\.type), ["Series", "Season", "Episode"])
+        XCTAssertEqual(seasonRow.enabled, ["Retired Season Artwork"])
+        XCTAssertEqual(seasonRow.priority, ["", first, nil, "Retired Season Artwork"])
+        XCTAssertEqual(seasonRow.metadataPriority, ["", "Fresh Season Metadata", nil])
+        XCTAssertEqual(seasonSave.options.row("Series")?.images.first?.limit, 9)
+        XCTAssertEqual(seasonSave.options.row("Episode")?.images.first?.width, 360)
+        XCTAssertEqual(seasonSave.options.paths.first?.network, "/fixtures/fresh")
+        XCTAssertEqual(seasonSave.options.interval, 17)
+        XCTAssertEqual(firstSave.libraries.last, initial.libraries.last)
+
+        tap(episode, in: app)
+        XCTAssertTrue(app.navigationBars["Episode Artwork Downloaders"].waitForExistence(timeout: 10))
+        XCTAssertTrue(up.waitForExistence(timeout: 10))
+        XCTAssertTrue(episodeOnly.exists)
+        XCTAssertFalse(app.switches["\(group).FanArt"].exists)
+        XCTAssertEqual(mainSwitch.value as? String, "1")
+        XCTAssertEqual(movedSwitch.value as? String, "0")
+        let episodeLoaded = try await state()
+        XCTAssertEqual(episodeLoaded.events, firstSave.events + ["read", "catalog"])
+        tap(up, in: app)
+        XCTAssertFalse(picker.isEnabled)
+        try await setSwitch(movedSwitch, enabled: true)
+        XCTAssertFalse(picker.isEnabled)
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Episode Artwork Downloaders Saved"].waitForExistence(timeout: 10))
+        let second = try await state()
+        XCTAssertEqual(second.events, episodeLoaded.events + ["catalog", "read", "post Episode", "read"])
+        XCTAssertEqual(second.posts.count, 2)
+        let episodeSave = try XCTUnwrap(second.posts.last)
+        let episodeRow = try XCTUnwrap(episodeSave.options.row("Episode"))
+        XCTAssertEqual(episodeSave.id, seasonSave.id)
+        XCTAssertEqual(episodeRow.enabled, ["Retired Episode Artwork", first, moved])
+        let priority: [String?] = emby ? ["", tmdb, nil, "Retired Episode Artwork", tvdb, omdb, "Image Capture"]
+            : ["", omdb, nil, "Retired Episode Artwork", tmdb, "Embedded Image Extractor", "Screen Grabber"]
+        XCTAssertEqual(episodeRow.priority, priority)
+        XCTAssertEqual(episodeRow.images, seasonSave.options.row("Episode")?.images)
+        XCTAssertEqual(episodeRow.metadataPriority, seasonSave.options.row("Episode")?.metadataPriority)
+        XCTAssertEqual(episodeSave.options.row("Series"), seasonSave.options.row("Series"))
+        XCTAssertEqual(episodeSave.options.row("Season"), seasonRow)
+
+        tap(down, in: app)
+        _ = try await request("stale")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Episode Artwork Downloaders Changed on the Server"].waitForExistence(timeout: 10))
+        let stale = try await state()
+        XCTAssertEqual(stale.events, second.events + ["catalog", "read"])
+        XCTAssertEqual(stale.posts.count, 2)
+
+        tap(reload, in: app)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: season)
+        await fulfillment(of: [ready], timeout: 10)
+        tap(season, in: app)
+        XCTAssertTrue(app.navigationBars["Season Artwork Downloaders"].waitForExistence(timeout: 10))
+        XCTAssertTrue(mainSwitch.waitForExistence(timeout: 10))
+        XCTAssertEqual(mainSwitch.value as? String, "0")
+        try await setSwitch(mainSwitch, enabled: true)
+        let beforeDenial = try await state()
+        _ = try await request("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(picker.exists)
+        let denied = try await state()
+        XCTAssertEqual(denied.events, beforeDenial.events)
+        XCTAssertEqual(denied.posts.count, 2)
+        XCTAssertTrue(denied.rejected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testSeriesArtworkDownloadersUseOnlyTheSeriesCatalogAndStoredRow() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let raw = environment["MOONFIN_ADMIN_LIBRARY_SERIES_ARTWORK_FIXTURE_URL"],
@@ -2523,7 +2752,7 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         let saved = app.staticTexts["Series Artwork Downloaders Saved"]
         let changed = app.staticTexts["Series Artwork Downloaders Changed on the Server"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
-        XCTAssertFalse(app.segmentedControls["\(group).scope"].exists)
+        XCTAssertTrue(app.segmentedControls["\(group).scope"].buttons["Series"].exists)
         XCTAssertFalse(app.switches["\(group).\(emby ? "Image Capture" : "Screen Grabber")"].exists)
         if !emby {
             XCTAssertTrue(inherited.waitForExistence(timeout: 10))

@@ -131,9 +131,8 @@ enum AdministrationLibraryDownloaderScope: String, Sendable {
         }
     }
 
-    func selectableScopes(for kind: AdministrationLibraryDownloaderKind) -> [Self] {
-        guard kind == .metadata else { return [self] }
-        return switch self {
+    var selectableScopes: [Self] {
+        switch self {
         case .movie: [.movie]
         case .series, .season, .episode: [.series, .season, .episode]
         }
@@ -180,7 +179,7 @@ struct AdministrationLibraryDownloaderSettings: Sendable {
         self.accountID = accountID
         self.kind = kind
         self.scope = scope
-        availableScopes = scope.selectableScopes(for: kind).filter { catalog[$0] != nil }
+        availableScopes = scope.selectableScopes.filter { catalog[$0] != nil }
         canEdit = typeOptions.hasStoredRow
         let rawFields = try AdministrationConfigurationDocument.fragments([kind.enabledField, kind.orderField], in: typeOptions.options)
         fields = rawFields
@@ -519,13 +518,12 @@ extension ServerAdministrationClient {
         }
     }
 
-    func downloaderScope(for library: AdministrationLibrary, kind: AdministrationLibraryDownloaderKind)
-        -> AdministrationLibraryDownloaderScope? {
+    func downloaderScope(for library: AdministrationLibrary) -> AdministrationLibraryDownloaderScope? {
         guard isEmby || providerKind == .jellyfin,
               let collection = library.collectionType.flatMap(AdministrationLibraryKind.init(rawValue:)) else { return nil }
-        switch (collection, kind) {
-        case (.movies, _): return .movie
-        case (.shows, .metadata), (.shows, .artwork): return .series
+        switch collection {
+        case .movies: return .movie
+        case .shows: return .series
         default: return nil
         }
     }
@@ -533,15 +531,15 @@ extension ServerAdministrationClient {
     func libraryDownloaders(for library: AdministrationLibrary, kind: AdministrationLibraryDownloaderKind = .metadata,
                             scope requested: AdministrationLibraryDownloaderScope? = nil,
                             isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryDownloaderSettings {
-        guard let initial = downloaderScope(for: library, kind: kind) else { throw AdministrationConfigurationError.unsupported }
+        guard let initial = downloaderScope(for: library) else { throw AdministrationConfigurationError.unsupported }
         let preferred = requested ?? initial
-        guard initial.selectableScopes(for: kind).contains(preferred) else { throw AdministrationConfigurationError.unsupported }
+        guard initial.selectableScopes.contains(preferred) else { throw AdministrationConfigurationError.unsupported }
 
         let document = try await readLibraryOptionsDocument(for: library, isCurrent: isCurrent)
         let preferredOptions = try AdministrationLibraryDownloaderTypeOptions(preferred, in: document.options)
         let catalog = try await downloaderCatalog(for: initial, kind: kind, isCurrent: isCurrent)
         let scope = if requested == nil, catalog[preferred] == nil {
-            initial.selectableScopes(for: kind).first { catalog[$0] != nil } ?? preferred
+            initial.selectableScopes.first { catalog[$0] != nil } ?? preferred
         } else {
             preferred
         }
@@ -555,7 +553,7 @@ extension ServerAdministrationClient {
                                 isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryDownloaderSettings {
         let scope = previous.scope
         let kind = previous.kind
-        guard downloaderScope(for: previous.library, kind: kind)?.selectableScopes(for: kind).contains(scope) == true else {
+        guard downloaderScope(for: previous.library)?.selectableScopes.contains(scope) == true else {
             throw AdministrationConfigurationError.unsupported
         }
         guard previous.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
@@ -615,7 +613,7 @@ extension ServerAdministrationClient {
                                    isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryDownloaderSettings.Catalog {
         let available = try await availableLibraryOptions(type: scope.libraryKind, isCurrent: isCurrent, cacheControl: "no-store")
         var catalog: AdministrationLibraryDownloaderSettings.Catalog = [:]
-        for candidate in scope.selectableScopes(for: kind) {
+        for candidate in scope.selectableScopes {
             guard let row = try? AdministrationLibraryDownloaderTypeOptions(candidate, in: available),
                   let raw = row.options[kind.enabledField.rawValue] as? [[String: Any]], !raw.isEmpty,
                   let data = try? JSONSerialization.data(withJSONObject: raw),

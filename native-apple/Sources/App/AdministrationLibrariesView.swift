@@ -210,8 +210,8 @@ private struct AdministrationLibraryDetail: View {
                     .disabled(library.serverID == nil || busy || !isCurrent())
                     .accessibilityIdentifier("admin.library.metadata")
                 }
-                ForEach(AdministrationLibraryDownloaderKind.allCases, id: \.self) { kind in
-                    if let scope = client.downloaderScope(for: library, kind: kind) {
+                if let scope = client.downloaderScope(for: library) {
+                    ForEach(AdministrationLibraryDownloaderKind.allCases, id: \.self) { kind in
                         NavigationLink {
                             AdministrationLibraryDownloadersView(client: client, library: library, kind: kind,
                                                                   initialScope: scope, isCurrent: isCurrent) { updated in
@@ -860,17 +860,21 @@ private struct AdministrationLibraryDownloadersView: View {
 
         func title(for scope: AdministrationLibraryDownloaderScope, kind: AdministrationLibraryDownloaderKind) -> LocalizedStringResource {
             if kind == .artwork {
-                switch self {
-                case .permission: return "Administrator Access Required"
-                case .changed:
-                    return scope == .series ? "Series Artwork Downloaders Changed on the Server"
-                        : "Movie Artwork Downloaders Changed on the Server"
-                case .unconfirmed:
-                    return scope == .series ? "The server did not confirm the series artwork downloaders."
-                        : "The server did not confirm the movie artwork downloaders."
-                case .unavailable: return "This server exposes no artwork downloaders for this library type."
-                case .failed:
-                    return scope == .series ? "Couldn’t Load Series Artwork Downloaders" : "Couldn’t Load Movie Artwork Downloaders"
+                return switch (self, scope) {
+                case (.permission, _): "Administrator Access Required"
+                case (.changed, .movie): "Movie Artwork Downloaders Changed on the Server"
+                case (.changed, .series): "Series Artwork Downloaders Changed on the Server"
+                case (.changed, .season): "Season Artwork Downloaders Changed on the Server"
+                case (.changed, .episode): "Episode Artwork Downloaders Changed on the Server"
+                case (.unconfirmed, .movie): "The server did not confirm the movie artwork downloaders."
+                case (.unconfirmed, .series): "The server did not confirm the series artwork downloaders."
+                case (.unconfirmed, .season): "The server did not confirm the season artwork downloaders."
+                case (.unconfirmed, .episode): "The server did not confirm the episode artwork downloaders."
+                case (.unavailable, _): "This server exposes no artwork downloaders for this library type."
+                case (.failed, .movie): "Couldn’t Load Movie Artwork Downloaders"
+                case (.failed, .series): "Couldn’t Load Series Artwork Downloaders"
+                case (.failed, .season): "Couldn’t Load Season Artwork Downloaders"
+                case (.failed, .episode): "Couldn’t Load Episode Artwork Downloaders"
                 }
             }
             return switch (self, scope) {
@@ -929,7 +933,14 @@ private struct AdministrationLibraryDownloadersView: View {
     }
 
     private var title: LocalizedStringResource {
-        if kind == .artwork { return scope == .series ? "Series Artwork Downloaders" : "Movie Artwork Downloaders" }
+        if kind == .artwork {
+            return switch scope {
+            case .movie: "Movie Artwork Downloaders"
+            case .series: "Series Artwork Downloaders"
+            case .season: "Season Artwork Downloaders"
+            case .episode: "Episode Artwork Downloaders"
+            }
+        }
         return switch scope {
         case .movie: LocalizedStringResource("Movie Metadata Downloaders")
         case .series: LocalizedStringResource("Series Metadata Downloaders")
@@ -939,7 +950,14 @@ private struct AdministrationLibraryDownloadersView: View {
     }
 
     private var savedTitle: LocalizedStringResource {
-        if kind == .artwork { return scope == .series ? "Series Artwork Downloaders Saved" : "Movie Artwork Downloaders Saved" }
+        if kind == .artwork {
+            return switch scope {
+            case .movie: "Movie Artwork Downloaders Saved"
+            case .series: "Series Artwork Downloaders Saved"
+            case .season: "Season Artwork Downloaders Saved"
+            case .episode: "Episode Artwork Downloaders Saved"
+            }
+        }
         return switch scope {
         case .movie: LocalizedStringResource("Movie Metadata Downloaders Saved")
         case .series: LocalizedStringResource("Series Metadata Downloaders Saved")
