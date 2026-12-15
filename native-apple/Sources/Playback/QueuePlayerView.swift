@@ -468,11 +468,15 @@ struct QueuePlayerView: View {
         if queue.nextUp == offer { return offer }
         guard let preview = nextUpPreview, preview.playbackID == offer.playbackID,
               automation.display.includes(preview.presentation.window),
-              !queue.requiresSplitNextUpProof || queue.matchesSplitNextUpChild(activePlexSplitNextUpChild) else { return nil }
+              hasRequiredPlexNextUpSource else { return nil }
         return offer
     }
 
     private var activePlexNextUpFile: PlexDirectEpisodeFile? {
+        if queue.didFinishCurrent, queue.mixedPlexNextUpTarget != nil {
+            guard finishedStopReport?.playbackID == queue.playbackID else { return nil }
+            return finishedStopReport?.report.plexFile
+        }
         guard let preview = nextUpPreview, preview.playbackID == queue.playbackID else { return nil }
         return preview.presentation.plexDirectFile
     }
@@ -486,15 +490,19 @@ struct QueuePlayerView: View {
         return nextUpPreview?.presentation.plexSplitChild
     }
 
+    private var hasRequiredPlexNextUpSource: Bool {
+        queue.hasRequiredPlexNextUpSource(file: activePlexNextUpFile, child: activePlexSplitNextUpChild)
+    }
+
     private var countdownPrompt: PlaybackNextUpCountdown? {
         guard authorizesAutomation(), !showsQueue, !showsEpisodes, episodeTransition == nil, nextUpTransition == nil,
               !isClosing, stillWatching.pending == nil else { return nil }
         if let attemptedTimedNextUp, queue.nextUp == attemptedTimedNextUp { return nil }
         if let offer = queue.nextUp, autoplay,
            queue.current.isAudio || bypassesVideoPrompt || queue.nextUpPreview == nil {
-            guard !queue.requiresSplitNextUpProof || queue.startsNextUpCountdownInPreview(
-                verifiedPlexSplitChild: activePlexSplitNextUpChild
-            ) else { return nil }
+            guard (!queue.requiresSplitNextUpProof && queue.mixedPlexNextUpTarget == nil)
+                    || queue.startsNextUpCountdownInPreview(verifiedPlexFile: activePlexNextUpFile,
+                                                            verifiedPlexSplitChild: activePlexSplitNextUpChild) else { return nil }
             return PlaybackNextUpCountdown(offer: offer, timeout: .off, autoplay: true)
         }
         guard showsTimedNextUp, scenePhase == .active else { return nil }
@@ -605,7 +613,7 @@ struct QueuePlayerView: View {
             Button("Play Next", systemImage: "play.fill") { resolveNextUp(NextUpCompletion(offer: prompt, action: .play)) }
                 .buttonStyle(.borderedProminent)
                 .disabled(nextUpTransition != nil || selectedPreview != nil || attemptedTimedNextUp == prompt
-                          || (queue.requiresSplitNextUpProof && !queue.matchesSplitNextUpChild(activePlexSplitNextUpChild)))
+                          || !hasRequiredPlexNextUpSource)
                 .accessibilityLabel(Text("Play Next, \(candidate.title)"))
                 .accessibilityIdentifier("playback.next-up.play")
         }
@@ -672,11 +680,12 @@ struct QueuePlayerView: View {
         let previousPlexFile = activePlexNextUpFile
         let plexFile = queue.matchingPlexNextUpFile(verifiedPlexFile: previousPlexFile)
         let plexSplit = queue.splitNextUpTarget
-        if queue.requiresSplitNextUpProof {
-            guard queue.matchesSplitNextUpChild(activePlexSplitNextUpChild),
-                  !afterPreviewCountdown || plexSplit != nil else { return }
+        let mixed = queue.mixedPlexNextUpTarget
+        guard hasRequiredPlexNextUpSource,
+              !queue.requiresSplitNextUpProof || !afterPreviewCountdown || plexSplit != nil || mixed != nil else { return }
+        if afterPreviewCountdown || plexFile != nil || queue.requiresSplitNextUpProof || mixed != nil {
+            attemptedTimedNextUp = prompt
         }
-        if afterPreviewCountdown || plexFile != nil || queue.requiresSplitNextUpProof { attemptedTimedNextUp = prompt }
         let requiresSuccessfulStop = attemptedTimedNextUp == prompt
         guard let stopReport = finishedStopReport, stopReport.playbackID == prompt.playbackID else {
             if !requiresSuccessfulStop { queue.advance(prompt) }
@@ -691,8 +700,12 @@ struct QueuePlayerView: View {
             ),
                   queue.nextUp == prompt else { return }
             if afterPreviewCountdown, holdsNextUpForStillWatching(prompt) { return }
-            queue.advance(prompt, requiring: plexFile, requiringPlexSplit: plexSplit,
-                          carryingPlexTracks: stopReport.report.tracks(matching: previousPlexFile))
+            if let mixed {
+                queue.advance(prompt, requiringMixedPlexTarget: mixed)
+            } else {
+                queue.advance(prompt, requiring: plexFile, requiringPlexSplit: plexSplit,
+                              carryingPlexTracks: stopReport.report.tracks(matching: previousPlexFile))
+            }
         })
     }
 

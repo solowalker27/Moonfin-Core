@@ -683,6 +683,8 @@ def main():
                         help="Generate two stacked TV episodes with exact per-file saved tracks and manual bookmarks.")
     parser.add_argument("--direct-split-episodes", action="store_true",
                         help="Generate two stacked Direct Play episodes and trace their original-file requests.")
+    parser.add_argument("--direct-mixed-episodes", choices=("split-first", "single-first"),
+                        help="Generate a mixed single-file and split-file Direct Play episode pair.")
     parser.add_argument("--align-split-caption-end", action="store_true",
                         help="End the split episodes' MOV_TEXT cues within each original's audio and video duration.")
     parser.add_argument("--split-caption-replacement", action="store_true",
@@ -690,6 +692,11 @@ def main():
     parser.add_argument("--capped-artifacts", type=Path, help="Save real negotiated test HLS sample segments.")
     args = parser.parse_args()
     split_episodes = args.manual_capped_split_episodes or args.direct_split_episodes
+
+    def has_split_originals(season):
+        return split_episodes or (args.direct_mixed_episodes == "split-first" and season == 1
+                                  or args.direct_mixed_episodes == "single-first" and season == 2)
+
     if args.next_up_capped and not args.next_up:
         parser.error("--next-up-capped requires --next-up")
     if args.capped_audio_switch and (not args.next_up_capped or not args.next_up_subtitle_default):
@@ -707,10 +714,12 @@ def main():
             or args.next_up_subtitles or args.next_up_embedded or args.next_up_audio or args.capped_audio_switch
             or args.capped_next_up_audio_carry or args.capped_next_up_embedded_carry):
         parser.error("--manual-capped-split-episodes requires its own capped fixture")
-    if args.direct_split_episodes and (not args.next_up or args.next_up_capped or args.next_up_subtitle_default
-            or args.next_up_subtitles or args.next_up_embedded or args.next_up_audio):
-        parser.error("--direct-split-episodes requires its own uncapped Next Up fixture")
-    if args.align_split_caption_end and not split_episodes:
+    if (args.direct_split_episodes or args.direct_mixed_episodes) and (not args.next_up or args.next_up_capped
+            or args.next_up_subtitle_default or args.next_up_subtitles or args.next_up_embedded or args.next_up_audio):
+        parser.error("Direct split and mixed episodes require an uncapped Next Up fixture")
+    if args.direct_split_episodes and args.direct_mixed_episodes:
+        parser.error("Choose either split or mixed Direct episodes")
+    if args.align_split_caption_end and not (split_episodes or args.direct_mixed_episodes):
         parser.error("--align-split-caption-end requires a split episode fixture")
     if args.split_caption_replacement and not args.manual_capped_split_episodes:
         parser.error("--split-caption-replacement requires --manual-capped-split-episodes")
@@ -742,7 +751,7 @@ def main():
             folder = shows / TITLE / f"Season {season:02d}"
             folder.mkdir(parents=True)
             output = folder / f"{TITLE} - s{season:02d}e01.mp4"
-            if split_episodes:
+            if has_split_originals(season):
                 for part, (duration, part_color, frequency) in enumerate(SPLIT_EPISODES[season - 1], 1):
                     split_output = output.with_stem(f"{output.stem} - pt{part}")
                     subtitle = root / f"split-caption-{season}-{part}.srt"
@@ -756,6 +765,10 @@ def main():
                         embedded.append(("fra", alternate, False))
                     create_episode_audio(split_output, part_color, [("eng", frequency)], embedded, duration=duration,
                                          capped=args.manual_capped_split_episodes)
+                continue
+            if args.direct_mixed_episodes:
+                single_color, tone, duration = ("navy", 440, 92) if season == 1 else ("maroon", 520, 120)
+                create_episode_audio(output, single_color, [("eng", tone)], duration=duration)
                 continue
             if uses_episode_tracks:
                 tracks = [("eng", 440), ("jpn", 660)] if season == 1 else [("eng", 490), ("fra", 550), ("jpn", 990)]
@@ -833,7 +846,7 @@ def main():
                         episodes = json.loads(upstream(f"/library/metadata/{second}/children"))["MediaContainer"].get("Metadata", [])
                         if episodes:
                             duration = 180_000 if embedded_mode and not args.manual_capped_episode_embedded else 120_000
-                            if not split_episodes:
+                            if not (split_episodes or args.direct_mixed_episodes):
                                 timeline_seed(upstream, episodes[0]["ratingKey"], duration=duration)
                             break
                 time.sleep(1)
@@ -851,9 +864,21 @@ def main():
                     index = json.loads(upstream(f"/library/metadata/{season_id}/children"))["MediaContainer"]
                     episode = index["Metadata"][0]["ratingKey"]
                     detail = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
-                    if split_episodes:
+                    if has_split_originals(season["index"]):
                         records.append(split_episode_fixture(upstream, episode, season_id, season["index"],
                                                              caption_replacement=args.split_caption_replacement))
+                        continue
+                    if args.direct_mixed_episodes:
+                        rendition, = detail["Media"]
+                        original, = rendition["Part"]
+                        bookmark = SPLIT_BOOKMARKS[season["index"] - 1]
+                        runtime = original["duration"]
+                        timeline_seed(upstream, episode, position=bookmark, duration=runtime)
+                        saved = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
+                        if saved.get("viewOffset") != bookmark:
+                            raise RuntimeError("Stock Plex did not retain the single-file fixture bookmark.")
+                        records.append({"id": str(episode), "season": str(season_id), "rendition": str(rendition["id"]),
+                                        "part": str(original["id"]), "bookmark": bookmark, "runtime": runtime})
                         continue
                     part = detail["Media"][0]["Part"][0]
                     record = {"id": str(episode), "season": str(season_id), "part": str(part["id"])}
@@ -920,7 +945,7 @@ def main():
                 proxy.capped = args.next_up_capped
                 proxy.capped_artifacts = args.capped_artifacts
                 proxy.manual_capped_split = args.manual_capped_split_episodes
-                proxy.direct_split = args.direct_split_episodes
+                proxy.direct_split = args.direct_split_episodes or args.direct_mixed_episodes is not None
                 proxy.split_caption_replacement = args.split_caption_replacement
                 proxy.capped_audio_switch = args.capped_audio_switch
                 proxy.capped_audio_selection = {}

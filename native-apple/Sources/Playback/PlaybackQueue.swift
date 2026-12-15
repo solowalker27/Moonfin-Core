@@ -130,6 +130,11 @@ struct PlaybackQueue {
         }
     }
 
+    enum MixedPlexNextUpTarget: Equatable {
+        case file(PlexDirectEpisodeFile)
+        case split(PlexSplitEpisode)
+    }
+
     private struct Entry {
         let id = UUID()
         var request: PlaybackRequest
@@ -228,6 +233,9 @@ struct PlaybackQueue {
             return current.serverKind == next.serverKind && current.serverURL == next.serverURL
                 && current.userID == next.userID && current.accountID == next.accountID
         }
+        if let mixed = mixedPlexNextUpTarget {
+            return matchesMixedPlexNextUpSource(for: mixed, file: verifiedPlexFile, child: verifiedPlexSplitChild)
+        }
         if requiresSplitNextUpProof {
             return splitNextUpTarget != nil && matchesSplitNextUpChild(verifiedPlexSplitChild)
         }
@@ -274,6 +282,44 @@ struct PlaybackQueue {
         return current.mediaSourceID == nil || current.mediaSourceID == child.rendition.sourceID
     }
 
+    var mixedPlexNextUpTarget: MixedPlexNextUpTarget? {
+        #if os(iOS)
+        let current = self.current
+        guard let next = plexNextUpCandidate, current.maxStreamingBitrate == nil,
+              current.trackSelection?.isExplicit != true else { return nil }
+        if let old = current.plexDirectEpisodeFile, let split = next.plexSplitEpisode,
+           current.plexSplitEpisode == nil, next.plexDirectEpisodeFile == nil,
+           old.sourceID != split.sourceID, split.supportsNativeTracks,
+           current.mediaSourceID == nil || current.mediaSourceID == old.sourceID,
+           next.mediaSourceID == nil || next.mediaSourceID == split.sourceID {
+            return .split(split)
+        }
+        if let old = current.plexSplitEpisode, let file = next.plexDirectEpisodeFile,
+           current.plexDirectEpisodeFile == nil, next.plexSplitEpisode == nil,
+           old.sourceID != file.sourceID, old.supportsNativeTracks,
+           current.mediaSourceID == nil || current.mediaSourceID == old.sourceID,
+           next.mediaSourceID == nil || next.mediaSourceID == file.sourceID {
+            return .file(file)
+        }
+        #endif
+        return nil
+    }
+
+    private func matchesMixedPlexNextUpSource(for target: MixedPlexNextUpTarget,
+                                             file: PlexDirectEpisodeFile?, child: PlexSplitNextUpChild?) -> Bool {
+        switch target {
+        case .file: matchesSplitNextUpChild(child)
+        case .split: file != nil && file == current.plexDirectEpisodeFile
+        }
+    }
+
+    func hasRequiredPlexNextUpSource(file: PlexDirectEpisodeFile?, child: PlexSplitNextUpChild?) -> Bool {
+        if let mixed = mixedPlexNextUpTarget {
+            return matchesMixedPlexNextUpSource(for: mixed, file: file, child: child)
+        }
+        return !requiresSplitNextUpProof || matchesSplitNextUpChild(child)
+    }
+
     private var plexNextUpCandidate: PlaybackRequest? {
         let current = self.current
         guard nextUpPreview != nil, let next = upcomingEntries.first?.request,
@@ -296,7 +342,7 @@ struct PlaybackQueue {
         let startsInPreview = startsNextUpCountdownInPreview(verifiedPlexFile: verifiedPlexFile,
                                                             verifiedPlexSplitChild: verifiedPlexSplitChild)
         guard (nextUp == offer || (startsInPreview && preview == offer)),
-              !requiresSplitNextUpProof || startsInPreview else { return nil }
+              startsInPreview || (!requiresSplitNextUpProof && mixedPlexNextUpTarget == nil) else { return nil }
         return PlaybackNextUpCountdown(offer: offer, timeout: timeout, autoplay: autoplay,
                                        plexSplitChild: requiresSplitNextUpProof ? verifiedPlexSplitChild : nil)
     }
@@ -337,7 +383,8 @@ struct PlaybackQueue {
     mutating func advance(_ prompt: NextUp, requiring file: PlexDirectEpisodeFile? = nil,
                           requiringPlexSplit split: PlexSplitEpisode? = nil,
                           carryingPlexTracks tracks: PlaybackEpisodeTrackSelection? = nil) -> Bool {
-        guard nextUp == prompt, file == nil || upcomingEntries.first?.request.plexDirectEpisodeFile == file,
+        guard nextUp == prompt, mixedPlexNextUpTarget == nil,
+              file == nil || upcomingEntries.first?.request.plexDirectEpisodeFile == file,
               split == nil || (file == nil && splitNextUpTarget == split),
               playUpcoming(at: 0) else { return false }
         plexEpisodePlayback = file.map { ($0, tracks) }
@@ -345,6 +392,16 @@ struct PlaybackQueue {
             plexDirectSplitEpisode = split
         } else {
             plexCappedSplitEpisode = split
+        }
+        return true
+    }
+
+    @discardableResult
+    mutating func advance(_ prompt: NextUp, requiringMixedPlexTarget target: MixedPlexNextUpTarget) -> Bool {
+        guard nextUp == prompt, mixedPlexNextUpTarget == target, playUpcoming(at: 0) else { return false }
+        switch target {
+        case .file(let file): plexEpisodePlayback = (file, nil)
+        case .split(let split): plexDirectSplitEpisode = split
         }
         return true
     }

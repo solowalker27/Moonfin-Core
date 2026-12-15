@@ -340,6 +340,96 @@ final class PlaybackQueueTests: XCTestCase {
         #endif
     }
 
+    func testMixedDirectNextUpRequiresTheExactOldOriginalAndPinsTheFreshShape() throws {
+        #if os(iOS)
+        func episode(_ id: String, source: String) -> PlaybackRequest {
+            var request = serverRequest(id, kind: .plex)
+            request.deviceID = "mixed-player"
+            request.episodeContext = PlaybackEpisodeContext(item: MediaItem(id: id, name: id, type: "Episode", seriesID: "series"))
+            request.mediaSourceID = source
+            request.resumeTicks = 650_000_000
+            return request
+        }
+        let file = try XCTUnwrap(PlexDirectEpisodeFile(sourceID: "25", partID: 41, key: "/library/parts/41/original.mp4"))
+        let parts = try [42, 43].map { (id: Int) in
+            try XCTUnwrap(PlexPreplayFile(partID: id, key: "/library/parts/\(id)/original.mp4"))
+        }
+        let split = try XCTUnwrap(PlexSplitEpisode(sourceID: "26", files: parts))
+        var single = episode("single", source: file.sourceID)
+        single.plexDirectEpisodeFile = file
+        var multiple = episode("split", source: split.sourceID)
+        multiple.plexSplitEpisode = split
+        let directChild = PlexSplitNextUpChild(rendition: split, session: .direct(UUID()))
+        let cappedChild = PlexSplitNextUpChild(rendition: split, session: .capped(UUID()))
+        let unrelatedFile = try XCTUnwrap(PlexDirectEpisodeFile(sourceID: "25", partID: 62, key: "/library/parts/62/original.mp4"))
+        let choices = PlaybackEpisodeTrackSelection(subtitle: .off)
+
+        var oneToMany = PlaybackQueue(request: single)
+        oneToMany.append([multiple])
+        let splitOffer = try XCTUnwrap(oneToMany.nextUpPreview)
+        XCTAssertEqual(oneToMany.mixedPlexNextUpTarget, .split(split))
+        XCTAssertNil(oneToMany.timedNextUp(preview: splitOffer, timeout: .sevenSeconds, autoplay: true))
+        XCTAssertNil(oneToMany.timedNextUp(preview: splitOffer, timeout: .sevenSeconds, autoplay: true, verifiedPlexFile: unrelatedFile))
+        let singlePreview = try XCTUnwrap(oneToMany.timedNextUp(preview: splitOffer, timeout: .sevenSeconds, autoplay: true,
+                                                               verifiedPlexFile: file))
+        XCTAssertTrue(oneToMany.finish(playbackID: oneToMany.playbackID))
+        XCTAssertNil(oneToMany.timedNextUp(preview: nil, timeout: .sevenSeconds, autoplay: true))
+        XCTAssertEqual(oneToMany.timedNextUp(preview: nil, timeout: .sevenSeconds, autoplay: true, verifiedPlexFile: file), singlePreview)
+        XCTAssertFalse(oneToMany.advance(splitOffer, requiringMixedPlexTarget: .file(file)))
+        XCTAssertFalse(oneToMany.advance(splitOffer, carryingPlexTracks: choices))
+        XCTAssertTrue(oneToMany.advance(splitOffer, requiringMixedPlexTarget: .split(split)))
+        XCTAssertEqual(oneToMany.current.resumeTicks, 0)
+        XCTAssertEqual(oneToMany.current.requiredPlexDirectSplitEpisode, split)
+        XCTAssertNil(oneToMany.current.requiredPlexNextUpFile)
+        XCTAssertNil(oneToMany.plexNextUpTracks)
+
+        var manyToOne = PlaybackQueue(request: multiple)
+        manyToOne.append([single])
+        let singleOffer = try XCTUnwrap(manyToOne.nextUpPreview)
+        XCTAssertEqual(manyToOne.mixedPlexNextUpTarget, .file(file))
+        XCTAssertNil(manyToOne.timedNextUp(preview: singleOffer, timeout: .sevenSeconds, autoplay: true,
+                                           verifiedPlexSplitChild: cappedChild))
+        XCTAssertNil(manyToOne.timedNextUp(preview: singleOffer, timeout: .off, autoplay: true, verifiedPlexSplitChild: directChild))
+        let splitPreview = try XCTUnwrap(manyToOne.timedNextUp(preview: singleOffer, timeout: .sevenSeconds, autoplay: true,
+                                                              verifiedPlexSplitChild: directChild))
+        XCTAssertTrue(manyToOne.finish(playbackID: manyToOne.playbackID))
+        XCTAssertNil(manyToOne.timedNextUp(preview: nil, timeout: .sevenSeconds, autoplay: true))
+        XCTAssertEqual(manyToOne.timedNextUp(preview: nil, timeout: .sevenSeconds, autoplay: true,
+                                            verifiedPlexSplitChild: directChild), splitPreview)
+        XCTAssertTrue(manyToOne.advance(singleOffer, requiringMixedPlexTarget: .file(file)))
+        XCTAssertEqual(manyToOne.current.resumeTicks, 0)
+        XCTAssertEqual(manyToOne.current.requiredPlexNextUpFile, file)
+        XCTAssertNil(manyToOne.current.requiredPlexDirectSplitEpisode)
+        XCTAssertNil(manyToOne.plexNextUpTracks)
+        manyToOne.restartCurrent()
+        XCTAssertNil(manyToOne.current.requiredPlexNextUpFile)
+
+        var wrongAccount = multiple
+        wrongAccount.accountID = "another-profile"
+        var wrongVersion = multiple
+        wrongVersion.mediaSourceID = "41"
+        var explicitlySelected = multiple
+        var draft = PlaybackTrackSelection()
+        draft.audioIndex = 19
+        explicitlySelected.trackSelection = draft
+        var unavailableGraph = multiple
+        unavailableGraph.plexSplitEpisode = nil
+        for different in [wrongAccount, wrongVersion, explicitlySelected, unavailableGraph] {
+            var queue = PlaybackQueue(request: single)
+            queue.append([different])
+            XCTAssertNil(queue.mixedPlexNextUpTarget)
+            XCTAssertFalse(queue.startsNextUpCountdownInPreview(verifiedPlexFile: file))
+        }
+        single.maxStreamingBitrate = 4_000_000
+        multiple.maxStreamingBitrate = 4_000_000
+        var capped = PlaybackQueue(request: single)
+        capped.append([multiple])
+        XCTAssertNil(capped.mixedPlexNextUpTarget)
+        XCTAssertFalse(capped.startsNextUpCountdownInPreview(verifiedPlexFile: file))
+        #endif
+    }
+
+
     func testOnlyAnExactFinalCappedChildCanStartOrCompleteTheSplitPreviewTimer() throws {
         #if os(iOS)
         let oldFiles = try [41, 42].map { (id: Int) in
