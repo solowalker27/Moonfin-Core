@@ -24,12 +24,7 @@ struct AdministrationHDHomeRunTunerDraft: Equatable, Sendable {
         var changes: [Field: AdministrationConfigurationEdit] = [:]
         if original?.address != address {
             let value = try Field.singleLine(address)
-            let absolute = value.contains("://") ? value : "http://" + value
-            guard value.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
-                  let components = URLComponents(string: absolute), let scheme = components.scheme?.lowercased(),
-                  ["http", "https"].contains(scheme), let host = components.host, !host.isEmpty,
-                  components.user == nil, components.password == nil, components.query == nil, components.fragment == nil,
-                  components.port.map({ (1...65535).contains($0) }) ?? true else {
+            guard Self.addressComponents(value) != nil else {
                 throw AdministrationJellyfinTunerError.invalidHDHomeRunAddress
             }
             changes[.url] = .string(value)
@@ -49,11 +44,34 @@ struct AdministrationHDHomeRunTunerDraft: Equatable, Sendable {
         }
         return changes
     }
+
+    static func normalizedAddress(_ address: String) -> String? {
+        guard let value = try? Field.singleLine(address), var components = addressComponents(value) else { return nil }
+        components.scheme = components.scheme?.lowercased()
+        components.host = components.host?.lowercased()
+        if (components.scheme == "http" && components.port == 80)
+            || (components.scheme == "https" && components.port == 443) {
+            components.port = nil
+        }
+        components.percentEncodedPath = components.percentEncodedPath.replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+        return components.string
+    }
+
+    private static func addressComponents(_ value: String) -> URLComponents? {
+        let absolute = value.contains("://") ? value : "http://" + value
+        guard value.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let components = URLComponents(string: absolute), let scheme = components.scheme?.lowercased(),
+              ["http", "https"].contains(scheme), let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil, components.query == nil, components.fragment == nil,
+              components.port.map({ (1...65535).contains($0) }) ?? true else { return nil }
+        return components
+    }
 }
 
 struct AdministrationHDHomeRunTunerEditor: View {
     let client: ServerAdministrationClient
     let original: AdministrationJellyfinTuner?
+    let discovered: AdministrationJellyfinDiscoveredTuner?
     let isCurrent: ServerAdministrationClient.CurrentScope
     let reload: () -> Void
 
@@ -65,12 +83,14 @@ struct AdministrationHDHomeRunTunerEditor: View {
     @State private var needsRefresh = false
 
     init(client: ServerAdministrationClient, original: AdministrationJellyfinTuner? = nil,
+         discovered: AdministrationJellyfinDiscoveredTuner? = nil,
          isCurrent: @escaping ServerAdministrationClient.CurrentScope, reload: @escaping () -> Void) {
         self.client = client
         self.original = original
+        self.discovered = discovered
         self.isCurrent = isCurrent
         self.reload = reload
-        _draft = State(initialValue: original?.hdHomeRunDraft ?? AdministrationHDHomeRunTunerDraft())
+        _draft = State(initialValue: original?.hdHomeRunDraft ?? discovered?.draft ?? AdministrationHDHomeRunTunerDraft())
     }
 
     private var canSave: Bool {
@@ -92,6 +112,9 @@ struct AdministrationHDHomeRunTunerEditor: View {
                         }
                     }
                 }
+                if saving != nil, discovered != nil {
+                    ProgressView("Confirming discovered tuner…")
+                }
                 Section {
                     LabeledContent("Tuner type") { Text("HDHomeRun") }
                     TextField("Tuner IP address", text: $draft.address)
@@ -101,6 +124,7 @@ struct AdministrationHDHomeRunTunerEditor: View {
                         .keyboardType(.URL)
                         #endif
                         .accessibilityIdentifier("admin.livetv.tuner.hdhomerun.address")
+                        .disabled(discovered != nil)
                     TextField("Friendly name", text: $draft.friendlyName)
                         .accessibilityIdentifier("admin.livetv.tuner.hdhomerun.name")
                     LabeledContent("Fallback max streaming bitrate") {
@@ -147,7 +171,7 @@ struct AdministrationHDHomeRunTunerEditor: View {
         saving = Task {
             defer { saving = nil }
             do {
-                _ = try await client.saveJellyfinHDHomeRunTuner(staged, replacing: original, isCurrent: isCurrent)
+                _ = try await client.saveJellyfinHDHomeRunTuner(staged, replacing: original, discovered: discovered, isCurrent: isCurrent)
                 guard !Task.isCancelled, isCurrent() else { return }
                 returnToInventory()
             } catch is CancellationError {
@@ -162,7 +186,10 @@ struct AdministrationHDHomeRunTunerEditor: View {
                     needsRefresh = true
                 } else if let tunerError = error as? AdministrationJellyfinTunerError {
                     failure = tunerError.description
-                    if case .unconfirmed = tunerError { needsRefresh = true }
+                    switch tunerError {
+                    case .unconfirmed, .discoveryChanged: needsRefresh = true
+                    default: break
+                    }
                 } else {
                     failure = "Could not save tuner device"
                 }

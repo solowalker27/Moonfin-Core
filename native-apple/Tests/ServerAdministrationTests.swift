@@ -2952,6 +2952,151 @@ final class ServerAdministrationTests: XCTestCase {
         XCTAssertTrue(calls.isEmpty)
     }
 
+    func testJellyfinTunerDiscoveryUsesNewDevicesOnlyAndFiltersAmbiguousOrConfiguredRows() async throws {
+        let discover = "/media/LiveTv/Tuners/Discover"
+        let config = "/media/System/Configuration/livetv"
+        let types = "/media/LiveTv/TunerHosts/Types"
+        let trace = EncodingConfigurationTrace()
+        let records = Data(#"""
+        [
+            {"Type":"hdhomerun","DeviceId":"known","Url":"10.0.0.20","FriendlyName":"Saved by device"},
+            {"Type":"hdhomerun","DeviceId":"another","Url":"http://10.0.0.30:80/","FriendlyName":"Saved by address"},
+            {"Type":"hdhomerun","DeviceId":"target","Url":"http://10.0.0.90","FriendlyName":"Antenna"},
+            {"Type":"hdhomerun","DeviceId":"TARGET","Url":"http://10.0.0.90:80/","FriendlyName":"Repeated packet"},
+            {"Type":"hdhomerun","DeviceId":"conflict","Url":"http://10.0.0.50"},
+            {"Type":"hdhomerun","DeviceId":"CONFLICT","Url":"http://10.0.0.51"},
+            {"Type":"hdhomerun","DeviceId":"same-address-one","Url":"http://10.0.0.52"},
+            {"Type":"hdhomerun","DeviceId":"same-address-two","Url":"10.0.0.52"},
+            {"Type":"m3u","DeviceId":"unrelated","Url":"http://10.0.0.60"},
+            {"Type":"hdhomerun","Url":"http://10.0.0.61"},
+            {"Type":"hdhomerun","Id":"already-saved","DeviceId":"saved","Url":"http://10.0.0.62"}
+        ]
+        """#.utf8)
+        let client = makeClient(kind: .jellyfin) { request in
+            await trace.record(request)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"): return Self.adminPolicy
+            case ("GET", types): return Data(#"[{"Id":"hdhomerun"}]"#.utf8)
+            case ("GET", discover):
+                XCTAssertEqual(URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems,
+                               [URLQueryItem(name: "NewDevicesOnly", value: "true")])
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                return records
+            case ("GET", config):
+                return Data(#"{"TunerHosts":[{"Id":"saved-one","Type":"hdhomerun","DeviceId":"KNOWN","Url":"10.0.0.25"},{"Id":"saved-two","Type":"hdhomerun","Url":"10.0.0.30"}]}"#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let results = try await client.jellyfinDiscoverHDHomeRunTuners()
+        XCTAssertEqual(results.map(\.deviceID), ["target"])
+        XCTAssertEqual(results.map(\.address), ["http://10.0.0.90"])
+        XCTAssertEqual(results.map(\.name), ["Antenna"])
+        let calls = await trace.paths
+        XCTAssertEqual(calls, ["GET /media/Users/Me", "GET \(types)", "GET /media/Users/Me", "GET \(discover)",
+                               "GET /media/Users/Me", "GET \(config)"])
+    }
+
+    func testJellyfinDiscoveredHDHomeRunSaveConfirmsExactLiveIdentityAndPostsOnce() async throws {
+        let route = "/media/LiveTv/TunerHosts"
+        let config = "/media/System/Configuration/livetv"
+        let discovery = "/media/LiveTv/Tuners/Discover"
+        let types = route + "/Types"
+        let trace = EncodingConfigurationTrace()
+        let returned = #"{"Type":"hdhomerun","DeviceId":"device","Url":"http://10.0.0.90","FriendlyName":"Antenna","TunerCount":2}"#
+        let saved = #"{"Id":"new","Type":"hdhomerun","DeviceId":"DEVICE","Url":"http://10.0.0.90","FriendlyName":"Antenna","FallbackMaxStreamingBitrate":30000000,"ImportFavoritesOnly":false,"AllowHWTranscoding":false,"TunerCount":3}"#
+        let client = makeClient(kind: .jellyfin) { request in
+            let calls = await trace.record(request)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"): return Self.adminPolicy
+            case ("GET", types): return Data(#"[{"Id":"hdhomerun"}]"#.utf8)
+            case ("GET", discovery):
+                let returnedCount = calls.filter { $0 == "GET \(discovery)" }.count == 1
+                    ? returned : returned.replacingOccurrences(of: #""TunerCount":2"#, with: #""TunerCount":3"#)
+                return Data("[\(returnedCount)]".utf8)
+            case ("GET", config):
+                return Data(calls.contains("POST \(route)") ? "{\"TunerHosts\":[\(saved)]}".utf8 : #"{"TunerHosts":[]}"#.utf8)
+            case ("POST", route):
+                let document = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
+                XCTAssertNil(document["Id"])
+                XCTAssertEqual(document["DeviceId"] as? String, "device")
+                XCTAssertEqual(document["Url"] as? String, "http://10.0.0.90")
+                XCTAssertEqual(document["Type"] as? String, "hdhomerun")
+                XCTAssertEqual(document["TunerCount"] as? Int, 3)
+                return Data(saved.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let discovered = try await client.jellyfinDiscoverHDHomeRunTuners()
+        let source = try XCTUnwrap(discovered.first)
+        let stagedRequests = await trace.paths
+        XCTAssertFalse(stagedRequests.contains("POST \(route)"))
+        let added = try await client.saveJellyfinHDHomeRunTuner(source.draft, replacing: nil, discovered: source)
+        XCTAssertEqual(added.id, "new")
+        let calls = await trace.paths
+        XCTAssertEqual(calls.filter { $0 == "GET \(discovery)" }.count, 2)
+        XCTAssertEqual(calls.filter { $0 == "GET \(config)" }.count, 3)
+        XCTAssertEqual(calls.filter { $0 == "POST \(route)" }.count, 1)
+    }
+
+    func testJellyfinDiscoveryRefusesDisappearedMovedConfiguredAndRetiredAdds() async throws {
+        let route = "/media/LiveTv/TunerHosts"
+        let config = "/media/System/Configuration/livetv"
+        let discovery = "/media/LiveTv/Tuners/Discover"
+        let types = route + "/Types"
+        let returned = #"{"Type":"hdhomerun","DeviceId":"device","Url":"http://10.0.0.90","FriendlyName":"Antenna"}"#
+        for scenario in ["disappeared", "moved", "configured device", "configured address", "retired", "revoked", "edited address"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if scenario == "revoked", calls.contains("GET \(config)") {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", types): return Data(#"[{"Id":"hdhomerun"}]"#.utf8)
+                case ("GET", discovery):
+                    if calls.filter({ $0 == "GET \(discovery)" }).count > 1 {
+                        if scenario == "disappeared" { return Data("[]".utf8) }
+                        if scenario == "moved" { return Data("[\(returned.replacingOccurrences(of: "10.0.0.90", with: "10.0.0.91"))]".utf8) }
+                    }
+                    return Data("[\(returned)]".utf8)
+                case ("GET", config):
+                    if calls.filter({ $0 == "GET \(config)" }).count > 1 {
+                        if scenario == "configured device" {
+                            return Data(#"{"TunerHosts":[{"Id":"configured","Type":"hdhomerun","DeviceId":"DEVICE","Url":"10.0.0.25"}]}"#.utf8)
+                        }
+                        if scenario == "configured address" {
+                            return Data(#"{"TunerHosts":[{"Id":"configured","Type":"hdhomerun","Url":"10.0.0.90:80/"}]}"#.utf8)
+                        }
+                    }
+                    return Data(#"{"TunerHosts":[]}"#.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let detected = try await client.jellyfinDiscoverHDHomeRunTuners()
+            let source = try XCTUnwrap(detected.first)
+            var draft = source.draft
+            if scenario == "edited address" { draft.address = "http://10.0.0.91" }
+            do {
+                _ = try await client.saveJellyfinHDHomeRunTuner(draft, replacing: nil, discovered: source,
+                                                              isCurrent: { scenario != "retired" })
+                XCTFail("A \(scenario) result must not be added")
+            } catch AdministrationJellyfinTunerError.discoveryChanged {
+                XCTAssertFalse(["revoked", "retired"].contains(scenario))
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains("POST \(route)"))
+            if ["revoked", "retired", "edited address"].contains(scenario) {
+                XCTAssertEqual(calls.filter { $0 == "GET \(discovery)" }.count, 1)
+            }
+        }
+    }
+
     func testJellyfinHDHomeRunCreateUsesAdvertisedTypeAndExactServerReadback() async throws {
         let route = "/media/LiveTv/TunerHosts"
         let config = "/media/System/Configuration/livetv"

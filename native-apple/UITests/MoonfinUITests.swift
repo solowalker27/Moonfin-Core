@@ -2979,6 +2979,136 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinDiscoveryStagesOnlyACurrentUnconfiguredTunerUntilExplicitSave() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_DISCOVER_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable tuner discovery fixture.")
+        }
+        struct DiscoverReceipt: Decodable {
+            struct Added: Decodable {
+                let id: String?
+                let deviceID: String
+                let address: String
+                let type: String
+                let tunerCount: Int
+
+                enum CodingKeys: String, CodingKey {
+                    case id = "Id", deviceID = "DeviceId", address = "Url", type = "Type", tunerCount = "TunerCount"
+                }
+            }
+
+            let scans: [String]
+            let posts: [Added]
+            let deletes: [String]
+            let hostIds: [String]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("discover-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> DiscoverReceipt {
+            try JSONDecoder().decode(DiscoverReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let route = app.buttons["admin.livetv.tuners"].firstMatch
+        for _ in 0..<5 where !route.exists || !route.isHittable { app.swipeUp() }
+        tap(route, in: app)
+        let inventory = app.navigationBars["Tuner Devices"].firstMatch
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        let discover = app.buttons["admin.livetv.tuner.discover"].firstMatch
+        guard discover.waitForExistence(timeout: 10) else {
+            return XCTFail("Jellyfin Tuner Devices should offer explicit detection.")
+        }
+
+        let empty = app.staticTexts["No new devices found"].firstMatch
+        let candidate = app.buttons["admin.livetv.tuner.discovered.1000ab03.add"].firstMatch
+        let editor = app.navigationBars["Add HDHomeRun Tuner"].firstMatch
+        let source = app.textFields["admin.livetv.tuner.hdhomerun.address"].firstMatch
+        let save = app.buttons["admin.livetv.tuner.hdhomerun.save"].firstMatch
+        let manualAdd = app.buttons["admin.livetv.tuner.add.hdhomerun"].firstMatch
+        XCTAssertTrue(manualAdd.exists)
+        let initial = try await state()
+        XCTAssertTrue(initial.scans.isEmpty && initial.posts.isEmpty)
+        tap(discover, in: app)
+        XCTAssertTrue(empty.waitForExistence(timeout: 10))
+        let noResults = try await state()
+        XCTAssertEqual(noResults.scans, ["empty"])
+        XCTAssertTrue(noResults.posts.isEmpty)
+
+        _ = try await request("available")
+        tap(discover, in: app)
+        XCTAssertTrue(candidate.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Already configured duplicate"].exists)
+        XCTAssertFalse(app.staticTexts["Ambiguous result one"].exists)
+        XCTAssertFalse(app.staticTexts["Ambiguous result two"].exists)
+        let detected = try await state()
+        XCTAssertEqual(detected.scans, ["empty", "available"])
+        XCTAssertTrue(detected.posts.isEmpty)
+        tap(candidate, in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertEqual(source.value as? String, "http://10.0.0.90")
+        XCTAssertFalse(source.isEnabled)
+        XCTAssertEqual(app.textFields["admin.livetv.tuner.hdhomerun.name"].value as? String, "Discovered antenna")
+        tap(editor.buttons["BackButton"].firstMatch, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        let canceled = try await state()
+        XCTAssertEqual(canceled.scans, detected.scans)
+        XCTAssertTrue(canceled.posts.isEmpty)
+
+        tap(candidate, in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        _ = try await request("disappeared")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Discovered tuner changed or is no longer available"].waitForExistence(timeout: 10))
+        let stale = try await state()
+        XCTAssertEqual(stale.scans, ["empty", "available", "disappeared"])
+        XCTAssertTrue(stale.posts.isEmpty)
+        tap(app.buttons["Refresh Tuner List"].firstMatch, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+
+        _ = try await request("available")
+        tap(discover, in: app)
+        XCTAssertTrue(candidate.waitForExistence(timeout: 10))
+        tap(candidate, in: app)
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        let staged = try await state()
+        XCTAssertTrue(staged.posts.isEmpty)
+        tap(save, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["admin.livetv.tuner.edit.hd-discovered"].waitForExistence(timeout: 10))
+        let added = try await state()
+        XCTAssertEqual(added.scans, ["empty", "available", "disappeared", "available", "available"])
+        XCTAssertEqual(added.posts.count, 1)
+        let payload = try XCTUnwrap(added.posts.first)
+        XCTAssertNil(payload.id)
+        XCTAssertEqual(payload.deviceID, "1000ab03")
+        XCTAssertEqual(payload.address, "http://10.0.0.90")
+        XCTAssertEqual(payload.type, "hdhomerun")
+        XCTAssertEqual(payload.tunerCount, 2)
+        XCTAssertEqual(added.hostIds, ["m3u-one", "hd-two", "hd-discovered"])
+
+        tap(discover, in: app)
+        XCTAssertTrue(empty.waitForExistence(timeout: 10))
+        XCTAssertFalse(candidate.exists)
+        XCTAssertTrue(manualAdd.exists)
+        let final = try await state()
+        XCTAssertEqual(final.scans, added.scans + ["available"])
+        XCTAssertEqual(final.posts.count, 1)
+        XCTAssertTrue(final.deletes.isEmpty && final.rejected.isEmpty && final.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinHDHomeRunCreatesEditsAndReadsBackOnlyItsAuthorizedTuner() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_HDHR_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

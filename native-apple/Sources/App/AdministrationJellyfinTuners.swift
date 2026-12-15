@@ -3,7 +3,7 @@ import SwiftUI
 
 enum AdministrationJellyfinTunerError: Error {
     case sourceRequired, invalidText, invalidCount, invalidBitrate, invalidHDHomeRunAddress
-    case m3uUnavailable, hdHomeRunUnavailable, unconfirmed, removalUnconfirmed
+    case m3uUnavailable, hdHomeRunUnavailable, discoveryChanged, unconfirmed, removalUnconfirmed
 
     var description: LocalizedStringResource {
         switch self {
@@ -14,6 +14,7 @@ enum AdministrationJellyfinTunerError: Error {
         case .invalidHDHomeRunAddress: "Enter a valid HDHomeRun IP address or HTTP URL."
         case .m3uUnavailable: "The server does not currently offer M3U tuners."
         case .hdHomeRunUnavailable: "The server does not currently offer HDHomeRun tuners."
+        case .discoveryChanged: "Discovered tuner changed or is no longer available"
         case .unconfirmed: "The server did not confirm the tuner save. Refresh the tuner list before trying again."
         case .removalUnconfirmed: "The server did not confirm the tuner removal. Refresh the tuner list before trying again."
         }
@@ -69,6 +70,28 @@ enum AdministrationJellyfinTunerKind: String, Sendable {
         case .m3u: .m3uUnavailable
         case .hdHomeRun: .hdHomeRunUnavailable
         }
+    }
+}
+
+struct AdministrationJellyfinDiscoveredTuner: Identifiable, Sendable {
+    let deviceID: String
+    let address: String
+    let name: String
+    fileprivate let accountID: String
+    fileprivate let normalizedAddress: String
+    fileprivate let tunerCount: Int?
+
+    var id: String { deviceID.lowercased() }
+
+    var draft: AdministrationHDHomeRunTunerDraft {
+        var draft = AdministrationHDHomeRunTunerDraft()
+        draft.address = address
+        draft.friendlyName = name
+        return draft
+    }
+
+    fileprivate func matches(_ other: Self) -> Bool {
+        id == other.id && normalizedAddress == other.normalizedAddress && accountID == other.accountID
     }
 }
 
@@ -210,6 +233,7 @@ extension ServerAdministrationClient {
     }
 
     func saveJellyfinHDHomeRunTuner(_ draft: AdministrationHDHomeRunTunerDraft, replacing original: AdministrationJellyfinTuner?,
+                                   discovered: AdministrationJellyfinDiscoveredTuner? = nil,
                                    isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationJellyfinTuner {
         guard providerKind == .jellyfin, original == nil || original?.hdHomeRunDraft != nil else {
             throw AdministrationConfigurationError.unsupported
@@ -217,13 +241,18 @@ extension ServerAdministrationClient {
         guard !Task.isCancelled, await isCurrent(), original == nil || original?.accountID == currentAccountID else {
             throw CancellationError()
         }
+        if let discovered {
+            guard discovered.accountID == currentAccountID else { throw CancellationError() }
+            guard original == nil, draft.address == discovered.address else { throw AdministrationJellyfinTunerError.discoveryChanged }
+        }
         let edits = try draft.edits(from: original?.hdHomeRunDraft)
-        return try await saveJellyfinTuner(.hdHomeRun, edits: edits, replacing: original, isCurrent: isCurrent)
+        return try await saveJellyfinTuner(.hdHomeRun, edits: edits, replacing: original, discovered: discovered, isCurrent: isCurrent)
     }
 
     private func saveJellyfinTuner(_ kind: AdministrationJellyfinTunerKind,
                                    edits: [AdministrationJellyfinTunerField: AdministrationConfigurationEdit],
                                    replacing original: AdministrationJellyfinTuner?,
+                                   discovered: AdministrationJellyfinDiscoveredTuner? = nil,
                                    isCurrent: @escaping CurrentScope) async throws -> AdministrationJellyfinTuner {
         if let original, edits.isEmpty { return original }
         guard try await jellyfinTunerKinds(isCurrent: isCurrent).contains(kind) else { throw kind.unavailable }
@@ -243,6 +272,15 @@ extension ServerAdministrationClient {
                 throw AdministrationConfigurationError.changed
             }
             values = row
+        } else if let discovered {
+            let fresh = try await jellyfinHDHomeRunDiscoveries(isCurrent: isCurrent)
+            guard let confirmed = fresh.first(where: { $0.matches(discovered) }) else {
+                throw AdministrationJellyfinTunerError.discoveryChanged
+            }
+            let configured = try await jellyfinTunerRows(requiringCompleteInventory: true, isCurrent: isCurrent)
+            guard !isConfigured(discovered, in: configured) else { throw AdministrationJellyfinTunerError.discoveryChanged }
+            values = ["Type": kind.rawValue, "DeviceId": discovered.deviceID]
+            if let count = confirmed.tunerCount { values["TunerCount"] = count }
         } else if kind == .m3u {
             values = ["Type": kind.rawValue, "DeviceId": NSNull(), "ImportFavoritesOnly": false, "AllowHWTranscoding": false]
         } else {
@@ -260,6 +298,12 @@ extension ServerAdministrationClient {
                   response.type == kind.rawValue, original == nil || response.id == original?.id else {
                 throw AdministrationJellyfinTunerError.unconfirmed
             }
+            if let discovered {
+                guard let assignedDevice = document["DeviceId"] as? String,
+                      assignedDevice.caseInsensitiveCompare(discovered.deviceID) == .orderedSame else {
+                    throw AdministrationJellyfinTunerError.unconfirmed
+                }
+            }
             saved = response
         } catch {
             if error is CancellationError { throw error }
@@ -267,7 +311,9 @@ extension ServerAdministrationClient {
             throw AdministrationJellyfinTunerError.unconfirmed
         }
         if kind == .hdHomeRun {
-            return try await confirmJellyfinHDHomeRunSave(saved, fields: Array(edits.keys), requested: values, isCurrent: isCurrent)
+            var fields = Array(edits.keys)
+            if discovered != nil, values["TunerCount"] != nil { fields.append(.tunerCount) }
+            return try await confirmJellyfinHDHomeRunSave(saved, fields: fields, requested: values, isCurrent: isCurrent)
         }
         return saved
     }
@@ -349,6 +395,56 @@ extension ServerAdministrationClient {
         return rows
     }
 
+    func jellyfinDiscoverHDHomeRunTuners(isCurrent: @escaping CurrentScope = { true }) async throws
+        -> [AdministrationJellyfinDiscoveredTuner] {
+        guard providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
+        guard try await jellyfinTunerKinds(isCurrent: isCurrent).contains(.hdHomeRun) else {
+            throw AdministrationJellyfinTunerError.hdHomeRunUnavailable
+        }
+        let discoveries = try await jellyfinHDHomeRunDiscoveries(isCurrent: isCurrent)
+        guard !discoveries.isEmpty else { return [] }
+        let configured = try await jellyfinTunerRows(requiringCompleteInventory: true, isCurrent: isCurrent)
+        return discoveries.filter { !isConfigured($0, in: configured) }
+    }
+
+    private func jellyfinHDHomeRunDiscoveries(isCurrent: @escaping CurrentScope) async throws
+        -> [AdministrationJellyfinDiscoveredTuner] {
+        let data = try await administrationRequest(path: ["LiveTv", "Tuners", "Discover"],
+                                                    query: [URLQueryItem(name: "NewDevicesOnly", value: "true")],
+                                                    isCurrent: isCurrent, cacheControl: "no-store")
+        guard let records = try JSONSerialization.jsonObject(with: data) as? [Any] else { throw MediaServerError.invalidResponse }
+        let candidates: [AdministrationJellyfinDiscoveredTuner] = records.compactMap { record in
+            guard let row = record as? [String: Any], row["Type"] as? String == AdministrationJellyfinTunerKind.hdHomeRun.rawValue,
+                  row["Id"] == nil || row["Id"] is NSNull || (row["Id"] as? String)?.isEmpty == true,
+                  let deviceID = row["DeviceId"] as? String, !deviceID.isEmpty,
+                  deviceID.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
+                  let address = row["Url"] as? String, let normalized = AdministrationHDHomeRunTunerDraft.normalizedAddress(address)
+            else { return nil }
+            let name = (try? AdministrationJellyfinTunerField.singleLine(row["FriendlyName"] as? String ?? "")) ?? ""
+            let tunerCount = (row["TunerCount"] as? Int).flatMap { (0...Int(Int32.max)).contains($0) ? $0 : nil }
+            return AdministrationJellyfinDiscoveredTuner(deviceID: deviceID, address: address, name: name,
+                                                         accountID: currentAccountID, normalizedAddress: normalized,
+                                                         tunerCount: tunerCount)
+        }
+        let byID = Dictionary(grouping: candidates, by: \.id)
+        let byAddress = Dictionary(grouping: candidates, by: \.normalizedAddress)
+        var seen: Set<String> = []
+        return candidates.filter { candidate in
+            byID[candidate.id]?.allSatisfy { $0.normalizedAddress == candidate.normalizedAddress } == true
+                && byAddress[candidate.normalizedAddress]?.allSatisfy { $0.id == candidate.id } == true
+                && seen.insert(candidate.id).inserted
+        }
+    }
+
+    private func isConfigured(_ device: AdministrationJellyfinDiscoveredTuner, in rows: [[String: Any]]) -> Bool {
+        rows.contains { row in
+            let sameDevice = (row["DeviceId"] as? String)?.caseInsensitiveCompare(device.deviceID) == .orderedSame
+            let address = (row["Url"] as? String).flatMap(AdministrationHDHomeRunTunerDraft.normalizedAddress)
+            let sameKind = (row["Type"] as? String)?.caseInsensitiveCompare(AdministrationJellyfinTunerKind.hdHomeRun.rawValue) == .orderedSame
+            return sameDevice || (sameKind && address == device.normalizedAddress)
+        }
+    }
+
     private func jellyfinTunerKinds(isCurrent: @escaping CurrentScope) async throws -> Set<AdministrationJellyfinTunerKind> {
         struct TunerType: Decodable {
             let id: String?
@@ -376,6 +472,10 @@ struct AdministrationJellyfinTunersView: View {
     @State private var removal: Task<Void, Never>?
     @State private var refreshRequired = false
     @State private var inventoryLoadGeneration = 0
+    @State private var discovering: Task<Void, Never>?
+    @State private var discovered: [AdministrationJellyfinDiscoveredTuner] = []
+    @State private var discoveryFinished = false
+    @State private var discoveryFailure: LocalizedStringResource?
 
     var body: some View {
         List {
@@ -419,6 +519,9 @@ struct AdministrationJellyfinTunersView: View {
                         }
                     }
                 }
+                if inventory.supportsHDHomeRun && !refreshRequired {
+                    discoverySection
+                }
             } else if let failure {
                 unavailable(failure)
             } else {
@@ -441,10 +544,71 @@ struct AdministrationJellyfinTunersView: View {
             Text("Delete \(name.isEmpty ? tuner.type : name) from this server?")
         }
         .task(id: revision) { await loadInventory() }
-        .onDisappear { removal?.cancel() }
+        .onDisappear {
+            removal?.cancel()
+            discovering?.cancel()
+        }
         #if os(iOS)
         .refreshable { await loadInventory() }
         #endif
+    }
+
+    private var discoverySection: some View {
+        Section {
+            Button("Detect my devices", systemImage: "dot.radiowaves.left.and.right", action: discover)
+                .disabled(discovering != nil)
+                .accessibilityIdentifier("admin.livetv.tuner.discover")
+            if discovering != nil {
+                ProgressView("Discovering tuner devices…")
+            } else if let discoveryFailure {
+                unavailable(discoveryFailure)
+            } else if discoveryFinished && discovered.isEmpty {
+                Text("No new devices found").foregroundStyle(.secondary)
+            }
+            ForEach(discovered) { device in
+                NavigationLink {
+                    AdministrationHDHomeRunTunerEditor(client: client, discovered: device, isCurrent: isCurrent) {
+                        discovered = []
+                        discoveryFinished = false
+                        revision += 1
+                    }
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: device.name.isEmpty ? device.address : device.name)
+                            if !device.name.isEmpty {
+                                Text(verbatim: device.address).foregroundStyle(.secondary)
+                            }
+                        }
+                    } icon: {
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                    }
+                }
+                .accessibilityHint("Opens the tuner to review before adding.")
+                .accessibilityIdentifier("admin.livetv.tuner.discovered.\(device.id).add")
+            }
+        }
+    }
+
+    private func discover() {
+        guard isCurrent(), discovering == nil, !refreshRequired, inventory?.supportsHDHomeRun == true else { return }
+        discovered = []
+        discoveryFinished = false
+        discoveryFailure = nil
+        discovering = Task {
+            defer { discovering = nil }
+            do {
+                let results = try await client.jellyfinDiscoverHDHomeRunTuners(isCurrent: isCurrent)
+                guard !Task.isCancelled, isCurrent() else { return }
+                discovered = results
+                discoveryFinished = true
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                discoveryFailure = administrationLiveTVAccessDenied(error) ? "Administrator Access Required" : "Could not discover tuner devices"
+            }
+        }
     }
 
     private func inventoryRow(_ tuner: AdministrationJellyfinTuner, inventory: AdministrationJellyfinTunerInventory) -> some View {
