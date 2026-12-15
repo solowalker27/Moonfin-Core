@@ -514,6 +514,7 @@ def main():
     parser.add_argument("--standalone-guide-gap", action="store_true")
     parser.add_argument("--guide-focus", action="store_true")
     parser.add_argument("--standalone-guide-focus", action="store_true")
+    parser.add_argument("--standalone-guide-top-edge", action="store_true")
     parser.add_argument("--standalone-guide-artwork", action="store_true")
     parser.add_argument("--guide-sort", action="store_true")
     parser.add_argument("--guide-now-next-profile", choices=["first", "second"])
@@ -538,7 +539,7 @@ def main():
             server.standalone_guide_gap = args.standalone_guide_gap
             server.standalone_guide_artwork = args.standalone_guide_artwork
             server.guide_focus = (args.guide_focus or args.standalone_guide_focus or args.standalone_guide_artwork
-                                  or args.guide_sort or args.guide_tv_favorites)
+                                  or args.standalone_guide_top_edge or args.guide_sort or args.guide_tv_favorites)
             server.release_program_artwork = Event()
             server.guide_now_next_profile = args.guide_now_next_profile
             server.guide_date = args.guide_date
@@ -591,6 +592,10 @@ def main():
             server.start = now - timedelta(minutes=5)
             shortened_window = server.guide_categories or server.guide_extra_categories or server.guide_now_next_profile
             server.end = now + (timedelta(minutes=25) if shortened_window else timedelta(hours=1))
+            if args.standalone_guide_top_edge:
+                window_start = now.replace(minute=30 * (now.minute // 30), second=0, microsecond=0)
+                server.start = window_start - timedelta(minutes=1)
+                server.end = window_start + timedelta(minutes=85, seconds=19)
             server.state = dict(lifecycle=[], favoriteChanges=[], invalidRequests=0, recordingWrites=0,
                                 media={"alpha": 0, "beta": 0}, artwork={"alpha": 0, "beta": 0})
             if server.guide_focus:
@@ -603,7 +608,8 @@ def main():
             if (server.guide_filter or server.guide_categories or server.guide_extra_categories
                     or server.guide_now_next_profile or server.guide_date or server.guide_paging or server.guide_premiere_paging):
                 server.state["guideWindows"] = []
-            if server.standalone_guide_gap or args.standalone_guide_focus or args.standalone_guide_artwork:
+            if (server.standalone_guide_gap or args.standalone_guide_focus or args.standalone_guide_artwork
+                    or args.standalone_guide_top_edge):
                 server.state["guideWindows"] = []
             if server.standalone_guide_artwork:
                 server.state["programArtwork"] = dict(details=[], images=[], held=False, released=False,

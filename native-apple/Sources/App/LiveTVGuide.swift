@@ -1031,18 +1031,17 @@ struct LiveTVGuideView: View {
         let windowControls = PickerRow(window: $window)
         if tvGuideFilterOptions.count > 2 {
             let singleLineRail = rail.fixedSize(horizontal: true, vertical: false)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                ViewThatFits(in: .horizontal) {
                     singleLineRail
-                    windowControls
-                }
-                VStack(alignment: .leading, spacing: 0) {
                     ScrollView(.horizontal) {
                         singleLineRail.padding(.trailing)
                     }
                     .scrollIndicators(.hidden)
-                    windowControls
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .focusSection()
+                windowControls.focusSection()
             }
         } else {
             HStack(spacing: 0) {

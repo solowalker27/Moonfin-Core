@@ -4239,6 +4239,104 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(closed.recordingWrites, 0)
     }
 
+    func testSiriRemoteStandaloneGuideUpFromLaterAiringReachesGuideControls() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_TV_STANDALONE_TOP_EDGE"] == "1" else {
+            throw XCTSkip("Run with the standalone Apple TV guide top-edge fixture.")
+        }
+        let url = try seededGuideFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openStandaloneProgramGuide(in: app, with: remote)
+
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        let all = app.buttons["liveGuide.tvFilter.all"]
+        let favorites = app.buttons["liveGuide.tvFilter.favorites"]
+        let filters = [all, favorites, app.buttons["liveGuide.tvFilter.movies"], app.buttons["liveGuide.tvFilter.series"],
+                       app.buttons["liveGuide.tvFilter.genres"]]
+        let windowControls = [app.buttons["Earlier"], app.buttons["Now"], app.buttons["Later"]]
+        let alpha = grid.buttons["liveGuide.channel.alpha"]
+        let beta = grid.buttons["liveGuide.channel.beta"]
+        let alphaCurrent = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Alpha Program")).firstMatch
+        let alphaFuture = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Alpha Upcoming")).firstMatch
+        let betaFuture = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Beta Upcoming")).firstMatch
+        let title = app.staticTexts["liveGuide.standalone.focus.title"]
+        XCTAssertTrue(beta.waitForExistence(timeout: 12), app.debugDescription)
+        let initial = try await state(url)
+        XCTAssertEqual(initial.guideWindows?.map(\.channels), [["alpha", "beta"]])
+
+        focusGuideChannel(beta, in: app, with: remote)
+        for _ in 0..<6 where !hasFocus(betaFuture) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(betaFuture), app.debugDescription)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Beta Upcoming", timeout: 6), app.debugDescription)
+
+        remote.press(.up)
+        XCTAssertTrue(hasFocus(alphaFuture), "One Up must move to the same time in the adjacent channel.\n" + app.debugDescription)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Alpha Upcoming", timeout: 6), app.debugDescription)
+
+        remote.press(.up)
+        XCTAssertTrue(windowControls.contains(where: hasFocus), "Up from the first channel's later airing must reach a guide date control.\n" + app.debugDescription)
+        XCTAssertTrue(grid.exists, "Directional navigation must keep the standalone guide onscreen.")
+        let windowCapture = XCTAttachment(screenshot: app.screenshot())
+        windowCapture.name = "Date control above the later programme column accepts Siri Remote focus"
+        windowCapture.lifetime = .keepAlways
+        add(windowCapture)
+
+        let focusedDateIndex = try XCTUnwrap(windowControls.firstIndex(where: hasFocus))
+        let lastDateIndex = windowControls.count - 1
+        let adjacentDateIndex = focusedDateIndex == lastDateIndex ? focusedDateIndex - 1 : focusedDateIndex + 1
+        remote.press(focusedDateIndex == lastDateIndex ? .left : .right)
+        XCTAssertTrue(hasFocus(windowControls[adjacentDateIndex]), "Left and Right must traverse the date controls.\n" + app.debugDescription)
+        remote.press(focusedDateIndex == lastDateIndex ? .right : .left)
+        XCTAssertTrue(hasFocus(windowControls[focusedDateIndex]), app.debugDescription)
+
+        remote.press(.up)
+        XCTAssertTrue(filters.contains(where: hasFocus), "Up from a guide date control must reach the filter rail.\n" + app.debugDescription)
+        XCTAssertTrue(grid.exists, "Moving from the date controls to filters must keep the standalone guide onscreen.")
+        let filtersCapture = XCTAttachment(screenshot: app.screenshot())
+        filtersCapture.name = "Filter rail retains directional focus from the guide date controls"
+        filtersCapture.lifetime = .keepAlways
+        add(filtersCapture)
+
+        for _ in 0..<8 where !hasFocus(all) && !hasFocus(favorites) { remote.press(.left) }
+        if hasFocus(all) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(favorites), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(favorites.wait(for: \.isSelected, toEqual: true, timeout: 6), app.debugDescription)
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(alpha.exists)
+        XCTAssertTrue(grid.exists)
+        XCTAssertTrue(hasFocus(favorites), app.debugDescription)
+        remote.press(.down)
+        XCTAssertTrue(windowControls.contains(where: hasFocus), "Down from the filter rail must reach the date controls.\n" + app.debugDescription)
+        remote.press(.down)
+        XCTAssertTrue(hasFocus(alpha) || hasFocus(alphaCurrent), "Down from the date controls must return to the authorized channel row.\n" + app.debugDescription)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Alpha Program", timeout: 6), app.debugDescription)
+        let scheduleCapture = app.screenshot()
+        let channelCaption = alpha.staticTexts.firstMatch
+        let programCaption = alphaCurrent.staticTexts.firstMatch
+        try assertRenderedGuideCaption("12 Alpha Channel", in: channelCaption.exists ? channelCaption.frame : alpha.frame,
+                                       screenshot: scheduleCapture, appFrame: app.frame)
+        try assertRenderedGuideCaption("Alpha Program", in: programCaption.exists ? programCaption.frame : alphaCurrent.frame,
+                                       screenshot: scheduleCapture, appFrame: app.frame)
+        let legibleSchedule = XCTAttachment(screenshot: scheduleCapture)
+        legibleSchedule.name = "Active guide filter, date controls, and complete authorized schedule row"
+        legibleSchedule.lifetime = .keepAlways
+        add(legibleSchedule)
+
+        remote.press(.menu)
+        XCTAssertTrue(app.cells["Program Guide"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(grid.exists, "An explicit Back must leave the standalone guide.")
+        let completed = try await state(url)
+        XCTAssertEqual(completed.guideWindows, initial.guideWindows)
+        XCTAssertTrue(completed.lifecycle.isEmpty)
+        XCTAssertTrue(completed.media.values.allSatisfy { $0 == 0 })
+        XCTAssertTrue(completed.favoriteChanges.isEmpty)
+        XCTAssertEqual(completed.recordingWrites, 0)
+        XCTAssertEqual(completed.invalidRequests, 0)
+    }
+
     func testSiriRemoteStandaloneGuideShowsAuthorizedFocusDetailsBeforeExplicitTune() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_TV_STANDALONE_FOCUS"] == "1" else {
             throw XCTSkip("Run with the seeded standalone Apple TV guide focus fixture.")
