@@ -782,6 +782,12 @@ struct ServerAdministrationView: View {
                             Label("Guide Data Providers", systemImage: "calendar")
                         }
                         .accessibilityIdentifier("admin.livetv.guide")
+                        NavigationLink { [isCurrent] in
+                            AdministrationJellyfinRecordingDefaultsView(client: client, isCurrent: isCurrent)
+                        } label: {
+                            Label("Recording Settings", systemImage: "record.circle")
+                        }
+                        .accessibilityIdentifier("admin.livetv.recordingDefaults.open")
                     }
                     if client.supportsBranding, isCurrent() {
                         NavigationLink { [isCurrent] in

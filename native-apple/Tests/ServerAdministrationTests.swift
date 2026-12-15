@@ -2037,6 +2037,147 @@ final class ServerAdministrationTests: XCTestCase {
         XCTAssertTrue(embyCalls.isEmpty)
     }
 
+    func testJellyfinRecordingDefaultEditsMergeOnlyChangedExactValues() async throws {
+        let route = "/media/System/Configuration/livetv"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            let calls = await trace.record(request)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"): return Self.adminPolicy
+            case ("GET", route):
+                let first = calls.filter { $0 == "GET \(route)" }.count == 1
+                return Data((first
+                    ? #"{"GuideDays":21,"WakeServer":false,"PrePaddingSeconds":90,"PostPaddingSeconds":150,"Future":{"revision":1},"TunerHosts":[{"Id":"one"}]}"#
+                    : #"{"GuideDays":21,"WakeServer":false,"PrePaddingSeconds":90,"PostPaddingSeconds":210,"Future":{"revision":2},"TunerHosts":[{"Id":"one"},{"Id":"peer"}],"RecordingPath":"/concurrent"}"#
+                ).utf8)
+            case ("POST", route):
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                let body = try XCTUnwrap(request.httpBody)
+                let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                XCTAssertTrue(json["GuideDays"] is NSNull)
+                XCTAssertEqual(json["WakeServer"] as? Bool, true)
+                XCTAssertEqual(json["PrePaddingSeconds"] as? Int, 75)
+                XCTAssertEqual(json["PostPaddingSeconds"] as? Int, 210)
+                XCTAssertEqual(json["RecordingPath"] as? String, "/concurrent")
+                XCTAssertEqual((json["Future"] as? [String: Int])?["revision"], 2)
+                XCTAssertEqual((json["TunerHosts"] as? [[String: String]])?.compactMap { $0["Id"] }, ["one", "peer"])
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let original = try await client.jellyfinRecordingDefaults()
+        XCTAssertEqual(original.guideDays, 21)
+        XCTAssertEqual(original.wakeServer, false)
+        var draft = AdministrationJellyfinRecordingDraft(configuration: original, locale: Locale(identifier: "en_US"))
+        XCTAssertEqual(draft.prePaddingMinutes, "1.5")
+        XCTAssertEqual(draft.postPaddingMinutes, "2.5")
+        XCTAssertTrue(try draft.edits(from: original).isEmpty)
+        draft.guideDays = nil
+        draft.wakeServer = true
+        draft.prePaddingMinutes = "1.25"
+        let saved = try await client.saveJellyfinRecordingDefaults(draft.edits(from: original), from: original)
+        XCTAssertNil(saved.guideDays)
+        XCTAssertEqual(saved.wakeServer, true)
+        XCTAssertEqual(saved.paddingSeconds(.postPadding), 210)
+        let calls = await trace.paths
+        XCTAssertEqual(calls, ["GET /media/Users/Me", "GET \(route)", "GET /media/Users/Me", "GET \(route)",
+                               "GET /media/Users/Me", "POST \(route)"])
+    }
+
+    func testJellyfinRecordingDefaultsValidateFractionalMinutesAndPreserveExistingValues() async throws {
+        let locale = Locale(identifier: "en_US")
+        let client = makeClient(kind: .jellyfin) { request in
+            switch request.url?.path {
+            case "/media/Users/Me": return Self.adminPolicy
+            case "/media/System/Configuration/livetv":
+                return Data(#"{"GuideDays":23,"PrePaddingSeconds":1,"PostPaddingSeconds":60}"#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let original = try await client.jellyfinRecordingDefaults()
+        XCTAssertNil(original.wakeServer)
+        var draft = AdministrationJellyfinRecordingDraft(configuration: original, locale: locale)
+        XCTAssertEqual(draft.guideDays, 23)
+        XCTAssertTrue(try draft.edits(from: original, locale: locale).isEmpty)
+        draft.postPaddingMinutes = "1.00"
+        XCTAssertTrue(try draft.edits(from: original, locale: locale).isEmpty)
+        draft.guideDays = 4
+        draft.prePaddingMinutes = "1.025"
+        draft.postPaddingMinutes = "0"
+        let rounded = try draft.edits(from: original, locale: locale)
+        guard case .integer(4)? = rounded[.guideDays], case .integer(62)? = rounded[.prePadding],
+              case .integer(0)? = rounded[.postPadding] else { return XCTFail("Expected exact seconds rounded from decimal minutes") }
+        draft.prePaddingMinutes = "0,25"
+        let localized = try draft.edits(from: original, locale: Locale(identifier: "fr_FR"))
+        guard case .integer(15)? = localized[.prePadding] else { return XCTFail("Expected localized decimal minutes") }
+        for invalid in ["", "-", "-0.5", "NaN", "1e4", "2.2 extra", "1,000", "35791395"] {
+            draft.prePaddingMinutes = invalid
+            XCTAssertThrowsError(try draft.edits(from: original, locale: locale), invalid)
+        }
+        draft.prePaddingMinutes = "\(Double(Int32.max) / 60)"
+        let upper = try draft.edits(from: original, locale: locale)
+        guard case .integer(let seconds)? = upper[.prePadding] else { return XCTFail("Expected Int32 boundary") }
+        XCTAssertEqual(seconds, Int(Int32.max))
+    }
+
+    func testJellyfinRecordingDefaultsRejectInvalidRevokedRetiredAndChangedEdits() async throws {
+        let path = "/media/System/Configuration/livetv"
+        for scenario in ["invalid", "revoked", "retired", "changed", "wake removed", "post revoked"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let accessChecks = calls.filter { $0 == "GET /media/Users/Me" }.count
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if (scenario == "revoked" && accessChecks == 2) || (scenario == "post revoked" && accessChecks == 3) {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", path):
+                    if calls.filter({ $0 == "GET \(path)" }).count > 1 {
+                        if scenario == "wake removed" { return Data(#"{"GuideDays":6,"PrePaddingSeconds":90}"#.utf8) }
+                        if scenario == "changed" { return Data(#"{"GuideDays":11,"WakeServer":true,"PrePaddingSeconds":90}"#.utf8) }
+                    }
+                    return Data(#"{"GuideDays":6,"WakeServer":true,"PrePaddingSeconds":90}"#.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let original = try await client.jellyfinRecordingDefaults()
+            do {
+                let edits: [AdministrationJellyfinRecordingField: AdministrationConfigurationEdit]
+                switch scenario {
+                case "invalid": edits = [.guideDays: .integer(21)]
+                case "wake removed": edits = [.wakeServer: .bool(false)]
+                default: edits = [.guideDays: .integer(4)]
+                }
+                _ = try await client.saveJellyfinRecordingDefaults(edits, from: original, isCurrent: { scenario != "retired" })
+                XCTFail("Unexpected save for \(scenario)")
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertEqual(scenario, "invalid")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["changed", "wake removed"].contains(scenario))
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            } catch MediaServerError.http(403) {
+                XCTAssertTrue(["revoked", "post revoked"].contains(scenario))
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains("POST \(path)"))
+        }
+
+        let trace = EncodingConfigurationTrace()
+        let emby = makeClient(kind: .emby) { request in
+            await trace.record(request)
+            throw MediaServerError.invalidResponse
+        }
+        do {
+            _ = try await emby.jellyfinRecordingDefaults()
+            XCTFail("Emby must not enter this Jellyfin recording settings route")
+        } catch AdministrationConfigurationError.unsupported {}
+        let requests = await trace.paths
+        XCTAssertTrue(requests.isEmpty)
+    }
+
     func testJellyfinGuideFileBrowserUsesExactDirectoryAndReadOnlyFileValidation() async throws {
         let drives = "/media/Environment/Drives"
         let contents = "/media/Environment/DirectoryContents"
