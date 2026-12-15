@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 
 struct AdministrationEmbyConfiguredTuner: Sendable {
@@ -6,6 +7,8 @@ struct AdministrationEmbyConfiguredTuner: Sendable {
     let friendlyName: String
     let displaySource: String
     let accountID: String
+    private let sourceIdentity: SHA256.Digest
+    private let deviceID: String?
 
     var isM3U: Bool { type == "m3u" }
 
@@ -15,9 +18,15 @@ struct AdministrationEmbyConfiguredTuner: Sendable {
         self.accountID = accountID
         type = values["Type"] as? String ?? ""
         friendlyName = (values["FriendlyName"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        displaySource = administrationLiveTVDisplayLocation(
-            (values["Url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        )
+        let source = values["Url"] as? String ?? ""
+        displaySource = administrationLiveTVDisplayLocation(source.trimmingCharacters(in: .whitespacesAndNewlines))
+        sourceIdentity = SHA256.hash(data: Data(source.utf8))
+        deviceID = values["DeviceId"] as? String
+    }
+
+    func matchesRemovalTarget(_ other: Self) -> Bool {
+        id.utf8.elementsEqual(other.id.utf8) && type == other.type && accountID == other.accountID
+            && sourceIdentity == other.sourceIdentity && deviceID == other.deviceID && friendlyName == other.friendlyName
     }
 }
 
@@ -33,16 +42,27 @@ extension ServerAdministrationClient {
         }
     }
 
-    func embyTunerDocuments(isCurrent: @escaping CurrentScope) async throws -> [[String: Any]] {
+    func embyTunerDocuments(requiringCompleteInventory: Bool = false,
+                            isCurrent: @escaping CurrentScope) async throws -> [[String: Any]] {
         guard providerKind == .emby else { throw AdministrationConfigurationError.unsupported }
         let data = try await administrationRequest(path: ["System", "Configuration", "livetv"], isCurrent: isCurrent,
                                                    cacheControl: "no-store")
         guard let document = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw MediaServerError.invalidResponse
         }
-        guard let hosts = document["TunerHosts"], !(hosts is NSNull) else { return [] }
-        guard let rows = hosts as? [Any] else { throw MediaServerError.invalidResponse }
-        return rows.compactMap { $0 as? [String: Any] }
+        guard let hosts = document["TunerHosts"], !(hosts is NSNull) else {
+            if requiringCompleteInventory { throw MediaServerError.invalidResponse }
+            return []
+        }
+        guard let entries = hosts as? [Any] else { throw MediaServerError.invalidResponse }
+        let rows = entries.compactMap { $0 as? [String: Any] }
+        if requiringCompleteInventory {
+            guard rows.count == entries.count, rows.allSatisfy({ row in
+                guard let id = row["Id"] as? String, let type = row["Type"] as? String else { return false }
+                return !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !type.isEmpty
+            }) else { throw MediaServerError.invalidResponse }
+        }
+        return rows
     }
 
     func embyAdvertisedTunerTypes(isCurrent: @escaping CurrentScope = { true }) async throws -> [AdministrationEmbyTunerType] {
@@ -80,6 +100,10 @@ struct AdministrationEmbyTunerInventoryView: View {
 
     @State private var state: AdministrationEmbyTunerLoad<[AdministrationEmbyConfiguredTuner]> = .loading
     @State private var revision = 0
+    @State private var removalCandidate: AdministrationEmbyConfiguredTuner?
+    @State private var confirmingRemoval = false
+    @State private var removal: Task<Void, Never>?
+    @State private var removalFailure: LocalizedStringResource?
 
     var body: some View {
         List {
@@ -88,23 +112,16 @@ struct AdministrationEmbyTunerInventoryView: View {
                 case .loading:
                     ProgressView("Loading Tuner Devices…")
                 case .loaded(let tuners):
+                    if let removalFailure {
+                        Section { Label(removalFailure, systemImage: "exclamationmark.triangle") }
+                    }
+                    if removal != nil { ProgressView("Removing tuner device…") }
                     Section {
                         if tuners.isEmpty {
                             Text("No tuner hosts configured").foregroundStyle(.secondary)
                         }
                         ForEach(Array(tuners.enumerated()), id: \.offset) { _, tuner in
-                            if tuner.isM3U {
-                                NavigationLink {
-                                    AdministrationEmbyM3UTunerEditor(client: client, original: tuner, isCurrent: { isCurrent() }) {
-                                        revision += 1
-                                    }
-                                } label: {
-                                    tunerRow(tuner)
-                                }
-                                .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.edit.\(tuner.id)")
-                            } else {
-                                tunerRow(tuner)
-                            }
+                            inventoryRow(tuner, among: tuners)
                         }
                     }
                     Section {
@@ -126,15 +143,94 @@ struct AdministrationEmbyTunerInventoryView: View {
                 Label("Administrator Access Required", systemImage: "lock")
             }
         }
+        .disabled(removal != nil)
         .navigationTitle("Tuner Devices")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Refresh", systemImage: "arrow.clockwise") { revision += 1 }
-                    .disabled(!isCurrent() || state.isDenied)
+                    .disabled(!isCurrent() || state.isDenied || removal != nil)
                     .accessibilityIdentifier("admin.emby.livetv.tuners.refresh")
             }
         }
+        .alert("Delete tuner device", isPresented: $confirmingRemoval, presenting: removalCandidate) { tuner in
+            Button("Cancel", role: .cancel) { removalCandidate = nil }
+            Button("Delete", role: .destructive) { remove(tuner) }
+        } message: { tuner in
+            let name = tuner.friendlyName.isEmpty ? String(localized: "M3U Tuner") : tuner.friendlyName
+            if tuner.displaySource.isEmpty {
+                Text("Delete \(name) from this server?")
+            } else {
+                Text("Delete \(name) from this server?\n\(tuner.displaySource)")
+            }
+        }
         .task(id: revision) { await load() }
+        .onDisappear { removal?.cancel() }
+    }
+
+    private func inventoryRow(_ tuner: AdministrationEmbyConfiguredTuner,
+                              among tuners: [AdministrationEmbyConfiguredTuner]) -> some View {
+        let canRemove = removalFailure == nil && tuner.isM3U
+            && tuners.filter { $0.id.caseInsensitiveCompare(tuner.id) == .orderedSame }.count == 1
+        return Group {
+            if tuner.isM3U && removalFailure == nil {
+                NavigationLink {
+                    AdministrationEmbyM3UTunerEditor(client: client, original: tuner, isCurrent: { isCurrent() }) {
+                        revision += 1
+                    }
+                } label: {
+                    tunerRow(tuner)
+                }
+                .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.edit.\(tuner.id)")
+            } else {
+                tunerRow(tuner)
+            }
+        }
+        #if os(iOS)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if canRemove { removalAction(tuner).tint(.red) }
+        }
+        #else
+        .contextMenu {
+            if canRemove { removalAction(tuner, role: .destructive) }
+        }
+        #endif
+    }
+
+    private func removalAction(_ tuner: AdministrationEmbyConfiguredTuner, role: ButtonRole? = nil) -> some View {
+        Button(role: role) {
+            guard isCurrent(), removal == nil, removalFailure == nil else { return }
+            removalCandidate = tuner
+            confirmingRemoval = true
+        } label: {
+            Label("Delete tuner device", systemImage: "trash")
+        }
+        .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.delete.\(tuner.id)")
+    }
+
+    private func remove(_ tuner: AdministrationEmbyConfiguredTuner) {
+        removalCandidate = nil
+        guard isCurrent(), removal == nil, removalFailure == nil else { return }
+        removal = Task {
+            defer { removal = nil }
+            do {
+                let remaining = try await client.removeEmbyM3UTuner(tuner, isCurrent: isCurrent)
+                guard !Task.isCancelled, isCurrent() else { return }
+                state = .loaded(remaining)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                if administrationLiveTVAccessDenied(error) {
+                    state = .denied
+                } else if case AdministrationConfigurationError.changed = error {
+                    removalFailure = "Tuner changed on the server"
+                } else if case AdministrationEmbyM3UTunerError.removalUnconfirmed = error {
+                    removalFailure = AdministrationEmbyM3UTunerError.removalUnconfirmed.description
+                } else {
+                    removalFailure = "Could not remove tuner device"
+                }
+            }
+        }
     }
 
     private func tunerRow(_ tuner: AdministrationEmbyConfiguredTuner) -> some View {
@@ -155,11 +251,12 @@ struct AdministrationEmbyTunerInventoryView: View {
     }
 
     private func load() async {
-        guard isCurrent(), !state.isDenied else { return }
+        guard isCurrent(), !state.isDenied, removal == nil else { return }
         state = .loading
         do {
             let tuners = try await client.embyTunerInventory(isCurrent: isCurrent)
-            guard !Task.isCancelled, isCurrent(), !state.isDenied else { return }
+            guard !Task.isCancelled, isCurrent(), !state.isDenied, removal == nil else { return }
+            removalFailure = nil
             state = .loaded(tuners)
         } catch is CancellationError {
             return

@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum AdministrationEmbyM3UTunerError: Error {
-    case unavailable, invalidSource, invalidText, invalidCount, unconfirmed
+    case unavailable, invalidSource, invalidText, invalidCount, unconfirmed, removalUnconfirmed
 
     var description: LocalizedStringResource {
         switch self {
@@ -10,6 +10,7 @@ enum AdministrationEmbyM3UTunerError: Error {
         case .invalidText: "Enter a single line of text."
         case .invalidCount: "Enter a valid simultaneous connection limit."
         case .unconfirmed: "The server did not confirm the tuner save. Refresh the tuner list before trying again."
+        case .removalUnconfirmed: "The server did not confirm the tuner removal. Refresh the tuner list before trying again."
         }
     }
 }
@@ -181,6 +182,42 @@ extension ServerAdministrationClient {
             throw AdministrationEmbyM3UTunerError.unconfirmed
         }
         return tuner
+    }
+
+    func removeEmbyM3UTuner(_ tuner: AdministrationEmbyConfiguredTuner,
+                           isCurrent: @escaping CurrentScope = { true }) async throws -> [AdministrationEmbyConfiguredTuner] {
+        guard providerKind == .emby, tuner.isM3U else { throw AdministrationConfigurationError.unsupported }
+        guard tuner.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
+        let rows = try await embyTunerDocuments(requiringCompleteInventory: true, isCurrent: isCurrent)
+        guard let record = embyM3URecord(tuner.id, in: rows),
+              let current = AdministrationEmbyConfiguredTuner(values: record, accountID: currentAccountID),
+              current.matchesRemovalTarget(tuner) else { throw AdministrationConfigurationError.changed }
+
+        do {
+            _ = try await administrationRequest(
+                path: ["LiveTv", "TunerHosts", "Delete"], query: [URLQueryItem(name: "Id", value: tuner.id)],
+                method: "POST", isCurrent: isCurrent, cacheControl: "no-store"
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch MediaServerError.http(let status) where (400..<500).contains(status) && status != 408 {
+            throw MediaServerError.http(status)
+        } catch {
+            // The server might have removed the tuner before the response was lost.
+        }
+
+        do {
+            let remaining = try await embyTunerDocuments(requiringCompleteInventory: true, isCurrent: isCurrent)
+            guard !remaining.contains(where: { ($0["Id"] as? String)?.caseInsensitiveCompare(tuner.id) == .orderedSame }) else {
+                throw AdministrationEmbyM3UTunerError.removalUnconfirmed
+            }
+            return remaining.compactMap { AdministrationEmbyConfiguredTuner(values: $0, accountID: currentAccountID) }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if administrationLiveTVAccessDenied(error) { throw error }
+            throw AdministrationEmbyM3UTunerError.removalUnconfirmed
+        }
     }
 
     private func confirmEmbyM3UType(isCurrent: @escaping CurrentScope) async throws {

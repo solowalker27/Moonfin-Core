@@ -1876,6 +1876,115 @@ final class ServerAdministrationTests: XCTestCase {
         XCTAssertTrue(embyCalls.isEmpty)
     }
 
+    func testEmbyM3URemovalPostsOnlyTheSelectedIDAndConfirmsWithOneCompleteReadback() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let delete = "/media/LiveTv/TunerHosts/Delete"
+        let selectedID = "leave+now &exact"
+        let selected = #"{"Id":"leave+now &exact","Type":"m3u","FriendlyName":"Shared Name","Url":"https://device.invalid/selected.m3u","DeviceId":"matching"}"#
+        let peer = #"{"Id":"other","Type":"m3u","FriendlyName":"Shared Name","Url":"https://device.invalid/untouched.m3u"}"#
+        for outcome in ["success", "lost response", "still present", "missing inventory", "malformed row", "case replacement"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/current"): return Self.adminPolicy
+                case ("GET", config):
+                    XCTAssertNil(request.url?.query)
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    if !calls.contains("POST \(delete)") || outcome == "still present" {
+                        return Data("{\"TunerHosts\":[\(selected),\(peer)]}".utf8)
+                    }
+                    switch outcome {
+                    case "missing inventory": return Data(#"{"ListingProviders":[]}"#.utf8)
+                    case "malformed row": return Data("{\"TunerHosts\":[null,\(peer)]}".utf8)
+                    case "case replacement":
+                        let alias = selected.replacingOccurrences(of: selectedID, with: selectedID.uppercased())
+                        return Data("{\"TunerHosts\":[\(alias),\(peer)]}".utf8)
+                    default: return Data("{\"TunerHosts\":[\(peer)]}".utf8)
+                    }
+                case ("POST", delete):
+                    let url = try XCTUnwrap(request.url)
+                    XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                                   [URLQueryItem(name: "Id", value: selectedID)])
+                    XCTAssertTrue(url.absoluteString.contains("%2B"))
+                    XCTAssertTrue(url.absoluteString.contains("%26"))
+                    XCTAssertNil(request.httpBody)
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    if outcome == "lost response" { throw URLError(.networkConnectionLost) }
+                    return Data()
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let configured = try await client.embyTunerInventory()
+            let original = try XCTUnwrap(configured.first)
+            XCTAssertEqual(original.id, selectedID)
+            do {
+                let remaining = try await client.removeEmbyM3UTuner(original)
+                XCTAssertTrue(["success", "lost response"].contains(outcome))
+                XCTAssertEqual(remaining.map(\.id), ["other"])
+                XCTAssertEqual(remaining.first?.friendlyName, "Shared Name")
+            } catch AdministrationEmbyM3UTunerError.removalUnconfirmed {
+                XCTAssertTrue(["still present", "missing inventory", "malformed row", "case replacement"].contains(outcome))
+            }
+            let paths = await trace.paths
+            XCTAssertEqual(paths, ["GET /media/Users/current", "GET \(config)", "GET /media/Users/current", "GET \(config)",
+                                   "GET /media/Users/current", "POST \(delete)", "GET /media/Users/current", "GET \(config)"])
+        }
+    }
+
+    func testEmbyM3URemovalRejectsRevocationRetirementAndChangedRawSourceBeforePosting() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let delete = "/media/LiveTv/TunerHosts/Delete"
+        let target = #"{"Id":"selected","Type":"m3u","FriendlyName":"Same","Url":"https://device.invalid/live.m3u?credential=original","DeviceId":"one"}"#
+        for scenario in ["revoked", "retired", "source changed", "device changed", "renamed", "case collision", "case replacement", "wrong type"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/current"):
+                    if scenario == "revoked", calls.contains("GET \(config)") {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", config):
+                    var saved = target
+                    if scenario == "wrong type" {
+                        saved = target.replacingOccurrences(of: "m3u", with: "hdhomerun")
+                    } else if calls.filter({ $0 == "GET \(config)" }).count > 1 {
+                        switch scenario {
+                        case "source changed": saved = target.replacingOccurrences(of: "credential=original", with: "credential=new")
+                        case "device changed": saved = target.replacingOccurrences(of: #""DeviceId":"one""#, with: #""DeviceId":"two""#)
+                        case "renamed": saved = target.replacingOccurrences(of: #""FriendlyName":"Same""#, with: #""FriendlyName":"Renamed""#)
+                        case "case collision": saved += "," + target.replacingOccurrences(of: "selected", with: "SELECTED")
+                        case "case replacement": saved = target.replacingOccurrences(of: "selected", with: "SELECTED")
+                        default: break
+                        }
+                    }
+                    return Data("{\"TunerHosts\":[\(saved)]}".utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let inventory = try await client.embyTunerInventory()
+            let selection = try XCTUnwrap(inventory.first)
+            do {
+                _ = try await client.removeEmbyM3UTuner(selection, isCurrent: { scenario != "retired" })
+                XCTFail("A stale or unauthorized selection must never be removed.")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["source changed", "device changed", "renamed", "case collision", "case replacement"].contains(scenario))
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertEqual(scenario, "wrong type")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            }
+            let paths = await trace.paths
+            XCTAssertFalse(paths.contains("POST \(delete)"))
+            XCTAssertEqual(paths.filter { $0 == "GET \(config)" }.count,
+                           ["revoked", "retired", "wrong type"].contains(scenario) ? 1 : 2)
+        }
+    }
+
     func testEmbyM3UCreateAppliesOnlyVerifiedFieldsAndReadsBackItsExactNewHost() async throws {
         let config = "/media/System/Configuration/livetv"
         let types = "/media/LiveTv/TunerHosts/Types"
