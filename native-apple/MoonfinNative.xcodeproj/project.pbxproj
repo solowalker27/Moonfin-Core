@@ -803,12 +803,14 @@
 		88E0C1291D414CF8262CF37E /* MoonbaseRelatedGamesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97E56150A07678A8B7E9F4CD /* MoonbaseRelatedGamesTests.swift */; };
 		88E8B4B5F54D4241684547DA /* LibraryLastPlayedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B450829886E94A97F3EC8954 /* LibraryLastPlayedTests.swift */; };
 		892044D00C37EB98B733E7B6 /* CombinedHomeActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36336A35F767B8FA648CED70 /* CombinedHomeActivity.swift */; };
+		8925F1D5A31BAD263FBB05B0 /* AdministrationEmbyXMLTVGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5547FED8CF23D7A17564378A /* AdministrationEmbyXMLTVGuide.swift */; };
 		892E12B8EFFCE766F48B179C /* ReaderHighlightTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FB79EC4EB9D461E54C30715 /* ReaderHighlightTests.swift */; };
 		8951F631B8B7F0E31072D504 /* MoonbasePIN.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2D86FA0F6188A803C9AB942 /* MoonbasePIN.swift */; };
 		89824273009B49FD4A9FFE7B /* SiloLibraryFacets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4796A8FA1B4F09418DD62529 /* SiloLibraryFacets.swift */; };
 		89872F72290EB208AD330417 /* MoonbaseHomeSettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D026AC31FC7AD8BECCB8A91 /* MoonbaseHomeSettingsTests.swift */; };
 		89D0D967BE4A5A66FB58CF48 /* AchievementBadgeModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 957F030DDA453B1D481A272B /* AchievementBadgeModels.swift */; };
 		8A0EE5DE056EAAF3B3976261 /* SiloPeople.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9224B6AF5E1F027580D18C2 /* SiloPeople.swift */; };
+		8A6ACC0A42794372AF707ECE /* AdministrationEmbyXMLTVGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5547FED8CF23D7A17564378A /* AdministrationEmbyXMLTVGuide.swift */; };
 		8A809D8BA4ACF50038CB946C /* PlexEpisodeBrowserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BDDEA9AFF1F98E6CE3AF8E8 /* PlexEpisodeBrowserTests.swift */; };
 		8A89947B9E5493E3C89D78A1 /* GoogleCastControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70915CB7F9879BD1953629F /* GoogleCastControls.swift */; };
 		8AA63A573230F2E9B36DB1B9 /* FederatedSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4418A66853C74A5FDF67DE1 /* FederatedSearch.swift */; };
@@ -1616,6 +1618,7 @@
 		42616182CF9B1A69E442266F /* AdministrationEmbyGuideInventory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdministrationEmbyGuideInventory.swift; sourceTree = "<group>"; };
 		499AA0D6A8AAB9474E4B6F81 /* AdministrationBrandingSplash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdministrationBrandingSplash.swift; sourceTree = "<group>"; };
 		4EE63959D55B73DA6C7D4FD3 /* AdministrationGeneralSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdministrationGeneralSettings.swift; sourceTree = "<group>"; };
+		5547FED8CF23D7A17564378A /* AdministrationEmbyXMLTVGuide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdministrationEmbyXMLTVGuide.swift; sourceTree = "<group>"; };
 		7A34B558E9D20BBFDCED4181 /* AchievementChatPhotoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AchievementChatPhotoView.swift; sourceTree = "<group>"; };
 		0F528E3B5A4344A4E42B6CDC /* AchievementMessageComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AchievementMessageComposer.swift; sourceTree = "<group>"; };
 		84FB2E04CF50A1FB5459E4FA /* AdministrationEmbyTunerInventory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdministrationEmbyTunerInventory.swift; sourceTree = "<group>"; };
@@ -3218,6 +3221,7 @@
 				A3AB5EB946AB70DEE456093D /* AdministrationEmbyHardwareCodecs.swift */,
 				1F61A6C607CA440F9E7119EF /* AdministrationEmbyM3UTuner.swift */,
 				84FB2E04CF50A1FB5459E4FA /* AdministrationEmbyTunerInventory.swift */,
+				5547FED8CF23D7A17564378A /* AdministrationEmbyXMLTVGuide.swift */,
 				FF6A31F6502241832030BE92 /* AdministrationEncodingSettings.swift */,
 				4EE63959D55B73DA6C7D4FD3 /* AdministrationGeneralSettings.swift */,
 				8FB7BE252F9035119DE2B476 /* AdministrationJellyfinChannelMappings.swift */,
@@ -4052,6 +4056,7 @@
 				E9908BBA2710CB4CB61483E1 /* AdministrationEmbyHardwareCodecs.swift in Sources */,
 				5DA04FF53FCF486FE8D3FA88 /* AdministrationEmbyM3UTuner.swift in Sources */,
 				71F2B2295BD079B2501C27E2 /* AdministrationEmbyTunerInventory.swift in Sources */,
+				8925F1D5A31BAD263FBB05B0 /* AdministrationEmbyXMLTVGuide.swift in Sources */,
 				D5B2E11ADF0AAE902BBBF3FE /* AdministrationEncodingSettings.swift in Sources */,
 				5E244EA35A82A0FFAB4E82BC /* AdministrationGeneralSettings.swift in Sources */,
 				77EAFA8D73322EA925734EF9 /* AdministrationJellyfinChannelMappings.swift in Sources */,
@@ -4526,6 +4531,7 @@
 				C8FEF9E1C75B35E46A46B1DF /* AdministrationEmbyHardwareCodecs.swift in Sources */,
 				E30B5FF97A70D3A00F58661F /* AdministrationEmbyM3UTuner.swift in Sources */,
 				8CAEDD3328F09336FFC036EC /* AdministrationEmbyTunerInventory.swift in Sources */,
+				8A6ACC0A42794372AF707ECE /* AdministrationEmbyXMLTVGuide.swift in Sources */,
 				925D43F233E28B9F33617D30 /* AdministrationEncodingSettings.swift in Sources */,
 				41C94CFA2180C539D8492589 /* AdministrationGeneralSettings.swift in Sources */,
 				57FB876B402243D20E304E2F /* AdministrationJellyfinChannelMappings.swift in Sources */,

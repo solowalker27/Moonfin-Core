@@ -3659,6 +3659,138 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyXMLTVExplicitlyCreatesAndEditsOnlyTheConfirmedGuideProvider() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_EMBY_XMLTV_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Emby XMLTV fixture.")
+        }
+        struct GuideRecord: Decodable {
+            struct FutureSettings: Decodable { let revision: Int }
+            let id: String?
+            let type: String
+            let path: String?
+            let categories: [String]?
+            let news: [String]?
+            let enabled: [String]?
+            let mappings: [[String: String]]?
+            let future: FutureSettings?
+            enum CodingKeys: String, CodingKey {
+                case id = "Id", type = "Type", path = "Path", categories = "MovieCategories", news = "NewsCategories"
+                case enabled = "EnabledTuners", mappings = "ChannelMappings", future = "UnknownSettings"
+            }
+        }
+        struct GuideReceipt: Decodable {
+            let reads: [String]
+            let posts: [GuideRecord]
+            let providers: [GuideRecord]
+            let unexpected: [String]
+            let otherWrites: [Receipt.Write]
+            let otherGuideWrites: [String]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("emby-xmltv-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> GuideReceipt {
+            try JSONDecoder().decode(GuideReceipt.self, from: try await request("state"))
+        }
+        func replace(_ field: XCUIElement, with value: String, in app: XCUIApplication) {
+            tap(field, in: app)
+            if let old = field.value as? String, !old.isEmpty, old != field.placeholderValue {
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
+            }
+            field.typeText(value)
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(app.buttons["login.type"], in: app)
+        tap(app.buttons["Emby"].firstMatch, in: app)
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["admin.emby.livetv.guide"].firstMatch, in: app)
+        let inventory = app.navigationBars["Guide Data Providers"].firstMatch
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        let add = app.buttons["admin.emby.livetv.guide.xmltv.add"].firstMatch
+        for _ in 0..<5 where !add.exists { app.swipeUp() }
+        guard add.waitForExistence(timeout: 10) else {
+            return XCTFail("The advertised Emby XMLTV provider should offer a native Add form.")
+        }
+        XCTAssertFalse(app.buttons["admin.emby.livetv.guide.xmltv.edit.emby-guide-config"].exists)
+        let path = app.textFields["admin.emby.livetv.guide.field.Path"].firstMatch
+        let movie = app.textFields["admin.emby.livetv.guide.field.MovieCategories"].firstMatch
+        let news = app.textFields["admin.emby.livetv.guide.field.NewsCategories"].firstMatch
+        let prefix = app.textFields["admin.emby.livetv.guide.field.MoviePrefix"].firstMatch
+        let save = app.buttons["admin.emby.livetv.guide.xmltv.save"].firstMatch
+        let cancel = app.buttons["admin.emby.livetv.guide.xmltv.cancel"].firstMatch
+
+        tap(add, in: app)
+        XCTAssertTrue(path.waitForExistence(timeout: 10))
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertTrue(app.buttons["admin.emby.livetv.guide.browseFile"].exists)
+        XCTAssertFalse(app.switches["admin.emby.livetv.guide.field.EnableAllTuners"].exists)
+        replace(path, with: "/srv/guide/cancel.xml", in: app)
+        tap(cancel, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        let canceled = try await state()
+        XCTAssertTrue(canceled.posts.isEmpty)
+        XCTAssertTrue(canceled.reads.contains("/LiveTv/ListingProviders/Default"))
+
+        tap(add, in: app)
+        XCTAssertTrue(path.waitForExistence(timeout: 10))
+        replace(path, with: "/srv/guide/created.xml", in: app)
+        replace(movie, with: "Film|Feature", in: app)
+        let staged = try await state()
+        XCTAssertTrue(staged.posts.isEmpty)
+        tap(save, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        let created = app.buttons["admin.emby.livetv.guide.xmltv.edit.created-xmltv"].firstMatch
+        XCTAssertTrue(created.waitForExistence(timeout: 10))
+        let added = try await state()
+        XCTAssertEqual(added.posts.count, 1)
+        XCTAssertNil(added.posts.first?.id)
+        XCTAssertEqual(added.posts.first?.categories, ["Film", "Feature"])
+        XCTAssertEqual(added.providers.first(where: { $0.id == "created-xmltv" })?.path, "/srv/guide/created.xml")
+
+        let selected = app.buttons["admin.emby.livetv.guide.xmltv.edit.existing-xmltv"].firstMatch
+        tap(selected, in: app)
+        XCTAssertTrue(path.waitForExistence(timeout: 10))
+        XCTAssertEqual(path.value as? String, "/srv/guide/existing.xml")
+        _ = try await request("concurrent")
+        replace(path, with: "http://guide.invalid/edited.xml", in: app)
+        replace(news, with: "World|Local", in: app)
+        tap(save, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["http://guide.invalid/edited.xml"].waitForExistence(timeout: 10))
+        let edited = try await state()
+        XCTAssertEqual(edited.posts.count, 2)
+        let edit = try XCTUnwrap(edited.posts.last)
+        XCTAssertEqual(edit.id, "existing-xmltv")
+        XCTAssertEqual(edit.type, "xmltv")
+        XCTAssertEqual(edit.news, ["World", "Local"])
+        XCTAssertEqual(edit.enabled, ["not-a-guide-provider"])
+        XCTAssertEqual(edit.future?.revision, 2)
+        XCTAssertEqual(edit.mappings?.first?["Value"], "preserved")
+        XCTAssertEqual(edited.providers.first(where: { $0.id == "peer-xmltv" })?.path, "/srv/guide/peer.xml")
+        XCTAssertEqual(edited.providers.first(where: { $0.id == "created-xmltv" })?.path, "/srv/guide/created.xml")
+
+        tap(selected, in: app)
+        XCTAssertTrue(prefix.waitForExistence(timeout: 10))
+        replace(prefix, with: "Denied change", in: app)
+        _ = try await request("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.posts.count, 2)
+        XCTAssertTrue(denied.unexpected.isEmpty && denied.otherWrites.isEmpty && denied.otherGuideWrites.isEmpty)
+    }
+
+    @MainActor
     func testEmbyGuideInventoryReadsConfiguredAndAdvertisedSourcesWithoutWrites() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_EMBY_GUIDE_INVENTORY_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

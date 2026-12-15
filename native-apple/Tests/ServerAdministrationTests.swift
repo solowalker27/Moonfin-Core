@@ -3038,6 +3038,132 @@ final class ServerAdministrationTests: XCTestCase {
         XCTAssertTrue(embyCalls.isEmpty)
     }
 
+    func testEmbyXMLTVCreateUsesAdvertisedDefaultsAndExactAuthorizedReadback() async throws {
+        let configured = "/media/System/Configuration/livetv"
+        let available = "/media/LiveTv/ListingProviders/Available"
+        let defaults = "/media/LiveTv/ListingProviders/Default"
+        let save = "/media/LiveTv/ListingProviders"
+        let trace = EncodingConfigurationTrace()
+        let created = #"{"Id":"created","Type":"xmltv","Path":"/feeds/guide.xml","MovieCategories":["Film","Feature"],"KidsCategories":[],"NewsCategories":[],"SportsCategories":[],"ChannelMappings":[],"EnableAllTuners":true,"EnabledTuners":[],"TvgShiftTicks":90}"#
+        let client = makeClient(kind: .emby) { request in
+            let calls = await trace.record(request)
+            if request.url?.path != "/media/Users/current" { XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store") }
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/current"): return Self.adminPolicy
+            case ("GET", available): return Data(#"[{"Id":"xmltv","Name":"XmlTV"}]"#.utf8)
+            case ("GET", defaults):
+                return Data(#"{"Id":null,"ChannelMappings":[],"EnableAllTuners":true,"EnabledTuners":[],"TvgShiftTicks":90}"#.utf8)
+            case ("GET", configured):
+                return Data((calls.contains("POST \(save)") ? "{\"ListingProviders\":[\(created)]}" : #"{"ListingProviders":[]}"#).utf8)
+            case ("POST", save):
+                let parts = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+                XCTAssertEqual(parts?.queryItems, [URLQueryItem(name: "ValidateListings", value: "true")])
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
+                XCTAssertNil(body["Id"])
+                XCTAssertEqual(body["Type"] as? String, "xmltv")
+                XCTAssertEqual(body["Path"] as? String, "/feeds/guide.xml")
+                XCTAssertEqual(body["MovieCategories"] as? [String], ["Film", "Feature"])
+                XCTAssertTrue(body["MoviePrefix"] is NSNull)
+                XCTAssertEqual(body["EnableAllTuners"] as? Bool, true)
+                XCTAssertEqual(body["EnabledTuners"] as? [String], [])
+                XCTAssertEqual(body["ChannelMappings"] as? [[String: String]], [])
+                XCTAssertEqual(body["TvgShiftTicks"] as? Int, 90)
+                return Data(created.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let seed = try await client.embyXMLTVGuideSeed()
+        let staged = await trace.paths
+        XCTAssertFalse(staged.contains("POST \(save)"))
+        var draft = seed.draft
+        draft.path = "/feeds/guide.xml"
+        draft.movieCategories = "Film | Feature"
+        let saved = try await client.saveEmbyXMLTVGuide(draft, using: seed)
+        XCTAssertEqual(saved.id, "created")
+        let calls = await trace.paths
+        XCTAssertEqual(calls.filter { $0 == "POST \(save)" }, ["POST \(save)"])
+        XCTAssertEqual(Array(calls.suffix(4)), ["GET /media/Users/current", "POST \(save)",
+                                                "GET /media/Users/current", "GET \(configured)"])
+    }
+
+    func testEmbyXMLTVEditRejectsWrongScopeAndPreservesFreshProviderFields() async throws {
+        let configured = "/media/System/Configuration/livetv"
+        let available = "/media/LiveTv/ListingProviders/Available"
+        let save = "/media/LiveTv/ListingProviders"
+        let original = #"{"Id":"selected","Type":"xmltv","Path":"/feeds/old.xml","EnableAllTuners":false,"EnabledTuners":["a"],"ChannelMappings":[{"Name":"old"}],"UnknownSettings":{"revision":1}}"#
+        let fresh = original.replacingOccurrences(of: #""revision":1"#, with: #""revision":2"#)
+            .replacingOccurrences(of: #""Name":"old""#, with: #""Name":"fresh""#)
+        let edited = fresh.replacingOccurrences(of: "/feeds/old.xml", with: "/feeds/new.xml")
+        for scenario in ["confirmed", "role revoked", "retired", "type no longer advertised", "case collision",
+                         "case replacement", "source replaced", "unconfirmed readback"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/current"):
+                    if scenario == "role revoked", calls.filter({ $0 == "GET \(configured)" }).count >= 2 {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", available):
+                    if scenario == "type no longer advertised", calls.filter({ $0 == "GET \(available)" }).count >= 3 {
+                        return Data(#"[{"Id":"embygn"}]"#.utf8)
+                    }
+                    return Data(#"[{"Id":"xmltv"}]"#.utf8)
+                case ("GET", configured):
+                    let reads = calls.filter { $0 == "GET \(configured)" }.count
+                    let peer = #"{"Id":"peer","Type":"xmltv","Path":"/feeds/peer.xml"}"#
+                    let rows: String
+                    if calls.contains("POST \(save)") {
+                        rows = scenario == "unconfirmed readback" ? fresh : edited
+                    } else if reads >= 3 {
+                        switch scenario {
+                        case "case collision": rows = fresh + "," + fresh.replacingOccurrences(of: "selected", with: "SELECTED")
+                        case "case replacement": rows = fresh.replacingOccurrences(of: "selected", with: "SELECTED")
+                        case "source replaced": rows = fresh.replacingOccurrences(of: "/feeds/old.xml", with: "/feeds/different.xml")
+                        default: rows = fresh
+                        }
+                    } else {
+                        rows = original
+                    }
+                    return Data("{\"ListingProviders\":[\(rows),\(peer)]}".utf8)
+                case ("POST", save):
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
+                    XCTAssertEqual(body["Id"] as? String, "selected")
+                    XCTAssertEqual(body["Path"] as? String, "/feeds/new.xml")
+                    XCTAssertEqual(body["EnableAllTuners"] as? Bool, false)
+                    XCTAssertEqual(body["EnabledTuners"] as? [String], ["a"])
+                    XCTAssertEqual((body["ChannelMappings"] as? [[String: String]])?.first?["Name"], "fresh")
+                    XCTAssertEqual((body["UnknownSettings"] as? [String: Int])?["revision"], 2)
+                    return Data(edited.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let inventory = try await client.embyGuideInventory()
+            let originalRow = try XCTUnwrap(inventory.configured.first)
+            let seed = try await client.embyXMLTVGuideSeed(for: originalRow)
+            var draft = seed.draft
+            draft.path = "/feeds/new.xml"
+            do {
+                let saved = try await client.saveEmbyXMLTVGuide(draft, using: seed, isCurrent: { scenario != "retired" })
+                XCTAssertEqual(scenario, "confirmed")
+                XCTAssertEqual(saved.id, originalRow.id)
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["type no longer advertised", "case collision", "case replacement", "source replaced"].contains(scenario))
+            } catch AdministrationJellyfinGuideError.unconfirmed {
+                XCTAssertEqual(scenario, "unconfirmed readback")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "POST \(save)" }.count,
+                           ["confirmed", "unconfirmed readback"].contains(scenario) ? 1 : 0, scenario)
+        }
+    }
+
     func testEmbyGuideInventoryReadsNamedConfigurationAndExactAdvertisedTypesOnly() async throws {
         let configuration = "/media/System/Configuration/livetv"
         let available = "/media/LiveTv/ListingProviders/Available"

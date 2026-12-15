@@ -14,7 +14,7 @@ enum AdministrationJellyfinGuideError: Error {
     }
 }
 
-private enum AdministrationXMLTVField: String, CaseIterable {
+enum AdministrationXMLTVField: String, CaseIterable {
     case path = "Path"
     case moviePrefix = "MoviePrefix"
     case movieCategories = "MovieCategories"
@@ -39,7 +39,7 @@ struct AdministrationXMLTVGuideDraft: Equatable, Sendable {
 
     init() {}
 
-    fileprivate init(values: [String: Any], tuners: [AdministrationJellyfinTuner]) {
+    init(values: [String: Any], tunerIDs: [String]) {
         func text(_ field: AdministrationXMLTVField) -> String { values[field.rawValue] as? String ?? "" }
         func categories(_ field: AdministrationXMLTVField) -> String {
             (values[field.rawValue] as? [String] ?? []).joined(separator: "|")
@@ -55,14 +55,14 @@ struct AdministrationXMLTVGuideDraft: Equatable, Sendable {
         let allTuners = values[AdministrationXMLTVField.enableAllTuners.rawValue] as? Bool ?? true
         enableAllTuners = allTuners
         let configured = Set(values[AdministrationXMLTVField.enabledTuners.rawValue] as? [String] ?? [])
-        enabledTuners = Set(tuners.map(\.id).filter { allTuners || configured.contains($0) })
+        enabledTuners = Set(tunerIDs.filter { allTuners || configured.contains($0) })
     }
 
     fileprivate func changesTunerPolicy(from original: Self?) -> Bool {
         original?.enableAllTuners != enableAllTuners || (!enableAllTuners && original?.enabledTuners != enabledTuners)
     }
 
-    fileprivate func edits(from original: Self?, assignedTuners: [String]) throws
+    func edits(from original: Self?, assignedTuners: [String]) throws
         -> [AdministrationXMLTVField: AdministrationConfigurationEdit] {
         let location = try singleLine(path)
         guard !location.isEmpty else { throw AdministrationJellyfinGuideError.sourceRequired }
@@ -148,7 +148,7 @@ struct AdministrationXMLTVGuideSeed: Sendable {
         self.tuners = tuners
         archive = try JSONSerialization.data(withJSONObject: values)
         baseline = try AdministrationConfigurationDocument.fragments(AdministrationXMLTVField.allCases, in: values)
-        draft = AdministrationXMLTVGuideDraft(values: values, tuners: tuners)
+        draft = AdministrationXMLTVGuideDraft(values: values, tunerIDs: tuners.map(\.id))
     }
 }
 
@@ -518,6 +518,45 @@ struct AdministrationJellyfinGuideDataView: View {
     }
 }
 
+struct AdministrationXMLTVSourceFields: View {
+    @Binding var draft: AdministrationXMLTVGuideDraft
+    let accessibilityPrefix: String
+    let browse: () -> Void
+
+    var body: some View {
+        Section {
+            TextField("File or URL", text: $draft.path)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("\(accessibilityPrefix).field.Path")
+            Button("Browse Server Files", systemImage: "folder", action: browse)
+            .accessibilityIdentifier("\(accessibilityPrefix).browseFile")
+        } footer: {
+            Text("A path or URL to an XMLTV file. The server reads it and checks it for updates. You are responsible for creating and updating the file.")
+        }
+        Section {
+            TextField("Movie categories", text: $draft.movieCategories)
+                .accessibilityIdentifier("\(accessibilityPrefix).field.MovieCategories")
+            TextField("Movie prefix", text: $draft.moviePrefix)
+                .accessibilityIdentifier("\(accessibilityPrefix).field.MoviePrefix")
+            TextField("Kids categories", text: $draft.kidsCategories)
+                .accessibilityIdentifier("\(accessibilityPrefix).field.KidsCategories")
+            TextField("News categories", text: $draft.newsCategories)
+                .accessibilityIdentifier("\(accessibilityPrefix).field.NewsCategories")
+            TextField("Sports categories", text: $draft.sportsCategories)
+                .accessibilityIdentifier("\(accessibilityPrefix).field.SportsCategories")
+        } footer: {
+            Text("Separate multiple categories with a vertical bar.")
+        }
+        Section {
+            TextField("User agent", text: $draft.userAgent)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("\(accessibilityPrefix).field.UserAgent")
+        }
+    }
+}
+
 private struct AdministrationXMLTVGuideEditor: View {
     let client: ServerAdministrationClient
     let isCurrent: ServerAdministrationClient.CurrentScope
@@ -591,38 +630,9 @@ private struct AdministrationXMLTVGuideEditor: View {
 
     @ViewBuilder
     private func fields(tuners: [AdministrationJellyfinTuner]) -> some View {
-        Section {
-            TextField("File or URL", text: $draft.path)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("admin.livetv.guide.field.Path")
-            Button("Browse Server Files", systemImage: "folder") {
-                guard isCurrent() else { return }
-                browsingFile = true
-            }
-            .accessibilityIdentifier("admin.livetv.guide.browseFile")
-        } footer: {
-            Text("A path or URL to an XMLTV file. The server reads it and checks it for updates. You are responsible for creating and updating the file.")
-        }
-        Section {
-            TextField("Movie categories", text: $draft.movieCategories)
-                .accessibilityIdentifier("admin.livetv.guide.field.MovieCategories")
-            TextField("Movie prefix", text: $draft.moviePrefix)
-                .accessibilityIdentifier("admin.livetv.guide.field.MoviePrefix")
-            TextField("Kids categories", text: $draft.kidsCategories)
-                .accessibilityIdentifier("admin.livetv.guide.field.KidsCategories")
-            TextField("News categories", text: $draft.newsCategories)
-                .accessibilityIdentifier("admin.livetv.guide.field.NewsCategories")
-            TextField("Sports categories", text: $draft.sportsCategories)
-                .accessibilityIdentifier("admin.livetv.guide.field.SportsCategories")
-        } footer: {
-            Text("Separate multiple categories with a vertical bar.")
-        }
-        Section {
-            TextField("User agent", text: $draft.userAgent)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("admin.livetv.guide.field.UserAgent")
+        AdministrationXMLTVSourceFields(draft: $draft, accessibilityPrefix: "admin.livetv.guide") {
+            guard isCurrent() else { return }
+            browsingFile = true
         }
         Section {
             Toggle("Enable all tuners", isOn: $draft.enableAllTuners)

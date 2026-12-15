@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 
 enum AdministrationEmbyGuideType: String, Hashable, Identifiable, Sendable {
@@ -18,12 +19,20 @@ struct AdministrationEmbyGuideProvider: Sendable {
     let id: String
     let type: String
     let displaySource: String
+    let accountID: String
+    let isXMLTV: Bool
+    private let sourceIdentity: SHA256.Digest
 
-    fileprivate init?(row: [String: Any]) {
+    init?(row: [String: Any], accountID: String) {
         guard let id = row["Id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         self.id = id
-        type = (row["Type"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let path = (row["Path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.accountID = accountID
+        let serverType = row["Type"] as? String ?? ""
+        type = serverType.trimmingCharacters(in: .whitespacesAndNewlines)
+        isXMLTV = serverType == AdministrationEmbyGuideType.xmltv.rawValue
+        let rawPath = row["Path"] as? String ?? ""
+        sourceIdentity = SHA256.hash(data: Data(rawPath.utf8))
+        let path = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         let source = path.isEmpty ? (row["ListingsId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : path
         if source.rangeOfCharacter(from: .controlCharacters) != nil
             || (source.contains("://") && URLComponents(string: source)?.host == nil) {
@@ -31,6 +40,11 @@ struct AdministrationEmbyGuideProvider: Sendable {
         } else {
             displaySource = administrationLiveTVDisplayLocation(source)
         }
+    }
+
+    func matchesXMLTVSource(_ other: Self) -> Bool {
+        isXMLTV && other.isXMLTV && accountID == other.accountID && id.utf8.elementsEqual(other.id.utf8)
+            && sourceIdentity == other.sourceIdentity
     }
 }
 
@@ -42,30 +56,46 @@ struct AdministrationEmbyGuideInventory: Sendable {
 extension ServerAdministrationClient {
     func embyGuideInventory(isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationEmbyGuideInventory {
         guard providerKind == .emby else { throw AdministrationConfigurationError.unsupported }
+        let configured = try await embyGuideProviderRows(isCurrent: isCurrent).compactMap {
+            AdministrationEmbyGuideProvider(row: $0, accountID: currentAccountID)
+        }
+        let advertised = try await embyAdvertisedGuideTypes(isCurrent: isCurrent)
+        return AdministrationEmbyGuideInventory(configured: configured, advertised: advertised)
+    }
+
+    func embyGuideProviderRows(requiringCompleteInventory: Bool = false, isCurrent: @escaping CurrentScope) async throws -> [[String: Any]] {
+        guard providerKind == .emby else { throw AdministrationConfigurationError.unsupported }
         let document = try await readAdministrationConfiguration(["System", "Configuration", "livetv"],
                                                                    isCurrent: isCurrent, cacheControl: "no-store")
-        let configured: [AdministrationEmbyGuideProvider]
-        if let values = document["ListingProviders"], !(values is NSNull) {
-            guard let entries = values as? [Any] else { throw MediaServerError.invalidResponse }
-            configured = entries.compactMap { entry in
-                (entry as? [String: Any]).flatMap(AdministrationEmbyGuideProvider.init(row:))
-            }
-        } else {
-            configured = []
+        guard let values = document["ListingProviders"], !(values is NSNull) else {
+            if requiringCompleteInventory { throw MediaServerError.invalidResponse }
+            return []
         }
+        guard let entries = values as? [Any] else { throw MediaServerError.invalidResponse }
+        let rows = entries.compactMap { $0 as? [String: Any] }
+        if requiringCompleteInventory {
+            let identified = rows.count == entries.count && rows.allSatisfy { row in
+                guard let id = row["Id"] as? String, let type = row["Type"] as? String else { return false }
+                return !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !type.isEmpty
+            }
+            guard identified else { throw MediaServerError.invalidResponse }
+        }
+        return rows
+    }
 
+    func embyAdvertisedGuideTypes(isCurrent: @escaping CurrentScope) async throws -> [AdministrationEmbyGuideType] {
+        guard providerKind == .emby else { throw AdministrationConfigurationError.unsupported }
         let data = try await administrationRequest(path: ["LiveTv", "ListingProviders", "Available"],
                                                     isCurrent: isCurrent, cacheControl: "no-store")
         guard let entries = try? JSONSerialization.jsonObject(with: data) as? [Any] else {
             throw MediaServerError.invalidResponse
         }
         var seen: Set<AdministrationEmbyGuideType> = []
-        let advertised: [AdministrationEmbyGuideType] = entries.compactMap { entry in
+        return entries.compactMap { entry in
             guard let id = (entry as? [String: Any])?["Id"] as? String,
                   let type = AdministrationEmbyGuideType(rawValue: id), seen.insert(type).inserted else { return nil }
             return type
         }
-        return AdministrationEmbyGuideInventory(configured: configured, advertised: advertised)
     }
 }
 
@@ -92,7 +122,7 @@ struct AdministrationEmbyGuideInventoryView: View {
                 case .loading:
                     ProgressView("Loading Guide Data Providers…")
                 case .loaded(let inventory):
-                    configuredProviders(inventory.configured)
+                    configuredProviders(inventory.configured, canEditXMLTV: inventory.advertised.contains(.xmltv))
                     advertisedTypes(inventory.advertised)
                 case .denied:
                     accessDenied
@@ -116,32 +146,50 @@ struct AdministrationEmbyGuideInventoryView: View {
         Label("Administrator Access Required", systemImage: "lock")
     }
 
-    private func configuredProviders(_ providers: [AdministrationEmbyGuideProvider]) -> some View {
+    private func configuredProviders(_ providers: [AdministrationEmbyGuideProvider], canEditXMLTV: Bool) -> some View {
         Section("Configured Providers") {
             if providers.isEmpty {
                 Text("No listing providers configured").foregroundStyle(.secondary)
             }
             ForEach(Array(providers.enumerated()), id: \.offset) { _, provider in
-                Label {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if let type = AdministrationEmbyGuideType(rawValue: provider.type.lowercased()) {
-                            Text(type.title)
-                        } else if provider.type.isEmpty {
-                            Text("Unknown")
-                        } else {
-                            Text(verbatim: provider.type)
+                if canEditXMLTV, provider.isXMLTV,
+                   providers.filter({ $0.id.caseInsensitiveCompare(provider.id) == .orderedSame }).count == 1 {
+                    NavigationLink { [isCurrent] in
+                        AdministrationEmbyXMLTVGuideEditor(
+                            client: client, original: provider, isCurrent: { @MainActor @Sendable in isCurrent() }
+                        ) {
+                            revision += 1
                         }
-                        if !provider.displaySource.isEmpty {
-                            Text(verbatim: provider.displaySource)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
+                    } label: {
+                        providerLabel(provider)
                     }
-                } icon: {
-                    Image(systemName: "calendar")
+                    .accessibilityIdentifier("admin.emby.livetv.guide.xmltv.edit.\(provider.id)")
+                } else {
+                    providerLabel(provider)
                 }
             }
+        }
+    }
+
+    private func providerLabel(_ provider: AdministrationEmbyGuideProvider) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 4) {
+                if let type = AdministrationEmbyGuideType(rawValue: provider.type.lowercased()) {
+                    Text(type.title)
+                } else if provider.type.isEmpty {
+                    Text("Unknown")
+                } else {
+                    Text(verbatim: provider.type)
+                }
+                if !provider.displaySource.isEmpty {
+                    Text(verbatim: provider.displaySource)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+        } icon: {
+            Image(systemName: "calendar")
         }
     }
 
@@ -153,6 +201,18 @@ struct AdministrationEmbyGuideInventoryView: View {
             ForEach(types) { type in
                 Text(type.title)
                     .accessibilityIdentifier("admin.emby.livetv.guide.type.\(type.id)")
+            }
+            if types.contains(.xmltv) {
+                NavigationLink { [isCurrent] in
+                    AdministrationEmbyXMLTVGuideEditor(
+                        client: client, original: nil, isCurrent: { @MainActor @Sendable in isCurrent() }
+                    ) {
+                        revision += 1
+                    }
+                } label: {
+                    Label("Add XMLTV provider", systemImage: "plus")
+                }
+                .accessibilityIdentifier("admin.emby.livetv.guide.xmltv.add")
             }
         }
     }
