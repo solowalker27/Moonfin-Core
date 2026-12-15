@@ -2219,13 +2219,18 @@ final class NativePlayerSession {
         mediaTracks.synchronizeSelection(for: item)
         if let (subtitles, _) = nativeSubtitleSelection,
            item.currentMediaSelection.selectedMediaOption(in: subtitles) != nil {
-            if let stream, stream.method == "Transcode", stream.hasMultipleParts, stream.usesPlexPreplaySubtitle,
-               request.trackSelection?.plexSidecarSubtitle != nil, selectedExternalSubtitle == stream.preferredExternalSubtitle {
-                // AVKit can reselect a legible option while starting HLS. Keep the chosen external
-                // caption active until the viewer selects another track in Moonfin.
-                item.select(nil, in: subtitles)
-                mediaTracks.synchronizeSelection(for: item)
-                return
+            if let stream, stream.method == "Transcode", let externalID = selectedExternalSubtitle,
+               externalID == stream.preferredExternalSubtitle {
+                let choseSplitSidecar = stream.hasMultipleParts && stream.usesPlexPreplaySubtitle
+                    && request.trackSelection?.plexSidecarSubtitle != nil
+                let usesSavedCappedSRT = stream.verifiedPlexNextUpBitrate != nil
+                    && externalSubtitleTracks.contains { $0.id == externalID && $0.plexSource?.format == .subrip }
+                if choseSplitSidecar || usesSavedCappedSRT {
+                    // AVKit can automatically select CC while starting HLS.
+                    item.select(nil, in: subtitles)
+                    mediaTracks.synchronizeSelection(for: item)
+                    return
+                }
             }
             // AVKit selected a new primary caption while an external caption was active.
             nativeSubtitleSelection = nil

@@ -635,6 +635,35 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         tap(app.buttons["playback.next-up.dismiss"])
     }
 
+    func testStockPlexOrdinaryCappedEpisodeRendersTheExactSavedCaption() async throws {
+        continueAfterFailure = false
+        let address = try fixture("MOONFIN_STOCK_PLEX_NEXT_UP_CAPPED_RELEASE_REJECTED_URL")
+        let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let stock = try JSONDecoder().decode(StockPlexEpisodeAudio.self, from: data)
+        let episode = try XCTUnwrap(stock.episodes.last)
+        let app = openStockPlexEpisode(at: address, stock: stock, episode: episode, maximumBitrate: 4_000_000,
+                                      playbackArguments: ["-resumePlayback", "NO"])
+        defer { app.terminate() }
+        let events = try await stockNextUpState(at: address) { events in
+            events.contains { $0.event == "playing" && $0.item == episode.id && (Int($0.time ?? "") ?? 0) >= 1_000 }
+        }
+        XCTAssertEqual(events.first { $0.event == "playing" && $0.item == episode.id }?.time, "0")
+        XCTAssertTrue(events.contains { $0.event == "caption" && $0.item == episode.caption })
+        let cue = try XCTUnwrap(episode.cue)
+        expectCaption(cue, in: app)
+        try await expectNativeCaption(cue)
+
+        let subtitles = app.buttons["playback.externalSubtitles"]
+        let off = app.buttons["Off"].firstMatch
+        openPlayerControl(subtitles, revealing: off, in: app)
+        tap(off)
+        expectValue("Off", on: subtitles)
+        XCTAssertTrue(app.staticTexts["playback.subtitleText"].waitForNonExistence(timeout: 5))
+        let completed = try await stockNextUpState(at: address)
+        XCTAssertFalse(completed.contains { $0.event == "preference-write" })
+    }
+
     func testStockPlexCappedNextUpWaitsForTimelineStopAndExactEncoderRelease() async throws {
         let address = try fixture("MOONFIN_STOCK_PLEX_NEXT_UP_CAPPED_URL")
         let (app, first, next) = try await startStockPlexNextUp(at: address, maximumBitrate: 4_000_000)
@@ -703,6 +732,9 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         proof.name = "Actual capped successor picture"
         proof.lifetime = .keepAlways
         add(proof)
+        let cue = try XCTUnwrap(next.cue)
+        expectCaption(cue, in: app)
+        try await expectNativeCaption(cue)
     }
 
     func testStockPlexCappedNextUpLeavesTheSuccessorUnopenedWhenTheEncoderReleaseIsRejected() async throws {
