@@ -22,7 +22,7 @@ struct PlaybackEpisodeContext: Equatable, Sendable {
 struct PlaybackEpisodeStop {
     enum Result {
         case ordinary(PlaybackEpisodeTrackSelection)
-        case capped(bitrate: Int, audio: PlaybackEpisodeTrackIdentity?, primarySubtitleOff: Bool)
+        case capped(bitrate: Int, tracks: PlaybackEpisodeTrackSelection)
         case unconfirmedCappedStop
     }
 

@@ -72,9 +72,9 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         let following = try playback(MediaItem(id: "93", name: "Next", type: "Episode", seriesID: scope.context.seriesID),
                                      account: viewer)
         var queue = PlaybackQueue(request: original)
-        XCTAssertFalse(queue.replaceSeason(with: [changed], startingAt: 1, requiringCappedPlexFile: file, carryingPlexAudio: chosen))
+        XCTAssertFalse(queue.replaceSeason(with: [changed], startingAt: 1, requiringCappedPlexFile: file, carryingPlexTracks: .init(audio: chosen)))
         XCTAssertTrue(queue.replaceSeason(with: [authorized, following], startingAt: 0,
-                                          requiringCappedPlexFile: file, carryingPlexAudio: chosen))
+                                          requiringCappedPlexFile: file, carryingPlexTracks: .init(audio: chosen)))
         XCTAssertEqual(queue.current.resumeTicks, bookmark)
         XCTAssertEqual(queue.current.requiredPlexNextUpFile, file)
         XCTAssertEqual(queue.current.requiredPlexNextUpAudio, chosen)
@@ -84,21 +84,41 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         XCTAssertEqual(queue.upcoming.map(\.itemID), [following.itemID])
         let differentFile = try XCTUnwrap(PlexDirectEpisodeFile(sourceID: "25", partID: 43, key: "/library/parts/43/other.mp4"))
         XCTAssertFalse(queue.replaceSeason(with: [authorized], startingAt: 0,
-                                           requiringCappedPlexFile: differentFile, carryingPlexSubtitleOff: true))
+                                           requiringCappedPlexFile: differentFile, carryingPlexTracks: .init(subtitle: .off)))
         XCTAssertTrue(queue.replaceSeason(with: [authorized, following], startingAt: 0,
-                                          requiringCappedPlexFile: file, carryingPlexAudio: chosen, carryingPlexSubtitleOff: true))
+                                          requiringCappedPlexFile: file, carryingPlexTracks: .init(audio: chosen, subtitle: .off)))
         XCTAssertEqual(queue.current.resumeTicks, bookmark)
         XCTAssertEqual(queue.current.requiredPlexNextUpFile, file)
         XCTAssertEqual(queue.current.requiredPlexNextUpAudio, chosen)
         XCTAssertTrue(queue.current.requiredPlexNextUpSubtitleOff)
         XCTAssertNil(queue.current.requiredPlexNextUpSidecar)
         XCTAssertNil(queue.current.requiredPlexNextUpEmbedded)
+
+        let full = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "ja", title: "Japanese Full"))
+        let forced = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "ja", title: "Japanese Forced", isForced: true))
+        for ineligible: PlaybackEpisodeTrackSelection.Subtitle in [.track(forced), .plexEmbedded(full)] {
+            XCTAssertTrue(queue.replaceSeason(with: [authorized], startingAt: 0, requiringCappedPlexFile: file,
+                                              carryingPlexTracks: .init(audio: chosen, subtitle: ineligible)))
+            XCTAssertNil(queue.current.requiredPlexNextUpSidecar)
+            XCTAssertNil(queue.current.requiredPlexNextUpEmbedded)
+            XCTAssertFalse(queue.current.requiredPlexNextUpSubtitleOff)
+        }
+
+        XCTAssertTrue(queue.replaceSeason(with: [authorized, following], startingAt: 0, requiringCappedPlexFile: file,
+                                          carryingPlexTracks: .init(audio: chosen, subtitle: .track(full))))
+        XCTAssertEqual(queue.current.resumeTicks, bookmark)
+        XCTAssertEqual(queue.current.requiredPlexNextUpFile, file)
+        XCTAssertEqual(queue.current.requiredPlexNextUpAudio, chosen)
+        XCTAssertEqual(queue.current.requiredPlexNextUpSidecar, full)
+        XCTAssertFalse(queue.current.requiredPlexNextUpSubtitleOff)
         XCTAssertTrue(queue.playUpcoming(at: 0))
         XCTAssertNil(queue.current.requiredPlexNextUpFile)
         XCTAssertNil(queue.current.requiredPlexNextUpAudio)
         XCTAssertFalse(queue.current.requiredPlexNextUpSubtitleOff)
-        XCTAssertTrue(queue.replaceSeason(with: [authorized], startingAt: 0, carryingPlexSubtitleOff: true))
+        XCTAssertTrue(queue.replaceSeason(with: [authorized], startingAt: 0, carryingPlexTracks: .init(subtitle: .off)))
         XCTAssertFalse(queue.current.requiredPlexNextUpSubtitleOff, "An unverified file must retain its ordinary caption policy.")
+        XCTAssertTrue(queue.replaceSeason(with: [authorized], startingAt: 0, carryingPlexTracks: .init(subtitle: .track(full))))
+        XCTAssertNil(queue.current.requiredPlexNextUpSidecar)
     }
 
     func testStrictPlexEpisodeSwitchReleasesOldTimelineAndUsesFreshPartAndItsDefaultSubtitle() async throws {
@@ -459,7 +479,7 @@ final class PlexEpisodeBrowserTests: XCTestCase {
             request.plexDirectEpisodeFile = file
             var queue = PlaybackQueue(request: try playback(originalEpisode(), account: viewer))
             XCTAssertTrue(queue.replaceSeason(with: [request], startingAt: 0,
-                                              requiringCappedPlexFile: file, carryingPlexSubtitleOff: true))
+                                              requiringCappedPlexFile: file, carryingPlexTracks: .init(subtitle: .off)))
             request = queue.current
         } else {
             request.requiredPlexNextUpFile = file
@@ -488,6 +508,49 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         if usesSavedBookmark {
             XCTAssertEqual(events.first { $0.event == "playing" && $0.item == destination.id }?.time, "65000")
         }
+        await player.stopAndWaitForReporting()
+        XCTAssertTrue(player.player.appliesMediaSelectionCriteriaAutomatically)
+    }
+
+    func testStockPlexCappedManualNamedSRTDisablesNativeLegibleSelectionAtTheSavedBookmark() async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_MANUAL_CAPPED_EPISODE_AUDIO_URL")
+        let stock = try await stockAudioReceipt(at: address)
+        let first = try XCTUnwrap(stock.episodes.first)
+        let destination = try XCTUnwrap(stock.episodes.last)
+        let original = try XCTUnwrap(first.alternates?.first { !$0.forced })
+        let chosen = try XCTUnwrap(destination.alternates?.first { !$0.forced })
+        let cue = try XCTUnwrap(chosen.cue)
+        let identity = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "ja", title: original.title))
+        let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")
+        let page = try await MediaServer(session: viewer).page(.detail(destination.id))
+        let episode = try XCTUnwrap(page.items.first)
+        let bookmark = try XCTUnwrap(episode.userData?.positionTicks)
+        XCTAssertEqual(bookmark, 650_000_000)
+        var request = try playback(episode, account: viewer, resumeTicks: bookmark)
+        request.maxStreamingBitrate = 4_000_000
+        let file = try XCTUnwrap(episode.mediaSources?.first?.plexDirectEpisodeFile)
+        request.plexDirectEpisodeFile = file
+        var queue = PlaybackQueue(request: try playback(originalEpisode(), account: viewer))
+        XCTAssertTrue(queue.replaceSeason(with: [request], startingAt: 0, requiringCappedPlexFile: file,
+                                          carryingPlexTracks: .init(subtitle: .track(identity))))
+        let player = NativePlayerSession(request: queue.current)
+        defer { player.stop() }
+        player.player.appliesMediaSelectionCriteriaAutomatically = true
+        await player.start()
+        try await wait("The named capped SRT did not render at the authorized source bookmark.") {
+            player.navigationPosition > 66 && player.subtitleText == cue
+        }
+        let item = try XCTUnwrap(player.player.currentItem)
+        let group = try await item.asset.loadMediaSelectionGroup(for: .legible)
+        let legible = try XCTUnwrap(group)
+        XCTAssertFalse(legible.options.isEmpty)
+        XCTAssertFalse(player.player.appliesMediaSelectionCriteriaAutomatically)
+        XCTAssertNil(item.currentMediaSelection.selectedMediaOption(in: legible))
+        XCTAssertNil(player.selectedEmbeddedSubtitle)
+        let events = try await stockAudioReceipt(at: address).events
+        XCTAssertEqual(events.first { $0.event == "playing" && $0.item == destination.id }?.time, "65000")
+        XCTAssertEqual(events.filter { $0.event == "caption" }.map(\.item), [chosen.route])
+        XCTAssertFalse(events.contains { $0.event == "preference-write" || $0.event == "unexpected-preference-write" })
         await player.stopAndWaitForReporting()
         XCTAssertTrue(player.player.appliesMediaSelectionCriteriaAutomatically)
     }

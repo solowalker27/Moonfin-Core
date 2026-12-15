@@ -312,6 +312,18 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try await verifyStockCappedEpisodeAudio(.chosen, carriesSubtitleOff: true)
     }
 
+    func testStockPlexCappedEpisodePickerRendersTheNamedSRTAndPreservesItsSavedCaption() async throws {
+        try await verifyStockCappedEpisodeAudio(.chosen, namedSubtitle: .chosen)
+    }
+
+    func testStockPlexCappedEpisodePickerKeepsTheSavedSRTWhenNamedFullCaptionsAreAmbiguous() async throws {
+        try await verifyStockCappedEpisodeAudio(.untouched, namedSubtitle: .ambiguous)
+    }
+
+    func testStockPlexCappedEpisodePickerRestoresTheSavedSRTWhenTheChosenSidecarIsUnavailable() async throws {
+        try await verifyStockCappedEpisodeAudio(.untouched, namedSubtitle: .unavailable)
+    }
+
     func testStockPlexCappedEpisodePickerReportsRefusedAudioWithoutOpeningAnEncoder() async throws {
         try await verifyStockCappedEpisodeAudio(.preferenceRefused)
     }
@@ -328,7 +340,12 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         case chosen, ambiguous, untouched, preferenceRefused, releaseRefused, stopRefused
     }
 
-    private func verifyStockCappedEpisodeAudio(_ mode: StockCappedEpisodeAudio, carriesSubtitleOff: Bool = false) async throws {
+    private enum StockManualCappedNamedSubtitle {
+        case chosen, ambiguous, unavailable
+    }
+
+    private func verifyStockCappedEpisodeAudio(_ mode: StockCappedEpisodeAudio, carriesSubtitleOff: Bool = false,
+                                               namedSubtitle: StockManualCappedNamedSubtitle? = nil) async throws {
         let address = try fixture("MOONFIN_STOCK_PLEX_MANUAL_CAPPED_EPISODE_AUDIO_URL")
         let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
@@ -354,6 +371,17 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             chooseNativeCaption("Off", on: subtitles, in: app)
             XCTAssertTrue(app.staticTexts["playback.subtitleText"].waitForNonExistence(timeout: 5))
         }
+        let selectedOriginal: StockPlexEpisodeAudio.Episode.Caption?
+        if namedSubtitle != nil {
+            let original = try XCTUnwrap(first.alternates?.first { !$0.forced })
+            let cue = try XCTUnwrap(original.cue)
+            chooseNativeCaption(original.title, on: subtitles, in: app)
+            expectCaption(cue, in: app)
+            try await expectNativeCaption(cue)
+            selectedOriginal = original
+        } else {
+            selectedOriginal = nil
+        }
         let audio = app.buttons["playback.audioTracks"]
         if mode != .untouched {
             let selected = try XCTUnwrap(first.alternateAudioTitle)
@@ -361,6 +389,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             openPlayerControl(audio, revealing: choice, in: app)
             tap(choice)
             expectValue(selected, on: audio)
+            if let original = selectedOriginal { expectCaption(try XCTUnwrap(original.cue), in: app) }
             if carriesSubtitleOff {
                 expectValue("Off", on: subtitles)
                 XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists)
@@ -378,6 +407,9 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let paused = try XCTUnwrap(ready.last { $0.event == "paused" && $0.item == first.id })
         let active = try XCTUnwrap(ready.last { $0.event == "encoder-started" && $0.item == first.id })
         let oldParts = mode == .untouched ? [] : [first.part]
+        if let selectedOriginal {
+            XCTAssertTrue(ready.contains { $0.event == "caption" && $0.item == selectedOriginal.route })
+        }
         let episodes = app.navigationBars["Episodes"]
         let current = app.buttons["playback.episodes.item.\(first.id)"]
         let destination = app.buttons["playback.episodes.item.\(second.id)"]
@@ -395,6 +427,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             XCTAssertFalse(dismissed.contains { $0.event == "stop-requested" || $0.item == second.id })
             XCTAssertEqual(dismissed.filter { $0.event == "preference-write" }.map(\.item), oldParts)
             if carriesSubtitleOff { XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists) }
+            if let selectedOriginal { expectCaption(try XCTUnwrap(selectedOriginal.cue), in: app) }
         }
         openEpisodesSheet(in: app)
         if !destination.exists { tap(app.buttons["playback.episodes.season.\(second.season)"]) }
@@ -475,6 +508,8 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             if !subtitles.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60)).tap() }
             XCTAssertTrue(subtitles.waitForExistence(timeout: 5))
             XCTAssertEqual(subtitles.value as? String, "Off")
+        } else if let namedSubtitle, let original = selectedOriginal {
+            try await verifyStockManualNamedCaption(namedSubtitle, from: original, in: second, at: address, app: app)
         } else {
             expectCaption(successorCue, in: app)
             try await expectNativeCaption(successorCue)
@@ -499,7 +534,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         }
         XCTAssertFalse(started.contains { $0.event == "unexpected-preference-write" })
         tap(app.revealPlayerCloseControl())
-        if carriesSubtitleOff {
+        if carriesSubtitleOff || namedSubtitle == .chosen {
             let selectedSession = try XCTUnwrap(resumed.session)
             let stopped = try await stockNextUpState(at: address) { events in
                 events.contains { $0.event == "stopped" && $0.item == second.id && $0.session == selectedSession }
@@ -531,6 +566,41 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
                            mode == .chosen ? oldParts + [second.part] : [])
             XCTAssertFalse(reopenedEvents.contains { $0.event == "unexpected-preference-write" })
             tap(reopened.revealPlayerCloseControl())
+        }
+    }
+
+    private func verifyStockManualNamedCaption(_ selection: StockManualCappedNamedSubtitle,
+                                               from original: StockPlexEpisodeAudio.Episode.Caption,
+                                               in episode: StockPlexEpisodeAudio.Episode, at address: URL,
+                                               app: XCUIApplication) async throws {
+        let alternatives = try XCTUnwrap(episode.alternates)
+        let full = alternatives.filter { !$0.forced }
+        let forced = alternatives.filter(\.forced)
+        XCTAssertEqual(full.count, selection == .ambiguous ? 2 : 1)
+        XCTAssertEqual(forced.count, 1)
+        XCTAssertEqual(Set(full.map(\.title)), [original.title])
+        XCTAssertFalse(full.contains { $0.route == original.route })
+        let match = try XCTUnwrap(full.first)
+        let savedRoute = try XCTUnwrap(episode.caption)
+        let expectedCue = try XCTUnwrap(selection == .chosen ? match.cue : episode.cue)
+        let expectedTitle = selection == .chosen ? match.title : "English"
+        let subtitle = app.staticTexts["playback.subtitleText"]
+        XCTAssertTrue(subtitle.waitForExistence(timeout: 8))
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = "Manual capped episode named subtitle result"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        expectCaption(expectedCue, in: app)
+        try await expectNativeCaption(expectedCue)
+        expectValue(expectedTitle, on: app.buttons["playback.externalSubtitles"])
+
+        let latest = try await stockNextUpState(at: address)
+        let episodeRoutes = Set(alternatives.map(\.route) + [savedRoute])
+        let requests = latest.filter { $0.event == "caption" && episodeRoutes.contains($0.item) }.map(\.item)
+        switch selection {
+        case .chosen: XCTAssertEqual(requests, [match.route])
+        case .ambiguous: XCTAssertEqual(requests, [savedRoute])
+        case .unavailable: XCTAssertEqual(requests, [match.route, savedRoute])
         }
     }
 

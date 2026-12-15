@@ -126,8 +126,7 @@ struct PlaybackQueue {
     @discardableResult
     mutating func replaceSeason(with requests: [PlaybackRequest], startingAt index: Int,
                                 requiringCappedPlexFile file: PlexDirectEpisodeFile? = nil,
-                                carryingPlexAudio audio: PlaybackEpisodeTrackIdentity? = nil,
-                                carryingPlexSubtitleOff primarySubtitleOff: Bool = false) -> Bool {
+                                carryingPlexTracks tracks: PlaybackEpisodeTrackSelection? = nil) -> Bool {
         guard requests.indices.contains(index),
               file == nil || (requests[index].plexDirectEpisodeFile == file && (requests[index].maxStreamingBitrate ?? 0) > 0)
         else { return false }
@@ -136,9 +135,12 @@ struct PlaybackQueue {
         playbackID = UUID()
         isFinished = false
         nextUpDismissed = false
-        plexEpisodePlayback = file.map {
-            ($0, PlaybackEpisodeTrackSelection(audio: audio, subtitle: primarySubtitleOff ? .off : nil))
+        let subtitle: PlaybackEpisodeTrackSelection.Subtitle? = switch tracks?.subtitle {
+        case .off: .off
+        case .track(let identity) where !identity.isForced: .track(identity)
+        default: nil
         }
+        plexEpisodePlayback = file.map { ($0, PlaybackEpisodeTrackSelection(audio: tracks?.audio, subtitle: subtitle)) }
         return true
     }
 
