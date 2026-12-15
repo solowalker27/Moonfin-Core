@@ -20,6 +20,7 @@ enum AdministrationLibraryScanningField: String, CaseIterable, Sendable {
     case skipSubtitlesIfAudioTrackMatches = "SkipSubtitlesIfAudioTrackMatches"
     case skipSubtitlesIfEmbeddedSubtitlesPresent = "SkipSubtitlesIfEmbeddedSubtitlesPresent"
     case forcedSubtitlesOnly = "ForcedSubtitlesOnly"
+    case disabledSubtitleFetchers = "DisabledSubtitleFetchers"
 
     static let subtitleRuleFields: [Self] = [
         .requirePerfectSubtitleMatch, .skipSubtitlesIfAudioTrackMatches,
@@ -69,6 +70,40 @@ struct AdministrationLibraryScanningSettings: Sendable {
         })
     }
 
+    var editableSubtitleFetchers: [Data] {
+        guard disabledSubtitleFetcherNames != nil else { return [] }
+        return subtitleFetchers.sorted { $0.lexicographicallyPrecedes($1) }
+    }
+
+    func subtitleFetcherEnabled(_ provider: Data) -> Bool {
+        guard subtitleFetchers.contains(provider), let disabled = disabledSubtitleFetcherNames else { return false }
+        return !disabled.contains { Data($0.utf8) == provider }
+    }
+
+    func subtitleFetcherEdit(_ choices: [Data: Bool]) -> AdministrationConfigurationEdit? {
+        guard let stored = disabledSubtitleFetcherNames, let desired = disabledSubtitleFetcherList(with: choices),
+              stored.map({ Data($0.utf8) }) != desired.map({ Data($0.utf8) }) else { return nil }
+        return .strings(desired)
+    }
+
+    fileprivate func acceptsDisabledSubtitleFetcherList(_ proposed: [String]) -> Bool {
+        let proposedIDs = Set(proposed.map { Data($0.utf8) })
+        let choices = Dictionary(uniqueKeysWithValues: editableSubtitleFetchers.map { ($0, !proposedIDs.contains($0)) })
+        guard let expected = disabledSubtitleFetcherList(with: choices) else { return false }
+        return expected.map { Data($0.utf8) } == proposed.map { Data($0.utf8) }
+    }
+
+    private var disabledSubtitleFetcherNames: [String]? { value(.disabledSubtitleFetchers) }
+
+    private func disabledSubtitleFetcherList(with choices: [Data: Bool]) -> [String]? {
+        guard let stored = disabledSubtitleFetcherNames, !choices.isEmpty,
+              choices.keys.allSatisfy(subtitleFetchers.contains) else { return nil }
+        let storedIDs = Set(stored.map { Data($0.utf8) })
+        let retained = stored.filter { choices[Data($0.utf8)] != true }
+        let added = editableSubtitleFetchers.filter { choices[$0] == false && !storedIDs.contains($0) }
+        return retained + added.map { String(decoding: $0, as: UTF8.self) }
+    }
+
     var previewThumbnailIntervals: [Int] {
         guard let stored = previewThumbnailInterval else { return [] }
         let presets = [10, -1]
@@ -76,7 +111,8 @@ struct AdministrationLibraryScanningSettings: Sendable {
     }
 
     var hasEditableSettings: Bool {
-        monitor != nil || refreshDays != nil || hasImageSettings || saveSubtitlesWithMedia != nil || !subtitleRules.isEmpty
+        monitor != nil || refreshDays != nil || hasImageSettings || saveSubtitlesWithMedia != nil
+            || !subtitleRules.isEmpty || !editableSubtitleFetchers.isEmpty
     }
     var hasImageSettings: Bool {
         extractChapterImages != nil || extractChapterImagesDuringScan != nil
@@ -648,6 +684,8 @@ extension ServerAdministrationClient {
                 return previous.savePreviewThumbnailsWithMedia != nil
             case (.saveSubtitlesWithMedia, .bool):
                 return previous.saveSubtitlesWithMedia != nil
+            case (.disabledSubtitleFetchers, .strings(let proposed)):
+                return previous.acceptsDisabledSubtitleFetcherList(proposed)
             case (let rule, .bool) where AdministrationLibraryScanningField.subtitleRuleFields.contains(rule):
                 return previous.subtitleRules[rule] != nil
             case (.refreshDays, .integer(let days)):
@@ -660,7 +698,8 @@ extension ServerAdministrationClient {
         guard !edits.isEmpty else { return previous }
 
         let current = try await readLibraryOptionsDocument(for: previous.library, isCurrent: isCurrent)
-        if edits.keys.contains(where: AdministrationLibraryScanningField.subtitleRuleFields.contains) {
+        if edits[.disabledSubtitleFetchers] != nil
+            || edits.keys.contains(where: AdministrationLibraryScanningField.subtitleRuleFields.contains) {
             let fetchers = try await librarySubtitleFetchers(for: current.library, options: current.options, isCurrent: isCurrent)
             guard fetchers == previous.subtitleFetchers else { throw AdministrationConfigurationError.changed }
         }
@@ -1368,7 +1407,8 @@ extension ServerAdministrationClient {
                                          isCurrent: @escaping CurrentScope) async throws -> Set<Data> {
         guard isEmby, let type = library.collectionType.flatMap(AdministrationLibraryKind.init(rawValue:)),
               [.movies, .shows, .musicVideos, .mixed].contains(type),
-              AdministrationLibraryScanningField.subtitleRuleFields.contains(where: { options[$0.rawValue] != nil }) else { return [] }
+              options[AdministrationLibraryScanningField.disabledSubtitleFetchers.rawValue] is [String]
+                || AdministrationLibraryScanningField.subtitleRuleFields.contains(where: { options[$0.rawValue] != nil }) else { return [] }
         do {
             let available = try await availableLibraryOptions(type: type, isCurrent: isCurrent,
                                                                cacheControl: "no-store", includeMixedType: true)

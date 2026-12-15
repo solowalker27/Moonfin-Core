@@ -476,6 +476,7 @@ private struct AdministrationLibraryScanningView: View {
     @State private var savePreviewThumbnailsWithMedia = false
     @State private var saveSubtitlesWithMedia = false
     @State private var subtitleRules: [AdministrationLibraryScanningField: Bool] = [:]
+    @State private var subtitleFetcherChoices: [Data: Bool] = [:]
     @State private var saved = false
     @State private var issue: Issue?
     @State private var revision = 0
@@ -512,6 +513,9 @@ private struct AdministrationLibraryScanningView: View {
         }
         for (rule, old) in original.subtitleRules {
             if let enabled = subtitleRules[rule], enabled != old { changes[rule] = .bool(enabled) }
+        }
+        if let edit = original.subtitleFetcherEdit(subtitleFetcherChoices) {
+            changes[.disabledSubtitleFetchers] = edit
         }
         return changes
     }
@@ -574,6 +578,22 @@ private struct AdministrationLibraryScanningView: View {
                             if original.saveSubtitlesWithMedia != nil {
                                 Toggle("Save subtitles into media folders", isOn: $saveSubtitlesWithMedia)
                                     .accessibilityIdentifier("admin.library.scanning.subtitleStorage")
+                            }
+                        }
+                        .disabled(saving != nil || issue != nil)
+                    }
+                    let fetchers = original.editableSubtitleFetchers
+                    if !fetchers.isEmpty {
+                        Section("Subtitle downloaders") {
+                            ForEach(fetchers, id: \.self) { fetcher in
+                                let name = String(decoding: fetcher, as: UTF8.self)
+                                Toggle(isOn: Binding(
+                                    get: { subtitleFetcherChoices[fetcher] ?? original.subtitleFetcherEnabled(fetcher) },
+                                    set: { subtitleFetcherChoices[fetcher] = $0 }
+                                )) {
+                                    Text(verbatim: name)
+                                }
+                                .accessibilityIdentifier("admin.library.scanning.subtitleFetcher.\(name)")
                             }
                         }
                         .disabled(saving != nil || issue != nil)
@@ -657,6 +677,7 @@ private struct AdministrationLibraryScanningView: View {
         savePreviewThumbnailsWithMedia = settings.savePreviewThumbnailsWithMedia ?? false
         saveSubtitlesWithMedia = settings.saveSubtitlesWithMedia ?? false
         subtitleRules = settings.subtitleRules
+        subtitleFetcherChoices = [:]
         saved = false
     }
 
