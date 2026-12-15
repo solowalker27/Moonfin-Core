@@ -1122,7 +1122,7 @@ struct LiveTVGuideView: View {
                     LiveTVGuideFocusedProgram(details: details, accessibilityPrefix: "liveGuide.standalone.focus")
                     if let airing = details.airing {
                         let artwork = StandaloneArtworkIdentity(load: loadIdentity, airing: airing)
-                        LiveTVGuidePrimaryArtwork(client: client, airing: airing, title: details.title) {
+                        LiveTVGuideArtwork(client: client, airing: airing, title: details.title) {
                             loadIdentity == artwork.load && standaloneFocusedDetails(at: .now)?.airing == airing
                         }
                         .id(artwork)
@@ -1767,7 +1767,7 @@ private struct PickerRow: View {
 }
 
 #if os(tvOS)
-private struct LiveTVGuidePrimaryArtwork: View {
+private struct LiveTVGuideArtwork: View {
     let client: LiveTVClient
     let airing: LiveTVGuideFocusDetails.Airing
     let title: String
@@ -1791,9 +1791,9 @@ private struct LiveTVGuidePrimaryArtwork: View {
             image = nil
             do {
                 try await Task.sleep(for: .milliseconds(500))
-                let primary = try await client.focusedPrimaryArtwork(for: airing, isCurrent: isCurrent)
+                let artwork = try await client.focusedArtwork(for: airing, isCurrent: isCurrent)
                 guard !Task.isCancelled, isCurrent() else { return }
-                image = primary
+                image = artwork
             } catch {
                 // The guide already has the programme details when its artwork is unavailable.
             }

@@ -104,16 +104,30 @@ struct LiveTVClient {
     }
 
     private struct ParentPrimaryArtworkReference: Decodable {
-        let id: String
-        let primaryTag: String
+        let id: String?
+        let primaryTag: String?
 
         enum CodingKeys: String, CodingKey {
             case id = "ParentPrimaryImageItemId", primaryTag = "ParentPrimaryImageTag"
         }
     }
 
+    private struct ParentThumbArtworkReference: Decodable {
+        let id: String
+        let tag: String
+
+        enum CodingKeys: String, CodingKey {
+            case id = "ParentThumbItemId", tag = "ParentThumbImageTag"
+        }
+    }
+
+    private enum ArtworkImageType: String {
+        case primary = "Primary"
+        case thumb = "Thumb"
+    }
+
     @MainActor
-    func focusedPrimaryArtwork(for airing: LiveTVGuideFocusDetails.Airing, isCurrent: () -> Bool) async throws -> CGImage? {
+    func focusedArtwork(for airing: LiveTVGuideFocusDetails.Airing, isCurrent: () -> Bool) async throws -> CGImage? {
         guard session.kind == .jellyfin || session.kind == .emby, !session.token.isEmpty else { return nil }
         let detail = try server.request(path: ["LiveTv", "Programs", airing.programID], query: [
             URLQueryItem(name: "UserId", value: session.userID),
@@ -125,9 +139,11 @@ struct LiveTVClient {
 
         let ownerID: String
         let tag: String
+        let imageType: ArtworkImageType
         if let primary = program.imageTags?["Primary"], !primary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             ownerID = airing.programID
             tag = primary
+            imageType = .primary
         } else {
             guard !session.userID.isEmpty,
                   let reference = libraryArtworkReference(in: metadata, decoder: decoder, excluding: airing.programID) else { return nil }
@@ -140,12 +156,13 @@ struct LiveTVClient {
             let ownerData = try await focusedArtworkData(for: ownerRequest, limit: 256 * 1024, isCurrent: isCurrent)
             let owner = try decoder.decode(MediaItem.self, from: ownerData)
             guard owner.id == reference.id, reference.requiredType == nil || owner.type == reference.requiredType,
-                  owner.imageTags?["Primary"] == reference.primaryTag else { return nil }
+                  owner.imageTags?[reference.imageType.rawValue] == reference.tag else { return nil }
             ownerID = reference.id
-            tag = reference.primaryTag
+            tag = reference.tag
+            imageType = reference.imageType
         }
 
-        var image = try server.request(path: ["Items", ownerID, "Images", "Primary"], query: [
+        var image = try server.request(path: ["Items", ownerID, "Images", imageType.rawValue], query: [
             URLQueryItem(name: "tag", value: tag),
             URLQueryItem(name: "maxWidth", value: "640"),
             URLQueryItem(name: "maxHeight", value: "640"),
@@ -156,21 +173,31 @@ struct LiveTVClient {
     }
 
     private func libraryArtworkReference(in metadata: Data, decoder: JSONDecoder, excluding programID: String)
-        -> (id: String, primaryTag: String, requiredType: String?)? {
+        -> (id: String, tag: String, imageType: ArtworkImageType, requiredType: String?)? {
         guard let series = try? decoder.decode(SeriesArtworkReference.self, from: metadata) else { return nil }
         if let id = series.id {
             guard id != programID, isArtworkOwnerID(id) else { return nil }
             if let tag = series.primaryTag {
                 guard !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-                return (id, tag, "Series")
+                return (id, tag, .primary, "Series")
             }
         } else if series.primaryTag != nil {
             return nil
         }
-        guard let parent = try? decoder.decode(ParentPrimaryArtworkReference.self, from: metadata),
-              parent.id != programID, isArtworkOwnerID(parent.id),
-              !parent.primaryTag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return (parent.id, parent.primaryTag, nil)
+        guard let parent = try? decoder.decode(ParentPrimaryArtworkReference.self, from: metadata) else { return nil }
+        if let id = parent.id {
+            guard id != programID, isArtworkOwnerID(id) else { return nil }
+            if let tag = parent.primaryTag {
+                guard !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                return (id, tag, .primary, nil)
+            }
+        } else if parent.primaryTag != nil {
+            return nil
+        }
+        guard let thumb = try? decoder.decode(ParentThumbArtworkReference.self, from: metadata),
+              thumb.id != programID, isArtworkOwnerID(thumb.id),
+              !thumb.tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return (thumb.id, thumb.tag, .thumb, nil)
     }
 
     private func isArtworkOwnerID(_ id: String) -> Bool {

@@ -35,6 +35,7 @@ STALE_PROGRAM_PRIMARY = b64decode("iVBORw0KGgoAAAANSUhEUgAAAEAAAAAoCAIAAADBrGu+A
 SERIES_PRIMARY = b64decode("iVBORw0KGgoAAAANSUhEUgAAACgAAABACAIAAADnO6INAAAAUElEQVR4nO3NIRXAIAAFQGqg5laDIpjFIsQsAXgza0WHrxD33vkr435j1/pjRSwWi8VisVgsFovF4oPi76mxNntMLBaLxWKxWCwWi8Xig+INaaQdU0pSwUAAAAAASUVORK5CYII=")
 
 PARENT_PRIMARY = b64decode("iVBORw0KGgoAAAANSUhEUgAAAEAAAAAoCAIAAADBrGu+AAAAVElEQVR4nO3PMQ0AIRAAMLwQZLBiAi1IwA4OGNlfwAvBA8ltTWqg6asjVJkrVBIQEBAQEBAQEBAQEBAQeAz8J4fqbYcSEBAQEBAQEBAQEBAQEHh0AQplguJmdZzCAAAAAElFTkSuQmCC")
+PARENT_THUMB = b64decode("iVBORw0KGgoAAAANSUhEUgAAAEAAAAAkCAIAAAC2bqvFAAAAUUlEQVR4nO3PMQ3AIAAEQHxgoUtXTCChO566sWGnY8Wg4geSS87AldVrVPtnVBEQEBAQEBAQEBAQEDg28Fxv1D2+KAEBAQEBAQEBAQEBgWMDG4yUJjUlxlnZAAAAAElFTkSuQmCC")
 
 
 SERIES_ARTWORK_OWNERS = {
@@ -54,7 +55,15 @@ PARENT_ARTWORK_OWNERS = {
     "denied-parent": 7206,
     "wrong-id-parent": 7207,
 }
-ARTWORK_OWNERS = SERIES_ARTWORK_OWNERS | PARENT_ARTWORK_OWNERS
+THUMB_ARTWORK_OWNERS = {
+    "held-thumb": 7301,
+    "beta-thumb": 7302,
+    "unused-thumb": 7303,
+    "redirect-thumb": 7304,
+    "wrong-thumb": 7305,
+    "denied-thumb": 7306,
+}
+ARTWORK_OWNERS = SERIES_ARTWORK_OWNERS | PARENT_ARTWORK_OWNERS | THUMB_ARTWORK_OWNERS
 
 
 class Fixture(DVR["Fixture"]):
@@ -79,6 +88,8 @@ class Fixture(DVR["Fixture"]):
     def program_artwork_detail(self, program, query):
         if not self.authenticated() or "Authorization" not in self.headers or query != {"UserId": ["viewer"]}:
             return self.reject()
+        if self.server.standalone_guide_parent_thumb:
+            return self.thumb_artwork_program(program)
         if self.server.standalone_guide_parent_primary:
             return self.parent_artwork_program(program)
         if self.server.standalone_guide_series_artwork:
@@ -167,6 +178,44 @@ class Fixture(DVR["Fixture"]):
             payload.update(ParentPrimaryImageItemId=self.artwork_owner_id(parent), ParentPrimaryImageTag=parent + "-primary")
         return self.reply(200, payload)
 
+    def thumb_artwork_program(self, program):
+        payload = dict(program)
+        program_id = payload["Id"]
+        with self.server.lock:
+            receipt = self.server.state["programArtwork"]
+            occurrence = receipt["details"].count(program_id) + 1
+            receipt["details"].append(program_id)
+        if program_id == "beta-upcoming":
+            payload.update(ImageTags={"Primary": "beta-upcoming-primary"},
+                           SeriesId=self.artwork_owner_id("unused-series"), SeriesPrimaryImageTag="unused-series-primary",
+                           ParentPrimaryImageItemId=self.artwork_owner_id("unused-parent"), ParentPrimaryImageTag="unused-parent-primary")
+            owner = "unused-thumb"
+        elif program_id == "beta-program":
+            if occurrence == 1:
+                owner = "held-thumb"
+            elif occurrence == 2:
+                payload.update(SeriesId=self.artwork_owner_id("beta-series"), SeriesPrimaryImageTag="beta-series-primary")
+                owner = "unused-thumb"
+            elif occurrence == 3:
+                payload.update(ParentPrimaryImageItemId=self.artwork_owner_id("beta-parent"), ParentPrimaryImageTag="beta-parent-primary")
+                owner = "unused-thumb"
+            else:
+                payload["ParentPrimaryImageItemId"] = self.artwork_owner_id("beta-parent")
+                owner = "beta-thumb"
+        elif program_id == "alpha-program":
+            parent_id = self.artwork_owner_id("denied-parent") if occurrence == 1 else "Root"
+            payload.update(ParentPrimaryImageItemId=parent_id, ParentPrimaryImageTag="denied-parent-primary")
+            owner = "unused-thumb"
+        elif program_id == "alpha-upcoming":
+            owner = {1: "redirect-thumb", 2: "wrong-thumb", 3: "denied-thumb"}.get(occurrence)
+            if owner is None:
+                payload.update(ParentThumbItemId="Root", ParentThumbImageTag="root-thumb")
+        else:
+            owner = None
+        if owner:
+            payload.update(ParentThumbItemId=self.artwork_owner_id(owner), ParentThumbImageTag=owner + "-thumb")
+        return self.reply(200, payload)
+
     def artwork_owner_id(self, owner):
         number = ARTWORK_OWNERS[owner]
         return f"{number:032x}" if self.server.provider == "jellyfin" else str(number)
@@ -176,8 +225,9 @@ class Fixture(DVR["Fixture"]):
         if not self.authenticated() or "Authorization" not in self.headers or query != expected:
             return self.reject()
         is_parent = owner in PARENT_ARTWORK_OWNERS
-        owner_field = "parentOwners" if is_parent else "seriesOwners"
-        is_held = owner in ("held-series", "held-parent")
+        is_thumb = owner in THUMB_ARTWORK_OWNERS
+        owner_field = "thumbOwners" if is_thumb else "parentOwners" if is_parent else "seriesOwners"
+        is_held = owner in ("held-series", "held-parent", "held-thumb")
         with self.server.lock:
             receipt = self.server.state["programArtwork"]
             first_occurrence = owner not in receipt[owner_field]
@@ -189,11 +239,12 @@ class Fixture(DVR["Fixture"]):
                 return self.reply(504)
             with self.server.lock:
                 receipt["released"] = True
-        if owner in ("denied-series", "denied-parent"):
+        if owner in ("denied-series", "denied-parent", "denied-thumb"):
             return self.reply(403)
         payload = {
-            "Id": self.artwork_owner_id(owner), "Name": "Confirmed artwork owner", "Type": "Season" if is_parent else "Series",
-            "ImageTags": {"Primary": owner + "-primary"},
+            "Id": self.artwork_owner_id(owner), "Name": "Confirmed artwork owner",
+            "Type": "Season" if is_parent or is_thumb else "Series",
+            "ImageTags": {"Thumb": owner + "-thumb", "Primary": "different-primary-tag"} if is_thumb else {"Primary": owner + "-primary"},
         }
         if owner == "redirect-series" and not first_occurrence:
             payload["Id"] = self.artwork_owner_id("unused-series")
@@ -205,20 +256,28 @@ class Fixture(DVR["Fixture"]):
             payload["ImageTags"] = {"Primary": "different-primary-tag"}
             with self.server.lock:
                 receipt["mismatched"] = True
+        if owner == "wrong-thumb":
+            payload["ImageTags"] = {"Thumb": "different-thumb-tag", "Primary": "wrong-thumb-thumb"}
+            with self.server.lock:
+                receipt["mismatched"] = True
         try:
             return self.reply(200, payload)
         except (BrokenPipeError, ConnectionResetError):
             if not is_held:
                 raise
 
-    def program_primary_image(self, program_id, query):
-        if not self.authenticated() or "Authorization" not in self.headers or query != {
-            "tag": [program_id + "-primary"], "maxWidth": ["640"], "maxHeight": ["640"],
+    def program_artwork_image(self, program_id, image_type, query):
+        expected_type = "Thumb" if program_id in THUMB_ARTWORK_OWNERS else "Primary"
+        if image_type != expected_type or not self.authenticated() or "Authorization" not in self.headers or query != {
+            "tag": [program_id + "-" + expected_type.lower()], "maxWidth": ["640"], "maxHeight": ["640"],
         }:
             return self.reject()
         with self.server.lock:
-            self.server.state["programArtwork"]["images"].append(program_id)
-        if program_id in ("alpha-program", "redirect-series", "redirect-parent"):
+            receipt = self.server.state["programArtwork"]
+            receipt["images"].append(program_id)
+            if image_type == "Thumb":
+                receipt["thumbImages"].append(program_id)
+        if program_id in ("alpha-program", "redirect-series", "redirect-parent", "redirect-thumb"):
             self.send_response(302)
             self.send_header("Location", f"http://localhost:{self.server.server_port}/fixture/program-artwork-redirect-target")
             self.send_header("Content-Length", "0")
@@ -227,6 +286,7 @@ class Fixture(DVR["Fixture"]):
             "beta-upcoming": PROGRAM_PRIMARY,
             "beta-series": SERIES_PRIMARY,
             "beta-parent": PARENT_PRIMARY,
+            "beta-thumb": PARENT_THUMB,
         }.get(program_id, STALE_PROGRAM_PRIMARY)
         self.send_response(200)
         self.send_header("Content-Type", "image/png")
@@ -245,8 +305,12 @@ class Fixture(DVR["Fixture"]):
                 with self.server.lock:
                     self.server.state["programArtwork"]["redirectTargetHits"] += 1
                 return self.reply(404)
-            if self.server.standalone_guide_series_artwork or self.server.standalone_guide_parent_primary:
-                allowed = ARTWORK_OWNERS if self.server.standalone_guide_parent_primary else SERIES_ARTWORK_OWNERS
+            if self.server.standalone_guide_library_artwork:
+                allowed = SERIES_ARTWORK_OWNERS
+                if self.server.standalone_guide_parent_primary:
+                    allowed = SERIES_ARTWORK_OWNERS | PARENT_ARTWORK_OWNERS
+                if self.server.standalone_guide_parent_thumb:
+                    allowed = ARTWORK_OWNERS
                 owners = {self.artwork_owner_id(owner): owner for owner in allowed}
                 owner_prefix = "/Items/" if self.server.provider == "jellyfin" else "/Users/viewer/Items/"
                 item_id = route.path.rsplit("/", 1)[-1]
@@ -256,17 +320,14 @@ class Fixture(DVR["Fixture"]):
                     return self.artwork_owner(owners[item_id], query)
                 if item_id == "unrelated-parent" or route.path == "/Items/unrelated-parent/Images/Primary":
                     return self.reject()
-                if self.server.standalone_guide_parent_primary and (
+                if (self.server.standalone_guide_parent_primary or self.server.standalone_guide_parent_thumb) and (
                     item_id.lower() in ("root", "unrelated-thumb")
                     or route.path.lower().startswith(("/items/root/", "/items/unrelated-thumb/"))
                 ):
                     return self.reject()
-                image_prefix = "/Items/"
-                image_suffix = "/Images/Primary"
-                if route.path.startswith(image_prefix) and route.path.endswith(image_suffix):
-                    item_id = route.path[len(image_prefix):-len(image_suffix)]
-                    if item_id in owners:
-                        return self.program_primary_image(owners[item_id], query)
+                components = route.path.strip("/").split("/")
+                if len(components) == 4 and components[0] == "Items" and components[2] == "Images" and components[1] in owners:
+                    return self.program_artwork_image(owners[components[1]], components[3], query)
             if route.path.startswith("/LiveTv/Programs/"):
                 program_id = route.path.rsplit("/", 1)[-1]
                 program = next((item for channel in ("alpha", "beta") for item in self.programs(channel)
@@ -275,7 +336,7 @@ class Fixture(DVR["Fixture"]):
                     return self.program_artwork_detail(program, query)
             if route.path in tuple(f"/Items/{program_id}/Images/Primary" for program_id in (
                     "alpha-program", "beta-program", "beta-upcoming")):
-                return self.program_primary_image(route.path.split("/")[2], query)
+                return self.program_artwork_image(route.path.split("/")[2], "Primary", query)
         if route.path == "/System/Info/Public" and self.server.guide_now_next_profile:
             name = f"Guide {self.server.guide_now_next_profile.title()} Fixture {self.server.server_port}"
             return self.reply(200, {"ServerName": name})
@@ -371,8 +432,7 @@ class Fixture(DVR["Fixture"]):
                                     or ("alpha" in channels and not self.server.alpha_in_lineup)):
                                 self.server.state["invalidRequests"] += 1
                                 return self.reply(422)
-                            if ((self.server.standalone_guide_series_artwork or self.server.standalone_guide_parent_primary)
-                                    and not self.server.state["guideWindows"]):
+                            if self.server.standalone_guide_library_artwork and not self.server.state["guideWindows"]:
                                 self.server.start = start_time - timedelta(minutes=1)
                                 self.server.end = start_time + timedelta(minutes=85)
                                 self.server.state["focusSchedule"] = dict(
@@ -682,6 +742,7 @@ def main():
     parser.add_argument("--standalone-guide-artwork", action="store_true")
     parser.add_argument("--standalone-guide-series-artwork", action="store_true")
     parser.add_argument("--standalone-guide-parent-primary", action="store_true")
+    parser.add_argument("--standalone-guide-parent-thumb", action="store_true")
     parser.add_argument("--guide-sort", action="store_true")
     parser.add_argument("--guide-now-next-profile", choices=["first", "second"])
     parser.add_argument("--guide-date", action="store_true")
@@ -705,8 +766,10 @@ def main():
             server.standalone_guide_gap = args.standalone_guide_gap
             server.standalone_guide_series_artwork = args.standalone_guide_series_artwork
             server.standalone_guide_parent_primary = args.standalone_guide_parent_primary
-            server.standalone_guide_artwork = (args.standalone_guide_artwork or server.standalone_guide_series_artwork
-                                               or server.standalone_guide_parent_primary)
+            server.standalone_guide_parent_thumb = args.standalone_guide_parent_thumb
+            server.standalone_guide_library_artwork = (server.standalone_guide_series_artwork or server.standalone_guide_parent_primary
+                                                       or server.standalone_guide_parent_thumb)
+            server.standalone_guide_artwork = args.standalone_guide_artwork or server.standalone_guide_library_artwork
             server.guide_focus = (args.guide_focus or args.standalone_guide_focus or server.standalone_guide_artwork
                                   or args.standalone_guide_top_edge or args.guide_sort or args.guide_tv_favorites)
             server.release_program_artwork = Event()
@@ -783,10 +846,12 @@ def main():
             if server.standalone_guide_artwork:
                 server.state["programArtwork"] = dict(details=[], images=[], held=False, released=False,
                                                       mismatched=False, redirectTargetHits=0)
-            if server.standalone_guide_series_artwork or server.standalone_guide_parent_primary:
+            if server.standalone_guide_library_artwork:
                 server.state["programArtwork"]["seriesOwners"] = []
-            if server.standalone_guide_parent_primary:
+            if server.standalone_guide_parent_primary or server.standalone_guide_parent_thumb:
                 server.state["programArtwork"]["parentOwners"] = []
+            if server.standalone_guide_parent_thumb:
+                server.state["programArtwork"].update(thumbOwners=[], thumbImages=[])
             if args.guide_cancel:
                 server.state["guideCancellation"] = dict(
                     timerIDs=[GUIDE_TIMER, GUIDE_OTHER_TIMER], seriesIDs=[GUIDE_SERIES], deleteAttempts=[]

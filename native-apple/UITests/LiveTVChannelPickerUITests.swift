@@ -4455,6 +4455,169 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(closed.invalidRequests, 0)
     }
 
+    func testSiriRemoteStandaloneGuideUsesAuthorizedThumbOnlyAfterPrimaryArtwork() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_TV_STANDALONE_PARENT_THUMB"] == "1" else {
+            throw XCTSkip("Run with the standalone Apple TV parent Thumb artwork fixture.")
+        }
+        let url = try seededGuideFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openStandaloneProgramGuide(in: app, with: remote)
+
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        let beta = grid.buttons["liveGuide.channel.beta"]
+        let title = app.staticTexts["liveGuide.standalone.focus.title"]
+        let artwork = app.images["liveGuide.standalone.focus.artwork"]
+        let betaCurrent = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Beta Program")).firstMatch
+        let betaUpcoming = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Beta Upcoming")).firstMatch
+        let alphaCurrent = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Alpha Program")).firstMatch
+        let alphaUpcoming = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Alpha Upcoming")).firstMatch
+        let alphaGap = grid.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "liveGuide.gap.alpha.")).firstMatch
+
+        func waitForArtwork(_ message: String, until ready: (ProgramArtworkReceipt) -> Bool) async throws -> ProgramArtworkReceipt {
+            let initial = try await state(url)
+            var receipt = try XCTUnwrap(initial.programArtwork)
+            for _ in 0..<80 where !ready(receipt) {
+                try await Task.sleep(for: .milliseconds(100))
+                let latest = try await state(url)
+                receipt = try XCTUnwrap(latest.programArtwork)
+            }
+            XCTAssertTrue(ready(receipt), message + " \(receipt)")
+            return receipt
+        }
+
+        func assertColors(_ colors: [[Int]]) throws {
+            XCTAssertTrue(artwork.waitForExistence(timeout: 8), app.debugDescription)
+            let pixels = try livePreviewSample(artwork.screenshot()).rgb
+            for color in colors {
+                let count = stride(from: 0, to: pixels.count, by: 3).filter { index in
+                    zip(pixels[index..<index + 3], color).allSatisfy { abs(Int($0) - $1) <= 26 }
+                }.count
+                XCTAssertGreaterThan(count, 24, "The exact artwork must contain the recognizable color \(color).")
+            }
+        }
+
+        func refocusAlphaUpcoming() {
+            remote.press(.right)
+            XCTAssertTrue(hasFocus(alphaGap), app.debugDescription)
+            remote.press(.left)
+            XCTAssertTrue(hasFocus(alphaUpcoming), app.debugDescription)
+        }
+
+        XCTAssertTrue(beta.waitForExistence(timeout: 12), app.debugDescription)
+        let initial = try await state(url)
+        XCTAssertEqual(initial.guideWindows?.map(\.channels), [["alpha", "beta"]])
+        focusGuideChannel(beta, in: app, with: remote)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Beta Program", timeout: 6), app.debugDescription)
+        let held = try await waitForArtwork("An airing without Primary artwork must check the exact advertised Thumb owner.") {
+            $0.held && $0.thumbOwners?.contains("held-thumb") == true
+        }
+        XCTAssertEqual(held.thumbOwners, ["held-thumb"])
+        XCTAssertTrue(held.images.isEmpty)
+        XCTAssertFalse(artwork.exists)
+
+        for _ in 0..<7 where !hasFocus(betaUpcoming) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(betaUpcoming), app.debugDescription)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Beta Upcoming", timeout: 6), app.debugDescription)
+        let ownColors = [[236, 59, 37], [44, 182, 88], [39, 119, 222], [239, 199, 58]]
+        try assertColors(ownColors)
+        try await changeFavoriteGuideFixture("release-program-artwork", at: url)
+        let own = try await waitForArtwork("The older Thumb owner response should release while the new own Primary is visible.") { $0.released }
+        try assertColors(ownColors)
+        XCTAssertEqual(own.seriesOwners, [])
+        XCTAssertEqual(own.parentOwners, [])
+        XCTAssertEqual(own.thumbOwners, ["held-thumb"])
+        XCTAssertEqual(own.thumbImages, [])
+        XCTAssertEqual(own.images, ["beta-upcoming"])
+
+        let primaryStages = [
+            ("beta-series", [[153, 38, 173], [31, 194, 201], [196, 97, 25], [63, 182, 92]]),
+            ("beta-parent", [[216, 61, 125], [37, 141, 182], [228, 205, 35], [91, 70, 197]]),
+        ]
+        for (owner, colors) in primaryStages {
+            remote.press(.left)
+            XCTAssertTrue(hasFocus(betaCurrent), app.debugDescription)
+            let primary = try await waitForArtwork("The verified Primary must win over a competing Thumb.") { $0.images.contains(owner) }
+            try assertColors(colors)
+            XCTAssertEqual(primary.thumbOwners, ["held-thumb"])
+            XCTAssertEqual(primary.thumbImages, [])
+            remote.press(.right)
+            XCTAssertTrue(hasFocus(betaUpcoming), app.debugDescription)
+        }
+
+        remote.press(.left)
+        XCTAssertTrue(hasFocus(betaCurrent), app.debugDescription)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Beta Program", timeout: 6), app.debugDescription)
+        let verified = try await waitForArtwork("The verified parent without a Primary tag must provide its exact Thumb.") {
+            $0.thumbOwners?.contains("beta-thumb") == true && $0.thumbImages?.contains("beta-thumb") == true
+        }
+        XCTAssertEqual(verified.thumbOwners, ["held-thumb", "beta-thumb"])
+        try assertColors([[171, 79, 27], [58, 220, 164], [95, 44, 157], [49, 106, 212]])
+        let thumbCapture = XCTAttachment(screenshot: app.screenshot())
+        thumbCapture.name = "Verified parent Thumb artwork beside the exact focused programme"
+        thumbCapture.lifetime = .keepAlways
+        add(thumbCapture)
+
+        remote.press(.up)
+        XCTAssertTrue(hasFocus(alphaCurrent), app.debugDescription)
+        let deniedPrimary = try await waitForArtwork("An advertised parent Primary gets explicit audience-specific denial.") {
+            $0.parentOwners?.contains("denied-parent") == true
+        }
+        XCTAssertTrue(artwork.waitForNonExistence(timeout: 4), "The denied Primary must clear the old Thumb.")
+        XCTAssertEqual(deniedPrimary.thumbOwners, verified.thumbOwners)
+
+        remote.press(.right)
+        XCTAssertTrue(hasFocus(alphaUpcoming), app.debugDescription)
+        let redirect = try await waitForArtwork("The exact Thumb image offers the isolated alternate-origin redirect.") {
+            $0.thumbImages?.contains("redirect-thumb") == true
+        }
+        XCTAssertFalse(artwork.waitForExistence(timeout: 1), "A redirected Thumb must leave no picture.")
+        XCTAssertEqual(redirect.redirectTargetHits, 0)
+
+        refocusAlphaUpcoming()
+        let decoy = try await waitForArtwork("The owner's Primary tag matches the advertisement, but its Thumb tag differs.") {
+            $0.mismatched && $0.thumbOwners?.contains("wrong-thumb") == true
+        }
+        XCTAssertFalse(artwork.waitForExistence(timeout: 1), "The owner's matching Primary tag cannot authorize a different Thumb.")
+        XCTAssertEqual(decoy.thumbImages, redirect.thumbImages)
+
+        refocusAlphaUpcoming()
+        let denied = try await waitForArtwork("The fixture explicitly refuses access to the advertised Thumb owner.") {
+            $0.thumbOwners?.contains("denied-thumb") == true
+        }
+        XCTAssertFalse(artwork.waitForExistence(timeout: 1), "An explicitly denied Thumb cannot supply a picture.")
+        XCTAssertEqual(denied.thumbImages, redirect.thumbImages)
+
+        refocusAlphaUpcoming()
+        _ = try await waitForArtwork("The fourth Alpha Upcoming detail advertises a non-item Thumb alias.") {
+            $0.details.filter { $0 == "alpha-upcoming" }.count == 4
+        }
+        XCTAssertFalse(artwork.waitForExistence(timeout: 1), "A non-item Thumb alias cannot authorize artwork.")
+
+        remote.press(.left)
+        XCTAssertTrue(hasFocus(alphaCurrent), app.debugDescription)
+        _ = try await waitForArtwork("The second Alpha Program detail advertises a malformed higher-priority parent.") {
+            $0.details.filter { $0 == "alpha-program" }.count == 2
+        }
+        XCTAssertFalse(artwork.waitForExistence(timeout: 1), "A malformed Primary identity cannot broaden to a Thumb.")
+
+        let final = try await state(url)
+        XCTAssertEqual(final.programArtwork?.seriesOwners, ["beta-series"])
+        XCTAssertEqual(final.programArtwork?.parentOwners, ["beta-parent", "denied-parent"])
+        XCTAssertEqual(final.programArtwork?.thumbOwners, ["held-thumb", "beta-thumb", "redirect-thumb", "wrong-thumb", "denied-thumb"])
+        XCTAssertEqual(final.programArtwork?.thumbImages, ["beta-thumb", "redirect-thumb"])
+        XCTAssertEqual(final.programArtwork?.images.filter { $0 != "beta-upcoming" }, ["beta-series", "beta-parent", "beta-thumb", "redirect-thumb"])
+        XCTAssertEqual(final.programArtwork?.redirectTargetHits, 0)
+        XCTAssertEqual(final.guideWindows, initial.guideWindows)
+        XCTAssertTrue(final.lifecycle.isEmpty)
+        XCTAssertTrue(final.media.values.allSatisfy { $0 == 0 })
+        XCTAssertTrue(final.favoriteChanges.isEmpty)
+        XCTAssertEqual(final.recordingWrites, 0)
+        XCTAssertEqual(final.invalidRequests, 0)
+    }
+
     func testSiriRemoteStandaloneGuideUsesOnlyTheConfirmedParentPrimary() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_TV_STANDALONE_PARENT_PRIMARY"] == "1" else {
             throw XCTSkip("Run with the standalone Apple TV parent Primary artwork fixture.")
@@ -5121,6 +5284,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let details: [String]
         let seriesOwners: [String]?
         let parentOwners: [String]?
+        let thumbOwners: [String]?
+        let thumbImages: [String]?
         let images: [String]
         let held: Bool
         let released: Bool
