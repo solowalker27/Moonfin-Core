@@ -1908,6 +1908,169 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testJellyfinLibraryTrickplayPreservesFreshPathsChapterAndUnknownOptions() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let write = inventory + "/LibraryOptions"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            let calls = await trace.record(request)
+            let reads = calls.filter { $0 == "GET \(inventory)" }.count
+            let writes = calls.filter { $0 == "POST \(write)" }.count
+            let paths: [[String: Any]] = reads > 2
+                ? [["Path": "/srv/films", "NetworkPath": "/fresh"], ["Path": "/srv/new", "Unknown": ["values": [2, 3]]]]
+                : [["Path": "/srv/films", "NetworkPath": "/initial"]]
+            let options: [String: Any] = [
+                "PathInfos": paths, "EnableRealtimeMonitor": false, "AutomaticRefreshIntervalDays": 17,
+                "PreferredMetadataLanguage": reads > 2 ? "fr" : "en", "EnableChapterImageExtraction": reads > 2,
+                "ExtractChapterImagesDuringLibraryScan": false, "EnableTrickplayImageExtraction": writes > 1,
+                "ExtractTrickplayImagesDuringLibraryScan": writes > 1, "SaveTrickplayWithMedia": writes == 1,
+                "FutureOption": ["values": [NSNull(), true, "keep"]],
+            ]
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"): return Self.adminPolicy
+            case ("GET", inventory):
+                let selected: [String: Any] = ["ItemId": "library+exact", "Name": "Films", "CollectionType": "movies",
+                                              "Locations": paths.compactMap { $0["Path"] as? String }, "LibraryOptions": options]
+                let peer: [String: Any] = ["ItemId": "music", "Name": "Music", "CollectionType": "music", "Locations": ["/srv/music"],
+                                          "LibraryOptions": ["PathInfos": [["Path": "/srv/music"]], "SaveTrickplayWithMedia": true]]
+                return try JSONSerialization.data(withJSONObject: [selected, peer])
+            case ("POST", write):
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                XCTAssertNil(request.url?.query)
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary)
+                XCTAssertEqual(body, ["Id": "library+exact", "LibraryOptions": options] as NSDictionary)
+                if writes == 1 { throw URLError(.timedOut) }
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let libraries = try await client.managedLibraries()
+        let loaded = try await client.libraryScanningSettings(for: XCTUnwrap(libraries.first), isCurrent: { true })
+        XCTAssertEqual(loaded.extractTrickplayImages, false)
+        XCTAssertEqual(loaded.extractTrickplayImagesDuringScan, false)
+        XCTAssertEqual(loaded.saveTrickplayWithMedia, false)
+        let first = try await client.saveLibraryScanningSettings([.saveTrickplayWithMedia: .bool(true)], from: loaded, isCurrent: { true })
+        XCTAssertEqual(first.extractTrickplayImages, false)
+        XCTAssertEqual(first.extractTrickplayImagesDuringScan, false)
+        XCTAssertEqual(first.saveTrickplayWithMedia, true)
+        XCTAssertEqual(first.extractChapterImages, true)
+        XCTAssertEqual(first.library.locations, ["/srv/films", "/srv/new"])
+        let final = try await client.saveLibraryScanningSettings(
+            [.extractTrickplayImages: .bool(true), .extractTrickplayImagesDuringScan: .bool(true), .saveTrickplayWithMedia: .bool(false)],
+            from: first, isCurrent: { true }
+        )
+        XCTAssertEqual(final.extractTrickplayImages, true)
+        XCTAssertEqual(final.extractTrickplayImagesDuringScan, true)
+        XCTAssertEqual(final.saveTrickplayWithMedia, false)
+        XCTAssertEqual(final.extractChapterImages, true)
+        XCTAssertEqual(final.extractChapterImagesDuringScan, false)
+        XCTAssertEqual(final.refreshDays, 17)
+        let calls = await trace.paths.filter { !$0.hasSuffix("/Users/Me") }
+        XCTAssertEqual(calls, [
+            "GET \(inventory)", "GET \(inventory)", "GET \(inventory)", "POST \(write)", "GET \(inventory)",
+            "GET \(inventory)", "POST \(write)", "GET \(inventory)",
+        ])
+    }
+
+    func testLibraryTrickplayRejectsOtherProvidersIneligibleCollectionsAndMalformedOptions() async throws {
+        let cases: [(kind: ServerKind, type: String?, options: String, expected: [Bool?])] = [
+            (.jellyfin, "movies", #"{"EnableTrickplayImageExtraction":true,"ExtractTrickplayImagesDuringLibraryScan":false,"SaveTrickplayWithMedia":true}"#, [true, false, true]),
+            (.emby, "movies", #"{"EnableTrickplayImageExtraction":true,"ExtractTrickplayImagesDuringLibraryScan":false,"SaveTrickplayWithMedia":true}"#, [nil, nil, nil]),
+            (.jellyfin, "music", #"{"EnableTrickplayImageExtraction":true,"SaveTrickplayWithMedia":true}"#, [nil, nil, nil]),
+            (.jellyfin, "mixed", #"{"EnableTrickplayImageExtraction":true,"SaveTrickplayWithMedia":true}"#, [nil, nil, nil]),
+            (.jellyfin, nil, #"{"ExtractTrickplayImagesDuringLibraryScan":true}"#, [nil, true, nil]),
+            (.jellyfin, "tvshows", #"{"EnableTrickplayImageExtraction":1,"ExtractTrickplayImagesDuringLibraryScan":"true","SaveTrickplayWithMedia":false}"#, [nil, nil, false]),
+        ]
+        for scenario in cases {
+            let trace = EncodingConfigurationTrace()
+            let emby = scenario.kind == .emby
+            let user = emby ? "/media/Users/current" : "/media/Users/Me"
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let client = makeClient(kind: scenario.kind) { request in
+                await trace.record(request)
+                XCTAssertEqual(request.httpMethod, "GET")
+                switch request.url?.path {
+                case user: return Self.adminPolicy
+                case inventory:
+                    var options = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(scenario.options.utf8)) as? [String: Any])
+                    options["PathInfos"] = [["Path": "/srv/main"]]
+                    options["EnableRealtimeMonitor"] = true
+                    var row: [String: Any] = ["ItemId": "exact", "Name": "Library", "Locations": ["/srv/main"], "LibraryOptions": options]
+                    row["CollectionType"] = scenario.type
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": [row], "TotalRecordCount": 1] as Any : [row])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let list = try await client.managedLibraries()
+            let settings = try await client.libraryScanningSettings(for: XCTUnwrap(list.first), isCurrent: { true })
+            XCTAssertEqual([settings.extractTrickplayImages, settings.extractTrickplayImagesDuringScan, settings.saveTrickplayWithMedia],
+                           scenario.expected)
+            XCTAssertEqual(settings.monitor, true)
+            let fields: [AdministrationLibraryScanningField] = [.extractTrickplayImages, .extractTrickplayImagesDuringScan, .saveTrickplayWithMedia]
+            for (field, value) in zip(fields, scenario.expected) where value == nil {
+                do {
+                    _ = try await client.saveLibraryScanningSettings([field: .bool(true)], from: settings, isCurrent: { true })
+                    XCTFail("The \(scenario.kind) \(scenario.type ?? "mixed") library must decline unpublished field \(field).")
+                } catch AdministrationConfigurationError.unsupported {}
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") })
+        }
+    }
+
+    func testJellyfinLibraryTrickplayRejectsStaleRolesAndDoesNotReplayAnAlreadyAppliedValue() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        for scenario in ["removed", "malformed", "changed collection", "role revoked", "retired", "already desired"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                XCTAssertEqual(request.httpMethod, "GET", scenario)
+                switch request.url?.path {
+                case "/media/Users/Me":
+                    if scenario == "role revoked", reads > 1 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case inventory:
+                    var type = "movies"
+                    var options: [String: Any] = ["EnableTrickplayImageExtraction": false, "ExtractTrickplayImagesDuringLibraryScan": false,
+                                                  "SaveTrickplayWithMedia": false, "PathInfos": [["Path": "/srv/films"]]]
+                    if reads > 2 {
+                        switch scenario {
+                        case "removed": options.removeValue(forKey: "SaveTrickplayWithMedia")
+                        case "malformed": options["SaveTrickplayWithMedia"] = 1
+                        case "changed collection": type = "music"
+                        case "already desired": options["SaveTrickplayWithMedia"] = true
+                        default: break
+                        }
+                    }
+                    let row: [String: Any] = ["ItemId": "exact", "Name": "Films", "CollectionType": type,
+                                              "Locations": ["/srv/films"], "LibraryOptions": options]
+                    return try JSONSerialization.data(withJSONObject: [row])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let list = try await client.managedLibraries()
+            let settings = try await client.libraryScanningSettings(for: XCTUnwrap(list.first), isCurrent: { true })
+            do {
+                let verified = try await client.saveLibraryScanningSettings([.saveTrickplayWithMedia: .bool(true)], from: settings,
+                                                                             isCurrent: { scenario != "retired" })
+                XCTAssertEqual(scenario, "already desired")
+                XCTAssertEqual(verified.saveTrickplayWithMedia, true)
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["removed", "malformed"].contains(scenario), scenario)
+            } catch AdministrationLibraryError.libraryChanged {
+                XCTAssertEqual(scenario, "changed collection")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") }, scenario)
+        }
+    }
+
     func testLibraryChapterImagesUseIndependentOfferedFieldsAndPreserveOtherOptions() async throws {
         for kind in [ServerKind.emby, .jellyfin] {
             let emby = kind == .emby

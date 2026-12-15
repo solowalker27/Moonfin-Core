@@ -10,6 +10,9 @@ enum AdministrationLibraryScanningField: String, CaseIterable, Sendable {
     case refreshDays = "AutomaticRefreshIntervalDays"
     case extractChapterImages = "EnableChapterImageExtraction"
     case extractChapterImagesDuringScan = "ExtractChapterImagesDuringLibraryScan"
+    case extractTrickplayImages = "EnableTrickplayImageExtraction"
+    case extractTrickplayImagesDuringScan = "ExtractTrickplayImagesDuringLibraryScan"
+    case saveTrickplayWithMedia = "SaveTrickplayWithMedia"
 }
 
 struct AdministrationLibraryScanningSettings: Sendable {
@@ -18,25 +21,34 @@ struct AdministrationLibraryScanningSettings: Sendable {
     let library: AdministrationLibrary
     fileprivate let accountID: String
     fileprivate let fields: [AdministrationLibraryScanningField: Data]
+    private let provider: ServerKind
 
     var monitor: Bool? { value(.monitor) }
     var refreshDays: Int? { value(.refreshDays) }
-    var extractChapterImages: Bool? { supportsChapterImages ? value(.extractChapterImages) : nil }
-    var extractChapterImagesDuringScan: Bool? { supportsChapterImages ? value(.extractChapterImagesDuringScan) : nil }
-    var hasEditableSettings: Bool {
-        monitor != nil || refreshDays != nil || extractChapterImages != nil || extractChapterImagesDuringScan != nil
+    var extractChapterImages: Bool? { supportsLibraryImages ? value(.extractChapterImages) : nil }
+    var extractChapterImagesDuringScan: Bool? { supportsLibraryImages ? value(.extractChapterImagesDuringScan) : nil }
+    var extractTrickplayImages: Bool? { supportsTrickplay ? value(.extractTrickplayImages) : nil }
+    var extractTrickplayImagesDuringScan: Bool? { supportsTrickplay ? value(.extractTrickplayImagesDuringScan) : nil }
+    var saveTrickplayWithMedia: Bool? { supportsTrickplay ? value(.saveTrickplayWithMedia) : nil }
+    var hasEditableSettings: Bool { monitor != nil || refreshDays != nil || hasImageSettings }
+    var hasImageSettings: Bool {
+        extractChapterImages != nil || extractChapterImagesDuringScan != nil
+            || extractTrickplayImages != nil || extractTrickplayImagesDuringScan != nil || saveTrickplayWithMedia != nil
     }
 
-    private var supportsChapterImages: Bool {
+    private var supportsTrickplay: Bool { provider == .jellyfin && supportsLibraryImages }
+
+    private var supportsLibraryImages: Bool {
         switch library.collectionType {
         case nil, "", "homevideos", "movies", "musicvideos", "tvshows": true
         default: false
         }
     }
 
-    fileprivate init(_ library: AdministrationLibrary, accountID: String, options: [String: Any]) throws {
+    fileprivate init(_ library: AdministrationLibrary, accountID: String, provider: ServerKind, options: [String: Any]) throws {
         self.library = library
         self.accountID = accountID
+        self.provider = provider
         fields = try AdministrationConfigurationDocument.fragments(AdministrationLibraryScanningField.allCases, in: options)
     }
 
@@ -197,7 +209,8 @@ extension ServerAdministrationClient {
     func libraryScanningSettings(for library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
         -> AdministrationLibraryScanningSettings {
         let document = try await readLibraryOptionsDocument(for: library, isCurrent: isCurrent)
-        return try AdministrationLibraryScanningSettings(document.library, accountID: currentAccountID, options: document.options)
+        return try AdministrationLibraryScanningSettings(document.library, accountID: currentAccountID,
+                                                         provider: providerKind, options: document.options)
     }
 
     func saveLibraryScanningSettings(_ edits: [AdministrationLibraryScanningField: AdministrationConfigurationEdit],
@@ -213,6 +226,12 @@ extension ServerAdministrationClient {
                 return previous.extractChapterImages != nil
             case (.extractChapterImagesDuringScan, .bool):
                 return previous.extractChapterImagesDuringScan != nil
+            case (.extractTrickplayImages, .bool):
+                return previous.extractTrickplayImages != nil
+            case (.extractTrickplayImagesDuringScan, .bool):
+                return previous.extractTrickplayImagesDuringScan != nil
+            case (.saveTrickplayWithMedia, .bool):
+                return previous.saveTrickplayWithMedia != nil
             case (.refreshDays, .integer(let days)):
                 return previous.refreshDays != nil && (AdministrationLibraryScanningSettings.refreshPresets.contains(days)
                     || previous.refreshDays == days)
@@ -225,7 +244,8 @@ extension ServerAdministrationClient {
         let current = try await readLibraryOptionsDocument(for: previous.library, isCurrent: isCurrent)
         var merged = current.options
         guard try AdministrationConfigurationDocument.merge(edits, baseline: previous.fields, into: &merged) else {
-            return try AdministrationLibraryScanningSettings(current.library, accountID: currentAccountID, options: current.options)
+            return try AdministrationLibraryScanningSettings(current.library, accountID: currentAccountID,
+                                                             provider: providerKind, options: current.options)
         }
         let requested = try AdministrationConfigurationDocument.fragments(Array(edits.keys), in: merged)
         try await submitLibraryOptions(merged, for: current.library, isCurrent: isCurrent)

@@ -442,6 +442,9 @@ private struct AdministrationLibraryScanningView: View {
     @State private var refreshDays = 0
     @State private var extractChapterImages = false
     @State private var extractChapterImagesDuringScan = false
+    @State private var extractTrickplayImages = false
+    @State private var extractTrickplayImagesDuringScan = false
+    @State private var saveTrickplayWithMedia = false
     @State private var saved = false
     @State private var issue: Issue?
     @State private var revision = 0
@@ -457,6 +460,15 @@ private struct AdministrationLibraryScanningView: View {
         }
         if let old = original.extractChapterImagesDuringScan, extractChapterImagesDuringScan != old {
             changes[.extractChapterImagesDuringScan] = .bool(extractChapterImagesDuringScan)
+        }
+        if let old = original.extractTrickplayImages, extractTrickplayImages != old {
+            changes[.extractTrickplayImages] = .bool(extractTrickplayImages)
+        }
+        if let old = original.extractTrickplayImagesDuringScan, extractTrickplayImagesDuringScan != old {
+            changes[.extractTrickplayImagesDuringScan] = .bool(extractTrickplayImagesDuringScan)
+        }
+        if let old = original.saveTrickplayWithMedia, saveTrickplayWithMedia != old {
+            changes[.saveTrickplayWithMedia] = .bool(saveTrickplayWithMedia)
         }
         return changes
     }
@@ -502,18 +514,8 @@ private struct AdministrationLibraryScanningView: View {
                         }
                         .disabled(saving != nil || issue != nil)
                     }
-                    if original.extractChapterImages != nil || original.extractChapterImagesDuringScan != nil {
-                        Section("Images") {
-                            if original.extractChapterImages != nil {
-                                Toggle("Extract chapter images", isOn: $extractChapterImages)
-                                    .accessibilityIdentifier("admin.library.scanning.chapterImages")
-                            }
-                            if original.extractChapterImagesDuringScan != nil {
-                                Toggle("Extract chapter images during the library scan", isOn: $extractChapterImagesDuringScan)
-                                    .accessibilityIdentifier("admin.library.scanning.chapterImagesDuringScan")
-                            }
-                        }
-                        .disabled(saving != nil || issue != nil)
+                    if original.hasImageSettings {
+                        imagesSection(original)
                     }
                     if !edits.isEmpty {
                         Button("Discard Changes", role: .destructive) { present(original) }
@@ -539,12 +541,41 @@ private struct AdministrationLibraryScanningView: View {
         .onDisappear { saving?.cancel() }
     }
 
+    private func imagesSection(_ settings: AdministrationLibraryScanningSettings) -> some View {
+        Section("Images") {
+            if settings.extractTrickplayImages != nil {
+                Toggle("Enable trickplay image extraction", isOn: $extractTrickplayImages)
+                    .accessibilityIdentifier("admin.library.scanning.trickplay")
+            }
+            if settings.extractTrickplayImagesDuringScan != nil {
+                Toggle("Extract trickplay images during the library scan", isOn: $extractTrickplayImagesDuringScan)
+                    .accessibilityIdentifier("admin.library.scanning.trickplayDuringScan")
+            }
+            if settings.saveTrickplayWithMedia != nil {
+                Toggle("Save trickplay images into media folders", isOn: $saveTrickplayWithMedia)
+                    .accessibilityIdentifier("admin.library.scanning.trickplayWithMedia")
+            }
+            if settings.extractChapterImages != nil {
+                Toggle("Extract chapter images", isOn: $extractChapterImages)
+                    .accessibilityIdentifier("admin.library.scanning.chapterImages")
+            }
+            if settings.extractChapterImagesDuringScan != nil {
+                Toggle("Extract chapter images during the library scan", isOn: $extractChapterImagesDuringScan)
+                    .accessibilityIdentifier("admin.library.scanning.chapterImagesDuringScan")
+            }
+        }
+        .disabled(saving != nil || issue != nil)
+    }
+
     private func present(_ settings: AdministrationLibraryScanningSettings) {
         original = settings
         monitor = settings.monitor ?? false
         refreshDays = settings.refreshDays ?? 0
         extractChapterImages = settings.extractChapterImages ?? false
         extractChapterImagesDuringScan = settings.extractChapterImagesDuringScan ?? false
+        extractTrickplayImages = settings.extractTrickplayImages ?? false
+        extractTrickplayImagesDuringScan = settings.extractTrickplayImagesDuringScan ?? false
+        saveTrickplayWithMedia = settings.saveTrickplayWithMedia ?? false
         saved = false
     }
 
