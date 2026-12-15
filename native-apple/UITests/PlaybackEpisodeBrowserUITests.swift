@@ -660,7 +660,63 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         expectValue(successorAudio, on: audio)
     }
 
-    private func startStockPlexNextUp(at address: URL, autoplay: Bool = true, choosingJapanese: Bool = false) async throws
+    func testStockPlexNextUpKeepsExplicitPrimarySubtitlesOffAndCarriesAudio() async throws {
+        try await verifyStockPlexNextUpSubtitles(turnsOff: true)
+    }
+
+    func testStockPlexNextUpRendersTheSuccessorsSavedDefaultWhenSubtitlesAreUntouched() async throws {
+        try await verifyStockPlexNextUpSubtitles(turnsOff: false)
+    }
+
+    private func verifyStockPlexNextUpSubtitles(turnsOff: Bool) async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_NEXT_UP_SUBTITLE_OFF_URL")
+        let (app, first, next) = try await startStockPlexNextUp(at: address, choosingJapanese: true) { app, original in
+            let cue = try XCTUnwrap(original.cue)
+            self.expectCaption(cue, in: app)
+            if turnsOff {
+                let subtitles = app.buttons["playback.externalSubtitles"]
+                let off = app.buttons["Off"].firstMatch
+                self.openPlayerControl(subtitles, revealing: off, in: app)
+                self.tap(off)
+                self.expectValue("Off", on: subtitles)
+                XCTAssertTrue(app.staticTexts["playback.subtitleText"].waitForNonExistence(timeout: 5))
+            }
+        }
+        defer { app.terminate() }
+        _ = try await stockNextUpState(at: address, until: { events in
+            events.contains { $0.event == "stop-requested" && $0.item == first.id }
+        })
+        try await Task.sleep(for: .milliseconds(6_000))
+        let waiting = try await stockNextUpState(at: address)
+        XCTAssertEqual(waiting.filter { $0.event == "stop-requested" && $0.item == first.id }.count, 1)
+        let firstCaption = try XCTUnwrap(first.caption)
+        let successorCaption = try XCTUnwrap(next.caption)
+        XCTAssertNotEqual(firstCaption, successorCaption)
+        XCTAssertEqual(Set(waiting.filter { $0.event == "caption" }.map(\.item)), [firstCaption])
+        XCTAssertFalse(waiting.contains { $0.event == "stopped" && $0.item == first.id })
+        XCTAssertFalse(waiting.contains { $0.event == "part" && $0.item == next.part })
+        try await markStockNextUp(at: address, path: "fixture/next-up-release-stop")
+        let started = try await stockNextUpState(at: address, until: { events in
+            events.contains { $0.event == "playing" && $0.item == next.id }
+        })
+        try assertOneStockSuccessor(started, after: first, next: next, originalDuration: 96_000)
+        expectValue("Japanese", on: app.buttons["playback.audioTracks"])
+        let subtitles = app.buttons["playback.externalSubtitles"]
+        if turnsOff {
+            expectValue("Off", on: subtitles)
+            XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists)
+        } else {
+            expectValue("English", on: subtitles)
+            expectCaption(try XCTUnwrap(next.cue), in: app)
+        }
+        let completed = try await stockNextUpState(at: address)
+        let expectedCaptions = turnsOff ? [firstCaption] : [firstCaption, successorCaption]
+        XCTAssertEqual(Set(completed.filter { $0.event == "caption" }.map(\.item)), Set(expectedCaptions))
+        XCTAssertFalse(completed.contains { $0.event == "preference-write" })
+    }
+
+    private func startStockPlexNextUp(at address: URL, autoplay: Bool = true, choosingJapanese: Bool = false,
+                                     beforePreview: ((XCUIApplication, StockPlexEpisodeAudio.Episode) throws -> Void)? = nil) async throws
         -> (XCUIApplication, StockPlexEpisodeAudio.Episode, StockPlexEpisodeAudio.Episode) {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -683,6 +739,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             tap(japanese)
             expectValue("Japanese", on: audio)
         }
+        try beforePreview?(app, first)
         let countdown = app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch
         try await expectToolbar("Plex should expose a Next Up countdown on the real closing pictures.", timeout: 52) {
             countdown.exists

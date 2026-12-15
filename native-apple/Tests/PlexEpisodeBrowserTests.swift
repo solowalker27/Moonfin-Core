@@ -167,7 +167,8 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         let candidates = ["MOONFIN_STOCK_PLEX_EPISODE_EMBEDDED_CARRY_URL", "MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_CARRY_URL",
                           "MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_OFF_URL", "MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL",
                           "MOONFIN_STOCK_PLEX_NEXT_UP_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_HELD_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_REJECTED_URL",
-                          "MOONFIN_STOCK_PLEX_NEXT_UP_AUDIO_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_AMBIGUOUS_AUDIO_URL"]
+                          "MOONFIN_STOCK_PLEX_NEXT_UP_AUDIO_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_AMBIGUOUS_AUDIO_URL",
+                          "MOONFIN_STOCK_PLEX_NEXT_UP_SUBTITLE_OFF_URL"]
         let name = candidates.first { ProcessInfo.processInfo.environment[$0] != nil } ?? "MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL"
         let address = try fixture(name)
         let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")
@@ -309,8 +310,18 @@ final class PlexEpisodeBrowserTests: XCTestCase {
                                        expectedLanguage: "en", expectedMatchingTracks: 2)
     }
 
+    func testStockPlexNextUpKeepsPrimarySubtitlesOffAndDecodesTheChosenAudio() async throws {
+        try await verifyStockNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_NEXT_UP_SUBTITLE_OFF_URL", selectsJapanese: true,
+                                       expectedLanguage: "ja", expectedMatchingTracks: 1, selectsPrimaryOff: true)
+    }
+
+    func testStockPlexNextUpKeepsPrimarySubtitlesOffWithoutChangingSavedAudio() async throws {
+        try await verifyStockNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_NEXT_UP_SUBTITLE_OFF_URL", selectsJapanese: false,
+                                       expectedLanguage: "en", expectedMatchingTracks: 1, selectsPrimaryOff: true)
+    }
+
     private func verifyStockNextUpAudio(fixture name: String, selectsJapanese: Bool,
-                                       expectedLanguage: String, expectedMatchingTracks: Int) async throws {
+                                       expectedLanguage: String, expectedMatchingTracks: Int, selectsPrimaryOff: Bool = false) async throws {
         let address = try fixture(name)
         let initial = try await stockAudioReceipt(at: address)
         let from = try XCTUnwrap(initial.episodes.first)
@@ -340,6 +351,16 @@ final class PlexEpisodeBrowserTests: XCTestCase {
             original.selectAudioTrack(japanese.id)
             XCTAssertEqual(audioLanguage(in: original), "ja")
         }
+        if selectsPrimaryOff {
+            let authoredCue = try XCTUnwrap(from.cue)
+            try await wait("The original stock file must render its saved English sidecar before Off.") {
+                original.subtitleText == authoredCue
+            }
+            XCTAssertNotNil(original.selectedExternalSubtitle)
+            original.selectEmbeddedSubtitle(nil)
+            XCTAssertEqual(original.episodeTrackSelection.subtitle, .off)
+            XCTAssertNil(original.subtitleText)
+        }
         original.player.pause()
         await original.seekFromNavigation(to: 95.25)
         try await wait("The original file did not reach the Next Up source window.") {
@@ -351,8 +372,10 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         XCTAssertEqual(String(nextFile.part.partID), to.part)
         XCTAssertTrue(original.finishFromNextUp(display: .extended))
         let report = try XCTUnwrap(original.finishedReport)
-        XCTAssertEqual(report.audio(matching: oldFile), selectsJapanese ? japanese.episodeIdentity : nil)
-        XCTAssertNil(report.audio(matching: nextFile))
+        let selection = report.tracks(matching: oldFile)
+        XCTAssertEqual(selection?.audio, selectsJapanese ? japanese.episodeIdentity : nil)
+        XCTAssertEqual(selection?.subtitle, selectsPrimaryOff ? .off : nil)
+        XCTAssertNil(report.tracks(matching: nextFile))
         XCTAssertTrue(queue.finish(playbackID: queue.playbackID))
         let offer = try XCTUnwrap(queue.nextUp)
 
@@ -377,7 +400,7 @@ final class PlexEpisodeBrowserTests: XCTestCase {
             XCTFail("The fresh episode requires a confirmed original Plex Stop.")
             return
         }
-        XCTAssertTrue(queue.advance(offer, requiring: nextFile, carryingPlexAudio: report.audio(matching: oldFile)))
+        XCTAssertTrue(queue.advance(offer, requiring: nextFile, carryingPlexTracks: selection))
         let next = NativePlayerSession(request: queue.current, episodeTrackSelection: queue.plexNextUpTracks)
         defer { next.stop() }
         await next.start()
@@ -416,6 +439,14 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         XCTAssertNotEqual(successorStarts.first?.session, final[stop].session)
         XCTAssertEqual(final.filter { $0.event == "stopped" && $0.item == from.id }.count, 1)
         XCTAssertLessThan(stop, firstFile)
+        if selectsPrimaryOff {
+            XCTAssertNil(next.selectedExternalSubtitle)
+            XCTAssertNil(next.selectedEmbeddedSubtitle)
+            XCTAssertNil(next.subtitleText)
+            XCTAssertEqual(next.episodeTrackSelection.subtitle, .off)
+            let firstCaption = try XCTUnwrap(from.caption)
+            XCTAssertEqual(Set(final.filter { $0.event == "caption" }.map(\.item)), [firstCaption])
+        }
         XCTAssertFalse(final.contains { $0.event == "preference-write" })
         await next.stopAndWaitForReporting()
     }

@@ -632,7 +632,7 @@ struct QueuePlayerView: View {
             ),
                   queue.nextUp == prompt else { return }
             if afterPreviewCountdown, holdsNextUpForStillWatching(prompt) { return }
-            queue.advance(prompt, requiring: plexFile, carryingPlexAudio: stopReport.report.audio(matching: previousPlexFile))
+            queue.advance(prompt, requiring: plexFile, carryingPlexTracks: stopReport.report.tracks(matching: previousPlexFile))
         })
     }
 

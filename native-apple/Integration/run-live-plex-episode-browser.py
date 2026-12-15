@@ -280,7 +280,11 @@ def main():
                         help="Generate a short opening episode and trace the stock Next Up Stop boundary.")
     parser.add_argument("--next-up-audio", choices=("chosen", "ambiguous"),
                         help="Allow time for native audio selection before Next Up, optionally with two matching target tracks.")
+    parser.add_argument("--next-up-subtitle-default", action="store_true",
+                        help="Seed a visible selected English SRT on both Next Up episodes.")
     args = parser.parse_args()
+    if args.next_up_subtitle_default and not args.next_up:
+        parser.error("--next-up-subtitle-default requires --next-up")
     if args.next_up_audio and not args.next_up:
         parser.error("--next-up-audio requires --next-up")
     opening_duration = 96 if args.next_up_audio else 86
@@ -317,7 +321,7 @@ def main():
                 duration = 180 if args.carry_embedded else opening_duration if args.next_up and season == 1 else 120
                 create_episode_audio(output, color, tracks, embedded, duration=duration)
                 captions = {}
-                if args.subtitle_off or args.carry_subtitles:
+                if args.subtitle_off or args.carry_subtitles or args.next_up_subtitle_default:
                     captions["en"] = EPISODE_CUES[season]
                 if args.carry_subtitles:
                     captions["ja"] = CHOSEN_CUES[season]
@@ -388,7 +392,7 @@ def main():
                     detail = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
                     part = detail["Media"][0]["Part"][0]
                     record = {"id": str(episode), "season": str(season_id), "part": str(part["id"])}
-                    if args.subtitle_off or args.carry_subtitles:
+                    if args.subtitle_off or args.carry_subtitles or args.next_up_subtitle_default:
                         record.update(fixture_captions(upstream, episode, part, season["index"], args.carry_subtitles))
                         if season["index"] == 2 and args.carry_subtitles == "unavailable":
                             unavailable_caption = next(track["route"] for track in record["alternates"] if not track["forced"])

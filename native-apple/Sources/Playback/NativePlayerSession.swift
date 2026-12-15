@@ -76,7 +76,7 @@ final class NativePlayerSession {
     private(set) var isFinished = false
     private(set) var nextUpWindow = PlaybackNextUpWindow.outside
     private var finishedPlexNextUpFile: PlexDirectEpisodeFile?
-    private var finishedPlexNextUpAudio: PlaybackEpisodeTrackIdentity?
+    private var finishedPlexNextUpTracks: PlaybackEpisodeTrackSelection?
     var verifiedPlexNextUpFile: PlexDirectEpisodeFile? {
         #if os(iOS)
         if isFinished { return finishedPlexNextUpFile }
@@ -93,7 +93,7 @@ final class NativePlayerSession {
 
     var finishedReport: PlaybackFinishReport? {
         guard isFinished, let reportTask else { return nil }
-        return PlaybackFinishReport(stop: reportTask, plexFile: finishedPlexNextUpFile, plexAudio: finishedPlexNextUpAudio)
+        return PlaybackFinishReport(stop: reportTask, plexFile: finishedPlexNextUpFile, plexTracks: finishedPlexNextUpTracks)
     }
     private(set) var isCinemaPrerollPlaying = false
     private(set) var prompt: Prompt?
@@ -1370,7 +1370,7 @@ final class NativePlayerSession {
         generation += 1
         nextUpWindow = .outside
         finishedPlexNextUpFile = nil
-        finishedPlexNextUpAudio = nil
+        finishedPlexNextUpTracks = nil
         cancelLiveRecoveryWatch()
         liveRecoveryWork?.cancel()
         liveRecoveryWork = nil
@@ -2690,7 +2690,11 @@ final class NativePlayerSession {
         }
         cancelAudiobookSleep()
         finishedPlexNextUpFile = verifiedPlexNextUpFile
-        finishedPlexNextUpAudio = finishedPlexNextUpFile == nil ? nil : episodeTrackSelection.audio
+        if finishedPlexNextUpFile != nil {
+            var tracks = episodeTrackSelection
+            if tracks.subtitle != .off { tracks.subtitle = nil }
+            finishedPlexNextUpTracks = tracks.isEmpty ? nil : tracks
+        }
         isFinished = true
         nextUpWindow = .outside
         liveTVTimeShift = nil

@@ -80,11 +80,11 @@ struct PlaybackNextUpPreview {
 struct PlaybackFinishReport {
     let stop: Task<Bool, Never>
     let plexFile: PlexDirectEpisodeFile?
-    let plexAudio: PlaybackEpisodeTrackIdentity?
+    let plexTracks: PlaybackEpisodeTrackSelection?
 
-    func audio(matching file: PlexDirectEpisodeFile?) -> PlaybackEpisodeTrackIdentity? {
+    func tracks(matching file: PlexDirectEpisodeFile?) -> PlaybackEpisodeTrackSelection? {
         guard let file, file == plexFile else { return nil }
-        return plexAudio
+        return plexTracks
     }
 }
 
@@ -117,7 +117,7 @@ struct PlaybackQueue {
     private(set) var playbackID = UUID()
     private var isFinished = false
     private var nextUpDismissed = false
-    private var plexNextUpPlayback: (file: PlexDirectEpisodeFile, audio: PlaybackEpisodeTrackIdentity?)?
+    private var plexNextUpPlayback: (file: PlexDirectEpisodeFile, tracks: PlaybackEpisodeTrackSelection?)?
 
     init(request: PlaybackRequest, prerolls: [PlaybackRequest] = []) {
         items = (prerolls + [request]).map(Entry.init(request:))
@@ -140,10 +140,7 @@ struct PlaybackQueue {
         request.requiredPlexNextUpFile = plexNextUpPlayback?.file
         return request
     }
-    var plexNextUpTracks: PlaybackEpisodeTrackSelection? {
-        guard let audio = plexNextUpPlayback?.audio else { return nil }
-        return PlaybackEpisodeTrackSelection(audio: audio)
-    }
+    var plexNextUpTracks: PlaybackEpisodeTrackSelection? { plexNextUpPlayback?.tracks }
 
     var previous: PlaybackRequest? { position > 0 ? items[position - 1].request : nil }
     var upcoming: [PlaybackRequest] { upcomingEntries.map(\.request) }
@@ -232,10 +229,10 @@ struct PlaybackQueue {
 
     @discardableResult
     mutating func advance(_ prompt: NextUp, requiring file: PlexDirectEpisodeFile? = nil,
-                          carryingPlexAudio audio: PlaybackEpisodeTrackIdentity? = nil) -> Bool {
+                          carryingPlexTracks tracks: PlaybackEpisodeTrackSelection? = nil) -> Bool {
         guard nextUp == prompt, file == nil || upcomingEntries.first?.request.plexDirectEpisodeFile == file,
               playUpcoming(at: 0) else { return false }
-        plexNextUpPlayback = file.map { ($0, audio) }
+        plexNextUpPlayback = file.map { ($0, tracks) }
         return true
     }
 
