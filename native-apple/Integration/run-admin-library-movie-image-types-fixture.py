@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve scoped Movie or Series image offers and verify only the selected Limit toggles."""
+"""Serve scoped Movie, Series or Season image offers and verify only the selected Limit toggles."""
 
 import argparse
 from copy import deepcopy
@@ -24,6 +24,13 @@ def configured_row(emby, scope):
                        {"Type": "Banner", "Limit": None, "MinWidth": 300}])
     if emby and scope == "Series":
         images.append({"Type": "Disc", "Limit": 2, "MinWidth": 330})
+    if scope == "Season":
+        images[2] = {"Type": "Banner", "Limit": -2, "MinWidth": 230}
+        images = images[:4] + [
+            {"Type": "Disc", "Limit": 2, "MinWidth": 330},
+            {"Type": "Art", "Limit": 3, "MinWidth": 310},
+            {"Type": "Logo", "Limit": 4, "MinWidth": 640},
+        ]
     return {**deepcopy(BASE["MOVIE"]), "Type": scope, "ImageFetcherOrder": [BASE["TMDB"], None, BASE["RETIRED"]], "ImageOptions": images}
 
 
@@ -78,34 +85,33 @@ class LibraryImageTypes:
                     self.options_rejected.append("Unexpected scoped image-type catalog request")
                     return self.reply({}, 403)
                 self.events.append("catalog")
-                supported = ["Primary", "Backdrop", "Logo", "Thumb"]
-                if self.prefix:
-                    supported += ["Banner", "Art"]
-                    if self.scope == "Movie":
-                        supported.append("Disc")
+                movie_types = ["Primary", "Backdrop", "Logo", "Thumb"] + (["Banner", "Art", "Disc"] if self.prefix else [])
                 defaults = [("Backdrop", 1, 1280), ("Art", 0, 0), ("Disc", 0, 0), ("Primary", 1, 0),
                             ("Banner", 0, 0), ("Thumb", 1, 0), ("Logo", 1, 0)]
-                names = [BASE["TMDB"]]
-                if self.scope == "Series" and self.prefix:
-                    names = [BASE["TVDB"], "FanArt", BASE["TMDB"], BASE["OMDB"]]
-                scoped = {"Type": self.scope, "SupportedImageTypes": supported,
-                          "DefaultImageOptions": [{"Type": name, "Limit": limit, "MinWidth": width} for name, limit, width in defaults],
-                          "ImageFetchers": [{"Name": name, "DefaultEnabled": True} for name in names]}
                 if self.scope == "Movie":
-                    siblings = [{"Type": "Trailer", "SupportedImageTypes": ["Primary", "BoxRear"], "ImageFetchers": [{"Name": "Trailer Art"}]}]
-                else:
-                    season = [BASE["TVDB"], "FanArt", BASE["TMDB"]] if self.prefix else [BASE["TMDB"]]
-                    episode = [BASE["TVDB"], BASE["TMDB"], BASE["OMDB"], "Image Capture"] if self.prefix else [
-                        BASE["TMDB"], BASE["OMDB"], "Embedded Image Extractor", "Screen Grabber"
-                    ]
-                    siblings = [
-                        {"Type": "Season", "SupportedImageTypes": ["Primary", "Banner", "Backdrop", "Thumb"] if self.prefix else ["Primary"],
-                         "ImageFetchers": [{"Name": name, "DefaultEnabled": True} for name in season],
-                         "DefaultImageOptions": [{"Type": "Thumb", "Limit": 0, "MinWidth": 0}]},
-                        {"Type": "Episode", "SupportedImageTypes": ["Primary"],
-                         "ImageFetchers": [{"Name": name, "DefaultEnabled": True} for name in episode]},
-                    ]
-                return self.reply({"TypeOptions": [*siblings, scoped]})
+                    movie = {"Type": "Movie", "SupportedImageTypes": movie_types,
+                             "DefaultImageOptions": [
+                                 {"Type": name, "Limit": limit, "MinWidth": width} for name, limit, width in defaults
+                             ],
+                             "ImageFetchers": [{"Name": BASE["TMDB"], "DefaultEnabled": True}]}
+                    trailer = {"Type": "Trailer", "SupportedImageTypes": ["Primary", "BoxRear"], "ImageFetchers": [{"Name": "Trailer Art"}]}
+                    return self.reply({"TypeOptions": [trailer, movie]})
+                series_types = ["Primary", "Backdrop", "Logo", "Thumb"] + (["Banner", "Art"] if self.prefix else [])
+                series_names = [BASE["TVDB"], "FanArt", BASE["TMDB"], BASE["OMDB"]] if self.prefix else [BASE["TMDB"]]
+                series = {"Type": "Series", "SupportedImageTypes": series_types,
+                          "DefaultImageOptions": [{"Type": name, "Limit": limit, "MinWidth": width} for name, limit, width in defaults],
+                          "ImageFetchers": [{"Name": name, "DefaultEnabled": True} for name in series_names]}
+                season_names = [BASE["TVDB"], "FanArt", BASE["TMDB"]] if self.prefix else [BASE["TMDB"]]
+                season = {"Type": "Season", "SupportedImageTypes": ["Primary", "Banner", "Backdrop", "Thumb"] if self.prefix else ["Primary"],
+                          "ImageFetchers": [{"Name": name, "DefaultEnabled": True} for name in season_names],
+                          "DefaultImageOptions": [{"Type": name, "Limit": limit, "MinWidth": width}
+                                                  for name, limit, width in [("Backdrop", 0, 1280), ("Primary", 1, 0), ("Banner", 0, 0), ("Thumb", 0, 0)]]}
+                episode_names = [BASE["TVDB"], BASE["TMDB"], BASE["OMDB"], "Image Capture"] if self.prefix else [
+                    BASE["TMDB"], BASE["OMDB"], "Embedded Image Extractor", "Screen Grabber"
+                ]
+                episode = {"Type": "Episode", "SupportedImageTypes": ["Primary"],
+                           "ImageFetchers": [{"Name": name, "DefaultEnabled": True} for name in episode_names]}
+                return self.reply({"TypeOptions": [season, episode, series]})
         return super().do_GET()
 
     def do_POST(self):
@@ -115,6 +121,7 @@ class LibraryImageTypes:
             return super().do_POST()
         with self.lock:
             if (target.path != self.prefix + path or target.query or not self.is_admin() or self.revoked
+                    or (self.scope == "Season" and not self.prefix)
                     or len(self.options_writes) >= 2 or self.headers.get("Cache-Control") != "no-store"
                     or self.headers.get_content_type() != "application/json"):
                 self.options_rejected.append("Unexpected Movie image-type mutation or replay")
@@ -128,8 +135,8 @@ class LibraryImageTypes:
             enabled = bool(self.options_writes)
             edited = {"Primary": 1 if enabled else 0}
             if enabled:
-                edited["Logo"] = 1
-                if self.prefix:
+                edited["Banner" if self.scope == "Season" else "Logo"] = 1
+                if self.prefix and self.scope != "Season":
                     edited["Art"] = 1
             for image in type_row["ImageOptions"]:
                 if image["Type"] in edited:
@@ -154,7 +161,7 @@ class Jellyfin(LibraryImageTypes, BASE["Jellyfin"]):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=["emby", "jellyfin"], required=True)
-    parser.add_argument("--scope", choices=["movie", "series"], default="movie")
+    parser.add_argument("--scope", choices=["movie", "series", "season"], default="movie")
     args = parser.parse_args()
     is_emby = args.provider == "emby"
     handler = Emby if is_emby else Jellyfin
@@ -162,16 +169,21 @@ if __name__ == "__main__":
     rows = [{"Type": "Trailer", "ImageFetchers": ["Trailer artwork"], "ImageFetcherOrder": ["Trailer priority"],
              "ImageOptions": [{"Type": "Primary", "Limit": 3, "MinWidth": 222}],
              "MetadataFetchers": ["Trailer metadata"], "MetadataFetcherOrder": ["Trailer metadata priority"]}]
-    if args.scope == "series":
-        handler.scope = "Series"
+    if args.scope in ("series", "season"):
+        handler.scope = args.scope.capitalize()
         handler.libraries[0].update({"ItemId": "fixture+series", "Name": "Fixture Series", "CollectionType": "tvshows"})
-        rows[0].update({"Type": "Season", "ImageFetchers": [BASE["TMDB"]]})
+        if args.scope == "series":
+            rows[0].update({"Type": "Season", "ImageFetchers": [BASE["TMDB"]]})
+        else:
+            rows[0].update({"Type": "Series", "ImageFetchers": [BASE["TMDB"]],
+                            "ImageOptions": [{"Type": "Banner", "Limit": 8, "MinWidth": 600},
+                                             {"Type": "Backdrop", "Limit": 11, "MinWidth": 1280}]})
         rows.append({"Type": "Episode", "ImageFetchers": [BASE["OMDB"]], "ImageFetcherOrder": ["Episode priority"],
                      "MetadataFetchers": ["Episode metadata"], "MetadataFetcherOrder": [None, "Episode priority"],
                      "ImageOptions": [{"Type": "Primary", "Limit": 7, "MinWidth": 960, "FutureImage": [None, 2]}],
                      "FutureEpisode": [None, "keep"]})
-    if is_emby:
-        rows.append(configured_row(True, handler.scope))
+    if is_emby or args.scope == "season":
+        rows.append(configured_row(is_emby, handler.scope))
     handler.libraries[0]["LibraryOptions"]["TypeOptions"] = rows
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         print(f"MOONFIN_ADMIN_LIBRARY_{args.scope.upper()}_IMAGE_TYPES_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}{handler.prefix}", flush=True)

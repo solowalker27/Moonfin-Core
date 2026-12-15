@@ -2427,9 +2427,16 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testSeasonImageTypesUseOnlyTheCurrentEmbySeasonOffers() async throws {
+        try await verifyLibraryImageTypeToggles(scope: "Season", id: "fixture+series")
+    }
+
+    @MainActor
     private func verifyLibraryImageTypeToggles(scope: String, id: String) async throws {
         let environment = ProcessInfo.processInfo.environment
         let series = scope == "Series"
+        let season = scope == "Season"
+        let television = series || season
         let prefix = "MOONFIN_ADMIN_LIBRARY_\(scope.uppercased())_IMAGE_TYPES"
         guard let raw = environment["\(prefix)_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
@@ -2511,29 +2518,45 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         openAdmin(in: app)
         tap(app.buttons["Manage Libraries"].firstMatch, in: app)
         XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
-        tap(app.buttons.containing(.staticText, identifier: series ? "Fixture Series" : "Fixture Movies").firstMatch, in: app)
+        tap(app.buttons.containing(.staticText, identifier: television ? "Fixture Series" : "Fixture Movies").firstMatch, in: app)
         tap(app.buttons["admin.library.artworkFetchers"].firstMatch, in: app)
-        XCTAssertTrue(app.navigationBars["\(scope) Artwork Downloaders"].waitForExistence(timeout: 10))
         let entry = app.buttons[group].firstMatch
-        guard entry.waitForExistence(timeout: 10) else {
-            return XCTFail("\(scope) artwork should offer its separate advertised image-type switches.")
-        }
-        if series {
+        if television {
+            XCTAssertTrue(app.navigationBars["Series Artwork Downloaders"].waitForExistence(timeout: 10))
+            XCTAssertTrue(entry.waitForExistence(timeout: 10))
             let picker = app.segmentedControls["admin.library.artworkFetchers.scope"]
             let episodeOffer = emby ? "Image Capture" : "Screen Grabber"
-            for (child, provider) in [("Season", "TheMovieDb"), ("Episode", episodeOffer)] {
-                tap(picker.buttons[child], in: app)
-                XCTAssertTrue(app.navigationBars["\(child) Artwork Downloaders"].waitForExistence(timeout: 10))
-                XCTAssertTrue(app.switches["admin.library.artworkFetchers.\(provider)"].waitForExistence(timeout: 10))
+            tap(picker.buttons["Episode"], in: app)
+            XCTAssertTrue(app.navigationBars["Episode Artwork Downloaders"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.switches["admin.library.artworkFetchers.\(episodeOffer)"].waitForExistence(timeout: 10))
+            XCTAssertFalse(entry.exists)
+            tap(picker.buttons["Season"], in: app)
+            XCTAssertTrue(app.navigationBars["Season Artwork Downloaders"].waitForExistence(timeout: 10))
+            let seasonOffer = emby ? "FanArt" : "TheMovieDb"
+            XCTAssertTrue(app.switches["admin.library.artworkFetchers.\(seasonOffer)"].waitForExistence(timeout: 10))
+            if !emby {
                 XCTAssertFalse(entry.exists)
+                if season {
+                    let untouched = try await state()
+                    XCTAssertTrue(untouched.posts.isEmpty && untouched.rejected.isEmpty && untouched.otherWrites.isEmpty)
+                    return
+                }
             }
-            tap(picker.buttons["Series"], in: app)
-            XCTAssertTrue(app.navigationBars["Series Artwork Downloaders"].waitForExistence(timeout: 10))
+            if series {
+                tap(picker.buttons["Series"], in: app)
+                XCTAssertTrue(app.navigationBars["Series Artwork Downloaders"].waitForExistence(timeout: 10))
+            }
+        } else {
+            XCTAssertTrue(app.navigationBars["Movie Artwork Downloaders"].waitForExistence(timeout: 10))
+        }
+        guard entry.waitForExistence(timeout: 10) else {
+            return XCTFail("\(scope) artwork should offer its separate advertised image-type switches.")
         }
         tap(entry, in: app)
         XCTAssertTrue(app.navigationBars["\(scope) Image Types"].waitForExistence(timeout: 10))
         let primary = app.switches["\(group).Primary"].firstMatch
-        let logo = app.switches["\(group).Logo"].firstMatch
+        let secondaryType = season ? "Banner" : "Logo"
+        let secondary = app.switches["\(group).\(secondaryType)"].firstMatch
         let thumb = app.switches["\(group).Thumb"].firstMatch
         let art = app.switches["\(group).Art"].firstMatch
         let disc = app.switches["\(group).Disc"].firstMatch
@@ -2545,22 +2568,23 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         let changed = app.staticTexts["\(scope) Image Types Changed on the Server"]
         XCTAssertTrue(primary.waitForExistence(timeout: 10))
         XCTAssertTrue(inherited.exists)
-        XCTAssertEqual(thumb.value as? String, "1")
+        XCTAssertEqual(thumb.value as? String, season ? "0" : "1")
         XCTAssertFalse(thumb.isEnabled)
         XCTAssertFalse(app.switches["\(group).Backdrop"].exists || app.switches["\(group).BoxRear"].exists)
-        XCTAssertEqual(art.exists, emby)
-        XCTAssertEqual(disc.exists, emby && !series)
+        XCTAssertEqual(art.exists, emby && !season)
+        XCTAssertEqual(disc.exists, emby && !television)
         XCTAssertEqual(malformed.exists, emby)
         if emby {
-            XCTAssertFalse(app.switches["\(group).Banner"].exists)
-            if !series {
+            if season { XCTAssertFalse(app.switches["\(group).Logo"].exists) }
+            else { XCTAssertFalse(app.switches["\(group).Banner"].exists) }
+            if !television {
                 XCTAssertFalse(disc.isEnabled)
                 XCTAssertEqual(disc.value as? String, "0")
             }
         } else {
-            XCTAssertFalse(primary.isEnabled || logo.isEnabled || save.isEnabled)
+            XCTAssertFalse(primary.isEnabled || secondary.isEnabled || save.isEnabled)
             XCTAssertEqual(primary.value as? String, "1")
-            XCTAssertEqual(logo.value as? String, "1")
+            XCTAssertEqual(secondary.value as? String, "1")
             let defaults = try await state()
             XCTAssertNil(defaults.libraries.first?.options.row(scope))
             XCTAssertTrue(defaults.posts.isEmpty)
@@ -2570,11 +2594,11 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
             await fulfillment(of: [ready], timeout: 10)
         }
         XCTAssertEqual(primary.value as? String, "1")
-        XCTAssertEqual(logo.value as? String, "0")
+        XCTAssertEqual(secondary.value as? String, "0")
         XCTAssertFalse(save.isEnabled)
         let initial = try await state()
         XCTAssertEqual(initial.libraries.first?.options.row(scope)?.image("Primary")?.limit, 4)
-        XCTAssertEqual(initial.libraries.first?.options.row(scope)?.image("Logo")?.limit, -2)
+        XCTAssertEqual(initial.libraries.first?.options.row(scope)?.image(secondaryType)?.limit, -2)
 
         @MainActor func setSwitch(_ control: XCUIElement, enabled: Bool) async throws {
             let target = enabled ? "1" : "0"
@@ -2608,7 +2632,7 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         let configured = try XCTUnwrap(captured.options.row(scope))
         XCTAssertEqual(captured.id, id)
         XCTAssertEqual(configured.image("Primary"), Options.Row.Image(type: "Primary", limit: 0, width: 360))
-        XCTAssertEqual(configured.image("Logo"), Options.Row.Image(type: "Logo", limit: -2, width: 230))
+        XCTAssertEqual(configured.image(secondaryType), Options.Row.Image(type: secondaryType, limit: -2, width: 230))
         XCTAssertEqual(configured.image("Backdrop"), Options.Row.Image(type: "Backdrop", limit: 3, width: 960))
         XCTAssertEqual(configured.image("BoxRear"), initial.libraries.first?.options.row(scope)?.image("BoxRear"))
         XCTAssertNil(configured.image("Thumb"))
@@ -2616,7 +2640,7 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         XCTAssertEqual(configured.artworkOrder.first, "Fresh artwork priority")
         XCTAssertEqual(configured.metadata.last, "Fresh metadata provider")
         XCTAssertEqual(configured.metadataOrder.first, "Fresh metadata priority")
-        for sibling in series ? ["Season", "Episode"] : ["Trailer"] {
+        for sibling in television ? [series ? "Season" : "Series", "Episode"] : ["Trailer"] {
             let original = try XCTUnwrap(initial.libraries.first?.options.row(sibling))
             XCTAssertEqual(captured.options.row(sibling), original)
         }
@@ -2625,8 +2649,8 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         XCTAssertEqual(first.libraries.last, initial.libraries.last)
 
         try await setSwitch(primary, enabled: true)
-        try await setSwitch(logo, enabled: true)
-        if emby { try await setSwitch(art, enabled: true) }
+        try await setSwitch(secondary, enabled: true)
+        if emby && !season { try await setSwitch(art, enabled: true) }
         tap(save, in: app)
         XCTAssertTrue(saved.waitForExistence(timeout: 10))
         let second = try await state()
@@ -2634,14 +2658,19 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         XCTAssertEqual(second.posts.count, 2)
         let final = try XCTUnwrap(second.posts.last?.options.row(scope))
         XCTAssertEqual(final.image("Primary"), Options.Row.Image(type: "Primary", limit: 1, width: 360))
-        XCTAssertEqual(final.image("Logo"), Options.Row.Image(type: "Logo", limit: 1, width: 230))
-        if emby { XCTAssertEqual(final.image("Art"), Options.Row.Image(type: "Art", limit: 1, width: 310)) }
+        XCTAssertEqual(final.image(secondaryType), Options.Row.Image(type: secondaryType, limit: 1, width: 230))
+        if emby && !season { XCTAssertEqual(final.image("Art"), Options.Row.Image(type: "Art", limit: 1, width: 310)) }
         XCTAssertEqual(final.image("Backdrop"), configured.image("Backdrop"))
-        if emby && series {
+        if emby && television {
             XCTAssertEqual(final.image("Disc"), initial.libraries.first?.options.row(scope)?.image("Disc"))
             XCTAssertEqual(final.image("Disc")?.limit, 2)
         }
-        XCTAssertEqual(final.image("Banner"), configured.image("Banner"))
+        if !season { XCTAssertEqual(final.image("Banner"), configured.image("Banner")) }
+        if season {
+            for hidden in ["Art", "Logo"] {
+                XCTAssertEqual(final.image(hidden), initial.libraries.first?.options.row(scope)?.image(hidden))
+            }
+        }
         XCTAssertEqual(final.image("BoxRear"), configured.image("BoxRear"))
         XCTAssertNil(final.image("Thumb"))
         XCTAssertEqual(final.artworkOrder, configured.artworkOrder)

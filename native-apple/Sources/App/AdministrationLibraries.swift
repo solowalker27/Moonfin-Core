@@ -260,6 +260,7 @@ struct AdministrationLibraryDownloaderSettings: Sendable {
     fileprivate struct Offer {
         let providers: [AdministrationLibraryDownloader]
         let offersBackdrop: Bool
+        let offersImageTypes: Bool
     }
 
     fileprivate typealias Catalog = [AdministrationLibraryDownloaderScope: Offer]
@@ -278,6 +279,7 @@ struct AdministrationLibraryDownloaderSettings: Sendable {
     let providers: [AdministrationLibraryDownloader]
     let canEdit: Bool
     let offersBackdrop: Bool
+    let offersImageTypes: Bool
     fileprivate let accountID: String
     fileprivate let enabled: [String]
     fileprivate let fields: [Field: Data]
@@ -295,6 +297,7 @@ struct AdministrationLibraryDownloaderSettings: Sendable {
         availableScopes = scope.selectableScopes.filter { catalog[$0] != nil }
         canEdit = typeOptions.hasStoredRow
         offersBackdrop = offer.offersBackdrop
+        offersImageTypes = offer.offersImageTypes
         let rawFields = try AdministrationConfigurationDocument.fragments([kind.enabledField, kind.orderField], in: typeOptions.options)
         fields = rawFields
         let storedOrder = rawFields[kind.orderField].flatMap { try? JSONDecoder().decode([String?].self, from: $0) }
@@ -638,7 +641,7 @@ extension ServerAdministrationClient {
 
     func libraryBackdropSettings(for library: AdministrationLibrary, scope: AdministrationLibraryDownloaderScope,
                                  isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryBackdropSettings {
-        guard supportsBackdropScope(scope, for: library) else { throw AdministrationConfigurationError.unsupported }
+        guard supportsImageOptionsScope(scope, for: library) else { throw AdministrationConfigurationError.unsupported }
         let document = try await readLibraryOptionsDocument(for: library, isCurrent: isCurrent)
         let type = try AdministrationLibraryTypeOptions(scope, in: document.options)
         let backdrop = try AdministrationLibraryTypeOptions(type: "Backdrop", arrayKey: "ImageOptions", in: type.options)
@@ -650,7 +653,7 @@ extension ServerAdministrationClient {
     func saveLibraryBackdropSettings(_ selections: [AdministrationLibraryImageOptionField: Int32], from previous: AdministrationLibraryBackdropSettings,
                                    isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryBackdropSettings {
         let scope = previous.scope
-        guard supportsBackdropScope(scope, for: previous.library), previous.canEdit else {
+        guard supportsImageOptionsScope(scope, for: previous.library), previous.canEdit else {
             throw AdministrationConfigurationError.unsupported
         }
         guard previous.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
@@ -698,11 +701,11 @@ extension ServerAdministrationClient {
 
     func libraryImageTypeSettings(for library: AdministrationLibrary, scope: AdministrationLibraryDownloaderScope,
                                   isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryImageTypeSettings {
-        guard downloaderScope(for: library) == scope else { throw AdministrationConfigurationError.unsupported }
+        guard supportsImageOptionsScope(scope, for: library) else { throw AdministrationConfigurationError.unsupported }
         let document = try await readLibraryOptionsDocument(for: library, isCurrent: isCurrent)
         let typeOptions = try AdministrationLibraryTypeOptions(scope, in: document.options)
         let catalog = try await libraryImageOptionsCatalog(scope, isCurrent: isCurrent)
-        let advertised = Self.advertisedImageTypes(catalog.types)
+        let advertised = Self.advertisedImageTypes(catalog.types, for: scope)
         guard !advertised.isEmpty else { throw AdministrationConfigurationError.unsupported }
         return AdministrationLibraryImageTypeSettings(document.library, scope: scope, accountID: currentAccountID, typeOptions: typeOptions,
                                                     catalog: catalog.row, advertised: advertised)
@@ -711,7 +714,7 @@ extension ServerAdministrationClient {
     func saveLibraryImageTypeSettings(_ selections: [AdministrationLibraryImageType: Bool], from previous: AdministrationLibraryImageTypeSettings,
                                     isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryImageTypeSettings {
         let scope = previous.scope
-        guard downloaderScope(for: previous.library) == scope,
+        guard supportsImageOptionsScope(scope, for: previous.library),
               selections.keys.allSatisfy({ previous.limits[$0] != nil }) else {
             throw AdministrationConfigurationError.unsupported
         }
@@ -725,7 +728,7 @@ extension ServerAdministrationClient {
         } catch AdministrationConfigurationError.unsupported {
             throw AdministrationConfigurationError.changed
         }
-        let advertised = Self.advertisedImageTypes(catalog.types)
+        let advertised = Self.advertisedImageTypes(catalog.types, for: scope)
         guard edits.keys.allSatisfy({ advertised.contains($0) }) else { throw AdministrationConfigurationError.changed }
         let current = try await readLibraryOptionsDocument(for: previous.library, isCurrent: isCurrent)
         var typeOptions = try AdministrationLibraryTypeOptions(scope, in: current.options)
@@ -763,10 +766,21 @@ extension ServerAdministrationClient {
         }
     }
 
-    private static func advertisedImageTypes(_ types: [String]) -> [AdministrationLibraryImageType] {
-        AdministrationLibraryImageType.allCases.filter { type in
-            types.contains(where: { $0.utf8.elementsEqual(type.rawValue.utf8) })
+    private static func advertisedImageTypes(_ types: [String], for scope: AdministrationLibraryDownloaderScope)
+        -> [AdministrationLibraryImageType] {
+        let candidates: [AdministrationLibraryImageType]
+        switch scope {
+        case .movie, .series: candidates = AdministrationLibraryImageType.allCases
+        case .season: candidates = [.primary, .banner, .thumb]
+        case .episode: return []
         }
+        let advertised = candidates.filter { type in types.contains { $0.utf8.elementsEqual(type.rawValue.utf8) } }
+        if scope == .season, advertised == [.primary], !Self.advertisesBackdrop(types) { return [] }
+        return advertised
+    }
+
+    private static func advertisesBackdrop(_ types: [String]) -> Bool {
+        types.contains { $0.utf8.elementsEqual("Backdrop".utf8) }
     }
 
     private func libraryImageOptionsCatalog(_ scope: AdministrationLibraryDownloaderScope,
@@ -783,7 +797,7 @@ extension ServerAdministrationClient {
     private func libraryBackdropDefaults(_ scope: AdministrationLibraryDownloaderScope,
                                          isCurrent: @escaping CurrentScope) async throws -> [AdministrationLibraryImageOptionField: Data] {
         let catalog = try await libraryImageOptionsCatalog(scope, isCurrent: isCurrent)
-        guard catalog.types.contains(where: { $0.utf8.elementsEqual("Backdrop".utf8) }) else {
+        guard Self.advertisesBackdrop(catalog.types) else {
             throw AdministrationConfigurationError.unsupported
         }
         let backdrop = try AdministrationLibraryTypeOptions(type: "Backdrop", arrayKey: "DefaultImageOptions", in: catalog.row)
@@ -800,7 +814,7 @@ extension ServerAdministrationClient {
         }
     }
 
-    func supportsBackdropScope(_ scope: AdministrationLibraryDownloaderScope, for library: AdministrationLibrary) -> Bool {
+    func supportsImageOptionsScope(_ scope: AdministrationLibraryDownloaderScope, for library: AdministrationLibrary) -> Bool {
         let primary = downloaderScope(for: library)
         return primary == scope || (isEmby && primary == .series && scope == .season)
     }
@@ -899,8 +913,8 @@ extension ServerAdministrationClient {
                       && $0.name.rangeOfCharacter(from: .controlCharacters) == nil }),
                   Set(providers.map { $0.name.lowercased() }).count == providers.count else { continue }
             let imageTypes = row.options["SupportedImageTypes"] as? [String] ?? []
-            let offersBackdrop = imageTypes.contains { $0.utf8.elementsEqual("Backdrop".utf8) }
-            catalog[candidate] = .init(providers: providers, offersBackdrop: offersBackdrop)
+            catalog[candidate] = .init(providers: providers, offersBackdrop: Self.advertisesBackdrop(imageTypes),
+                                       offersImageTypes: !Self.advertisedImageTypes(imageTypes, for: candidate).isEmpty)
         }
         return catalog
     }

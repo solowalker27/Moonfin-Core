@@ -838,13 +838,20 @@ private struct AdministrationLibraryImageTypesView: View {
         }
 
         func title(for scope: AdministrationLibraryDownloaderScope) -> LocalizedStringResource {
-            let series = scope == .series
-            return switch self {
-            case .permission: "Administrator Access Required"
-            case .changed: series ? "Series Image Types Changed on the Server" : "Movie Image Types Changed on the Server"
-            case .unconfirmed: series ? "The server did not confirm the series image types." : "The server did not confirm the movie image types."
-            case .unavailable: series ? "Series Image Types Are Unavailable" : "Movie Image Types Are Unavailable"
-            case .failed: series ? "Couldn’t Load Series Image Types" : "Couldn’t Load Movie Image Types"
+            switch (self, scope) {
+            case (.permission, _): "Administrator Access Required"
+            case (.changed, .season): "Season Image Types Changed on the Server"
+            case (.changed, .series): "Series Image Types Changed on the Server"
+            case (.changed, _): "Movie Image Types Changed on the Server"
+            case (.unconfirmed, .season): "The server did not confirm the season image types."
+            case (.unconfirmed, .series): "The server did not confirm the series image types."
+            case (.unconfirmed, _): "The server did not confirm the movie image types."
+            case (.unavailable, .season): "Season Image Types Are Unavailable"
+            case (.unavailable, .series): "Series Image Types Are Unavailable"
+            case (.unavailable, _): "Movie Image Types Are Unavailable"
+            case (.failed, .season): "Couldn’t Load Season Image Types"
+            case (.failed, .series): "Couldn’t Load Series Image Types"
+            case (.failed, _): "Couldn’t Load Movie Image Types"
             }
         }
     }
@@ -863,7 +870,11 @@ private struct AdministrationLibraryImageTypesView: View {
     @State private var saving: Task<Void, Never>?
 
     private var title: LocalizedStringResource {
-        scope == .series ? "Series Image Types" : "Movie Image Types"
+        switch scope {
+        case .season: "Season Image Types"
+        case .series: "Series Image Types"
+        default: "Movie Image Types"
+        }
     }
 
     var body: some View {
@@ -884,8 +895,11 @@ private struct AdministrationLibraryImageTypesView: View {
                     }
                 }
                 if saved && draft.isEmpty {
-                    if scope == .series { Label("Series Image Types Saved", systemImage: "checkmark.circle") }
-                    else { Label("Movie Image Types Saved", systemImage: "checkmark.circle") }
+                    switch scope {
+                    case .season: Label("Season Image Types Saved", systemImage: "checkmark.circle")
+                    case .series: Label("Series Image Types Saved", systemImage: "checkmark.circle")
+                    default: Label("Movie Image Types Saved", systemImage: "checkmark.circle")
+                    }
                 }
                 if let original, issue != .permission {
                     Section {
@@ -1368,7 +1382,7 @@ private struct AdministrationLibraryDownloadersView: View {
                     .disabled(!original.canEdit || saving != nil || issue != nil)
 
                     if kind == .artwork && (scope == .movie || scope == .series
-                        || (original.offersBackdrop && client.supportsBackdropScope(scope, for: original.library))) {
+                        || (original.offersBackdrop && client.supportsImageOptionsScope(scope, for: original.library))) {
                         NavigationLink {
                             AdministrationLibraryBackdropSettingsView(client: client, library: original.library, scope: scope,
                                                                        isCurrent: { [isCurrent] in isCurrent() }, updated: updated)
@@ -1378,7 +1392,8 @@ private struct AdministrationLibraryDownloadersView: View {
                         .disabled(hasEdits || saving != nil || issue != nil)
                         .accessibilityIdentifier("admin.library.backdrops")
                     }
-                    if kind == .artwork && (scope == .movie || scope == .series) {
+                    if kind == .artwork && (scope == .movie || scope == .series
+                        || (original.offersImageTypes && client.supportsImageOptionsScope(scope, for: original.library))) {
                         NavigationLink {
                             AdministrationLibraryImageTypesView(client: client, library: original.library, scope: scope,
                                                                  isCurrent: { [isCurrent] in isCurrent() }, updated: updated)

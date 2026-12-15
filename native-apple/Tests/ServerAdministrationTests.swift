@@ -1916,11 +1916,20 @@ final class ServerAdministrationTests: XCTestCase {
         try await verifyLibraryImageTypeLimits(scope: .series, collection: "tvshows")
     }
 
-    private func verifyLibraryImageTypeLimits(scope: AdministrationLibraryDownloaderScope, collection: String) async throws {
+    func testEmbySeasonImageTypesWriteOnlyTheExactConfiguredSeasonOptions() async throws {
+        try await verifyLibraryImageTypeLimits(scope: .season, collection: "tvshows", kinds: [.emby])
+    }
+
+    private func verifyLibraryImageTypeLimits(scope: AdministrationLibraryDownloaderScope, collection: String,
+                                              kinds: [ServerKind] = [.jellyfin, .emby]) async throws {
         let isSeries = scope == .series
+        let isSeason = scope == .season
+        let television = isSeries || isSeason
         let type = scope.rawValue
-        let id = isSeries ? "series+exact" : "movie+exact"
-        for kind in [ServerKind.jellyfin, .emby] {
+        let siblingType = isSeason ? "Series" : isSeries ? "Season" : "Trailer"
+        let secondary: AdministrationLibraryImageType = isSeason ? .banner : .logo
+        let id = television ? "series+exact" : "movie+exact"
+        for kind in kinds {
             let emby = kind == .emby
             let user = emby ? "/media/Users/current" : "/media/Users/Me"
             let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
@@ -1936,22 +1945,22 @@ final class ServerAdministrationTests: XCTestCase {
                 let limit = switch writes { case 0: 4; case 1: 0; default: 1 }
                 let primary: [String: Any] = ["Type": "Primary", "Limit": limit, "MinWidth": updated ? 360 : 200,
                     "Future": ["opaque": [NSNull(), updated ? 7 : 2]]]
-                let logo: [String: Any] = ["Type": "Logo", "Limit": writes > 1 ? 1 : -2, "MinWidth": 230]
+                let secondaryRow: [String: Any] = ["Type": secondary.rawValue, "Limit": writes > 1 ? 1 : -2, "MinWidth": 230]
                 let backdrop: [String: Any] = ["Type": "Backdrop", "Limit": 3, "MinWidth": updated ? 960 : 720]
                 let unknown: [String: Any] = ["Type": "BoxRear", "Limit": 2, "MinWidth": 375, "Future": [NSNull(), true]]
-                let art: [String: Any] = ["Type": "Art", "Limit": writes > 1 && emby ? 1 : 0, "MinWidth": 310]
+                let art: [String: Any] = ["Type": "Art", "Limit": writes > 1 && emby && !isSeason ? 1 : 0, "MinWidth": 310]
                 let disc: [String: Any] = ["Type": "Disc", "Limit": 2, "MinWidth": 330]
-                let images = [primary, backdrop, logo, unknown, art] + (isSeries ? [disc] : [])
+                let images = [primary, backdrop, secondaryRow, unknown, art] + (television ? [disc] : [])
                 let configured: [String: Any] = ["Type": type, "ImageOptions": images,
                     "ImageFetchers": updated ? ["Movie Art", "Fresh Art"] : ["Movie Art"],
                     "ImageFetcherOrder": ["", NSNull(), "Movie Art"], "MetadataFetchers": ["Movie Metadata"],
                     "MetadataFetcherOrder": [NSNull(), "Movie Metadata"]]
-                let sibling: [String: Any] = ["Type": isSeries ? "Season" : "Trailer", "ImageOptions": [["Type": "Primary", "Limit": 2, "MinWidth": 177]],
+                let sibling: [String: Any] = ["Type": siblingType, "ImageOptions": [["Type": "Primary", "Limit": 2, "MinWidth": 177]],
                     "ImageFetchers": ["Trailer Art"], "Future": [NSNull(), 5]]
                 let episode: [String: Any] = ["Type": "Episode", "ImageOptions": [[
                     "Type": "Primary", "Limit": 6, "MinWidth": updated ? 810 : 480,
                 ]], "MetadataFetchers": ["Episode metadata"], "ArtworkOrder": [NSNull(), true], "FutureEpisode": [false, 3]]
-                let rows = isSeries ? [sibling, configured, episode] : [sibling, configured]
+                let rows = television ? [sibling, configured, episode] : [sibling, configured]
                 let options: [String: Any] = ["TypeOptions": rows, "PathInfos": paths, "Future": [false, NSNull()]]
                 switch (request.httpMethod, request.url?.path) {
                 case ("GET", user): return Self.adminPolicy
@@ -1963,11 +1972,12 @@ final class ServerAdministrationTests: XCTestCase {
                     ])
                     XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
                     let extra = isSeries ? ["Art", "Banner"] : ["Art", "Disc"]
-                    let types = ["Primary", "Logo", "Thumb", "Backdrop"] + (emby ? extra : [])
+                    let types = isSeason ? ["Primary", "Banner", "Thumb", "Backdrop"]
+                        : ["Primary", "Logo", "Thumb", "Backdrop"] + (emby ? extra : [])
                     return try JSONSerialization.data(withJSONObject: ["TypeOptions": [
                         ["Type": type, "ImageFetchers": [["Name": "Artwork"]], "SupportedImageTypes": types,
-                         "DefaultImageOptions": [["Type": "Thumb", "Limit": 1, "MinWidth": 0]]],
-                        ["Type": isSeries ? "Season" : "Trailer", "SupportedImageTypes": ["BoxRear", "Disc"],
+                         "DefaultImageOptions": [["Type": "Thumb", "Limit": isSeason ? 0 : 1, "MinWidth": 0]]],
+                        ["Type": siblingType, "SupportedImageTypes": ["BoxRear", "Disc"],
                          "DefaultImageOptions": [["Type": "Thumb", "Limit": 0, "MinWidth": 0]]],
                     ]])
                 case ("GET", inventory):
@@ -1984,20 +1994,20 @@ final class ServerAdministrationTests: XCTestCase {
             let libraries = try await client.managedLibraries()
             let initial = try await client.libraryImageTypeSettings(for: XCTUnwrap(libraries.first), scope: scope, isCurrent: { true })
             XCTAssertEqual(initial.rows[.primary], .configured(true))
-            XCTAssertEqual(initial.rows[.logo], .configured(false))
-            XCTAssertEqual(initial.rows[.thumb], .inherited(true))
-            XCTAssertEqual(initial.rows[.art], emby ? .configured(false) : nil)
-            XCTAssertEqual(initial.rows[.disc], emby && !isSeries ? .inherited(false) : nil)
-            let unchanged = try await client.saveLibraryImageTypeSettings([.primary: true, .logo: false], from: initial,
+            XCTAssertEqual(initial.rows[secondary], .configured(false))
+            XCTAssertEqual(initial.rows[.thumb], .inherited(!isSeason))
+            XCTAssertEqual(initial.rows[.art], emby && !isSeason ? .configured(false) : nil)
+            XCTAssertEqual(initial.rows[.disc], emby && !television ? .inherited(false) : nil)
+            let unchanged = try await client.saveLibraryImageTypeSettings([.primary: true, secondary: false], from: initial,
                                                                         isCurrent: { true })
             XCTAssertEqual(initial.rows, unchanged.rows)
             let disabled = try await client.saveLibraryImageTypeSettings([.primary: false], from: initial, isCurrent: { true })
             XCTAssertEqual(disabled.rows[.primary], .configured(false))
-            var next: [AdministrationLibraryImageType: Bool] = [.primary: true, .logo: true]
-            if emby { next[.art] = true }
+            var next: [AdministrationLibraryImageType: Bool] = [.primary: true, secondary: true]
+            if emby && !isSeason { next[.art] = true }
             let enabled = try await client.saveLibraryImageTypeSettings(next, from: disabled, isCurrent: { true })
             XCTAssertEqual(enabled.rows[.primary], .configured(true))
-            XCTAssertEqual(enabled.rows[.logo], .configured(true))
+            XCTAssertEqual(enabled.rows[secondary], .configured(true))
             let calls = await trace.paths.filter { !$0.hasSuffix(user) }
             XCTAssertEqual(calls, ["GET \(inventory)", "GET \(inventory)", "GET \(catalog)",
                 "GET \(catalog)", "GET \(inventory)", "POST \(write)", "GET \(inventory)",
@@ -2137,6 +2147,93 @@ final class ServerAdministrationTests: XCTestCase {
             XCTAssertFalse(calls.contains(where: { $0.hasPrefix("POST ") }), scenario)
             if scenario == "child" || scenario == "other collection" {
                 XCTAssertFalse(calls.contains("GET \(catalog)"), scenario)
+            }
+        }
+    }
+
+    func testSeasonImageTypesRequireEmbySeasonOffersBeyondPrimary() async throws {
+        let catalog = "/media/Libraries/AvailableOptions"
+        for scenario in ["jellyfin season", "jellyfin episode", "emby episode", "Primary only", "inherited Banner",
+                         "malformed Banner", "configured", "retired offer", "changed Banner", "role", "profile"] {
+            let emby = !scenario.hasPrefix("jellyfin")
+            let scope: AdministrationLibraryDownloaderScope = scenario.hasSuffix("episode") ? .episode : .season
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let user = emby ? "/media/Users/current" : "/media/Users/Me"
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: emby ? .emby : .jellyfin) { request in
+                let calls = await trace.record(request)
+                let catalogs = calls.filter { $0 == "GET \(catalog)" }.count
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", user):
+                    if scenario == "role" && catalogs > 0 {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", catalog):
+                    let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
+                    XCTAssertEqual(query?.first { $0.name == (emby ? "LibraryContentType" : "libraryContentType") }?.value, "tvshows")
+                    let retired = scenario == "retired offer" && catalogs > 1
+                    let offersSeason = emby && scenario != "Primary only" && !retired
+                    let season: [String: Any] = ["Type": "Season", "ImageFetchers": [["Name": "Season Art"]],
+                        "SupportedImageTypes": offersSeason ? ["Primary", "Banner", "Backdrop", "Thumb"] : ["Primary"],
+                        "DefaultImageOptions": [["Type": "Banner", "Limit": 0, "MinWidth": 0],
+                                                ["Type": "Thumb", "Limit": 0, "MinWidth": 0],
+                                                ["Type": "Backdrop", "Limit": 0, "MinWidth": 1280]]]
+                    let series: [String: Any] = ["Type": "Series", "ImageFetchers": [["Name": "Series Art"]],
+                        "SupportedImageTypes": ["Primary", "Logo", "Art", "Backdrop"],
+                        "DefaultImageOptions": [["Type": "Banner", "Limit": 7, "MinWidth": 640]]]
+                    let episode: [String: Any] = ["Type": "Episode", "ImageFetchers": [["Name": "Episode Art"]],
+                        "SupportedImageTypes": ["Primary"],
+                        "DefaultImageOptions": [["Type": "Banner", "Limit": 6, "MinWidth": 0]]]
+                    return try JSONSerialization.data(withJSONObject: ["TypeOptions": [series, season, episode]])
+                case ("GET", inventory):
+                    let banner: [String: Any] = ["Type": "Banner", "Limit": scenario == "changed Banner" && reads > 2 ? 6 : 3,
+                        "MinWidth": scenario == "malformed Banner" ? NSNull() as Any : 720]
+                    let primary: [String: Any] = ["Type": "Primary", "Limit": 3, "MinWidth": 200]
+                    let season: [String: Any] = ["Type": "Season", "ImageFetchers": ["Season Art"],
+                        "ImageOptions": scenario == "inherited Banner" ? [primary] : [primary, banner]]
+                    let series: [String: Any] = ["Type": "Series", "ImageFetchers": ["Series Art"],
+                        "ImageOptions": [["Type": "Banner", "Limit": 11, "MinWidth": 2600]]]
+                    let episode: [String: Any] = ["Type": "Episode", "ImageFetchers": ["Episode Art"],
+                        "ImageOptions": [["Type": "Banner", "Limit": 7, "MinWidth": 960]]]
+                    let row: [String: Any] = ["ItemId": "show+exact", "Name": "Shows", "CollectionType": "tvshows",
+                        "Locations": ["/srv/show"], "LibraryOptions": ["PathInfos": [["Path": "/srv/show"]], "TypeOptions": [series, season, episode]]]
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": [row], "TotalRecordCount": 1] as Any : [row])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let rows = try await client.managedLibraries()
+            let library = try XCTUnwrap(rows.first)
+            if ["jellyfin season", "jellyfin episode", "emby episode", "Primary only", "configured"].contains(scenario) {
+                let downloaders = try await client.libraryDownloaders(for: library, kind: .artwork, scope: scope, isCurrent: { true })
+                XCTAssertEqual(downloaders.offersImageTypes, scenario == "configured")
+            }
+            do {
+                let settings = try await client.libraryImageTypeSettings(for: library, scope: scope, isCurrent: { true })
+                switch scenario {
+                case "configured":
+                    XCTAssertEqual(settings.rows, [.primary: .configured(true), .banner: .configured(true), .thumb: .inherited(false)])
+                    continue
+                case "inherited Banner": XCTAssertEqual(settings.rows[.banner], .inherited(false))
+                case "malformed Banner": XCTAssertEqual(settings.rows[.banner], .unavailable)
+                default: break
+                }
+                _ = try await client.saveLibraryImageTypeSettings([.banner: false], from: settings, isCurrent: { scenario != "profile" })
+                XCTFail("A denied or unconfigured Season image type must never write.")
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertTrue(["jellyfin season", "jellyfin episode", "emby episode", "Primary only", "inherited Banner", "malformed Banner"].contains(scenario))
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["retired offer", "changed Banner"].contains(scenario))
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "profile")
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains(where: { $0.hasPrefix("POST ") }), scenario)
+            if ["jellyfin season", "jellyfin episode", "emby episode"].contains(scenario) {
+                XCTAssertEqual(calls.filter { $0 == "GET \(catalog)" }.count, 1, scenario)
             }
         }
     }
