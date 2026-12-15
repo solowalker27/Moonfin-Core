@@ -1205,6 +1205,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let grid = app.scrollViews["liveGuide.standalone.schedule"]
         let now = app.buttons["Now"]
         let channel = grid.buttons["liveGuide.channel.guide-018"]
+        let program = grid.buttons["Programme 018, Guide Channel 018"]
         let first = grid.buttons["liveGuide.channel.guide-001"]
         let firstBatch = (1...50).map { String(format: "guide-%03d", $0) }
         XCTAssertTrue(first.waitForExistence(timeout: 12), app.debugDescription)
@@ -1219,15 +1220,17 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         for _ in 0..<6 where !channel.isHittable { grid.swipeUp(velocity: .slow) }
         XCTAssertTrue(channel.isHittable, app.debugDescription)
         XCTAssertFalse(first.isHittable, "Start from a genuinely scrolled vertical position.")
-        let startingFrame = channel.frame
-        var scrolledFrame = channel.frame
+        XCTAssertTrue(program.isHittable, app.debugDescription)
+        let startingFrame = program.frame
+        let channelEdge = channel.frame.maxX
+        var scrolledFrame = program.frame
         for _ in 0..<3 where startingFrame.midX - scrolledFrame.midX <= 60 {
             grid.swipeLeft(velocity: .slow)
-            scrolledFrame = channel.frame
+            scrolledFrame = program.frame
         }
         XCTAssertGreaterThan(scrolledFrame.width, 0)
-        XCTAssertLessThan(scrolledFrame.minX, grid.frame.minX - 32,
-                          "The same channel row must be physically clipped by the horizontal leading edge.")
+        XCTAssertLessThan(scrolledFrame.minX, channelEdge - 32,
+                          "The programme must move past the leading edge of the schedule.")
         XCTAssertGreaterThan(startingFrame.midX - scrolledFrame.midX, 60)
         let scrolled = XCTAttachment(screenshot: app.screenshot())
         scrolled.name = "Guide Grid scrolled away from the live edge"
@@ -1238,15 +1241,16 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             throw XCTSkip("The device clock is crossing a half hour. Rerun for the unchanged live window.")
         }
         tap(now)
-        var returnedFrame = channel.frame
+        var returnedFrame = program.frame
         for _ in 0..<24 where abs(returnedFrame.midX - startingFrame.midX) > 8 {
             try await Task.sleep(for: .milliseconds(150))
-            returnedFrame = channel.frame
+            returnedFrame = program.frame
         }
         XCTAssertEqual(returnedFrame.midX, startingFrame.midX, accuracy: 8,
                        "Now must bring the live leading edge back on screen even when the window is unchanged.")
         XCTAssertEqual(returnedFrame.midY, startingFrame.midY, accuracy: 8,
                        "The horizontal jump must preserve the current vertical channel position.")
+        XCTAssertTrue(program.isHittable)
         XCTAssertTrue(channel.isHittable)
         XCTAssertFalse(first.isHittable)
         let returned = XCTAttachment(screenshot: app.screenshot())
@@ -1902,6 +1906,125 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
+    func testStandaloneGridPinsChannelNamesWhileProgrammesScrollAndWatchesTheExactChannel() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_LIVE_GUIDE_CHANNEL_RAIL_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authorized empty guide and rolling HLS fixture.")
+        }
+        continueAfterFailure = false
+        let provider = environment["MOONFIN_LIVE_GUIDE_CHANNEL_RAIL_PROVIDER"] == "emby" ? "Emby" : "Jellyfin"
+        let rightToLeft = environment["MOONFIN_LIVE_GUIDE_CHANNEL_RAIL_RTL"] == "1"
+        let panDirection: CGFloat = rightToLeft ? -1 : 1
+        XCUIDevice.shared.orientation = .portrait
+        let language = rightToLeft ? ["-AppleLanguages", "(ar)", "-AppleLocale", "ar_SA"] : []
+        let app = launchHome(provider: provider, address: address, extraArguments: language,
+                             homeTitle: rightToLeft ? "الرئيسية" : "Home")
+        openLiveTV(in: app, librariesTitle: rightToLeft ? "المكتبات" : "Libraries",
+                   liveTVTitle: rightToLeft ? "البث التلفزيوني المباشر" : "Live TV")
+        tap(app.buttons["Program Guide"])
+        chooseStandaloneGuideGrid(in: app, timelineTitle: rightToLeft ? "دليل الجدول الزمني" : "Guide Timeline")
+
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        let alpha = grid.buttons["liveGuide.channel.alpha"]
+        let beta = grid.buttons["liveGuide.channel.beta"]
+        let program = grid.buttons["Beta Upcoming, Beta Channel"]
+        XCTAssertTrue(beta.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(program.exists)
+        XCTAssertTrue(alpha.isHittable)
+        XCTAssertTrue(beta.isHittable)
+        let startAlpha = alpha.frame
+        let startBeta = beta.frame
+        let startProgram = program.frame
+        if rightToLeft {
+            let initialLayout = XCTAttachment(screenshot: app.screenshot())
+            initialLayout.name = "Arabic Grid before moving the programme times"
+            initialLayout.lifetime = .keepAlways
+            add(initialLayout)
+        }
+        XCTAssertLessThan((startBeta.midX - grid.frame.midX) * panDirection, -60,
+                          "The channel label must start at the actual leading edge for the writing direction.")
+        XCTAssertEqual(startBeta.width, startAlpha.width, accuracy: 1)
+        let initial = try await state(url)
+        XCTAssertEqual(initial.guideWindows?.map(\.channels), [["alpha", "beta"]])
+        XCTAssertTrue(initial.lifecycle.isEmpty)
+
+        let appOrigin = app.coordinate(withNormalizedOffset: .zero)
+        let viewport = grid.frame
+        let programmeY = startBeta.midY - app.frame.minY
+        let startFraction: CGFloat = rightToLeft ? 0.12 : 0.88
+        let endFraction: CGFloat = rightToLeft ? 0.52 : 0.48
+        let dragStart = appOrigin.withOffset(CGVector(dx: viewport.minX + viewport.width * startFraction - app.frame.minX,
+                                                       dy: programmeY))
+        let dragEnd = appOrigin.withOffset(CGVector(dx: viewport.minX + viewport.width * endFraction - app.frame.minX,
+                                                     dy: programmeY))
+        func panProgramAway() -> CGRect {
+            var moved = program.frame
+            for _ in 0..<3 where (startProgram.midX - moved.midX) * panDirection <= 60 {
+                dragStart.press(forDuration: 0.1, thenDragTo: dragEnd, withVelocity: .slow, thenHoldForDuration: 0.3)
+                moved = program.frame
+            }
+            return moved
+        }
+        let movedProgram = panProgramAway()
+        XCTAssertGreaterThan((startProgram.midX - movedProgram.midX) * panDirection, 60,
+                             "The schedule must physically pan independently of the channel names.")
+        let panned = XCTAttachment(screenshot: app.screenshot())
+        panned.name = "Standalone channels aligned beside the panned programmes"
+        panned.lifetime = .keepAlways
+        add(panned)
+        XCTAssertEqual(beta.frame.midX, startBeta.midX, accuracy: 8,
+                       "Beta must stay at its original leading position while its programme moves.")
+        XCTAssertEqual(beta.frame.width, startBeta.width, accuracy: 1)
+        XCTAssertEqual(alpha.frame.midX, startAlpha.midX, accuracy: 8)
+        XCTAssertEqual(beta.frame.midY, startBeta.midY, accuracy: 8)
+        XCTAssertEqual(movedProgram.midY, beta.frame.midY, accuracy: 8)
+        XCTAssertTrue(alpha.isHittable)
+        XCTAssertTrue(beta.isHittable)
+        let browsing = try await state(url)
+        XCTAssertEqual(browsing.guideWindows, initial.guideWindows)
+        XCTAssertTrue(browsing.lifecycle.isEmpty)
+        XCTAssertTrue(browsing.media.values.allSatisfy { $0 == 0 })
+
+        let visibleProgramStart = max(movedProgram.minX, (rightToLeft ? grid.frame.minX : beta.frame.maxX) + 6)
+        let visibleProgramEnd = min(movedProgram.maxX, (rightToLeft ? beta.frame.minX : grid.frame.maxX) - 6)
+        XCTAssertGreaterThan(visibleProgramEnd - visibleProgramStart, 24)
+        appOrigin.withOffset(CGVector(dx: (visibleProgramStart + visibleProgramEnd) / 2 - app.frame.minX,
+                                      dy: movedProgram.midY - app.frame.minY)).tap()
+        let details = app.navigationBars["Beta Upcoming"]
+        XCTAssertTrue(details.waitForExistence(timeout: 12), app.debugDescription)
+        let reviewingDetails = try await state(url)
+        XCTAssertTrue(reviewingDetails.lifecycle.isEmpty)
+        XCTAssertTrue(reviewingDetails.media.values.allSatisfy { $0 == 0 })
+        tap(details.buttons["BackButton"])
+        XCTAssertTrue(beta.waitForExistence(timeout: 12), app.debugDescription)
+
+        XCTAssertGreaterThan((startProgram.midX - panProgramAway().midX) * panDirection, 60)
+        XCTAssertEqual(beta.frame.midX, startBeta.midX, accuracy: 8)
+        tap(beta)
+        let betaTuner = ["prepare:beta", "start:beta"]
+        var playing = try await state(url)
+        for _ in 0..<60 where playing.lifecycle != betaTuner || (playing.media["beta"] ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            playing = try await state(url)
+        }
+        XCTAssertEqual(playing.lifecycle, betaTuner)
+        XCTAssertGreaterThan(playing.media["beta"] ?? 0, 0)
+        tapVisibleLivePlaybackButton("playback-close", in: app)
+        var closed = try await state(url)
+        for _ in 0..<50 where closed.lifecycle.last != "close:beta" {
+            try await Task.sleep(for: .milliseconds(100))
+            closed = try await state(url)
+        }
+        XCTAssertEqual(closed.lifecycle, betaTuner + ["stop:beta", "close:beta"])
+        XCTAssertEqual(closed.guideWindows, initial.guideWindows)
+        XCTAssertEqual(closed.media["alpha"], 0)
+        XCTAssertTrue(closed.favoriteChanges.isEmpty)
+        XCTAssertEqual(closed.recordingWrites, 0)
+        XCTAssertEqual(closed.invalidRequests, 0)
+    }
+
+    @MainActor
     func testStandaloneGenuineGuideGapWatchesOnlyItsConfirmedChannel() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_LIVE_GUIDE_STANDALONE_GAP_URL"],
@@ -2417,7 +2540,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
-    private func launchHome(provider: String, address: String, extraArguments: [String] = []) -> XCUIApplication {
+    private func launchHome(provider: String, address: String, extraArguments: [String] = [],
+                            homeTitle: String = "Home") -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"] + extraArguments
         app.launch()
@@ -2443,7 +2567,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let submit = app.buttons["login.signIn"]
         reveal(submit, in: app)
         tap(submit)
-        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.navigationBars[homeTitle].waitForExistence(timeout: 15))
 
         return app
     }
@@ -2457,10 +2581,10 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
-    private func openLiveTV(in app: XCUIApplication) {
-        let libraryTab = app.tabBars.buttons["Libraries"].firstMatch
+    private func openLiveTV(in app: XCUIApplication, librariesTitle: String = "Libraries", liveTVTitle: String = "Live TV") {
+        let libraryTab = app.tabBars.buttons[librariesTitle].firstMatch
         tap(libraryTab.exists ? libraryTab : app.buttons["rectangle.stack"].firstMatch)
-        tap(app.buttons["Live TV"])
+        tap(app.buttons[liveTVTitle])
     }
 
     @MainActor
@@ -2498,11 +2622,11 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
-    private func chooseStandaloneGuideGrid(in app: XCUIApplication) {
+    private func chooseStandaloneGuideGrid(in app: XCUIApplication, timelineTitle: String = "Guide Timeline") {
         if app.frame.width < app.frame.height {
             let layout = app.buttons["liveGuide.standalone.layout"]
             XCTAssertTrue(layout.waitForExistence(timeout: 8), app.debugDescription)
-            if layout.value as? String != "Guide Timeline" { tap(layout) }
+            if layout.value as? String != timelineTitle { tap(layout) }
         }
         XCTAssertTrue(app.scrollViews["liveGuide.standalone.schedule"].waitForExistence(timeout: 8), app.debugDescription)
     }

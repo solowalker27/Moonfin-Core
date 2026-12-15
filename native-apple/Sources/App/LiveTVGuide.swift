@@ -706,7 +706,7 @@ struct LiveTVGuideView: View {
     @Environment(\.calendar) private var calendar
     @State private var dateSelection: LiveTVGuideDateSelection?
     @State private var standaloneGridPosition = ScrollPosition()
-    @State private var standaloneGridOffsetY: CGFloat = 0
+    @State private var standaloneGridOffset = CGPoint.zero
 
     private var guideLayout: LiveTVGuideLayout {
         LiveTVGuideLayoutPreferences(data: guideLayoutData).layout(for: client.session.accountID)
@@ -879,7 +879,7 @@ struct LiveTVGuideView: View {
         #if os(iOS)
         .onChange(of: window) { _, _ in
             standaloneGridPosition = ScrollPosition()
-            standaloneGridOffsetY = 0
+            standaloneGridOffset = .zero
         }
         .sheet(item: $dateSelection) { selection in
             LiveTVGuideCalendarSheet(selection: selection) { requested in
@@ -908,7 +908,7 @@ struct LiveTVGuideView: View {
             #if os(iOS)
             PickerRow(window: $window, openCalendar: openCalendar) {
                 guard currentChannelID == nil, allowsGuideRead, !offersLayout || guideLayout == .grid else { return }
-                standaloneGridPosition.scrollTo(x: 0, y: standaloneGridOffsetY)
+                standaloneGridPosition.scrollTo(x: 0, y: standaloneGridOffset.y)
             }
             if allowsGuideRead {
                 HStack {
@@ -1015,11 +1015,19 @@ struct LiveTVGuideView: View {
     @ViewBuilder
     private func guideGrid(_ page: LiveTVGuideProgramPage, channels: [LiveTVItem]) -> some View {
         let prefetchIDs = prefetchChannelIDs(page, channels: channels)
+        #if os(iOS)
+        let railInset = currentChannelID == nil ? LiveTVGuideChannelRail.horizontalInset : nil
+        let railOffset = currentChannelID == nil ? standaloneGridOffset.x : 0
+        #else
+        let railInset: CGFloat? = nil
+        let railOffset: CGFloat = 0
+        #endif
+        let rail = LiveTVGuideChannelRail(offset: railOffset)
         let grid = ScrollView([.horizontal, .vertical]) {
             LazyVStack(alignment: .leading, spacing: 0) {
-                timelineHeader(window: page.window)
+                timelineHeader(window: page.window, rail: rail)
                 ForEach(channels) { channel in
-                    channelRow(channel, cells: page.cells[channel.id] ?? [])
+                    channelRow(channel, cells: page.cells[channel.id] ?? [], rail: rail)
                     #if os(iOS)
                         .onScrollVisibilityChange(threshold: 0.25) { visible in
                             if visible && prefetchIDs.contains(channel.id) { requestNextBatch(page, near: channel.id) }
@@ -1028,18 +1036,19 @@ struct LiveTVGuideView: View {
                 }
                 if !prefetchIDs.isEmpty { continuationFooter(page) }
             }
-            .overlay(alignment: .topLeading) { nowLine(in: page.window) }
-            .padding(.horizontal)
+            .overlay(alignment: .topLeading) { nowLine(in: page.window, railOffset: railOffset) }
+            .padding(.horizontal, railInset)
             .padding(.bottom)
         }
         .accessibilityIdentifier(currentChannelID == nil ? "liveGuide.standalone.schedule" : "liveGuide.schedule")
         #if os(iOS)
         if currentChannelID == nil {
             grid.scrollPosition($standaloneGridPosition)
-                .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                    geometry.contentOffset.y + geometry.contentInsets.top
+                .onScrollGeometryChange(for: CGPoint.self) { geometry in
+                    CGPoint(x: max(0, geometry.contentOffset.x + geometry.contentInsets.leading),
+                            y: max(0, geometry.contentOffset.y + geometry.contentInsets.top))
                 } action: { _, offset in
-                    standaloneGridOffsetY = max(0, offset)
+                    standaloneGridOffset = offset
                 }
         } else {
             grid
@@ -1105,11 +1114,13 @@ struct LiveTVGuideView: View {
         }
     }
 
-    private func timelineHeader(window: LiveTVGuideWindow) -> some View {
+    private func timelineHeader(window: LiveTVGuideWindow, rail: LiveTVGuideChannelRail) -> some View {
         HStack(spacing: 0) {
             Text("Channel")
                 .font(.headline)
                 .frame(width: labelWidth, alignment: .leading)
+                .frame(height: 42)
+                .modifier(rail)
             ForEach(0..<6) { offset in
                 Text(window.start.addingTimeInterval(Double(offset) * LiveTVGuideWindow.interval),
                      format: .dateTime.hour().minute())
@@ -1121,7 +1132,7 @@ struct LiveTVGuideView: View {
         .frame(height: 42)
     }
 
-    private func channelRow(_ channel: LiveTVItem, cells: [LiveTVGuideCell]) -> some View {
+    private func channelRow(_ channel: LiveTVItem, cells: [LiveTVGuideCell], rail: LiveTVGuideChannelRail) -> some View {
         HStack(spacing: 0) {
             Button {
                 if (filter == .favorites && authorizesChannelWatch != nil)
@@ -1148,6 +1159,7 @@ struct LiveTVGuideView: View {
             .frame(width: labelWidth, height: rowHeight)
             .padding(.trailing, 4)
             .frame(width: labelWidth)
+            .modifier(rail)
             ForEach(cells) { cell in
                 let width = CGFloat(cell.end.timeIntervalSince(cell.start) / LiveTVGuideWindow.interval) * columnWidth
                 Group {
@@ -1224,14 +1236,15 @@ struct LiveTVGuideView: View {
         }
     }
 
-    private func nowLine(in window: LiveTVGuideWindow) -> some View {
+    private func nowLine(in window: LiveTVGuideWindow, railOffset: CGFloat) -> some View {
         TimelineView(.periodic(from: .now, by: 60)) { timeline in
             let elapsed = timeline.date.timeIntervalSince(window.start)
-            if elapsed >= 0, timeline.date < window.end {
+            let timeOffset = CGFloat(elapsed / LiveTVGuideWindow.duration) * scheduleWidth
+            if elapsed >= 0, timeline.date < window.end, timeOffset >= railOffset {
                 Rectangle()
                     .fill(.tint)
                     .frame(width: 2)
-                    .offset(x: labelWidth + CGFloat(elapsed / LiveTVGuideWindow.duration) * scheduleWidth)
+                    .offset(x: labelWidth + timeOffset)
             }
         }
         .allowsHitTesting(false)
@@ -1438,6 +1451,25 @@ struct LiveTVGuideView: View {
             try Task.checkCancellation()
             guard authorized(), page.merge(programs, from: batch) else { throw CancellationError() }
         }
+    }
+}
+
+private struct LiveTVGuideChannelRail: ViewModifier {
+    static let horizontalInset: CGFloat = 16
+
+    let offset: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .background(alignment: .leading) {
+                if offset > 0 {
+                    Rectangle()
+                        .fill(.background)
+                        .padding(.leading, -Self.horizontalInset)
+                }
+            }
+            .offset(x: offset)
+            .zIndex(offset > 0 ? 1 : 0)
     }
 }
 
