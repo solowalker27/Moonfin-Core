@@ -862,10 +862,15 @@ private struct AdministrationLibraryDownloadersView: View {
             if kind == .artwork {
                 switch self {
                 case .permission: return "Administrator Access Required"
-                case .changed: return "Movie Artwork Downloaders Changed on the Server"
-                case .unconfirmed: return "The server did not confirm the movie artwork downloaders."
+                case .changed:
+                    return scope == .series ? "Series Artwork Downloaders Changed on the Server"
+                        : "Movie Artwork Downloaders Changed on the Server"
+                case .unconfirmed:
+                    return scope == .series ? "The server did not confirm the series artwork downloaders."
+                        : "The server did not confirm the movie artwork downloaders."
                 case .unavailable: return "This server exposes no artwork downloaders for this library type."
-                case .failed: return "Couldn’t Load Movie Artwork Downloaders"
+                case .failed:
+                    return scope == .series ? "Couldn’t Load Series Artwork Downloaders" : "Couldn’t Load Movie Artwork Downloaders"
                 }
             }
             return switch (self, scope) {
@@ -924,7 +929,7 @@ private struct AdministrationLibraryDownloadersView: View {
     }
 
     private var title: LocalizedStringResource {
-        if kind == .artwork { return "Movie Artwork Downloaders" }
+        if kind == .artwork { return scope == .series ? "Series Artwork Downloaders" : "Movie Artwork Downloaders" }
         return switch scope {
         case .movie: LocalizedStringResource("Movie Metadata Downloaders")
         case .series: LocalizedStringResource("Series Metadata Downloaders")
@@ -934,7 +939,7 @@ private struct AdministrationLibraryDownloadersView: View {
     }
 
     private var savedTitle: LocalizedStringResource {
-        if kind == .artwork { return "Movie Artwork Downloaders Saved" }
+        if kind == .artwork { return scope == .series ? "Series Artwork Downloaders Saved" : "Movie Artwork Downloaders Saved" }
         return switch scope {
         case .movie: LocalizedStringResource("Movie Metadata Downloaders Saved")
         case .series: LocalizedStringResource("Series Metadata Downloaders Saved")

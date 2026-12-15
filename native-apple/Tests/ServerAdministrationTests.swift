@@ -1908,6 +1908,145 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testSeriesArtworkUsesOnlyExactSeriesOffersAndPreservesSiblingConfiguration() async throws {
+        let tmdb = "TheMovieDb"
+        let tvdb = "TheTVDB"
+        let fanart = "FanArt"
+        let omdb = "The Open Movie Database"
+        let retired = "Retired Artwork Provider"
+        for kind in [ServerKind.jellyfin, .emby] {
+            let emby = kind == .emby
+            let first = emby ? tvdb : tmdb
+            let user = emby ? "/media/Users/current" : "/media/Users/Me"
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let catalog = "/media/Libraries/AvailableOptions"
+            let write = "/media/Library/VirtualFolders/LibraryOptions"
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: kind) { request in
+                let calls = await trace.record(request)
+                let posted = calls.contains("POST \(write)")
+                let latest = calls.filter { $0 == "GET \(inventory)" }.count > 2
+                let paths = [["Path": "/srv/series", "NetworkPath": latest ? "/fresh" : "/previous"]]
+                let season: [String: Any] = ["Type": "Season", "ImageFetchers": ["Separate Season Images"],
+                    "ImageFetcherOrder": ["Season Priority"], "ImageOptions": [["Type": "Primary", "Limit": latest ? 9 : 3]]]
+                let episode: [String: Any] = ["Type": "Episode", "ImageFetchers": ["Separate Episode Images", tmdb],
+                    "ImageFetcherOrder": ["Episode Priority"], "MetadataFetchers": ["Separate Episode Metadata"]]
+                let order: [Any] = posted && emby ? ["", fanart, NSNull(), retired, tvdb, tmdb, omdb] : ["", first, NSNull(), retired]
+                let series: [String: Any] = ["Type": "Series", "ImageFetchers": posted && !emby ? [retired] : [retired, first],
+                    "ImageFetcherOrder": order, "ImageOptions": [["Type": "Primary", "Limit": latest ? 8 : 4]],
+                    "MetadataFetchers": latest ? [tmdb, "Fresh Metadata"] : [tmdb],
+                    "MetadataFetcherOrder": latest ? ["", NSNull(), "Fresh Metadata"] : [tmdb, NSNull()]]
+                let options: [String: Any] = ["PathInfos": paths, "TypeOptions": [season, series, episode],
+                    "Future": ["Any": [NSNull(), true]]]
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", user): return Self.adminPolicy
+                case ("GET", catalog):
+                    let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
+                    XCTAssertEqual(query, [
+                        URLQueryItem(name: emby ? "IsNewLibrary" : "isNewLibrary", value: "false"),
+                        URLQueryItem(name: emby ? "LibraryContentType" : "libraryContentType", value: "tvshows"),
+                    ])
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    let seriesNames = emby ? [tvdb, fanart, tmdb, omdb] : [tmdb]
+                    return try JSONSerialization.data(withJSONObject: ["TypeOptions": [
+                        ["Type": "Season", "ImageFetchers": [["Name": "Season Only"], ["Name": tmdb]]],
+                        ["Type": "Series", "ImageFetchers": seriesNames.map { ["Name": $0, "DefaultEnabled": $0 == first] },
+                            "MetadataFetchers": [["Name": "Series Metadata Only"], ["Name": omdb]]],
+                        ["Type": "Episode", "ImageFetchers": [["Name": "Episode Only"], ["Name": tmdb], ["Name": omdb]]],
+                    ]])
+                case ("GET", inventory):
+                    let row: [String: Any] = ["ItemId": "series+exact", "Name": "TV", "CollectionType": "tvshows",
+                        "Locations": ["/srv/series"], "LibraryOptions": options]
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": [row], "TotalRecordCount": 1] as Any : [row])
+                case ("POST", write):
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary)
+                    XCTAssertEqual(body, ["Id": "series+exact", "LibraryOptions": options] as NSDictionary)
+                    throw URLError(.timedOut)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let rows = try await client.managedLibraries()
+            let library = try XCTUnwrap(rows.first)
+            for child in [AdministrationLibraryDownloaderScope.season, .episode] {
+                do {
+                    _ = try await client.libraryDownloaders(for: library, kind: .artwork, scope: child, isCurrent: { true })
+                    XCTFail("The Series artwork entry must not reach a child row.")
+                } catch AdministrationConfigurationError.unsupported {}
+            }
+            let snapshot = try await client.libraryDownloaders(for: library, kind: .artwork, isCurrent: { true })
+            XCTAssertEqual(snapshot.scope, .series)
+            XCTAssertEqual(snapshot.availableScopes, [.series])
+            XCTAssertTrue(snapshot.canEdit)
+            XCTAssertEqual(snapshot.canReorder, emby)
+            XCTAssertEqual(snapshot.providers.map(\.name), emby ? [tvdb, fanart, tmdb, omdb] : [tmdb])
+            do {
+                _ = try await client.saveLibraryDownloaders([Data("Episode Only".utf8): true], from: snapshot, isCurrent: { true })
+                XCTFail("An Episode-only offer must not be accepted in the Series artwork editor.")
+            } catch AdministrationConfigurationError.unsupported {}
+
+            let saved = if emby {
+                try await client.saveLibraryDownloaders([:], order: [fanart, tvdb, tmdb, omdb].map { Data($0.utf8) },
+                                                        from: snapshot, isCurrent: { true })
+            } else {
+                try await client.saveLibraryDownloaders([Data(tmdb.utf8): false], from: snapshot, isCurrent: { true })
+            }
+            XCTAssertTrue(saved.isEnabled(Data(retired.utf8)))
+            XCTAssertEqual(saved.isEnabled(Data(first.utf8)), emby)
+            XCTAssertEqual(saved.providers.map(\.name), emby ? [fanart, tvdb, tmdb, omdb] : [tmdb])
+            let calls = await trace.paths.filter { !$0.hasSuffix(user) }
+            XCTAssertEqual(calls, ["GET \(inventory)", "GET \(inventory)", "GET \(catalog)",
+                                   "GET \(catalog)", "GET \(inventory)", "POST \(write)", "GET \(inventory)"])
+        }
+    }
+
+    func testSeriesArtworkWithInheritedMalformedOrMissingOffersNeverConfiguresAChild() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let catalog = "/media/Libraries/AvailableOptions"
+        for scenario in ["inherited", "unset enabled", "wrong collection", "children only"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                _ = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"): return Self.adminPolicy
+                case ("GET", catalog):
+                    let series = scenario == "children only" ? "" : #",{"Type":"Series","ImageFetchers":[{"Name":"TheMovieDb","DefaultEnabled":true}]}"#
+                    return Data("""
+                        {"TypeOptions":[{"Type":"Episode","ImageFetchers":[{"Name":"Screen Grabber","DefaultEnabled":true}]}\(series)]}
+                        """.utf8)
+                case ("GET", inventory):
+                    let type = scenario == "wrong collection" ? "music" : "tvshows"
+                    let series = if scenario == "inherited" {
+                        ""
+                    } else if scenario == "unset enabled" {
+                        #",{"Type":"Series","ImageFetcherOrder":[]}"#
+                    } else {
+                        #",{"Type":"Series","ImageFetchers":[],"ImageFetcherOrder":[]}"#
+                    }
+                    return Data("""
+                        [{"ItemId":"series","Name":"TV","CollectionType":"\(type)","Locations":["/srv/tv"],
+                        "LibraryOptions":{"PathInfos":[{"Path":"/srv/tv"}],"TypeOptions":[{"Type":"Episode","ImageFetchers":["Screen Grabber"]}\(series)]}}]
+                        """.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let rows = try await client.managedLibraries()
+            do {
+                let settings = try await client.libraryDownloaders(for: XCTUnwrap(rows.first), kind: .artwork, isCurrent: { true })
+                XCTAssertEqual(scenario, "inherited")
+                XCTAssertEqual(settings.scope, .series)
+                XCTAssertEqual(settings.availableScopes, [.series])
+                XCTAssertEqual(settings.providers.map(\.name), ["TheMovieDb"])
+                XCTAssertTrue(settings.isEnabled(Data("TheMovieDb".utf8)))
+                XCTAssertFalse(settings.canEdit || settings.canReorder)
+                _ = try await client.saveLibraryDownloaders([Data("TheMovieDb".utf8): false], from: settings, isCurrent: { true })
+                XCTFail("An inherited Series row must remain read-only.")
+            } catch AdministrationConfigurationError.unsupported {}
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "GET \(catalog)" }.count, scenario == "wrong collection" ? 0 : 1)
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") })
+        }
+    }
+
     func testMovieArtworkOrderPreservesOpaqueSlotsAndOnlyWritesPriority() async throws {
         let tmdb = "TheMovieDb"
         let omdb = "The Open Movie Database"
@@ -2179,7 +2318,7 @@ final class ServerAdministrationTests: XCTestCase {
             }
             let libraries = try await client.managedLibraries()
             do {
-                let settings = try await client.libraryDownloaders(for: XCTUnwrap(libraries.first), kind: .artwork, isCurrent: { true })
+                let settings = try await client.libraryDownloaders(for: XCTUnwrap(libraries.first), kind: .artwork, scope: .movie, isCurrent: { true })
                 let inherits = scenario == "inherited"
                 XCTAssertFalse(settings.canReorder)
                 XCTAssertEqual(settings.canEdit, !inherits)
