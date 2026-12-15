@@ -32,6 +32,7 @@ struct QueuePlayerView: View {
     @State private var episodeStop: PlaybackEpisodeStop?
     @State private var pickedEpisodeTracks: (playbackID: UUID, selection: PlaybackEpisodeTrackSelection)?
     @State private var episodeTransition: Task<Void, Never>?
+    @State private var episodeStopUnconfirmed = false
     @State private var hasReplacedEpisodeQueue = false
     @State private var secondsRemaining = 0
     @State private var nextUpPreview: (playbackID: UUID, presentation: PlaybackNextUpPreview)?
@@ -159,6 +160,7 @@ struct QueuePlayerView: View {
                 finishedStopReport = stopReport.map { (playbackID, $0) }
                 stillWatching.recordCompletion(isEpisode: request.isEpisode)
                 onFinish(request)
+                if episodeTransition != nil { return }
                 if dismissingUpcomingEpisode {
                     close()
                 } else if let selected = selectedPreview {
@@ -194,7 +196,8 @@ struct QueuePlayerView: View {
                if let browseRequest, queue.playbackID == playbackID { openEpisodes(browseRequest, stop: transport) }
            },
            onQueueStep: { action in
-            guard queue.playbackID == playbackID, nextUpTransition == nil, authorizesAutomation() else { return false }
+            guard queue.playbackID == playbackID, nextUpTransition == nil, episodeTransition == nil,
+                  !episodeStopUnconfirmed, authorizesAutomation() else { return false }
             if action == .next, let offer = queue.nextUp {
                 stillWatching.noteActivity()
                 commitNextUp(offer)
@@ -232,6 +235,11 @@ struct QueuePlayerView: View {
                 PlaybackEpisodeBrowserView(browser: episodeBrowser, onDismiss: { showsEpisodes = false },
                                            onPick: switchEpisode)
             }
+        }
+        .alert("Playback Unavailable", isPresented: $episodeStopUnconfirmed) {
+            Button("Close Player", role: .cancel, action: close)
+        } message: {
+            Text("Plex couldn’t confirm that the previous episode stopped.")
         }
         .alert("Still Watching?", isPresented: Binding(get: { stillWatching.pending != nil }, set: { _ in })) {
             Button("Continue") { resolveStillWatching(continueWatching: true) }
@@ -324,7 +332,8 @@ struct QueuePlayerView: View {
     }
 
     private func openEpisodes(_ request: PlaybackEpisodeBrowserRequest, stop: PlaybackEpisodeStop) {
-        guard episodeBrowserAccess(), episodeTransition == nil else { return }
+        guard episodeBrowserAccess(), episodeTransition == nil, nextUpTransition == nil,
+              !episodeStopUnconfirmed, !isClosing else { return }
         let browser = episodeBrowser.flatMap { $0.isFor(request) ? $0 : nil }
             ?? PlaybackEpisodeBrowser(request: request, policy: kidsModePolicy, isCurrent: episodeBrowserAccess)
         episodeBrowser = browser
@@ -339,24 +348,36 @@ struct QueuePlayerView: View {
     }
 
     private func switchEpisode(_ choice: PlaybackEpisodeSelection) {
-        guard episodeBrowserAccess(), episodeTransition == nil, let stop = episodeStop,
-              let browser = episodeBrowser?.request, let makeEpisodePlayback, choice.episodes.indices.contains(choice.index) else { return }
+        guard episodeBrowserAccess(), episodeTransition == nil, nextUpTransition == nil, !isClosing,
+              let stop = episodeStop, let browser = episodeBrowser?.request,
+              let makeEpisodePlayback, choice.episodes.indices.contains(choice.index) else { return }
         let current = queue.playbackID
         var requests = choice.episodes.map(makeEpisodePlayback)
         requests[choice.index].resumeTicks = max(0, choice.episodes[choice.index].userData?.positionTicks ?? 0)
-        guard requests[choice.index].id != queue.current.id else { return }
+        let picked = requests[choice.index]
+        guard picked.id != queue.current.id else { return }
         showsEpisodes = false
         episodeBrowser?.close()
         episodeTransition = Task {
             defer { episodeTransition = nil }
-            await stop.perform()
-            guard !Task.isCancelled, episodeBrowserAccess(), queue.playbackID == current else { return }
-            hasReplacedEpisodeQueue = true
-            if queue.replaceSeason(with: requests, startingAt: choice.index) {
-                pickedEpisodeTracks = browser.permitsTrackCarry(to: queue.current) && !stop.trackSelection.isEmpty
-                    ? (queue.playbackID, stop.trackSelection) : nil
-                stillWatching.noteActivity()
+            guard !Task.isCancelled, !isClosing, episodeBrowserAccess(), queue.playbackID == current else { return }
+            let result = await stop.perform()
+            guard !Task.isCancelled, !isClosing, episodeBrowserAccess(), queue.playbackID == current else { return }
+            switch result {
+            case .ordinary(let tracks):
+                guard queue.replaceSeason(with: requests, startingAt: choice.index) else { return }
+                pickedEpisodeTracks = browser.permitsTrackCarry(to: picked) && !tracks.isEmpty ? (queue.playbackID, tracks) : nil
+            case .capped(let bitrate, let audio):
+                let file = browser.cappedPlexFile(for: picked, previousBitrate: bitrate)
+                guard queue.replaceSeason(with: requests, startingAt: choice.index, requiringCappedPlexFile: file,
+                                          carryingPlexAudio: audio) else { return }
+                pickedEpisodeTracks = nil
+            case .unconfirmedCappedStop:
+                episodeStopUnconfirmed = true
+                return
             }
+            hasReplacedEpisodeQueue = true
+            stillWatching.noteActivity()
         }
     }
 
@@ -614,7 +635,8 @@ struct QueuePlayerView: View {
     }
 
     private func commitNextUp(_ prompt: PlaybackQueue.NextUp, afterPreviewCountdown: Bool = false) {
-        guard authorizesAutomation(), queue.nextUp == prompt, nextUpTransition == nil else { return }
+        guard authorizesAutomation(), queue.nextUp == prompt, nextUpTransition == nil,
+              episodeTransition == nil, !episodeStopUnconfirmed else { return }
         let previousPlexFile = activePlexNextUpFile
         let plexFile = queue.matchingPlexNextUpFile(verifiedPlexFile: previousPlexFile)
         if afterPreviewCountdown || plexFile != nil { attemptedTimedNextUp = prompt }

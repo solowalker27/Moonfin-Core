@@ -883,13 +883,15 @@ struct NativePlayerView: View {
     #endif
 
     private var canBrowseEpisodes: Bool {
-        !synchronized && onShowEpisodes != nil && !session.isLoading && session.prompt == nil
+        let changesCappedPlexStream = session.request.serverKind == .plex && session.request.maxStreamingBitrate != nil
+            && (session.isSwitchingCappedPlexAudio || session.isSwitchingBurnedSubtitle || session.isChangingStreamingQuality)
+        return !synchronized && onShowEpisodes != nil && !session.isLoading && session.prompt == nil && !changesCappedPlexStream
     }
 
     private func openEpisodeBrowser() {
         guard canBrowseEpisodes else { return }
         let session = session
-        onShowEpisodes?(PlaybackEpisodeStop(trackSelection: session.episodeTrackSelection) { await session.stopAndWaitForReporting() })
+        onShowEpisodes?(PlaybackEpisodeStop { await session.stopForEpisodeSwitch() })
     }
 
     #if os(iOS)

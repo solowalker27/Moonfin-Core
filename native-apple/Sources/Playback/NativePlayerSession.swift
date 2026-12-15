@@ -1437,7 +1437,7 @@ final class NativePlayerSession {
         guard released == true else { throw PlaybackFailure("The server didn’t confirm that the old channel closed.") }
     }
 
-    func stop() {
+    func stop(confirmsPlexEncoderRelease: Bool = false) {
         generation += 1
         nextUpWindow = .outside
         finishedPlexNextUpFile = nil
@@ -1497,7 +1497,7 @@ final class NativePlayerSession {
         canReportPosition = false
         lastPositionReport = nil
         if startedReporting {
-            reportProgress(.stop)
+            reportProgress(.stop, confirmsPlexEncoderRelease: confirmsPlexEncoderRelease)
         } else if let server, let stream {
             release(stream: stream, from: server)
         }
@@ -1522,6 +1522,19 @@ final class NativePlayerSession {
     func stopAndWaitForReporting() async {
         stop()
         _ = await reportTask?.value
+    }
+
+    func stopForEpisodeSwitch() async -> PlaybackEpisodeStop.Result {
+        let finished = finishedReport
+        guard let bitrate = request.maxStreamingBitrate, verifiedPlexNextUpFile != nil else {
+            let tracks = finishedPlexNextUpTracks ?? episodeTrackSelection
+            await stopAndWaitForReporting()
+            return .ordinary(tracks)
+        }
+        let audio = isFinished ? finishedPlexNextUpTracks?.audio : recordedCappedPlexAudio ?? request.requiredPlexNextUpAudio
+        stop(confirmsPlexEncoderRelease: true)
+        guard let report = finished?.stop ?? reportTask, await report.value else { return .unconfirmedCappedStop }
+        return .capped(bitrate: bitrate, audio: audio)
     }
 
     var hasExplicitPlexTracks: Bool { hasExplicitPlexAudio || hasExplicitPlexEmbeddedSubtitle }

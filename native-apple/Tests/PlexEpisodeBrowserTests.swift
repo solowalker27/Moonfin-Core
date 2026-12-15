@@ -34,6 +34,59 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         XCTAssertNil(PlaybackEpisodeBrowserRequest(playback: request, session: profile(at: url.appending(path: "other-server"))))
     }
 
+    func testManualCappedEpisodeSelectionBindsFreshFileAndScopeWithoutChangingItsBookmark() throws {
+        let url = try XCTUnwrap(URL(string: "https://media.example.invalid/plex"))
+        let viewer = profile(at: url)
+        let original = try playback(originalEpisode(), account: viewer)
+        let scope = try XCTUnwrap(PlaybackEpisodeBrowserRequest(playback: original, session: viewer))
+        let next = MediaItem(id: "92", name: "Station Echo", type: "Episode", seriesID: scope.context.seriesID, seasonID: "72")
+        let file = try XCTUnwrap(PlexDirectEpisodeFile(sourceID: "25", partID: 42, key: "/library/parts/42/next.mp4"))
+        let chosen = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "ja", title: "Japanese"))
+        let cap = 4_000_000
+        let bookmark: Int64 = 650_000_000
+        var authorized = try playback(next, account: viewer, resumeTicks: bookmark, rendition: file.sourceID)
+        authorized.maxStreamingBitrate = cap
+        authorized.plexDirectEpisodeFile = file
+        XCTAssertEqual(scope.cappedPlexFile(for: authorized, previousBitrate: cap), file)
+
+        var changed = try playback(next, account: profile(at: url, token: "changed"), rendition: file.sourceID)
+        changed.maxStreamingBitrate = cap
+        changed.plexDirectEpisodeFile = file
+        XCTAssertNil(scope.cappedPlexFile(for: changed, previousBitrate: cap))
+        changed = authorized
+        changed.episodeContext = PlaybackEpisodeContext(item: MediaItem(id: next.id, name: next.name, type: "Episode", seriesID: "different"))
+        XCTAssertNil(scope.cappedPlexFile(for: changed, previousBitrate: cap))
+        changed = authorized
+        changed.mediaSourceID = "26"
+        XCTAssertNil(scope.cappedPlexFile(for: changed, previousBitrate: cap))
+        changed = authorized
+        changed.plexDirectEpisodeFile = nil
+        XCTAssertNil(scope.cappedPlexFile(for: changed, previousBitrate: cap))
+        XCTAssertNil(scope.cappedPlexFile(for: authorized, previousBitrate: 8_000_000))
+        changed = authorized
+        var preplay = PlaybackTrackSelection()
+        preplay.audioIndex = 42
+        changed.trackSelection = preplay
+        XCTAssertNil(scope.cappedPlexFile(for: changed, previousBitrate: cap))
+
+        let following = try playback(MediaItem(id: "93", name: "Next", type: "Episode", seriesID: scope.context.seriesID),
+                                     account: viewer)
+        var queue = PlaybackQueue(request: original)
+        XCTAssertFalse(queue.replaceSeason(with: [changed], startingAt: 1, requiringCappedPlexFile: file, carryingPlexAudio: chosen))
+        XCTAssertTrue(queue.replaceSeason(with: [authorized, following], startingAt: 0,
+                                          requiringCappedPlexFile: file, carryingPlexAudio: chosen))
+        XCTAssertEqual(queue.current.resumeTicks, bookmark)
+        XCTAssertEqual(queue.current.requiredPlexNextUpFile, file)
+        XCTAssertEqual(queue.current.requiredPlexNextUpAudio, chosen)
+        XCTAssertFalse(queue.current.requiredPlexNextUpSubtitleOff)
+        XCTAssertNil(queue.current.requiredPlexNextUpSidecar)
+        XCTAssertNil(queue.current.requiredPlexNextUpEmbedded)
+        XCTAssertEqual(queue.upcoming.map(\.itemID), [following.itemID])
+        XCTAssertTrue(queue.playUpcoming(at: 0))
+        XCTAssertNil(queue.current.requiredPlexNextUpFile)
+        XCTAssertNil(queue.current.requiredPlexNextUpAudio)
+    }
+
     func testStrictPlexEpisodeSwitchReleasesOldTimelineAndUsesFreshPartAndItsDefaultSubtitle() async throws {
         let address = try fixture("MOONFIN_PLEX_EPISODE_BROWSER_FIXTURE_URL")
         let viewer = profile(at: address)
@@ -174,6 +227,7 @@ final class PlexEpisodeBrowserTests: XCTestCase {
                           "MOONFIN_STOCK_PLEX_NEXT_UP_FORCED_EMBEDDED_URL",
                           "MOONFIN_STOCK_PLEX_NEXT_UP_CAPPED_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_CAPPED_RELEASE_REJECTED_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_AUDIO_SWITCH_URL", "MOONFIN_STOCK_PLEX_CAPPED_AUDIO_SWITCH_REJECTED_URL",
+                          "MOONFIN_STOCK_PLEX_MANUAL_CAPPED_EPISODE_AUDIO_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AUDIO_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AMBIGUOUS_AUDIO_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_NAMED_SRT_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AMBIGUOUS_SRT_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_AMBIGUOUS_URL",

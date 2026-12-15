@@ -20,8 +20,13 @@ struct PlaybackEpisodeContext: Equatable, Sendable {
 }
 
 struct PlaybackEpisodeStop {
-    let trackSelection: PlaybackEpisodeTrackSelection
-    let perform: @MainActor () async -> Void
+    enum Result {
+        case ordinary(PlaybackEpisodeTrackSelection)
+        case capped(bitrate: Int, audio: PlaybackEpisodeTrackIdentity?)
+        case unconfirmedCappedStop
+    }
+
+    let perform: @MainActor () async -> Result
 }
 
 struct PlaybackEpisodeSelection {
@@ -51,6 +56,13 @@ struct PlaybackEpisodeBrowserRequest {
         guard playback.itemID != currentID, playback.trackSelection?.isExplicit != true,
               let next = Self(playback: playback, session: profile) else { return false }
         return next.context.seriesID == context.seriesID
+    }
+
+    func cappedPlexFile(for playback: PlaybackRequest, previousBitrate: Int) -> PlexDirectEpisodeFile? {
+        guard profile.kind == .plex, previousBitrate > 0, playback.maxStreamingBitrate == previousBitrate,
+              permitsTrackCarry(to: playback), let file = playback.plexDirectEpisodeFile,
+              playback.mediaSourceID == nil || playback.mediaSourceID == file.sourceID else { return nil }
+        return file
     }
 
     func seasons(_ items: [MediaItem]) -> [MediaItem] {

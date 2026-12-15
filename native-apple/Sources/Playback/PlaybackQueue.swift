@@ -117,35 +117,39 @@ struct PlaybackQueue {
     private(set) var playbackID = UUID()
     private var isFinished = false
     private var nextUpDismissed = false
-    private var plexNextUpPlayback: (file: PlexDirectEpisodeFile, tracks: PlaybackEpisodeTrackSelection?)?
+    private var plexEpisodePlayback: (file: PlexDirectEpisodeFile, tracks: PlaybackEpisodeTrackSelection?)?
 
     init(request: PlaybackRequest, prerolls: [PlaybackRequest] = []) {
         items = (prerolls + [request]).map(Entry.init(request:))
     }
 
     @discardableResult
-    mutating func replaceSeason(with requests: [PlaybackRequest], startingAt index: Int) -> Bool {
-        guard requests.indices.contains(index) else { return false }
+    mutating func replaceSeason(with requests: [PlaybackRequest], startingAt index: Int,
+                                requiringCappedPlexFile file: PlexDirectEpisodeFile? = nil,
+                                carryingPlexAudio audio: PlaybackEpisodeTrackIdentity? = nil) -> Bool {
+        guard requests.indices.contains(index),
+              file == nil || (requests[index].plexDirectEpisodeFile == file && (requests[index].maxStreamingBitrate ?? 0) > 0)
+        else { return false }
         items = requests.map(Entry.init(request:))
         position = index
         playbackID = UUID()
         isFinished = false
         nextUpDismissed = false
-        plexNextUpPlayback = nil
+        plexEpisodePlayback = file.map { ($0, PlaybackEpisodeTrackSelection(audio: audio)) }
         return true
     }
 
     var current: PlaybackRequest {
         var request = items[position].request
-        request.requiredPlexNextUpFile = plexNextUpPlayback?.file
-        request.requiredPlexNextUpAudio = request.maxStreamingBitrate != nil ? plexNextUpPlayback?.tracks?.audio : nil
-        request.requiredPlexNextUpSubtitleOff = request.maxStreamingBitrate != nil && plexNextUpPlayback?.tracks?.subtitle == .off
-        if request.maxStreamingBitrate != nil, case let .track(identity) = plexNextUpPlayback?.tracks?.subtitle, !identity.isForced {
+        request.requiredPlexNextUpFile = plexEpisodePlayback?.file
+        request.requiredPlexNextUpAudio = request.maxStreamingBitrate != nil ? plexEpisodePlayback?.tracks?.audio : nil
+        request.requiredPlexNextUpSubtitleOff = request.maxStreamingBitrate != nil && plexEpisodePlayback?.tracks?.subtitle == .off
+        if request.maxStreamingBitrate != nil, case let .track(identity) = plexEpisodePlayback?.tracks?.subtitle, !identity.isForced {
             request.requiredPlexNextUpSidecar = identity
         } else {
             request.requiredPlexNextUpSidecar = nil
         }
-        if request.maxStreamingBitrate != nil, case let .plexEmbedded(identity) = plexNextUpPlayback?.tracks?.subtitle, !identity.isForced {
+        if request.maxStreamingBitrate != nil, case let .plexEmbedded(identity) = plexEpisodePlayback?.tracks?.subtitle, !identity.isForced {
             request.requiredPlexNextUpEmbedded = identity
         } else {
             request.requiredPlexNextUpEmbedded = nil
@@ -154,7 +158,7 @@ struct PlaybackQueue {
     }
 
     var plexNextUpTracks: PlaybackEpisodeTrackSelection? {
-        items[position].request.maxStreamingBitrate == nil ? plexNextUpPlayback?.tracks : nil
+        items[position].request.maxStreamingBitrate == nil ? plexEpisodePlayback?.tracks : nil
     }
 
     var previous: PlaybackRequest? { position > 0 ? items[position - 1].request : nil }
@@ -248,7 +252,7 @@ struct PlaybackQueue {
                           carryingPlexTracks tracks: PlaybackEpisodeTrackSelection? = nil) -> Bool {
         guard nextUp == prompt, file == nil || upcomingEntries.first?.request.plexDirectEpisodeFile == file,
               playUpcoming(at: 0) else { return false }
-        plexNextUpPlayback = file.map { ($0, tracks) }
+        plexEpisodePlayback = file.map { ($0, tracks) }
         return true
     }
 
@@ -273,7 +277,7 @@ struct PlaybackQueue {
         playbackID = UUID()
         isFinished = false
         nextUpDismissed = false
-        plexNextUpPlayback = nil
+        plexEpisodePlayback = nil
     }
 
     mutating func removeUpcoming(at offsets: IndexSet) {

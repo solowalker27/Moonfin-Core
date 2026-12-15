@@ -545,6 +545,8 @@ def main():
                         help="Verify a newly selected audio track against the exact capped successor.")
     parser.add_argument("--capped-next-up-embedded-carry", choices=("chosen", "ambiguous", "forced", "preference-rejected"),
                         help="Exercise an exact capped full MOV_TEXT choice with saved SRT controls.")
+    parser.add_argument("--manual-capped-episode-audio", action="store_true",
+                        help="Keep the capped audio fixtures' second episode at its 65-second manual picker bookmark.")
     parser.add_argument("--capped-artifacts", type=Path, help="Save real negotiated test HLS sample segments.")
     args = parser.parse_args()
     if args.next_up_capped and not args.next_up:
@@ -556,6 +558,8 @@ def main():
     if args.capped_next_up_embedded_carry and (not args.next_up_capped or args.next_up_embedded
                                                 or args.capped_audio_switch or args.capped_next_up_audio_carry):
         parser.error("--capped-next-up-embedded-carry requires its own capped Next Up fixture")
+    if args.manual_capped_episode_audio and not args.capped_next_up_audio_carry:
+        parser.error("--manual-capped-episode-audio requires the capped audio carry media")
     if args.capped_artifacts:
         if not args.next_up_capped:
             parser.error("--capped-artifacts requires --next-up-capped")
@@ -713,6 +717,10 @@ def main():
                         if fresh.get("viewOffset") != bookmark:
                             raise RuntimeError(f"Plex returned {fresh.get('viewOffset')} for the {bookmark} ms Next Up bookmark.")
                         record["bookmark"] = bookmark
+                    if args.manual_capped_episode_audio and season["index"] == 2:
+                        verified = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
+                        if verified.get("viewOffset") != 65_000:
+                            raise RuntimeError("Plex did not retain the exact manual episode bookmark.")
                     if embedded_mode:
                         record.update(embedded_fixture_tracks(upstream, episode, part, season["index"], embedded_mode,
                                                              capped=bool(capped_embedded)))
