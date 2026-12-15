@@ -2776,6 +2776,124 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinM3UTunerFilePickerStagesAReadableLocalPlaylistUntilSave() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_TUNER_FILE_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable M3U tuner file picker fixture.")
+        }
+        struct FileReceipt: Decodable {
+            struct Tuner: Decodable {
+                let id: String
+                let source: String
+                let deviceID: String
+                let type: String
+
+                enum CodingKeys: String, CodingKey {
+                    case id = "Id", source = "Url", deviceID = "DeviceId", type = "Type"
+                }
+            }
+
+            let browse: [String]
+            let validations: [String]
+            let posts: [Tuner]
+            let deletes: [String]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func state() async throws -> FileReceipt {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("tuner-file-fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(FileReceipt.self, from: data)
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let route = app.buttons["admin.livetv.tuners"].firstMatch
+        for _ in 0..<5 where !route.exists || !route.isHittable { app.swipeUp() }
+        tap(route, in: app)
+        let inventory = app.navigationBars["Tuner Devices"]
+        let existing = app.buttons["admin.livetv.tuner.edit.m3u-one"].firstMatch
+        tap(existing, in: app)
+        XCTAssertTrue(app.navigationBars["Edit tuner device"].waitForExistence(timeout: 10))
+        let browse = app.buttons["admin.livetv.tuner.browseFile"].firstMatch
+        guard browse.waitForExistence(timeout: 10) else {
+            return XCTFail("The native M3U tuner editor should offer a server file picker.")
+        }
+        let source = app.textFields["admin.livetv.tuner.field.Url"].firstMatch
+        let save = app.buttons["admin.livetv.tuner.save"].firstMatch
+        let picker = app.navigationBars["Server File"]
+        let cancel = app.buttons["admin.server-path.cancel"].firstMatch
+        let folder = "/srv/playlists"
+        let original = "https://source.invalid/existing.m3u?token=fixture-reference"
+        let readable = folder + "/channel list.m3u"
+        let missing = folder + "/unavailable.m3u"
+        let available = app.buttons["admin.server-path.entry.\(readable)"].firstMatch
+        XCTAssertEqual(source.value as? String, original)
+        XCTAssertFalse(save.isEnabled)
+
+        @MainActor
+        func openFiles() {
+            tap(browse, in: app)
+            XCTAssertTrue(picker.waitForExistence(timeout: 10))
+            tap(app.buttons["admin.server-path.entry./"].firstMatch, in: app)
+            tap(app.buttons["admin.server-path.entry.\(folder)"].firstMatch, in: app)
+            XCTAssertTrue(available.waitForExistence(timeout: 10))
+        }
+
+        openFiles()
+        XCTAssertFalse(app.buttons["admin.server-path.entry.https://source.invalid/player.m3u"].exists)
+        XCTAssertFalse(app.buttons["admin.server-path.entry.\(folder)/unknown.m3u"].exists)
+        let listed = try await state()
+        XCTAssertEqual(listed.browse, ["drives", "/", folder])
+        XCTAssertTrue(listed.validations.isEmpty && listed.posts.isEmpty)
+        tap(app.buttons["admin.server-path.entry.\(missing)"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["Could not validate this server file"].waitForExistence(timeout: 10))
+        tap(cancel, in: app)
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        XCTAssertEqual(source.value as? String, original)
+        XCTAssertFalse(save.isEnabled)
+        let canceled = try await state()
+        XCTAssertEqual(canceled.validations, [missing])
+        XCTAssertTrue(canceled.posts.isEmpty)
+
+        openFiles()
+        tap(available, in: app)
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        XCTAssertEqual(source.value as? String, readable)
+        XCTAssertTrue(save.isEnabled)
+        let staged = try await state()
+        XCTAssertEqual(staged.validations, [missing, readable])
+        XCTAssertTrue(staged.posts.isEmpty)
+        tap(save, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        let saved = try await state()
+        XCTAssertEqual(saved.posts.count, 1)
+        XCTAssertEqual(saved.posts.first?.id, "m3u-one")
+        XCTAssertEqual(saved.posts.first?.deviceID, "fixed-device")
+        XCTAssertEqual(saved.posts.first?.type, "m3u")
+        XCTAssertEqual(saved.posts.first?.source, readable)
+
+        tap(existing, in: app)
+        openFiles()
+        let beforeRevocation = try await state()
+        let (_, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("tuner-fixture/revoke"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        tap(available, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.browse, beforeRevocation.browse)
+        XCTAssertEqual(denied.validations, beforeRevocation.validations)
+        XCTAssertEqual(denied.posts.count, 1)
+        XCTAssertTrue(denied.deletes.isEmpty && denied.rejected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinTunerAdministrationCreatesAndEditsOnlyAdvertisedM3U() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_TUNER_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

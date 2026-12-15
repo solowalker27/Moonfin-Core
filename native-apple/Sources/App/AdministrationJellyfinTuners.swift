@@ -481,6 +481,7 @@ private struct AdministrationM3UTunerEditor: View {
     @State private var failure: LocalizedStringResource?
     @State private var denied = false
     @State private var needsRefresh = false
+    @State private var browsingFile = false
 
     init(client: ServerAdministrationClient, original: AdministrationJellyfinTuner? = nil,
          isCurrent: @escaping ServerAdministrationClient.CurrentScope, reload: @escaping () -> Void) {
@@ -495,6 +496,10 @@ private struct AdministrationM3UTunerEditor: View {
         guard saving == nil, !needsRefresh, !denied, isCurrent(),
               let edits = try? draft.edits(from: original?.draft) else { return false }
         return !edits.isEmpty
+    }
+
+    private var canBrowseFile: Bool {
+        saving == nil && !needsRefresh && !denied && isCurrent()
     }
 
     private var title: LocalizedStringResource {
@@ -521,6 +526,12 @@ private struct AdministrationM3UTunerEditor: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("admin.livetv.tuner.field.Url")
+                    Button("Browse Server Files", systemImage: "folder") {
+                        guard canBrowseFile else { return }
+                        browsingFile = true
+                    }
+                    .disabled(!canBrowseFile)
+                    .accessibilityIdentifier("admin.livetv.tuner.browseFile")
                     TextField("Friendly name", text: $draft.friendlyName)
                         .accessibilityIdentifier("admin.livetv.tuner.field.FriendlyName")
                     TextField("User agent", text: $draft.userAgent)
@@ -564,6 +575,15 @@ private struct AdministrationM3UTunerEditor: View {
                 Button("Save", action: save)
                     .disabled(!canSave)
                     .accessibilityIdentifier("admin.livetv.tuner.save")
+            }
+        }
+        .sheet(isPresented: $browsingFile) {
+            if canBrowseFile {
+                AdministrationServerPathPicker(client: client, selection: .jellyfinFile, isCurrent: isCurrent) { selected in
+                    guard browsingFile, canBrowseFile else { return }
+                    draft.url = selected
+                    browsingFile = false
+                }
             }
         }
         .onDisappear { saving?.cancel() }

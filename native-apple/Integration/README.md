@@ -567,6 +567,8 @@ Run `python3 native-apple/Integration/run-admin-livetv-tuner-fixture.py` and set
 
 Run the same tuner fixture for `AdministrationMediaSummaryUITests/testJellyfinTunerRemovalConfirmsTheExactRowAndRejectsRevokedAccess`. The test checks that canceling sends no tuner request, confirmation removes only the selected tuner after a fresh administrator and identity check, and revocation after opening the confirmation blocks removal.
 
+Run the tuner fixture with `--file-picker` and set `TEST_RUNNER_MOONFIN_ADMIN_TUNER_FILE_FIXTURE_URL` to its loopback URL for `AdministrationMediaSummaryUITests/testJellyfinM3UTunerFilePickerStagesAReadableLocalPlaylistUntilSave`. It covers local playlist recognition, rejected validation, cancel preserving the existing URL, explicit tuner Save, and revocation while choosing a file.
+
 Run `python3 native-apple/Integration/run-admin-livetv-guide-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_GUIDE_FIXTURE_URL` to the printed loopback URL for `AdministrationMediaSummaryUITests/testJellyfinXMLTVGuideDataUsesServerDefaultsAndPreservesExistingMappings`. The fixture verifies server defaults, an explicit XMLTV save, exact validated updates that retain concurrent mappings, and revoked administrator access. Run with a fresh `--emby` fixture for provider isolation.
 
 Run `python3 native-apple/Integration/run-admin-livetv-mapping-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_MAPPING_FIXTURE_URL` to the printed loopback URL for `AdministrationMediaSummaryUITests/testJellyfinXMLTVMappingConfirmsTheExactProviderAndPair`. The fixture covers competing XMLTV guides, cancel, the exact provider and channel pair, the confirmed mapping result, and revoked access after staging.

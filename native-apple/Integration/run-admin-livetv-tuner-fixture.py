@@ -117,11 +117,77 @@ class EmbyTunerIsolation(TunerFixture, BRANDING["EmbyBrandingFixture"]):
     pass
 
 
+class JellyfinTunerFiles(JellyfinTuners):
+    file_reads = []
+    validations = []
+    file_rejections = []
+    directory = "/srv/playlists"
+    readable = directory + "/channel list.m3u"
+    missing = directory + "/unavailable.m3u"
+
+    def do_GET(self):
+        target = urlsplit(self.path)
+        if target.path == "/tuner-file-fixture/state":
+            with self.lock:
+                return self.reply({"browse": self.file_reads, "validations": self.validations,
+                                   "posts": self.tuner_posts, "deletes": self.tuner_deletes,
+                                   "rejected": self.file_rejections + self.tuner_rejected,
+                                   "otherWrites": self.writes})
+        if not target.path.startswith("/Environment/"):
+            return super().do_GET()
+        query = parse_qs(target.query)
+        with self.lock:
+            if not self.is_admin() or self.revoked:
+                self.file_rejections.append("Unauthorized filesystem request")
+                return self.reply({}, 403)
+            if target.path == "/Environment/Drives" and not query:
+                self.file_reads.append("drives")
+                return self.reply([{"Name": "Fixture Drive", "Path": "/", "Type": "Directory"}])
+            if target.path == "/Environment/DirectoryContents":
+                for path, entries in {
+                    "/": [{"Name": "Playlists", "Path": self.directory, "Type": "Directory"}],
+                    self.directory: [
+                        {"Name": "Local playlist", "Path": self.readable, "Type": "File"},
+                        {"Name": "Unavailable playlist", "Path": self.missing, "Type": "File"},
+                        {"Name": "Remote URL", "Path": "https://source.invalid/player.m3u", "Type": "File"},
+                        {"Name": "Unclassified", "Path": self.directory + "/unknown.m3u", "Type": "Unknown"},
+                    ],
+                }.items():
+                    if query == {"path": [path], "includeFiles": ["true"], "includeDirectories": ["true"]}:
+                        self.file_reads.append(path)
+                        return self.reply(entries)
+            self.file_rejections.append("Unexpected filesystem browse")
+            return self.reply({}, 400)
+
+    def do_POST(self):
+        target = urlsplit(self.path)
+        if target.path != "/Environment/ValidatePath":
+            return super().do_POST()
+        with self.lock:
+            if target.query or not self.is_admin() or self.revoked or self.headers.get_content_type() != "application/json":
+                self.file_rejections.append("Unauthorized filesystem validation")
+                return self.reply({}, 403)
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            path = body.get("Path")
+            if path not in {self.readable, self.missing} or set(body) != {"Path", "IsFile", "ValidateWritable"} or body["IsFile"] is not True or body["ValidateWritable"] is not False:
+                self.file_rejections.append("Unexpected exact read-only file validation")
+                return self.reply({}, 400)
+            self.validations.append(path)
+            if path == self.missing:
+                return self.reply({}, 404)
+            self.send_response(204)
+            self.end_headers()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--emby", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--emby", action="store_true")
+    mode.add_argument("--file-picker", action="store_true")
     args = parser.parse_args()
     fixture = EmbyTunerIsolation if args.emby else JellyfinTuners
+    if args.file_picker:
+        fixture = JellyfinTunerFiles
     with ThreadingHTTPServer(("127.0.0.1", 0), fixture) as server:
         print(f"MOONFIN_ADMIN_TUNER_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}{fixture.prefix}", flush=True)
         server.serve_forever()
