@@ -274,4 +274,10 @@ extension XCUIApplication {
         }
     }
 }
+#elseif os(tvOS)
+import XCTest
+
+extension XCUIApplication {
+    var playerCloseControl: XCUIElement { buttons["playback-close"] }
+}
 #endif

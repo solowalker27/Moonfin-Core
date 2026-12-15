@@ -60,6 +60,7 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         XCTAssertEqual(page.cells["beta"]?.compactMap(\.program).map(\.id), ["old"])
     }
 
+    #if os(iOS)
     func testGuideCalendarIncludesSevenPastAndFourteenUpcomingDaysAndKeepsLocalHour() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
@@ -160,6 +161,8 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         XCTAssertEqual(boundary.remainingMinutes, 1)
         XCTAssertNil(boundary.next)
     }
+
+    #endif
 
     func testGuideExtraCategoryAvailabilityMatchesProviderGuideCapability() {
         let complete: [LiveTVGuideFilter] = [.all, .movies, .series, .sports, .news, .kids, .premiere, .favorites]
