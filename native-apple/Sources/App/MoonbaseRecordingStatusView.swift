@@ -9,6 +9,7 @@ struct LiveTVSavedRecordingsView: View {
     private struct Collection {
         let scope: HomeLiveTV.Scope
         let sections: [RecordingSection]
+        let upcoming: [ScheduledLiveTVRecording]
 
         var recordingIDs: [String] { sections.flatMap { $0.recordings.map(\.id) } }
 
@@ -23,6 +24,18 @@ struct LiveTVSavedRecordingsView: View {
         let recordingID: String
     }
 
+    private struct UpcomingSelection: Hashable {
+        let requestID = UUID()
+        let scope: HomeLiveTV.Scope
+        let timer: ScheduledLiveTVRecording
+    }
+
+    private struct UpcomingDetails {
+        let scope: HomeLiveTV.Scope
+        let channel: LiveTVItem
+        let program: LiveTVProgram
+    }
+
     let client: LiveTVClient
     var showsAllRecordings = false
     let play: (LiveTVItem) -> Void
@@ -34,7 +47,9 @@ struct LiveTVSavedRecordingsView: View {
     @State private var statusRevision = UUID()
     @State private var status: MoonbaseIncompleteRecordingSnapshot?
     @State private var selection: PlaybackSelection?
-    @State private var playbackError: String?
+    @State private var upcomingSelection: UpcomingSelection?
+    @State private var upcomingDetails: UpcomingDetails?
+    @State private var selectionError: String?
 
     private var moonbase: MoonbaseIncompleteRecordingsClient { .init(session: client.session) }
     private var scope: HomeLiveTV.Scope? { HomeLiveTV.scope(session: client.session, accounts: accounts) }
@@ -73,12 +88,26 @@ struct LiveTVSavedRecordingsView: View {
         .task(id: selection) {
             if let selection { await open(selection) }
         }
+        .task(id: upcomingSelection) {
+            if let upcomingSelection { await openUpcoming(upcomingSelection) }
+        }
+        .navigationDestination(isPresented: Binding(
+            get: { upcomingDetails != nil && upcomingDetails?.scope == scope },
+            set: { if !$0 { upcomingDetails = nil } }
+        )) {
+            if let upcomingDetails, upcomingDetails.scope == scope {
+                LiveTVScheduledProgramDetail(program: upcomingDetails.program, channel: upcomingDetails.channel)
+            }
+        }
         .onChange(of: scope) { _, _ in
             selection = nil
-            playbackError = nil
+            upcomingSelection = nil
+            upcomingDetails = nil
+            selectionError = nil
         }
         .onDisappear {
             selection = nil
+            upcomingSelection = nil
             loadRevision = UUID()
         }
         #if os(iOS)
@@ -87,18 +116,23 @@ struct LiveTVSavedRecordingsView: View {
         }
         #endif
         .alert("Recordings", isPresented: Binding(
-            get: { playbackError != nil }, set: { if !$0 { playbackError = nil } }
+            get: { selectionError != nil }, set: { if !$0 { selectionError = nil } }
         )) {
-            Button("OK", role: .cancel) { playbackError = nil }
+            Button("OK", role: .cancel) { selectionError = nil }
         } message: {
-            Text(playbackError ?? "")
+            Text(selectionError ?? "")
         }
     }
 
     @ViewBuilder
     private func sections(_ collection: Collection) -> some View {
-        if collection.recordingIDs.isEmpty {
+        if collection.upcoming.isEmpty && collection.recordingIDs.isEmpty {
             ContentUnavailableView("No Recordings", systemImage: "record.circle")
+        }
+        if !collection.upcoming.isEmpty {
+            UpcomingRecordingsSection(recordings: collection.upcoming, isOpening: selection != nil || upcomingSelection != nil) { timer in
+                upcomingSelection = UpcomingSelection(scope: collection.scope, timer: timer)
+            }
         }
         ForEach(collection.sections) { section in
             if !section.recordings.isEmpty {
@@ -122,7 +156,7 @@ struct LiveTVSavedRecordingsView: View {
                     selection = PlaybackSelection(scope: scope, recordingID: recording.id)
                 }
                 .buttonStyle(.borderless)
-                .disabled(selection != nil)
+                .disabled(selection != nil || upcomingSelection != nil)
                 if let status {
                     MoonbaseRecordingStatusView(client: moonbase, snapshot: status, recordingID: recording.id) {
                         self.status?.remove(recording.id)
@@ -143,16 +177,19 @@ struct LiveTVSavedRecordingsView: View {
             let first = try await client.recordings(in: firstShelf)
             guard !Task.isCancelled, scope == expected, loadRevision == revision else { return }
             var sections = [RecordingSection(id: firstShelf, recordings: first)]
+            var upcoming: [ScheduledLiveTVRecording] = []
             if !showsAllRecordings {
+                async let timers = upcomingTimers()
                 async let series = recordingSection(in: .series)
                 async let movies = recordingSection(in: .movies)
                 async let sports = recordingSection(in: .sports)
                 async let kids = recordingSection(in: .kids)
                 let categories = await [series, movies, sports, kids]
                 sections.append(contentsOf: categories)
+                upcoming = await timers
             }
             guard !Task.isCancelled, scope == expected, loadRevision == revision else { return }
-            collection = Collection(scope: expected, sections: sections)
+            collection = Collection(scope: expected, sections: sections, upcoming: upcoming)
             status = nil
             statusRevision = UUID()
         } catch {
@@ -164,6 +201,11 @@ struct LiveTVSavedRecordingsView: View {
     private func recordingSection(in shelf: LiveTVRecordingShelf) async -> RecordingSection {
         let recordings = (try? await client.recordings(in: shelf)) ?? []
         return RecordingSection(id: shelf, recordings: recordings)
+    }
+
+    private func upcomingTimers() async -> [ScheduledLiveTVRecording] {
+        let timers = (try? await client.timers()) ?? []
+        return ScheduledLiveTVRecording.next24Hours(timers, at: .now)
     }
 
     private func loadIncomplete() async {
@@ -188,7 +230,64 @@ struct LiveTVSavedRecordingsView: View {
             play(recording)
         } catch {
             guard !Task.isCancelled, isCurrent() else { return }
-            playbackError = error.localizedDescription
+            selectionError = error.localizedDescription
+        }
+    }
+
+    private func openUpcoming(_ target: UpcomingSelection) async {
+        defer {
+            if upcomingSelection == target { upcomingSelection = nil }
+        }
+        func isCurrent() -> Bool {
+            scope == target.scope && upcomingSelection == target && collection?.upcoming.contains(target.timer) == true
+        }
+        guard !Task.isCancelled, isCurrent() else { return }
+        do {
+            let detail = try await client.upcomingRecordingDetails(target.timer, isCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent() else { return }
+            upcomingDetails = UpcomingDetails(scope: target.scope, channel: detail.channel, program: detail.program)
+        } catch {
+            guard !Task.isCancelled, isCurrent() else { return }
+            selectionError = error.localizedDescription
+        }
+    }
+}
+
+private struct UpcomingRecordingsSection: View {
+    let recordings: [ScheduledLiveTVRecording]
+    let isOpening: Bool
+    let open: (ScheduledLiveTVRecording) -> Void
+
+    var body: some View {
+        Section("Scheduled in Next 24 Hours") {
+            ForEach(recordings, id: \.id) { timer in
+                if timer.upcomingAiring != nil {
+                    Button { open(timer) } label: { title(timer) }
+                        .disabled(isOpening)
+                        .accessibilityIdentifier("dvr.upcoming." + timer.id)
+                } else {
+                    title(timer)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("dvr.upcoming." + timer.id)
+                }
+            }
+        }
+    }
+
+    private func title(_ timer: ScheduledLiveTVRecording) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 4) {
+                if let title = timer.upcomingTitle { Text(title) }
+                else { Text("Scheduled Recording") }
+                if let start = timer.start {
+                    Text(start, format: .dateTime.weekday(.abbreviated).hour().minute())
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } icon: {
+            Image(systemName: timer.isRecording ? "record.circle" : "calendar.badge.clock")
+                .foregroundStyle(timer.isRecording ? Color.red : Color.accentColor)
         }
     }
 }

@@ -3,6 +3,7 @@
 
 import argparse
 import json
+from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from runpy import run_path
@@ -15,6 +16,8 @@ MEDIA = CINEMA["SHARED"]
 TOKEN = CINEMA["TOKEN"]
 ROUTE = "/LiveTv/Recordings"
 SOURCE = "the-recorded-film-source"
+TIMERS = "/LiveTv/Timers"
+PROGRAMS = "/LiveTv/Programs"
 CATEGORIES = [
     ("series", "IsSeries", "Recorded Series Episode", "Episode"),
     ("sports", "IsSports", "Recorded Sports Event", "Movie"),
@@ -44,6 +47,44 @@ def saved_recordings(provider, categories):
             sources[identifier] = source
             category_ids[name] = identifier
     return ids, recordings, sources, category_ids
+
+
+def upcoming_recordings(provider):
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+
+    def identifier(number):
+        return str(number) if provider == "emby" else f"beef{number:028x}"
+
+    channel = {"Id": identifier(60), "Name": "DVR Airing Channel", "ChannelNumber": "8.1"}
+    timers = {}
+    programmes = {}
+    for number, title, start, end, status in [
+        (61, "Pending Upcoming Timer", 1800, 3600, "New"),
+        (62, "Active Upcoming Timer", -300, 3600, "InProgress"),
+        (63, "Upcoming Timer Without Airing", 4200, 6000, "New"),
+        (64, "Outside Next 24 Hours", 90000, 93600, "New"),
+        (65, "Cancelled Upcoming Timer", 3200, 4000, "Cancelled"),
+        (66, "Completed Upcoming Timer", -1800, 4000, "Completed"),
+        (67, "Failed Upcoming Timer", 2200, 4000, "Error"),
+        (68, "Ended Upcoming Timer", -1800, -60, "New"),
+        (69, "Unset Upcoming Timer", None, 4000, "New"),
+    ]:
+        timer_id = identifier(number)
+        program_id = identifier(number + 20)
+        start_date = (now + timedelta(seconds=start)).isoformat() if start is not None else "0001-01-01T00:00:00.0000000Z"
+        end_date = (now + timedelta(seconds=end)).isoformat()
+        timer = {"Id": timer_id, "Name": title, "ChannelId": channel["Id"], "ChannelName": channel["Name"],
+                 "StartDate": start_date, "EndDate": end_date, "Status": status}
+        if number in (61, 62):
+            programme = {"Id": program_id, "ChannelId": channel["Id"], "StartDate": start_date, "EndDate": end_date,
+                         "Name": title.replace("Timer", "Airing"), "Overview": "Confirmed overview for " + title,
+                         "EpisodeTitle": "Exact episode", "ParentIndexNumber": 2, "IndexNumber": 3}
+            timer["ProgramInfo"] = {**programme, "Overview": "Unverified embedded summary"}
+            if number == 61:
+                timer["ProgramId"] = program_id
+            programmes[timer_id] = programme
+        timers[timer_id] = timer
+    return channel, timers, programmes
 
 
 class Fixture(CINEMA["Fixture"]):
@@ -79,7 +120,50 @@ class Fixture(CINEMA["Fixture"]):
         if path == "/LiveTv/Channels":
             if not self.authorized():
                 return self.reply(401)
+            if self.server.upcoming and self.server.phase != "lineup-revoked":
+                if query not in ({"UserId": ["viewer"], "AddCurrentProgram": ["true"], "EnableUserData": ["true"]},
+                                 {"UserId": ["viewer"], "Limit": ["1"]}):
+                    self.record("invalidReads", self.path)
+                    return self.reply(422)
+                return self.data({"Items": [self.server.upcoming_channel], "TotalRecordCount": 1})
             return self.data({"Items": [], "TotalRecordCount": 0})
+        if path == TIMERS:
+            if not self.authorized() or query != {"UserId": ["viewer"]}:
+                self.record("invalidReads", self.path)
+                return self.reply(403)
+            if not self.server.upcoming:
+                return self.data({"Items": [], "TotalRecordCount": 0})
+            self.record("timerLists", self.server.phase)
+            return self.data({"Items": list(self.server.upcoming_timers.values()), "TotalRecordCount": len(self.server.upcoming_timers)})
+        if self.server.upcoming and path.startswith(TIMERS + "/"):
+            identifier = path.removeprefix(TIMERS + "/")
+            if not self.authorized() or query or identifier not in self.server.upcoming_programmes:
+                self.record("invalidReads", self.path)
+                return self.reply(403)
+            self.record("timerDetails", {"id": identifier, "phase": self.server.phase})
+            if self.server.phase == "revoked":
+                return self.reply(403)
+            timer = self.server.upcoming_timers[identifier]
+            if self.server.phase == "timer-replaced":
+                timer = {**timer, "ProgramId": self.server.upcoming_channel["Id"], "ProgramInfo": None}
+            return self.data(timer)
+        if self.server.upcoming and path.startswith(PROGRAMS + "/"):
+            identifier = path.removeprefix(PROGRAMS + "/")
+            programme = next((value for value in self.server.upcoming_programmes.values()
+                              if value["Id"] == identifier), None)
+            if not self.authorized() or query != {"UserId": ["viewer"]} or programme is None:
+                self.record("invalidReads", self.path)
+                return self.reply(403)
+            self.record("programDetails", {"id": identifier, "phase": self.server.phase})
+            if self.server.phase == "program-moved":
+                start = datetime.fromisoformat(programme["StartDate"])
+                programme = {**programme, "StartDate": (start + timedelta(minutes=1)).isoformat()}
+            if self.server.phase == "program-replaced":
+                programme = {**programme, "Id": self.server.upcoming_channel["Id"]}
+            return self.data(programme)
+        if self.server.upcoming and (path == PROGRAMS or path.startswith("/LiveStreams/") or path.endswith(".m3u8")):
+            self.record("invalidReads", self.path)
+            return self.reply(403)
         if path == ROUTE:
             if not self.authorized():
                 return self.reply(401)
@@ -132,6 +216,12 @@ class Fixture(CINEMA["Fixture"]):
     def do_POST(self):
         route = urlsplit(self.path)
         path = route.path
+        if self.server.upcoming and path.startswith("/fixture/upcoming/"):
+            phase = path.removeprefix("/fixture/upcoming/")
+            if phase not in ("valid", "revoked", "lineup-revoked", "timer-replaced", "program-moved", "program-replaced"):
+                return self.reply(404)
+            self.server.phase = phase
+            return self.reply(204)
         if path.startswith("/Items/") and path.endswith("/PlaybackInfo"):
             identifier = path.split("/")[2]
             self.record("negotiations", identifier)
@@ -164,12 +254,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", choices=("jellyfin", "emby"))
     parser.add_argument("--categories", action="store_true")
+    parser.add_argument("--next-24", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-saved-recordings-") as work:
         movie = MEDIA["fixture_media"](Path(work))
         with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
             server.movie = movie
             server.provider = args.provider
+            server.upcoming = args.next_24
+            server.phase = "valid"
+            if args.next_24:
+                server.upcoming_channel, server.upcoming_timers, server.upcoming_programmes = upcoming_recordings(args.provider)
             ids, server.recordings, server.playable_sources, server.category_ids = saved_recordings(args.provider, args.categories)
             server.recent_id, server.movie_id, server.refused_id, server.replaced_id, server.older_id = ids
             CINEMA["TITLES"].update(server.recordings)
@@ -178,6 +273,7 @@ def main():
             server.state = {field: [] for field in (
                 "collections", "details", "streams", "negotiations", "reports",
                 "invalidReads", "invalidWrites", "incompleteReads",
+                "timerLists", "timerDetails", "programDetails",
             )}
             print(f"http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()

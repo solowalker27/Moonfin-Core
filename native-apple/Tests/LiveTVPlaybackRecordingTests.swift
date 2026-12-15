@@ -37,6 +37,64 @@ final class LiveTVPlaybackRecordingTests: XCTestCase {
         XCTAssertFalse(try timer(start: concluded, end: concluded).isUpcoming(at: now))
     }
 
+    func testUpcomingSavedRecordingWindowUsesElapsedTimeAndProviderOrder() throws {
+        let beforeUSSpringClockChange = try Date.ISO8601FormatStyle().parse("2026-03-08T06:30:00Z")
+        func record(_ id: String, _ start: TimeInterval?, _ end: TimeInterval?, _ status: String = "New") throws -> ScheduledLiveTVRecording {
+            var payload = ["Id": id, "Status": status]
+            payload["StartDate"] = start.map { beforeUSSpringClockChange.addingTimeInterval($0).ISO8601Format() }
+            payload["EndDate"] = end.map { beforeUSSpringClockChange.addingTimeInterval($0).ISO8601Format() }
+            return try decode(payload)
+        }
+        let records = try [
+            record("pending", 600, 1800),
+            record("active", -20, 1800, "InProgress"),
+            record("at-boundary", 86_400, 87_000),
+            record("ended", -120, 0),
+            record("cancelled", 500, 1000, "Cancelled"),
+            record("completed", -120, 1000, "Completed"),
+            record("error", 700, 1000, "Error"),
+            record("undated", nil, 1000),
+            record("last", 86_399, nil),
+            record("duplicate", 200, 900),
+            record("DUPLICATE", 210, 800),
+        ]
+        XCTAssertEqual(ScheduledLiveTVRecording.next24Hours(records, at: beforeUSSpringClockChange).map(\.id),
+                       ["pending", "active", "last"])
+    }
+
+    func testUpcomingSavedRecordingRequiresExactAiringIdentity() throws {
+        let start = now.addingTimeInterval(600)
+        func record(program: String? = "programme", channel: String? = "channel",
+                    embedded: [String: String]? = nil) throws -> ScheduledLiveTVRecording {
+            var payload: [String: Any] = ["Id": "timer", "Name": "Pending", "StartDate": start.ISO8601Format()]
+            payload["ProgramId"] = program
+            payload["ChannelId"] = channel
+            payload["ProgramInfo"] = embedded
+            return try decode(payload)
+        }
+
+        let direct = try record()
+        let embedded = try record(program: nil, embedded: ["Id": "programme", "Name": "Show"])
+        let airing = try XCTUnwrap(direct.upcomingAiring)
+        XCTAssertEqual(embedded.upcomingAiring, airing)
+        XCTAssertEqual(embedded.upcomingTitle, "Show")
+        XCTAssertNil(try record(program: nil).upcomingAiring)
+        XCTAssertNil(try record(program: "timer").upcomingAiring)
+        XCTAssertNil(try record(channel: "channel,other").upcomingAiring)
+        XCTAssertNil(try record(embedded: ["Id": "other"]).upcomingAiring)
+        XCTAssertNil(try record(embedded: ["Id": "programme", "ChannelId": "other"]).upcomingAiring)
+        XCTAssertNil(try record(embedded: ["Id": "programme", "StartDate": now.ISO8601Format()]).upcomingAiring)
+
+        let expected = try program(id: "programme", begin: 600)
+        let wrongChannel = try program(id: "programme", channel: "other", begin: 600)
+        let rescheduled = try program(id: "programme", begin: 601)
+        let wrongID = try program(id: "nearby", begin: 600)
+        XCTAssertTrue(airing.matches(expected))
+        for other in [wrongChannel, rescheduled, wrongID] {
+            XCTAssertFalse(airing.matches(other))
+        }
+    }
+
     func testOnlyTheCurrentAiringOnThePlayingChannelIsEligible() throws {
         let programs = try [
             program(id: "other", channel: "other-channel", begin: -5, end: 30),

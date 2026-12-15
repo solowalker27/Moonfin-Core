@@ -776,6 +776,20 @@ private struct ProgramLabel: View {
     }
 }
 
+struct LiveTVScheduledProgramDetail: View {
+    let program: LiveTVProgram
+    let channel: LiveTVItem
+
+    var body: some View {
+        List {
+            ProgramLabel(program: program)
+            Text(channel.label)
+            if let overview = program.overview, !overview.isEmpty { Text(overview) }
+        }
+        .navigationTitle(program.name)
+    }
+}
+
 struct LiveTVProgramView: View {
     let client: LiveTVClient
     let program: LiveTVProgram

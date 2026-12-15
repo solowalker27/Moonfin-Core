@@ -2,6 +2,27 @@ import Foundation
 import SwiftUI
 
 struct ScheduledLiveTVRecording: Decodable, Hashable {
+    struct Airing: Hashable {
+        let programID: String
+        let channelID: String
+        let start: Date
+
+        func matches(_ program: LiveTVProgram) -> Bool {
+            program.id == programID && program.channelID == channelID && program.start == start
+        }
+    }
+
+    private struct EmbeddedProgram: Decodable, Hashable {
+        let id: String?
+        let name: String?
+        let channelID: String?
+        let start: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id = "Id", name = "Name", channelID = "ChannelId", start = "StartDate"
+        }
+    }
+
     let id: String
     let name: String?
     let programID: String?
@@ -11,17 +32,66 @@ struct ScheduledLiveTVRecording: Decodable, Hashable {
     let status: String?
     let startDate: String?
     let endDate: String?
+    private let embeddedProgram: EmbeddedProgram?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", programID = "ProgramId", seriesTimerID = "SeriesTimerId"
         case channelID = "ChannelId", channelName = "ChannelName", status = "Status"
         case startDate = "StartDate", endDate = "EndDate"
+        case embeddedProgram = "ProgramInfo"
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        name = try values.decodeIfPresent(String.self, forKey: .name)
+        programID = try values.decodeIfPresent(String.self, forKey: .programID)
+        seriesTimerID = try values.decodeIfPresent(String.self, forKey: .seriesTimerID)
+        channelID = try values.decodeIfPresent(String.self, forKey: .channelID)
+        channelName = try values.decodeIfPresent(String.self, forKey: .channelName)
+        status = try values.decodeIfPresent(String.self, forKey: .status)
+        startDate = try values.decodeIfPresent(String.self, forKey: .startDate)
+        endDate = try values.decodeIfPresent(String.self, forKey: .endDate)
+        embeddedProgram = try? values.decodeIfPresent(EmbeddedProgram.self, forKey: .embeddedProgram)
     }
 
     var start: Date? { ServerDate(startDate).date }
     var end: Date? { ServerDate(endDate).date }
     var isCancelled: Bool { status == "Cancelled" }
     var isRecording: Bool { status == "InProgress" }
+
+    var upcomingAiring: Airing? {
+        guard let start, let programID = programID ?? embeddedProgram?.id,
+              let channelID = channelID ?? embeddedProgram?.channelID,
+              [id, programID, channelID].allSatisfy(Self.isAiringIdentifier),
+              id.caseInsensitiveCompare(programID) != .orderedSame else { return nil }
+        if let embeddedProgram {
+            guard embeddedProgram.id == nil || embeddedProgram.id == programID,
+                  embeddedProgram.channelID == nil || embeddedProgram.channelID == channelID,
+                  embeddedProgram.start == nil || ServerDate(embeddedProgram.start).date == start else { return nil }
+        }
+        return Airing(programID: programID, channelID: channelID, start: start)
+    }
+
+    var upcomingTitle: String? {
+        if upcomingAiring != nil, let name = embeddedProgram?.name, !name.isEmpty { return name }
+        return name.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    static func next24Hours(_ timers: [Self], at now: Date) -> [Self] {
+        let counts = Dictionary(grouping: timers, by: { $0.id.lowercased() }).mapValues(\.count)
+        return timers.filter { !$0.id.isEmpty && counts[$0.id.lowercased()] == 1 && $0.isInNext24Hours(at: now) }
+    }
+
+    fileprivate func isInNext24Hours(at now: Date) -> Bool {
+        guard let start else { return false }
+        return start < now.addingTimeInterval(86_400) && isUpcoming(at: now)
+    }
+
+    private static func isAiringIdentifier(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0)
+            || (97...122).contains($0) || $0 == 45 || $0 == 95 }
+    }
 
     private enum ServerDate: Equatable {
         case unset, malformed(String), value(Date)
@@ -68,8 +138,8 @@ struct ScheduledLiveTVRecording: Decodable, Hashable {
     }
 }
 
-private struct LiveTVScheduleResponse: Decodable {
-    let items: [ScheduledLiveTVRecording]
+private struct LiveTVScheduleResponse<Item: Decodable>: Decodable {
+    let items: [Item]
     enum CodingKeys: String, CodingKey { case items = "Items" }
 }
 
@@ -100,7 +170,40 @@ extension LiveTVClient {
             URLQueryItem(name: "UserId", value: session.userID)
         ])
         let response = try await scheduleResponse(for: request)
-        return try JSONDecoder().decode(LiveTVScheduleResponse.self, from: response.data).items
+        return try JSONDecoder().decode(LiveTVScheduleResponse<ScheduledLiveTVRecording>.self, from: response.data).items
+    }
+
+    @MainActor
+    func upcomingRecordingDetails(_ expected: ScheduledLiveTVRecording, isCurrent: () -> Bool) async throws
+        -> (channel: LiveTVItem, program: LiveTVProgram) {
+        func requireCurrent() throws {
+            try Task.checkCancellation()
+            guard isCurrent() else { throw CancellationError() }
+        }
+        try requireCurrent()
+        guard let airing = expected.upcomingAiring, let latest = try await exactScheduledRecording(expected.id) else {
+            throw MediaServerError.invalidResponse
+        }
+        try requireCurrent()
+        guard latest.upcomingAiring == airing, latest.isInNext24Hours(at: .now) else { throw MediaServerError.invalidResponse }
+
+        let lineup = try await scheduleResponse(for: channelsRequest())
+        try requireCurrent()
+        let channels = try JSONDecoder().decode(LiveTVScheduleResponse<LiveTVItem>.self, from: lineup.data).items
+        let matchingChannels = channels.filter { $0.id == airing.channelID }
+        guard matchingChannels.count == 1, let channel = matchingChannels.first else {
+            throw LiveTVGuideProgramWatch.Unavailable.channel
+        }
+
+        let request = try MediaServer(session: session).request(path: ["LiveTv", "Programs", airing.programID], query: [
+            URLQueryItem(name: "UserId", value: session.userID),
+        ])
+        let response = try await scheduleResponse(for: request)
+        try requireCurrent()
+        let program = try JSONDecoder().decode(LiveTVProgram.self, from: response.data)
+        guard airing.matches(program), let end = program.end, end > max(airing.start, .now),
+              latest.isInNext24Hours(at: .now) else { throw MediaServerError.invalidResponse }
+        return (channel, program)
     }
 
     @MainActor

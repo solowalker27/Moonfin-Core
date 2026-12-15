@@ -131,6 +131,128 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
     }
 
     @MainActor
+    func testUpcomingSavedRecordingsShowsExactAiringsWithoutTuningOrEditingTimers() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_DVR_NEXT_24"] == "YES",
+              let address = environment["MOONFIN_DVR_SAVED_SHELVES_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let provider = environment["MOONFIN_DVR_SAVED_SHELVES_PROVIDER"] else {
+            throw XCTSkip("Run with the authenticated next 24 hours recordings fixture.")
+        }
+        continueAfterFailure = false
+        func id(_ number: Int) -> String {
+            provider == "Emby" ? String(number) : "beef" + String(format: "%028llx", Int64(number))
+        }
+
+        let app = signIn(provider: provider, address: address)
+        openLiveTV(in: app)
+        tap(app.buttons["Recordings"])
+        let recordings = app.navigationBars["Recordings"]
+        XCTAssertTrue(recordings.waitForExistence(timeout: 10))
+        let recent = app.staticTexts["Recent Recordings"]
+        XCTAssertTrue(recent.waitForExistence(timeout: 10))
+        let upcoming = app.staticTexts["Scheduled in Next 24 Hours"]
+        XCTAssertTrue(upcoming.waitForExistence(timeout: 6), "The next 24 hours shelf is missing.")
+        let pending = app.buttons["dvr.upcoming." + id(61)]
+        let active = app.buttons["dvr.upcoming." + id(62)]
+        let timerOnly = app.descendants(matching: .any)["dvr.upcoming." + id(63)].firstMatch
+        XCTAssertTrue(pending.exists)
+        XCTAssertTrue(active.exists)
+        XCTAssertTrue(pending.label.contains("Pending Upcoming Airing"))
+        XCTAssertTrue(active.label.contains("Active Upcoming Airing"))
+        XCTAssertTrue(timerOnly.exists)
+        XCTAssertFalse(app.buttons["dvr.upcoming." + id(63)].exists)
+        XCTAssertLessThan(upcoming.frame.midY, pending.frame.midY)
+        XCTAssertLessThan(pending.frame.midY, active.frame.midY, "The server's timer order must be preserved.")
+        XCTAssertLessThan(active.frame.midY, timerOnly.frame.midY)
+        XCTAssertLessThan(timerOnly.frame.midY, recent.frame.midY)
+        for number in 64...69 {
+            XCTAssertFalse(app.descendants(matching: .any)["dvr.upcoming." + id(number)].firstMatch.exists)
+        }
+
+        let before = try await upcomingFixtureState(at: url)
+        XCTAssertEqual(before.timerLists, ["valid"])
+        XCTAssertTrue(before.timerDetails.isEmpty)
+        XCTAssertTrue(before.programDetails.isEmpty)
+
+        let deniedPhases = ["revoked", "timer-replaced", "lineup-revoked", "program-moved", "program-replaced"]
+        for phase in deniedPhases {
+            try await changeUpcomingFixture(at: url, phase: phase)
+            if phase == "revoked" {
+                XCTAssertTrue(pending.isHittable)
+                pending.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.5)).tap()
+            } else {
+                tap(pending)
+            }
+            let denied = app.alerts.firstMatch
+            XCTAssertTrue(denied.waitForExistence(timeout: 8), phase)
+            XCTAssertFalse(app.navigationBars["Pending Upcoming Airing"].exists)
+            tap(denied.buttons["OK"])
+        }
+        try await changeUpcomingFixture(at: url, phase: "valid")
+        for (row, state) in [(pending, "Pending"), (active, "Active")] {
+            tap(row)
+            let airing = app.navigationBars[state + " Upcoming Airing"]
+            XCTAssertTrue(airing.waitForExistence(timeout: 8))
+            XCTAssertTrue(app.staticTexts["Confirmed overview for " + state + " Upcoming Timer"].exists)
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "DVR Airing Channel")).firstMatch.exists)
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Exact episode (S2:E3)")).firstMatch.exists)
+            XCTAssertFalse(app.staticTexts["Unverified embedded summary"].exists)
+            XCTAssertFalse(app.descendants(matching: .any)["playback-screen"].firstMatch.exists)
+            XCTAssertFalse(app.buttons["Cancel Recording"].exists)
+            tap(airing.buttons.firstMatch)
+            XCTAssertTrue(recordings.waitForExistence(timeout: 8))
+            XCTAssertTrue(upcoming.exists)
+        }
+
+        tap(app.buttons["All Recordings"])
+        let all = app.navigationBars["All Recordings"]
+        XCTAssertTrue(all.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Older Channel Recording"].waitForExistence(timeout: 8))
+        XCTAssertFalse(upcoming.exists)
+        let final = try await upcomingFixtureState(at: url)
+        XCTAssertEqual(final.timerLists, ["valid"])
+        XCTAssertEqual(final.timerDetails, (deniedPhases + ["valid"]).map {
+            .init(id: id(61), phase: $0)
+        } + [.init(id: id(62), phase: "valid")])
+        XCTAssertEqual(final.programDetails, [
+            .init(id: id(81), phase: "program-moved"), .init(id: id(81), phase: "program-replaced"),
+            .init(id: id(81), phase: "valid"), .init(id: id(82), phase: "valid"),
+        ])
+        XCTAssertTrue(final.negotiations.isEmpty)
+        XCTAssertTrue(final.streams.isEmpty)
+        XCTAssertTrue(final.invalidReads.isEmpty)
+        XCTAssertTrue(final.invalidWrites.isEmpty)
+    }
+
+    private func changeUpcomingFixture(at url: URL, phase: String) async throws {
+        var request = URLRequest(url: url.appending(path: "fixture/upcoming/" + phase))
+        request.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+    }
+
+    private func upcomingFixtureState(at url: URL) async throws -> UpcomingFixtureState {
+        let (data, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/saved-state"))
+        return try JSONDecoder().decode(UpcomingFixtureState.self, from: data)
+    }
+
+    private struct UpcomingFixtureState: Decodable {
+        struct Read: Decodable, Equatable {
+            let id: String
+            let phase: String
+        }
+
+        let timerLists: [String]
+        let timerDetails: [Read]
+        let programDetails: [Read]
+        let negotiations: [String]
+        let streams: [String]
+        let invalidReads: [String]
+        let invalidWrites: [String]
+    }
+
+    @MainActor
     func testSavedRecordingsLoadsRecentAndMoviesAndPlaysOnlyTheExactAuthorizedItem() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_DVR_SAVED_SHELVES_URL"],

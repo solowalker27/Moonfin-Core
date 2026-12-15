@@ -911,6 +911,8 @@ The fixture verifies separate bounded Recent Recordings and Movies reads, explic
 
 Run the same fixture with `--categories` and set `TEST_RUNNER_MOONFIN_DVR_SAVED_CATEGORIES=YES` to run `LiveTVSeriesRecordingUITests/testSavedRecordingsShowsTypedSeriesSportsAndKidsAndPlaysTheirOwnItems`. The additional fixtures require explicit 60-item Series, Sports and Kids queries and exercise the incomplete Series action, exact media range reads and playback stop for each selected recording.
 
+Run the same fixture with `--next-24` and set `TEST_RUNNER_MOONFIN_DVR_NEXT_24=YES` to run `LiveTVSeriesRecordingUITests/testUpcomingSavedRecordingsShowsExactAiringsWithoutTuningOrEditingTimers`. This mode verifies the active and pending timer order, the exact authorized timer and programme detail reads, refusal of changed or revoked airings, and zero tuner or timer writes. Run the test with each provider separately.
+
 ## Scheduled recordings
 
 Run `python3 native-apple/Integration/run-dvr-schedule-fixture.py jellyfin` or `python3 native-apple/Integration/run-dvr-schedule-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_LIVE_DVR_SCHEDULE_URL` to the printed loopback URL and `TEST_RUNNER_MOONFIN_LIVE_DVR_SCHEDULE_PROVIDER` to `Jellyfin` or `Emby`. Run `LiveTVSeriesRecordingUITests/testScheduledRecordingsGroupsEligibleTimersAndCancelsOnlyTheConfirmedTimer` on an iPhone simulator.
