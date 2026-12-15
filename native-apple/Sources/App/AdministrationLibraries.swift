@@ -208,7 +208,7 @@ struct AdministrationLibraryDownloaderSettings: Sendable {
     }
 
     var canReorder: Bool {
-        guard kind == .metadata, canEdit, providers.count > 1, let storedOrder else { return false }
+        guard canEdit, providers.count > 1, let storedOrder else { return false }
         let offered = Dictionary(uniqueKeysWithValues: providers.map { ($0.name.lowercased(), $0.id) })
         var seen: Set<Data> = []
         for case let name? in storedOrder {

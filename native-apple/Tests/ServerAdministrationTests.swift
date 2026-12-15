@@ -1908,6 +1908,169 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testMovieArtworkOrderPreservesOpaqueSlotsAndOnlyWritesPriority() async throws {
+        let tmdb = "TheMovieDb"
+        let omdb = "The Open Movie Database"
+        let tvdb = "TheTVDB"
+        let retired = "Retired Artwork"
+        for kind in [ServerKind.jellyfin, .emby] {
+            let emby = kind == .emby
+            let names = emby ? [tmdb, tvdb, omdb] : [tmdb, omdb]
+            let priorOrder: [String?] = emby ? [] : ["", retired, tmdb, nil, retired]
+            let desired = emby ? [tvdb, tmdb, omdb] : [omdb, tmdb]
+            let endOrder: [String?] = emby ? [tvdb, tmdb, omdb] : ["", retired, omdb, nil, retired, tmdb]
+            let user = emby ? "/media/Users/current" : "/media/Users/Me"
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let catalog = "/media/Libraries/AvailableOptions"
+            let write = "/media/Library/VirtualFolders/LibraryOptions"
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: kind) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                let posted = calls.contains("POST \(write)")
+                let latest = reads > 2
+                let paths = [["Path": "/srv/movie", "NetworkPath": latest ? "/fresh" : "/original"]]
+                let sibling: [String: Any] = ["Type": "Trailer", "ImageFetchers": ["Trailer Images"],
+                    "ImageFetcherOrder": ["Trailer Order"], "Future": [NSNull(), true]]
+                let rawOrder: [Any] = (posted ? endOrder : priorOrder).map { $0.map { $0 as Any } ?? NSNull() }
+                let movie: [String: Any] = ["Type": "Movie", "ImageFetcherOrder": rawOrder,
+                    "ImageFetchers": latest ? [retired, tmdb, "Fresh Artwork"] : [retired, tmdb],
+                    "MetadataFetchers": latest ? [omdb, "Fresh Metadata"] : [omdb],
+                    "MetadataFetcherOrder": latest ? [omdb, "Fresh Metadata", NSNull()] : [omdb, NSNull()],
+                    "ImageOptions": [["Type": "Primary", "Limit": latest ? 8 : 2, "Future": [NSNull(), false]]]]
+                let options: [String: Any] = ["PathInfos": paths, "TypeOptions": [sibling, movie],
+                    "AutomaticRefreshIntervalDays": 17, "Future": ["Keep": [4, 2]]]
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", user): return Self.adminPolicy
+                case ("GET", catalog):
+                    return try JSONSerialization.data(withJSONObject: ["TypeOptions": [
+                        ["Type": "Trailer", "ImageFetchers": [["Name": "Trailer Images"]]],
+                        ["Type": "Movie", "ImageFetchers": names.map { ["Name": $0] },
+                            "MetadataFetchers": [["Name": "Metadata Only"]]],
+                    ]])
+                case ("GET", inventory):
+                    let row: [String: Any] = ["ItemId": "movie+exact", "Name": "Films", "CollectionType": "movies",
+                        "Locations": ["/srv/movie"], "LibraryOptions": options]
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": [row], "TotalRecordCount": 1] as Any : [row])
+                case ("POST", write):
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary)
+                    XCTAssertEqual(body, ["Id": "movie+exact", "LibraryOptions": options] as NSDictionary)
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    throw URLError(.timedOut)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let rows = try await client.managedLibraries()
+            let snapshot = try await client.libraryDownloaders(for: XCTUnwrap(rows.first), kind: .artwork, isCurrent: { true })
+            XCTAssertTrue(snapshot.canReorder)
+            XCTAssertEqual(snapshot.providers.map(\.name), names)
+            let unchanged = try await client.saveLibraryDownloaders([:], order: names.map { Data($0.utf8) },
+                                                                    from: snapshot, isCurrent: { true })
+            XCTAssertEqual(unchanged.providers.map(\.name), names)
+            let confirmed = try await client.saveLibraryDownloaders([:], order: desired.map { Data($0.utf8) },
+                                                                    from: snapshot, isCurrent: { true })
+            XCTAssertEqual(confirmed.providers.map(\.name), desired)
+            XCTAssertFalse(confirmed.isEnabled(Data(desired[0].utf8)))
+            XCTAssertTrue(confirmed.isEnabled(Data("Fresh Artwork".utf8)))
+            let calls = await trace.paths.filter { !$0.hasSuffix(user) }
+            XCTAssertEqual(calls, ["GET \(inventory)", "GET \(inventory)", "GET \(catalog)",
+                                   "GET \(catalog)", "GET \(inventory)", "POST \(write)", "GET \(inventory)"])
+        }
+    }
+
+    func testMovieArtworkOrderDistinguishesExplicitEmptyAndAmbiguousRows() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let catalog = "/media/Libraries/AvailableOptions"
+        let cases: [(String, String, Bool, [String])] = [
+            ("inherited", "[]", false, ["First", "Second", "Third"]),
+            ("absent", #"[{"Type":"Movie","ImageFetchers":[]}]"#, false, ["First", "Second", "Third"]),
+            ("null", #"[{"Type":"Movie","ImageFetchers":[],"ImageFetcherOrder":null}]"#, false, ["First", "Second", "Third"]),
+            ("malformed", #"[{"Type":"Movie","ImageFetchers":[],"ImageFetcherOrder":[null,1]}]"#, false, ["First", "Second", "Third"]),
+            ("explicit empty", #"[{"Type":"Movie","ImageFetchers":[],"ImageFetcherOrder":[]}]"#, true, ["First", "Second", "Third"]),
+            ("partial opaque", #"[{"Type":"Movie","ImageFetchers":[],"ImageFetcherOrder":["Old","Second",null,"Old",""]}]"#, true, ["Second", "First", "Third"]),
+            ("known duplicate", #"[{"Type":"Movie","ImageFetchers":[],"ImageFetcherOrder":["Second","Second","First"]}]"#, false, ["Second", "First", "Third"]),
+            ("known alias", #"[{"Type":"Movie","ImageFetchers":[],"ImageFetcherOrder":["first","Second"]}]"#, false, ["Second", "First", "Third"]),
+        ]
+        for (scenario, stored, canReorder, names) in cases {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                _ = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"): return Self.adminPolicy
+                case ("GET", catalog):
+                    return Data(#"{"TypeOptions":[{"Type":"Movie","ImageFetchers":[{"Name":"First"},{"Name":"Second"},{"Name":"Third"}],"MetadataFetchers":[{"Name":"Metadata Only"}]}]}"#.utf8)
+                case ("GET", inventory):
+                    return Data("""
+                        [{"ItemId":"movie","Name":"Films","CollectionType":"movies","Locations":["/srv/film"],
+                        "LibraryOptions":{"PathInfos":[{"Path":"/srv/film"}],"TypeOptions":\(stored)}}]
+                        """.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let rows = try await client.managedLibraries()
+            let snapshot = try await client.libraryDownloaders(for: XCTUnwrap(rows.first), kind: .artwork, isCurrent: { true })
+            XCTAssertEqual(snapshot.canEdit, scenario != "inherited", scenario)
+            XCTAssertEqual(snapshot.canReorder, canReorder, scenario)
+            XCTAssertEqual(snapshot.providers.map(\.name), names, scenario)
+            let invalidPriority = canReorder ? ["First", "Second", "Metadata Only"] : Array(names.reversed())
+            do {
+                _ = try await client.saveLibraryDownloaders([:], order: invalidPriority.map { Data($0.utf8) },
+                                                            from: snapshot, isCurrent: { true })
+                XCTFail("An unavailable or unapproved artwork order should refuse Save: \(scenario)")
+            } catch AdministrationConfigurationError.unsupported {}
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") }, scenario)
+            XCTAssertEqual(calls.filter { $0 == "GET \(catalog)" }.count, 1, scenario)
+        }
+    }
+
+    func testMovieArtworkOrderRejectsStaleOffersRawPriorityAndRevokedAccess() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let catalog = "/media/Libraries/AvailableOptions"
+        for scenario in ["catalog", "order", "role", "scope"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let catalogs = calls.filter { $0 == "GET \(catalog)" }.count
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if scenario == "role" && catalogs > 0 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case ("GET", catalog):
+                    let second = scenario == "catalog" && catalogs > 1 ? "Different Artwork" : "Second"
+                    return Data("""
+                        {"TypeOptions":[{"Type":"Movie","ImageFetchers":[{"Name":"First"},{"Name":"\(second)"}],
+                        "MetadataFetchers":[{"Name":"Second"}]}]}
+                        """.utf8)
+                case ("GET", inventory):
+                    let anchor = scenario == "order" && reads > 2 ? "New opaque slot" : "Old opaque slot"
+                    return Data("""
+                        [{"ItemId":"movie","Name":"Films","CollectionType":"movies","Locations":["/srv/film"],
+                        "LibraryOptions":{"PathInfos":[{"Path":"/srv/film"}],"TypeOptions":[{"Type":"Movie",
+                        "ImageFetchers":[],"ImageFetcherOrder":["First","\(anchor)","Second"]}]}}]
+                        """.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let rows = try await client.managedLibraries()
+            let settings = try await client.libraryDownloaders(for: XCTUnwrap(rows.first), kind: .artwork, isCurrent: { true })
+            do {
+                _ = try await client.saveLibraryDownloaders([:], order: [Data("Second".utf8), Data("First".utf8)],
+                                                            from: settings, isCurrent: { scenario != "scope" })
+                XCTFail("A stale or unauthorized artwork order should be rejected.")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["order", "catalog"].contains(scenario))
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "scope")
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") }, scenario)
+        }
+    }
+
     func testMovieArtworkDownloadersUseExactImageOffersAndPreserveFreshMetadataAndImageSettings() async throws {
         let tmdb = "TheMovieDb"
         let retired = "Retired Artwork Provider"
@@ -1965,11 +2128,11 @@ final class ServerAdministrationTests: XCTestCase {
             XCTAssertEqual(snapshot.scope, .movie)
             XCTAssertEqual(snapshot.providers.map(\.name), [artwork, tmdb])
             XCTAssertTrue(snapshot.canEdit)
-            XCTAssertFalse(snapshot.canReorder)
+            XCTAssertTrue(snapshot.canReorder)
             do {
-                _ = try await client.saveLibraryDownloaders([:], order: [tmdb, artwork].map { Data($0.utf8) },
+                _ = try await client.saveLibraryDownloaders([:], order: [tmdb, "Metadata-only downloader"].map { Data($0.utf8) },
                                                             from: snapshot, isCurrent: { true })
-                XCTFail("Artwork priority should not be editable through the enablement workflow.")
+                XCTFail("A metadata-only provider should not be accepted in an artwork order.")
             } catch AdministrationConfigurationError.unsupported {}
             let saved = try await client.saveLibraryDownloaders([Data(tmdb.utf8): false], from: snapshot, isCurrent: { true })
             XCTAssertFalse(saved.isEnabled(Data(tmdb.utf8)))
