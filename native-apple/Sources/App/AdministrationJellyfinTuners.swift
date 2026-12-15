@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 enum AdministrationJellyfinTunerError: Error {
-    case sourceRequired, invalidText, invalidCount, invalidBitrate, m3uUnavailable, unconfirmed
+    case sourceRequired, invalidText, invalidCount, invalidBitrate, m3uUnavailable, unconfirmed, removalUnconfirmed
 
     var description: LocalizedStringResource {
         switch self {
@@ -12,6 +12,7 @@ enum AdministrationJellyfinTunerError: Error {
         case .invalidBitrate: "Enter a fallback bitrate between 0 and 2147.483647 Mbps."
         case .m3uUnavailable: "The server does not currently offer M3U tuners."
         case .unconfirmed: "The server did not confirm the tuner save. Refresh the tuner list before trying again."
+        case .removalUnconfirmed: "The server did not confirm the tuner removal. Refresh the tuner list before trying again."
         }
     }
 }
@@ -142,7 +143,11 @@ struct AdministrationJellyfinTunerInventory: Sendable {
     let supportsM3U: Bool
 
     func canEdit(_ tuner: AdministrationJellyfinTuner) -> Bool {
-        supportsM3U && tuner.type == "m3u" && hosts.filter { $0.id == tuner.id }.count == 1
+        supportsM3U && tuner.type == "m3u" && canRemove(tuner)
+    }
+
+    func canRemove(_ tuner: AdministrationJellyfinTuner) -> Bool {
+        !tuner.type.isEmpty && hosts.filter { $0.id == tuner.id }.count == 1
     }
 }
 
@@ -206,14 +211,54 @@ extension ServerAdministrationClient {
         }
     }
 
-    private func jellyfinTunerRows(isCurrent: @escaping CurrentScope) async throws -> [[String: Any]] {
+    func removeJellyfinTuner(_ tuner: AdministrationJellyfinTuner, isCurrent: @escaping CurrentScope = { true }) async throws -> [AdministrationJellyfinTuner] {
+        guard providerKind == .jellyfin, !tuner.type.isEmpty else { throw AdministrationConfigurationError.unsupported }
+        guard tuner.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
+        let rows = try await jellyfinTunerRows(isCurrent: isCurrent)
+        let matches = rows.filter { $0["Id"] as? String == tuner.id }
+        let identity: [AdministrationM3UTunerField] = [.deviceID, .url, .friendlyName]
+        guard matches.count == 1, let row = matches.first,
+              let current = try AdministrationJellyfinTuner(values: row, accountID: currentAccountID),
+              current.type == tuner.type, identity.allSatisfy({ current.baseline[$0] == tuner.baseline[$0] }) else {
+            throw AdministrationConfigurationError.changed
+        }
+        do {
+            _ = try await administrationRequest(path: Self.tunerRoute, query: [URLQueryItem(name: "id", value: tuner.id)],
+                                                method: "DELETE", isCurrent: isCurrent, cacheControl: "no-store")
+        } catch {
+            if error is CancellationError { throw error }
+            if case MediaServerError.http(let status) = error, (400..<500).contains(status), status != 408 { throw error }
+            // The server may have applied the removal before the connection failed.
+        }
+        do {
+            let remaining = try await jellyfinTunerRows(requiringCompleteInventory: true, isCurrent: isCurrent)
+            guard !remaining.contains(where: { $0["Id"] as? String == tuner.id }) else {
+                throw AdministrationJellyfinTunerError.removalUnconfirmed
+            }
+            return try remaining.compactMap { try AdministrationJellyfinTuner(values: $0, accountID: currentAccountID) }
+        } catch {
+            if error is CancellationError || tunerAccessDenied(error) { throw error }
+            throw AdministrationJellyfinTunerError.removalUnconfirmed
+        }
+    }
+
+    private func jellyfinTunerRows(requiringCompleteInventory: Bool = false,
+                                   isCurrent: @escaping CurrentScope) async throws -> [[String: Any]] {
         let data = try await administrationRequest(path: ["System", "Configuration", "livetv"], isCurrent: isCurrent, cacheControl: "no-store")
         guard let configuration = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw MediaServerError.invalidResponse
         }
-        guard let stored = configuration["TunerHosts"], !(stored is NSNull) else { return [] }
+        guard let stored = configuration["TunerHosts"], !(stored is NSNull) else {
+            if requiringCompleteInventory { throw MediaServerError.invalidResponse }
+            return []
+        }
         guard let hosts = stored as? [Any] else { throw MediaServerError.invalidResponse }
-        return hosts.compactMap { $0 as? [String: Any] }
+        let rows = hosts.compactMap { $0 as? [String: Any] }
+        let complete = rows.count == hosts.count && rows.allSatisfy {
+            ($0["Id"] as? String)?.isEmpty == false && $0["Type"] is String
+        }
+        if requiringCompleteInventory, !complete { throw MediaServerError.invalidResponse }
+        return rows
     }
 
     private func supportsJellyfinM3U(isCurrent: @escaping CurrentScope) async throws -> Bool {
@@ -237,30 +282,35 @@ struct AdministrationJellyfinTunersView: View {
     @State private var inventory: AdministrationJellyfinTunerInventory?
     @State private var failure: LocalizedStringResource?
     @State private var revision = 0
+    @State private var removalCandidate: AdministrationJellyfinTuner?
+    @State private var confirmingRemoval = false
+    @State private var removal: Task<Void, Never>?
+    @State private var refreshRequired = false
+    @State private var inventoryLoadGeneration = 0
 
     var body: some View {
         List {
             if !isCurrent() {
                 unavailable("Administrator Access Required")
             } else if let inventory {
+                if let failure {
+                    Section {
+                        unavailable(failure)
+                        if refreshRequired {
+                            Button("Refresh Tuner List") { revision += 1 }
+                        }
+                    }
+                }
+                if removal != nil { ProgressView("Removing tuner device…") }
                 Section {
                     if inventory.hosts.isEmpty {
                         Text("No tuner hosts configured").foregroundStyle(.secondary)
                     }
                     ForEach(Array(inventory.hosts.enumerated()), id: \.offset) { _, tuner in
-                        if inventory.canEdit(tuner) {
-                            NavigationLink {
-                                AdministrationM3UTunerEditor(client: client, original: tuner, isCurrent: isCurrent) { revision += 1 }
-                            } label: {
-                                tunerRow(tuner)
-                            }
-                            .accessibilityIdentifier("admin.livetv.tuner.edit.\(tuner.id)")
-                        } else {
-                            tunerRow(tuner)
-                        }
+                        inventoryRow(tuner, inventory: inventory)
                     }
                 }
-                if inventory.supportsM3U {
+                if inventory.supportsM3U && !refreshRequired {
                     Section {
                         NavigationLink {
                             AdministrationM3UTunerEditor(client: client, isCurrent: isCurrent) { revision += 1 }
@@ -280,13 +330,96 @@ struct AdministrationJellyfinTunersView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Refresh", systemImage: "arrow.clockwise") { revision += 1 }
-                    .disabled(!isCurrent())
+                    .disabled(!isCurrent() || removal != nil)
             }
         }
+        .disabled(removal != nil)
+        .alert("Delete tuner device", isPresented: $confirmingRemoval, presenting: removalCandidate) { tuner in
+            Button("Cancel", role: .cancel) { removalCandidate = nil }
+            Button("Delete", role: .destructive) { remove(tuner) }
+        } message: { tuner in
+            let name = tuner.draft.friendlyName.isEmpty ? tuner.displaySource : tuner.draft.friendlyName
+            Text("Delete \(name.isEmpty ? tuner.type : name) from this server?")
+        }
         .task(id: revision) { await loadInventory() }
+        .onDisappear { removal?.cancel() }
         #if os(iOS)
         .refreshable { await loadInventory() }
         #endif
+    }
+
+    private func inventoryRow(_ tuner: AdministrationJellyfinTuner, inventory: AdministrationJellyfinTunerInventory) -> some View {
+        Group {
+            if inventory.canEdit(tuner) && !refreshRequired {
+                NavigationLink {
+                    AdministrationM3UTunerEditor(client: client, original: tuner, isCurrent: isCurrent) { revision += 1 }
+                } label: {
+                    tunerRow(tuner)
+                }
+                .accessibilityIdentifier("admin.livetv.tuner.edit.\(tuner.id)")
+            } else {
+                tunerRow(tuner)
+                    #if os(tvOS)
+                    .focusable(inventory.canRemove(tuner) && !refreshRequired)
+                    #endif
+            }
+        }
+        #if os(iOS)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if inventory.canRemove(tuner) && !refreshRequired {
+                removalAction(tuner)
+                    .tint(.red)
+            }
+        }
+        #else
+        .contextMenu {
+            if inventory.canRemove(tuner) && !refreshRequired {
+                removalAction(tuner, role: .destructive)
+            }
+        }
+        #endif
+    }
+
+    private func removalAction(_ tuner: AdministrationJellyfinTuner, role: ButtonRole? = nil) -> some View {
+        Button(role: role) {
+            guard isCurrent(), removal == nil, !refreshRequired else { return }
+            removalCandidate = tuner
+            confirmingRemoval = true
+        } label: {
+            Label("Delete tuner device", systemImage: "trash")
+        }
+        .accessibilityIdentifier("admin.livetv.tuner.delete.\(tuner.id)")
+    }
+
+    private func remove(_ tuner: AdministrationJellyfinTuner) {
+        removalCandidate = nil
+        guard isCurrent(), removal == nil, !refreshRequired, let inventory, inventory.canRemove(tuner) else { return }
+        inventoryLoadGeneration += 1
+        failure = nil
+        removal = Task {
+            defer { removal = nil }
+            do {
+                let remaining = try await client.removeJellyfinTuner(tuner, isCurrent: isCurrent)
+                guard !Task.isCancelled, isCurrent() else { return }
+                self.inventory = AdministrationJellyfinTunerInventory(hosts: remaining, supportsM3U: inventory.supportsM3U)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                if tunerAccessDenied(error) {
+                    self.inventory = nil
+                    failure = "Administrator Access Required"
+                } else if case AdministrationConfigurationError.changed = error {
+                    refreshRequired = true
+                    failure = "Tuner changed on the server"
+                } else if case AdministrationJellyfinTunerError.removalUnconfirmed = error {
+                    refreshRequired = true
+                    failure = AdministrationJellyfinTunerError.removalUnconfirmed.description
+                } else {
+                    failure = "Could not remove tuner device"
+                }
+            }
+        }
     }
 
     private func tunerRow(_ tuner: AdministrationJellyfinTuner) -> some View {
@@ -312,16 +445,19 @@ struct AdministrationJellyfinTunersView: View {
     }
 
     private func loadInventory() async {
-        guard isCurrent() else { return }
+        guard isCurrent(), removal == nil else { return }
+        inventoryLoadGeneration += 1
+        let generation = inventoryLoadGeneration
         do {
             let loaded = try await client.jellyfinTunerAdministration(isCurrent: isCurrent)
-            guard !Task.isCancelled, isCurrent() else { return }
+            guard !Task.isCancelled, isCurrent(), inventoryLoadGeneration == generation else { return }
             inventory = loaded
+            refreshRequired = false
             failure = nil
         } catch is CancellationError {
             return
         } catch {
-            guard !Task.isCancelled, isCurrent() else { return }
+            guard !Task.isCancelled, isCurrent(), inventoryLoadGeneration == generation else { return }
             inventory = nil
             failure = tunerAccessDenied(error) ? "Administrator Access Required" : "Could not load tuner devices"
         }

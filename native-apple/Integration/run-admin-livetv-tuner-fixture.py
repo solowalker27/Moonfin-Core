@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve synthetic Jellyfin tuner inventory and scoped M3U upserts."""
+"""Serve synthetic Jellyfin tuner inventory, scoped M3U upserts and tuner removal."""
 
 import argparse
 from copy import deepcopy
@@ -7,7 +7,7 @@ from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
 import runpy
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 BRANDING = runpy.run_path(str(Path(__file__).with_name("run-admin-branding-fixture.py")))
@@ -20,6 +20,7 @@ class TunerFixture:
     tuner_reads = 0
     type_reads = 0
     tuner_posts = []
+    tuner_deletes = []
     tuner_rejected = []
     hosts = [
         {"Id": "m3u-one", "Type": "m3u", "DeviceId": "fixed-device",
@@ -38,6 +39,7 @@ class TunerFixture:
                 command = path.rsplit("/", 1)[-1]
                 if command == "state":
                     return self.reply({"reads": self.tuner_reads, "types": self.type_reads, "posts": self.tuner_posts,
+                                       "deletes": self.tuner_deletes, "hostIds": [host["Id"] for host in self.hosts],
                                        "rejected": self.tuner_rejected, "otherWrites": self.writes})
                 if command == "concurrent":
                     self.hosts[0]["AllowStreamSharing"] = False
@@ -86,6 +88,25 @@ class TunerFixture:
             self.tuner_posts.append(deepcopy(proposed))
             self.hosts[0] = proposed
             return self.reply(proposed)
+
+
+    def do_DELETE(self):
+        target = urlsplit(self.path)
+        path = target.path.removeprefix(self.prefix)
+        with self.lock:
+            if path != CONNECTIONS or self.prefix or not self.is_admin() or self.revoked:
+                self.tuner_rejected.append("Unexpected tuner removal")
+                return self.reply({}, 403)
+            if parse_qs(target.query) != {"id": ["m3u-one"]} or self.headers.get("Content-Length") not in {None, "0"}:
+                self.tuner_rejected.append("Unexpected exact tuner removal target")
+                return self.reply({}, 400)
+            if not any(host["Id"] == "m3u-one" for host in self.hosts):
+                self.tuner_rejected.append("Duplicate tuner removal")
+                return self.reply({}, 404)
+            self.tuner_deletes.append("m3u-one")
+            self.hosts[:] = [host for host in self.hosts if host["Id"] != "m3u-one"]
+            self.send_response(204)
+            self.end_headers()
 
 
 class JellyfinTuners(TunerFixture, BRANDING["JellyfinBrandingFixture"]):

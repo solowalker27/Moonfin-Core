@@ -2140,6 +2140,91 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinTunerRemovalConfirmsTheExactRowAndRejectsRevokedAccess() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_TUNER_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1", !fixture.path.hasSuffix("/emby") else {
+            throw XCTSkip("Run with the disposable Jellyfin Live TV tuner fixture.")
+        }
+        struct RemovalReceipt: Decodable, Equatable {
+            let reads: Int
+            let types: Int
+            let deletes: [String]
+            let hostIds: [String]
+            let rejected: [String]
+            struct Write: Decodable, Equatable { let method: String? }
+            let posts: [Write]
+            let otherWrites: [Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("tuner-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> RemovalReceipt {
+            try JSONDecoder().decode(RemovalReceipt.self, from: await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let route = app.buttons["admin.livetv.tuners"].firstMatch
+        tap(route, in: app)
+        XCTAssertTrue(app.navigationBars["Tuner Devices"].waitForExistence(timeout: 10))
+        let m3u = app.buttons["admin.livetv.tuner.edit.m3u-one"].firstMatch
+        XCTAssertTrue(m3u.waitForExistence(timeout: 10))
+        let hardware = app.staticTexts["Network tuner"].firstMatch
+        XCTAssertTrue(hardware.exists)
+        let baseline = try await state()
+
+        @MainActor
+        func confirmRemoval(_ row: XCUIElement, id: String, matching name: String) {
+            row.swipeLeft()
+            let action = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                                                             "admin.livetv.tuner.delete.\(id)", "Delete tuner device")).firstMatch
+            guard action.waitForExistence(timeout: 10) else {
+                return XCTFail("The saved tuner row should offer explicit removal.")
+            }
+            action.tap()
+            let dialog = app.alerts["Delete tuner device"].firstMatch
+            XCTAssertTrue(dialog.waitForExistence(timeout: 10))
+            XCTAssertTrue(dialog.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", name)).firstMatch.exists)
+        }
+        let dialog = app.alerts["Delete tuner device"].firstMatch
+        confirmRemoval(m3u, id: "m3u-one", matching: "Existing playlist")
+        let staged = try await state()
+        XCTAssertEqual(staged, baseline)
+        dialog.buttons["Cancel"].tap()
+        XCTAssertTrue(m3u.exists)
+        let cancelled = try await state()
+        XCTAssertEqual(cancelled, baseline)
+
+        confirmRemoval(m3u, id: "m3u-one", matching: "Existing playlist")
+        dialog.buttons["Delete"].tap()
+        for _ in 0..<48 where m3u.exists { try await Task.sleep(for: .milliseconds(250)) }
+        XCTAssertFalse(m3u.exists)
+        XCTAssertTrue(hardware.exists)
+        let removed = try await state()
+        XCTAssertEqual(removed.deletes, ["m3u-one"])
+        XCTAssertEqual(removed.hostIds, ["hd-two"])
+        XCTAssertEqual(removed.reads, baseline.reads + 2)
+        XCTAssertEqual(removed.types, baseline.types)
+        XCTAssertTrue(removed.rejected.isEmpty && removed.posts.isEmpty && removed.otherWrites.isEmpty)
+
+        let hardwareCell = app.cells.containing(.staticText, identifier: "Network tuner").firstMatch
+        confirmRemoval(hardwareCell.exists ? hardwareCell : hardware, id: "hd-two", matching: "Network tuner")
+        _ = try await request("revoke")
+        dialog.buttons["Delete"].tap()
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied, removed)
+    }
+
+    @MainActor
     func testJellyfinTunerAdministrationCreatesAndEditsOnlyAdvertisedM3U() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_TUNER_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

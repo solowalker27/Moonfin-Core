@@ -1713,6 +1713,161 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testJellyfinTunerRemovalUsesExactEncodedIdentityAndFreshReadback() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let tunerRoute = "/media/LiveTv/TunerHosts"
+        let typeRoute = tunerRoute + "/Types"
+        let trace = EncodingConfigurationTrace()
+        let selectedID = "hardware+& saved"
+        let client = makeClient(kind: .jellyfin) { request in
+            let calls = await trace.record(request)
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"): return Self.adminPolicy
+            case ("GET", typeRoute): return Data(#"[{"Id":"m3u"}]"#.utf8)
+            case ("GET", config):
+                let other = ["Id": "another", "Type": "m3u", "FriendlyName": "Same label"]
+                let chosen = ["Id": selectedID, "Type": "hdhomerun", "FriendlyName": "Same label", "DeviceId": "saved-device"]
+                let remaining = calls.contains("DELETE \(tunerRoute)") ? [other] : [chosen, other]
+                return try JSONSerialization.data(withJSONObject: ["TunerHosts": remaining])
+            case ("DELETE", tunerRoute):
+                let components = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)
+                XCTAssertEqual(components?.queryItems, [URLQueryItem(name: "id", value: selectedID)])
+                XCTAssertEqual(components?.percentEncodedQuery, "id=hardware%2B%26%20saved")
+                XCTAssertNil(request.httpBody)
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let inventory = try await client.jellyfinTunerAdministration()
+        let tuner = try XCTUnwrap(inventory.hosts.first)
+        XCTAssertEqual(tuner.id, selectedID)
+        XCTAssertFalse(inventory.canEdit(tuner))
+        let remaining = try await client.removeJellyfinTuner(tuner)
+        XCTAssertEqual(remaining.map(\.id), ["another"])
+        let calls = await trace.paths
+        XCTAssertEqual(calls, [
+            "GET /media/Users/Me", "GET \(config)", "GET /media/Users/Me", "GET \(typeRoute)",
+            "GET /media/Users/Me", "GET \(config)", "GET /media/Users/Me", "DELETE \(tunerRoute)",
+            "GET /media/Users/Me", "GET \(config)",
+        ])
+    }
+
+    func testJellyfinTunerRemovalRefusesRetiredRevokedAndChangedSelectionWithoutWriting() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let tunerRoute = "/media/LiveTv/TunerHosts"
+        let types = tunerRoute + "/Types"
+        let original = ["Id": "primary", "Type": "m3u", "Url": "/original.m3u", "DeviceId": "attached", "FriendlyName": "Selected playlist"]
+        for scenario in ["revoked", "retired", "renamed", "new-source", "replaced", "duplicate", "missing"] {
+            let trace = EncodingConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(config)" }.count
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if scenario == "revoked", reads == 2 {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", types):
+                    return Data(#"[{"Id":"m3u"}]"#.utf8)
+                case ("GET", config):
+                    var rows = [original]
+                    if reads == 2 {
+                        switch scenario {
+                        case "retired": await scope.retire()
+                        case "renamed": rows[0]["FriendlyName"] = "Different playlist"
+                        case "new-source": rows[0]["Url"] = "/different.m3u"
+                        case "replaced": rows[0]["DeviceId"] = "replacement"
+                        case "duplicate": rows.append(original)
+                        case "missing": rows = []
+                        default: break
+                        }
+                    }
+                    return try JSONSerialization.data(withJSONObject: ["TunerHosts": rows])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let initial = try await client.jellyfinTunerAdministration(isCurrent: { scope.current })
+            let selected = try XCTUnwrap(initial.hosts.first)
+            do {
+                _ = try await client.removeJellyfinTuner(selected, isCurrent: { scope.current })
+                XCTFail("Removal must require the same authorized, unambiguous tuner: \(scenario).")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["renamed", "new-source", "replaced", "duplicate", "missing"].contains(scenario))
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains("DELETE \(tunerRoute)"))
+        }
+    }
+
+    func testJellyfinTunerRemovalReconcilesOneUncertainWriteWithoutRetrying() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let tunerRoute = "/media/LiveTv/TunerHosts"
+        for scenario in ["still-present", "lost-response-removed", "readback-unavailable", "malformed-readback"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"): return Self.adminPolicy
+                case ("GET", tunerRoute + "/Types"): return Data(#"[{"Id":"m3u"}]"#.utf8)
+                case ("GET", config):
+                    let afterDelete = calls.contains("DELETE \(tunerRoute)")
+                    if afterDelete, scenario == "readback-unavailable" { throw URLError(.cannotConnectToHost) }
+                    if afterDelete, scenario == "malformed-readback" { return Data(#"{}"#.utf8) }
+                    if afterDelete, scenario == "lost-response-removed" { return Data(#"{"TunerHosts":[]}"#.utf8) }
+                    return Data(#"{"TunerHosts":[{"Id":"primary","Type":"m3u","Url":"/old.m3u"}]}"#.utf8)
+                case ("DELETE", tunerRoute):
+                    if scenario == "lost-response-removed" { throw URLError(.timedOut) }
+                    return Data()
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let inventory = try await client.jellyfinTunerAdministration()
+            let selected = try XCTUnwrap(inventory.hosts.first)
+            do {
+                let remaining = try await client.removeJellyfinTuner(selected)
+                XCTAssertEqual(scenario, "lost-response-removed")
+                XCTAssertTrue(remaining.isEmpty)
+            } catch AdministrationJellyfinTunerError.removalUnconfirmed {
+                XCTAssertNotEqual(scenario, "lost-response-removed")
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "DELETE \(tunerRoute)" }.count, 1)
+            XCTAssertEqual(calls.filter { $0 == "GET \(config)" }.count, 3)
+        }
+    }
+
+    func testEmbyCannotUseJellyfinTunerRemovalRoute() async throws {
+        let jellyfin = makeClient(kind: .jellyfin) { request in
+            switch request.url?.path {
+            case "/media/Users/Me": return Self.adminPolicy
+            case "/media/System/Configuration/livetv":
+                return Data(#"{"TunerHosts":[{"Id":"shared","Type":"m3u","Url":"/media.m3u"}]}"#.utf8)
+            case "/media/LiveTv/TunerHosts/Types": return Data(#"[{"Id":"m3u"}]"#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let trace = EncodingConfigurationTrace()
+        let emby = makeClient(kind: .emby) { request in
+            await trace.record(request)
+            throw MediaServerError.invalidResponse
+        }
+        let inventory = try await jellyfin.jellyfinTunerAdministration()
+        let tuner = try XCTUnwrap(inventory.hosts.first)
+        do {
+            _ = try await emby.removeJellyfinTuner(tuner)
+            XCTFail("Emby must never issue Jellyfin's tuner DELETE request.")
+        } catch AdministrationConfigurationError.unsupported {}
+        let calls = await trace.paths
+        XCTAssertTrue(calls.isEmpty)
+    }
+
     func testJellyfinM3UTunerUsesAdvertisedTypeAndExactCreateFields() async throws {
         let config = "/media/System/Configuration/livetv"
         let types = "/media/LiveTv/TunerHosts/Types"
