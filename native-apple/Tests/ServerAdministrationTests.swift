@@ -2952,6 +2952,229 @@ final class ServerAdministrationTests: XCTestCase {
         XCTAssertTrue(calls.isEmpty)
     }
 
+    func testJellyfinHDHomeRunCreateUsesAdvertisedTypeAndExactServerReadback() async throws {
+        let route = "/media/LiveTv/TunerHosts"
+        let config = "/media/System/Configuration/livetv"
+        let tuner = #"{"Id":"saved","Type":"hdhomerun","DeviceId":"confirmed-device","Url":"10.0.0.80:80","FriendlyName":"Kitchen","ImportFavoritesOnly":true,"AllowHWTranscoding":true,"FallbackMaxStreamingBitrate":30500000}"#
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            await trace.record(request)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"): return Self.adminPolicy
+            case ("GET", route + "/Types"): return Data(#"[{"Id":"hdhomerun"},{"Id":"m3u"}]"#.utf8)
+            case ("POST", route):
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                let object = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
+                XCTAssertNil(object["Id"])
+                XCTAssertTrue(object["DeviceId"] is NSNull)
+                XCTAssertEqual(object["Type"] as? String, "hdhomerun")
+                XCTAssertEqual(object["Url"] as? String, "10.0.0.80:80")
+                XCTAssertEqual(object["FriendlyName"] as? String, "Kitchen")
+                XCTAssertEqual(object["ImportFavoritesOnly"] as? Bool, true)
+                XCTAssertEqual(object["AllowHWTranscoding"] as? Bool, true)
+                XCTAssertEqual(object["FallbackMaxStreamingBitrate"] as? Int, 30_500_000)
+                XCTAssertNil(object["TunerCount"])
+                XCTAssertNil(object["UserAgent"])
+                XCTAssertNil(object["AllowStreamSharing"])
+                return Data(tuner.utf8)
+            case ("GET", config):
+                return Data("{\"TunerHosts\":[\(tuner)]}".utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        var draft = AdministrationHDHomeRunTunerDraft()
+        draft.address = "10.0.0.80:80"
+        draft.friendlyName = "Kitchen"
+        draft.maxBitrateMbps = "30.5"
+        draft.importFavoritesOnly = true
+        draft.allowHWTranscoding = true
+        let saved = try await client.saveJellyfinHDHomeRunTuner(draft, replacing: nil)
+        XCTAssertEqual(saved.id, "saved")
+        XCTAssertEqual(saved.hdHomeRunDraft, draft)
+        let calls = await trace.paths
+        XCTAssertEqual(calls, ["GET /media/Users/Me", "GET \(route)/Types", "GET /media/Users/Me", "POST \(route)",
+                               "GET /media/Users/Me", "GET \(config)"])
+    }
+
+    func testJellyfinHDHomeRunEditPreservesOnlyItsFreshTargetAndVerifiesChangedFields() async throws {
+        let route = "/media/LiveTv/TunerHosts"
+        let config = "/media/System/Configuration/livetv"
+        let trace = EncodingConfigurationTrace()
+        let starting = #"{"Id":"exact","Type":"hdhomerun","DeviceId":"before","Url":"10.0.0.25","FriendlyName":"Old","ImportFavoritesOnly":true,"AllowHWTranscoding":false,"Unknown":{"revision":1}}"#
+        let updated = #"{"Id":"exact","Type":"hdhomerun","DeviceId":"after","Url":"http://10.0.0.30:80","ImportFavoritesOnly":true,"AllowHWTranscoding":true,"Unknown":{"revision":2}}"#
+        let client = makeClient(kind: .jellyfin) { request in
+            let calls = await trace.record(request)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"): return Self.adminPolicy
+            case ("GET", route + "/Types"): return Data(#"[{"Id":"hdhomerun"}]"#.utf8)
+            case ("GET", config):
+                let configs = calls.filter { $0 == "GET \(config)" }.count
+                let source = configs == 1 ? starting : configs == 2
+                    ? starting.replacingOccurrences(of: #""revision":1"#, with: #""revision":2"#)
+                        .replacingOccurrences(of: #""AllowHWTranscoding":false"#, with: #""AllowHWTranscoding":true"#)
+                    : updated
+                return Data("{\"TunerHosts\":[\(source),{\"Id\":\"same-label\",\"Type\":\"m3u\",\"FriendlyName\":\"Old\"}]}".utf8)
+            case ("POST", route):
+                let object = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
+                XCTAssertEqual(object["Id"] as? String, "exact")
+                XCTAssertEqual(object["DeviceId"] as? String, "before")
+                XCTAssertEqual(object["Type"] as? String, "hdhomerun")
+                XCTAssertEqual(object["Url"] as? String, "http://10.0.0.30:80")
+                XCTAssertTrue(object["FriendlyName"] is NSNull)
+                XCTAssertEqual(object["AllowHWTranscoding"] as? Bool, true)
+                XCTAssertEqual((object["Unknown"] as? [String: Int])?["revision"], 2)
+                return Data(updated.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let inventory = try await client.jellyfinTunerAdministration()
+        let original = try XCTUnwrap(inventory.hosts.first)
+        XCTAssertTrue(inventory.supportsHDHomeRun)
+        XCTAssertTrue(inventory.canEdit(original))
+        XCTAssertFalse(inventory.supportsM3U)
+        XCTAssertFalse(inventory.canEdit(try XCTUnwrap(inventory.hosts.last)))
+        var draft = try XCTUnwrap(original.hdHomeRunDraft)
+        draft.address = "http://10.0.0.30:80"
+        draft.friendlyName = ""
+        let saved = try await client.saveJellyfinHDHomeRunTuner(draft, replacing: original)
+        XCTAssertEqual(saved.id, original.id)
+        XCTAssertEqual(saved.hdHomeRunDraft?.friendlyName, "")
+        XCTAssertEqual(saved.hdHomeRunDraft?.allowHWTranscoding, true)
+        XCTAssertFalse(saved.matchesSavedDevice(original))
+        let calls = await trace.paths
+        XCTAssertEqual(calls.filter { $0 == "POST \(route)" }.count, 1)
+        XCTAssertEqual(calls.filter { $0 == "GET \(config)" }.count, 3)
+    }
+
+    func testJellyfinHDHomeRunRejectsCaseFoldedCollisionsAndRequiresTheExactID() async throws {
+        let route = "/media/LiveTv/TunerHosts"
+        let config = "/media/System/Configuration/livetv"
+        let exact = #"{"Id":"saved-id","Type":"hdhomerun","DeviceId":"device","Url":"10.0.0.25","FriendlyName":"Original"}"#
+        let edited = exact.replacingOccurrences(of: "Original", with: "Edited")
+        for (beforeWrite, duplicate) in [(true, true), (true, false), (false, true), (false, false)] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    return Self.adminPolicy
+                case ("GET", route + "/Types"):
+                    return Data(#"[{"Id":"hdhomerun"}]"#.utf8)
+                case ("GET", config):
+                    let reads = calls.filter { $0 == "GET \(config)" }.count
+                    var rows = reads > 2 ? [edited] : [exact]
+                    if reads == (beforeWrite ? 2 : 3) {
+                        let differentCase = rows[0].replacingOccurrences(of: "saved-id", with: "SAVED-ID")
+                        rows = duplicate ? [differentCase, rows[0]] : [differentCase]
+                    }
+                    return Data("{\"TunerHosts\":[\(rows.joined(separator: ","))]}".utf8)
+                case ("POST", route):
+                    return Data(edited.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let inventory = try await client.jellyfinTunerAdministration()
+            let target = try XCTUnwrap(inventory.hosts.first)
+            var draft = try XCTUnwrap(target.hdHomeRunDraft)
+            draft.friendlyName = "Edited"
+            do {
+                _ = try await client.saveJellyfinHDHomeRunTuner(draft, replacing: target)
+                XCTFail("A tuner with a case-folded ID mismatch or collision cannot be confirmed")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(beforeWrite)
+            } catch AdministrationJellyfinTunerError.unconfirmed {
+                XCTAssertFalse(beforeWrite)
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "POST \(route)" }.count, beforeWrite ? 0 : 1)
+        }
+    }
+
+    func testJellyfinHDHomeRunRefusesInvalidRetiredRevokedStaleOrUnconfirmedSaves() async throws {
+        let route = "/media/LiveTv/TunerHosts"
+        let config = "/media/System/Configuration/livetv"
+        let originalObject = #"{"Id":"entry","Type":"hdhomerun","DeviceId":"device","Url":"10.0.0.25","FriendlyName":"Old"}"#
+        for scenario in ["revoked", "stale", "unadvertised", "missed readback", "changed readback"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if scenario == "revoked", calls.contains("GET \(route)/Types") {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", route + "/Types"):
+                    if scenario == "unadvertised", calls.filter({ $0 == "GET \(route)/Types" }).count > 1 {
+                        return Data(#"[{"Id":"m3u"}]"#.utf8)
+                    }
+                    return Data(#"[{"Id":"hdhomerun"}]"#.utf8)
+                case ("GET", config):
+                    let previous = calls.filter { $0 == "GET \(config)" }.count
+                    if scenario == "stale", previous > 1 {
+                        let stale = originalObject.replacingOccurrences(of: "10.0.0.25", with: "10.0.0.60")
+                        return Data("{\"TunerHosts\":[\(stale)]}".utf8)
+                    }
+                    if scenario == "missed readback", calls.contains("POST \(route)") {
+                        return Data(#"{"TunerHosts":[]}"#.utf8)
+                    }
+                    return Data("{\"TunerHosts\":[\(originalObject)]}".utf8)
+                case ("POST", route):
+                    return Data(originalObject.replacingOccurrences(of: "Old", with: "Changed").utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let inventory = try await client.jellyfinTunerAdministration()
+            let original = try XCTUnwrap(inventory.hosts.first)
+            var draft = try XCTUnwrap(original.hdHomeRunDraft)
+            draft.friendlyName = "Changed"
+            do {
+                _ = try await client.saveJellyfinHDHomeRunTuner(draft, replacing: original)
+                XCTFail("Unexpected HDHomeRun save in \(scenario)")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertEqual(scenario, "stale")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch AdministrationJellyfinTunerError.hdHomeRunUnavailable {
+                XCTAssertEqual(scenario, "unadvertised")
+            } catch AdministrationJellyfinTunerError.unconfirmed {
+                XCTAssertTrue(["missed readback", "changed readback"].contains(scenario))
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "POST \(route)" }.count, scenario.hasSuffix("readback") ? 1 : 0)
+        }
+
+        let forbidden = EncodingConfigurationTrace()
+        let jellyfin = makeClient(kind: .jellyfin) { request in
+            await forbidden.record(request)
+            throw MediaServerError.invalidResponse
+        }
+        let emby = makeClient(kind: .emby) { request in
+            await forbidden.record(request)
+            throw MediaServerError.invalidResponse
+        }
+        var draft = AdministrationHDHomeRunTunerDraft()
+        for invalid in ["", "file:///tmp/test", "http://embedded:secret@10.0.0.20", "http://10.0.0.20?private=1", "http://[::1]:99999"] {
+            draft.address = invalid
+            do {
+                _ = try await jellyfin.saveJellyfinHDHomeRunTuner(draft, replacing: nil)
+                XCTFail("Invalid tuner address must fail before transport")
+            } catch AdministrationJellyfinTunerError.invalidHDHomeRunAddress {}
+        }
+        draft.address = "10.0.0.20"
+        do {
+            _ = try await jellyfin.saveJellyfinHDHomeRunTuner(draft, replacing: nil, isCurrent: { false })
+            XCTFail("A retired profile must not configure HDHomeRun")
+        } catch is CancellationError {}
+        do {
+            _ = try await emby.saveJellyfinHDHomeRunTuner(draft, replacing: nil)
+            XCTFail("Emby must not use the Jellyfin write contract")
+        } catch AdministrationConfigurationError.unsupported {}
+        let denied = await forbidden.paths
+        XCTAssertTrue(denied.isEmpty)
+    }
+
     func testJellyfinM3UTunerUsesAdvertisedTypeAndExactCreateFields() async throws {
         let config = "/media/System/Configuration/livetv"
         let types = "/media/LiveTv/TunerHosts/Types"

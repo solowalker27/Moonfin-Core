@@ -2976,6 +2976,143 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinHDHomeRunCreatesEditsAndReadsBackOnlyItsAuthorizedTuner() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_HDHR_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable HDHomeRun tuner fixture.")
+        }
+        struct HDReceipt: Decodable {
+            struct Post: Decodable {
+                struct Future: Decodable { let revision: Int }
+                let id: String?
+                let device: String?
+                let type: String
+                let address: String
+                let name: String
+                let bitrate: Int
+                let favorites: Bool
+                let hardware: Bool
+                let future: Future?
+
+                enum CodingKeys: String, CodingKey {
+                    case id = "Id", device = "DeviceId", type = "Type", address = "Url", name = "FriendlyName"
+                    case bitrate = "FallbackMaxStreamingBitrate", favorites = "ImportFavoritesOnly"
+                    case hardware = "AllowHWTranscoding", future = "UnknownOptions"
+                }
+            }
+
+            let reads: Int
+            let types: Int
+            let posts: [Post]
+            let hostIds: [String]
+            let deletes: [String]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("tuner-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> HDReceipt {
+            try JSONDecoder().decode(HDReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let route = app.buttons["admin.livetv.tuners"].firstMatch
+        for _ in 0..<5 where !route.exists || !route.isHittable { app.swipeUp() }
+        tap(route, in: app)
+        let inventory = app.navigationBars["Tuner Devices"].firstMatch
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        let add = app.buttons["admin.livetv.tuner.add.hdhomerun"].firstMatch
+        guard add.waitForExistence(timeout: 10) else {
+            return XCTFail("Jellyfin should offer an editor for an advertised HDHomeRun tuner.")
+        }
+
+        let existing = app.buttons["admin.livetv.tuner.edit.hd-two"].firstMatch
+        let source = app.textFields["admin.livetv.tuner.hdhomerun.address"].firstMatch
+        let name = app.textFields["admin.livetv.tuner.hdhomerun.name"].firstMatch
+        let bitrate = app.textFields["admin.livetv.tuner.hdhomerun.bitrate"].firstMatch
+        let favorites = app.switches["admin.livetv.tuner.hdhomerun.favorites"].firstMatch
+        let hardware = app.switches["admin.livetv.tuner.hdhomerun.hardware"].firstMatch
+        let save = app.buttons["admin.livetv.tuner.hdhomerun.save"].firstMatch
+        XCTAssertTrue(existing.waitForExistence(timeout: 10))
+        tap(add, in: app)
+        XCTAssertTrue(app.navigationBars["Add HDHomeRun Tuner"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["admin.livetv.tuner.browseFile"].exists)
+        XCTAssertFalse(app.textFields["admin.livetv.tuner.field.TunerCount"].exists)
+        XCTAssertFalse(save.isEnabled)
+        for _ in 0..<3 where !hardware.isHittable { app.swipeUp() }
+        hardware.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertEqual(hardware.value as? String, "1")
+        tap(source, in: app)
+        source.typeText("10.0.0.80:80")
+        tap(name, in: app)
+        name.typeText("Kitchen")
+        XCTAssertTrue(save.isEnabled)
+        let staged = try await state()
+        XCTAssertTrue(staged.posts.isEmpty)
+        tap(save, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["admin.livetv.tuner.edit.hd-created"].waitForExistence(timeout: 10))
+        let created = try await state()
+        XCTAssertEqual(created.posts.count, 1)
+        let newTuner = try XCTUnwrap(created.posts.first)
+        XCTAssertNil(newTuner.id)
+        XCTAssertNil(newTuner.device)
+        XCTAssertEqual(newTuner.type, "hdhomerun")
+        XCTAssertEqual(newTuner.address, "10.0.0.80:80")
+        XCTAssertEqual(newTuner.name, "Kitchen")
+        XCTAssertEqual(newTuner.bitrate, 30_000_000)
+        XCTAssertFalse(newTuner.favorites)
+        XCTAssertTrue(newTuner.hardware)
+
+        tap(existing, in: app)
+        XCTAssertTrue(app.navigationBars["Edit HDHomeRun Tuner"].waitForExistence(timeout: 10))
+        XCTAssertEqual(source.value as? String, "10.0.0.25")
+        XCTAssertEqual(bitrate.value as? String, "24")
+        XCTAssertEqual(favorites.value as? String, "1")
+        XCTAssertFalse(save.isEnabled)
+        favorites.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertEqual(favorites.value as? String, "0")
+        let (_, concurrentResponse) = try await URLSession.shared.data(from: fixture.appendingPathComponent("hdhomerun-fixture/concurrent"))
+        XCTAssertEqual((concurrentResponse as? HTTPURLResponse)?.statusCode, 200)
+        tap(save, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        let edited = try await state()
+        XCTAssertEqual(edited.posts.count, 2)
+        let changed = try XCTUnwrap(edited.posts.last)
+        XCTAssertEqual(changed.id, "hd-two")
+        XCTAssertEqual(changed.device, "10000001")
+        XCTAssertEqual(changed.address, "10.0.0.25")
+        XCTAssertFalse(changed.favorites)
+        XCTAssertTrue(changed.hardware)
+        XCTAssertEqual(changed.future?.revision, 2)
+        XCTAssertEqual(edited.hostIds, ["m3u-one", "hd-two", "hd-created"])
+
+        tap(existing, in: app)
+        favorites.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertEqual(favorites.value as? String, "1")
+        XCTAssertTrue(save.isEnabled)
+        let beforeRevocation = try await state()
+        _ = try await request("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.reads, beforeRevocation.reads)
+        XCTAssertEqual(denied.types, beforeRevocation.types)
+        XCTAssertEqual(denied.posts.count, 2)
+        XCTAssertTrue(denied.deletes.isEmpty && denied.rejected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinTunerRemovalConfirmsTheExactRowAndRejectsRevokedAccess() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_TUNER_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1", !fixture.path.hasSuffix("/emby") else {
@@ -3267,7 +3404,7 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         let existing = app.buttons["admin.livetv.tuner.edit.m3u-one"].firstMatch
         XCTAssertTrue(existing.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Network tuner"].exists)
-        XCTAssertFalse(app.buttons["admin.livetv.tuner.edit.hd-two"].exists)
+        XCTAssertTrue(app.buttons["admin.livetv.tuner.edit.hd-two"].exists)
         let add = app.buttons["admin.livetv.tuner.add"].firstMatch
         tap(add, in: app)
         XCTAssertTrue(app.navigationBars["Add tuner device"].waitForExistence(timeout: 10))

@@ -2,7 +2,8 @@ import Foundation
 import SwiftUI
 
 enum AdministrationJellyfinTunerError: Error {
-    case sourceRequired, invalidText, invalidCount, invalidBitrate, m3uUnavailable, unconfirmed, removalUnconfirmed
+    case sourceRequired, invalidText, invalidCount, invalidBitrate, invalidHDHomeRunAddress
+    case m3uUnavailable, hdHomeRunUnavailable, unconfirmed, removalUnconfirmed
 
     var description: LocalizedStringResource {
         switch self {
@@ -10,14 +11,16 @@ enum AdministrationJellyfinTunerError: Error {
         case .invalidText: "Enter each text value on one line."
         case .invalidCount: "Enter a whole connection limit of zero or more."
         case .invalidBitrate: "Enter a fallback bitrate between 0 and 2147.483647 Mbps."
+        case .invalidHDHomeRunAddress: "Enter a valid HDHomeRun IP address or HTTP URL."
         case .m3uUnavailable: "The server does not currently offer M3U tuners."
+        case .hdHomeRunUnavailable: "The server does not currently offer HDHomeRun tuners."
         case .unconfirmed: "The server did not confirm the tuner save. Refresh the tuner list before trying again."
         case .removalUnconfirmed: "The server did not confirm the tuner removal. Refresh the tuner list before trying again."
         }
     }
 }
 
-private enum AdministrationM3UTunerField: String, CaseIterable {
+enum AdministrationJellyfinTunerField: String, CaseIterable {
     case url = "Url"
     case friendlyName = "FriendlyName"
     case userAgent = "UserAgent"
@@ -29,6 +32,44 @@ private enum AdministrationM3UTunerField: String, CaseIterable {
     case enableLooping = "EnableStreamLooping"
     case ignoreDts = "IgnoreDts"
     case readAtNativeFramerate = "ReadAtNativeFramerate"
+    case importFavoritesOnly = "ImportFavoritesOnly"
+    case allowHWTranscoding = "AllowHWTranscoding"
+
+    static func bitrateText(_ value: Int) -> String {
+        if value <= 0 { return "30" }
+        if value.isMultiple(of: 1_000_000) { return String(value / 1_000_000) }
+        return String(Double(value) / 1_000_000)
+    }
+
+    static func bitrate(_ input: String) throws -> Int {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: ".")
+        guard let rate = Double(text.isEmpty ? "30" : text), rate >= 0,
+              let bits = Int32(exactly: (rate * 1_000_000).rounded()) else {
+            throw AdministrationJellyfinTunerError.invalidBitrate
+        }
+        return Int(bits)
+    }
+
+    static func singleLine(_ input: String) throws -> String {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw AdministrationJellyfinTunerError.invalidText
+        }
+        return value
+    }
+}
+
+enum AdministrationJellyfinTunerKind: String, Sendable {
+    case m3u
+    case hdHomeRun = "hdhomerun"
+
+    var unavailable: AdministrationJellyfinTunerError {
+        switch self {
+        case .m3u: .m3uUnavailable
+        case .hdHomeRun: .hdHomeRunUnavailable
+        }
+    }
 }
 
 struct AdministrationM3UTunerDraft: Equatable, Sendable {
@@ -46,39 +87,36 @@ struct AdministrationM3UTunerDraft: Equatable, Sendable {
     init() {}
 
     fileprivate init(values: [String: Any]) {
-        url = values[AdministrationM3UTunerField.url.rawValue] as? String ?? ""
-        friendlyName = values[AdministrationM3UTunerField.friendlyName.rawValue] as? String ?? ""
-        userAgent = values[AdministrationM3UTunerField.userAgent.rawValue] as? String ?? ""
-        tunerCount = String(values[AdministrationM3UTunerField.tunerCount.rawValue] as? Int ?? 0)
-        let bitrate = values[AdministrationM3UTunerField.maxBitrate.rawValue] as? Int ?? 0
-        if bitrate <= 0 { maxBitrateMbps = "30" }
-        else if bitrate.isMultiple(of: 1_000_000) { maxBitrateMbps = String(bitrate / 1_000_000) }
-        else { maxBitrateMbps = String(Double(bitrate) / 1_000_000) }
-        allowFmp4 = values[AdministrationM3UTunerField.allowFmp4.rawValue] as? Bool ?? false
-        allowStreamSharing = values[AdministrationM3UTunerField.allowStreamSharing.rawValue] as? Bool ?? true
-        enableLooping = values[AdministrationM3UTunerField.enableLooping.rawValue] as? Bool ?? false
-        ignoreDts = values[AdministrationM3UTunerField.ignoreDts.rawValue] as? Bool ?? true
-        readAtNativeFramerate = values[AdministrationM3UTunerField.readAtNativeFramerate.rawValue] as? Bool ?? true
+        url = values[AdministrationJellyfinTunerField.url.rawValue] as? String ?? ""
+        friendlyName = values[AdministrationJellyfinTunerField.friendlyName.rawValue] as? String ?? ""
+        userAgent = values[AdministrationJellyfinTunerField.userAgent.rawValue] as? String ?? ""
+        tunerCount = String(values[AdministrationJellyfinTunerField.tunerCount.rawValue] as? Int ?? 0)
+        maxBitrateMbps = AdministrationJellyfinTunerField.bitrateText(values[AdministrationJellyfinTunerField.maxBitrate.rawValue] as? Int ?? 0)
+        allowFmp4 = values[AdministrationJellyfinTunerField.allowFmp4.rawValue] as? Bool ?? false
+        allowStreamSharing = values[AdministrationJellyfinTunerField.allowStreamSharing.rawValue] as? Bool ?? true
+        enableLooping = values[AdministrationJellyfinTunerField.enableLooping.rawValue] as? Bool ?? false
+        ignoreDts = values[AdministrationJellyfinTunerField.ignoreDts.rawValue] as? Bool ?? true
+        readAtNativeFramerate = values[AdministrationJellyfinTunerField.readAtNativeFramerate.rawValue] as? Bool ?? true
     }
 
-    private var flags: [AdministrationM3UTunerField: Bool] {
+    private var flags: [AdministrationJellyfinTunerField: Bool] {
         [.allowFmp4: allowFmp4, .allowStreamSharing: allowStreamSharing, .enableLooping: enableLooping,
          .ignoreDts: ignoreDts, .readAtNativeFramerate: readAtNativeFramerate]
     }
 
-    fileprivate func edits(from original: Self?) throws -> [AdministrationM3UTunerField: AdministrationConfigurationEdit] {
+    fileprivate func edits(from original: Self?) throws -> [AdministrationJellyfinTunerField: AdministrationConfigurationEdit] {
         let source = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !source.isEmpty else { throw AdministrationJellyfinTunerError.sourceRequired }
-        var edits: [AdministrationM3UTunerField: AdministrationConfigurationEdit] = [:]
+        var edits: [AdministrationJellyfinTunerField: AdministrationConfigurationEdit] = [:]
         if original?.url != url {
-            edits[.url] = .string(try singleLine(source))
+            edits[.url] = .string(try AdministrationJellyfinTunerField.singleLine(source))
         }
         if original?.friendlyName != friendlyName {
-            let name = try singleLine(friendlyName)
+            let name = try AdministrationJellyfinTunerField.singleLine(friendlyName)
             edits[.friendlyName] = name.isEmpty ? .null : .string(name)
         }
         if original?.userAgent != userAgent {
-            let agent = try singleLine(userAgent)
+            let agent = try AdministrationJellyfinTunerField.singleLine(userAgent)
             edits[.userAgent] = agent.isEmpty ? .null : .string(agent)
         }
         if original?.tunerCount != tunerCount {
@@ -89,13 +127,7 @@ struct AdministrationM3UTunerDraft: Equatable, Sendable {
             edits[.tunerCount] = .integer(Int(count))
         }
         if original?.maxBitrateMbps != maxBitrateMbps {
-            let text = maxBitrateMbps.trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: ".")
-            guard let rate = Double(text.isEmpty ? "30" : text), rate >= 0,
-                  let bits = Int32(exactly: (rate * 1_000_000).rounded()) else {
-                throw AdministrationJellyfinTunerError.invalidBitrate
-            }
-            edits[.maxBitrate] = .integer(Int(bits))
+            edits[.maxBitrate] = .integer(try AdministrationJellyfinTunerField.bitrate(maxBitrateMbps))
         }
         for (field, value) in flags where original?.flags[field] != value {
             edits[field] = .bool(value)
@@ -103,21 +135,15 @@ struct AdministrationM3UTunerDraft: Equatable, Sendable {
         return edits
     }
 
-    private func singleLine(_ input: String) throws -> String {
-        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard value.rangeOfCharacter(from: .controlCharacters) == nil else {
-            throw AdministrationJellyfinTunerError.invalidText
-        }
-        return value
-    }
 }
 
 struct AdministrationJellyfinTuner: Identifiable, Sendable {
     let id: String
     let type: String
     let draft: AdministrationM3UTunerDraft
+    let hdHomeRunDraft: AdministrationHDHomeRunTunerDraft?
     fileprivate let accountID: String
-    fileprivate let baseline: [AdministrationM3UTunerField: Data]
+    fileprivate let baseline: [AdministrationJellyfinTunerField: Data]
 
     var displaySource: String { administrationLiveTVDisplayLocation(draft.url) }
 
@@ -132,16 +158,21 @@ struct AdministrationJellyfinTuner: Identifiable, Sendable {
         self.type = type
         self.accountID = accountID
         draft = AdministrationM3UTunerDraft(values: values)
-        baseline = try AdministrationConfigurationDocument.fragments(AdministrationM3UTunerField.allCases, in: values)
+        hdHomeRunDraft = type == AdministrationJellyfinTunerKind.hdHomeRun.rawValue ? AdministrationHDHomeRunTunerDraft(values: values) : nil
+        baseline = try AdministrationConfigurationDocument.fragments(AdministrationJellyfinTunerField.allCases, in: values)
     }
 }
 
 struct AdministrationJellyfinTunerInventory: Sendable {
     let hosts: [AdministrationJellyfinTuner]
-    let supportsM3U: Bool
+    let advertised: Set<AdministrationJellyfinTunerKind>
+
+    var supportsM3U: Bool { advertised.contains(.m3u) }
+    var supportsHDHomeRun: Bool { advertised.contains(.hdHomeRun) }
 
     func canEdit(_ tuner: AdministrationJellyfinTuner) -> Bool {
-        supportsM3U && tuner.type == "m3u" && canRemove(tuner)
+        guard let kind = AdministrationJellyfinTunerKind(rawValue: tuner.type) else { return false }
+        return advertised.contains(kind) && canRemove(tuner)
     }
 
     func canRemove(_ tuner: AdministrationJellyfinTuner) -> Bool {
@@ -156,14 +187,14 @@ extension ServerAdministrationClient {
         guard providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
         let rows = try await jellyfinTunerRows(isCurrent: isCurrent)
         let hosts = try rows.compactMap { try AdministrationJellyfinTuner(values: $0, accountID: currentAccountID) }
-        let advertised: Bool
-        do { advertised = try await supportsJellyfinM3U(isCurrent: isCurrent) }
+        let advertised: Set<AdministrationJellyfinTunerKind>
+        do { advertised = try await jellyfinTunerKinds(isCurrent: isCurrent) }
         catch {
             if error is CancellationError { throw error }
             if case MediaServerError.http(let status) = error, status == 401 || status == 403 { throw error }
-            advertised = false
+            advertised = []
         }
-        return AdministrationJellyfinTunerInventory(hosts: hosts, supportsM3U: advertised)
+        return AdministrationJellyfinTunerInventory(hosts: hosts, advertised: advertised)
     }
 
     func saveJellyfinM3UTuner(_ draft: AdministrationM3UTunerDraft, replacing original: AdministrationJellyfinTuner?,
@@ -175,36 +206,88 @@ extension ServerAdministrationClient {
             throw CancellationError()
         }
         let edits = try draft.edits(from: original?.draft)
+        return try await saveJellyfinTuner(.m3u, edits: edits, replacing: original, isCurrent: isCurrent)
+    }
+
+    func saveJellyfinHDHomeRunTuner(_ draft: AdministrationHDHomeRunTunerDraft, replacing original: AdministrationJellyfinTuner?,
+                                   isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationJellyfinTuner {
+        guard providerKind == .jellyfin, original == nil || original?.hdHomeRunDraft != nil else {
+            throw AdministrationConfigurationError.unsupported
+        }
+        guard !Task.isCancelled, await isCurrent(), original == nil || original?.accountID == currentAccountID else {
+            throw CancellationError()
+        }
+        let edits = try draft.edits(from: original?.hdHomeRunDraft)
+        return try await saveJellyfinTuner(.hdHomeRun, edits: edits, replacing: original, isCurrent: isCurrent)
+    }
+
+    private func saveJellyfinTuner(_ kind: AdministrationJellyfinTunerKind,
+                                   edits: [AdministrationJellyfinTunerField: AdministrationConfigurationEdit],
+                                   replacing original: AdministrationJellyfinTuner?,
+                                   isCurrent: @escaping CurrentScope) async throws -> AdministrationJellyfinTuner {
         if let original, edits.isEmpty { return original }
-        guard try await supportsJellyfinM3U(isCurrent: isCurrent) else { throw AdministrationJellyfinTunerError.m3uUnavailable }
+        guard try await jellyfinTunerKinds(isCurrent: isCurrent).contains(kind) else { throw kind.unavailable }
         var values: [String: Any]
         if let original {
-            let rows = try await jellyfinTunerRows(isCurrent: isCurrent)
-            let matches = rows.filter { $0["Id"] as? String == original.id }
+            let rows = try await jellyfinTunerRows(requiringCompleteInventory: kind == .hdHomeRun, isCurrent: isCurrent)
+            // Jellyfin replaces tuner IDs case-insensitively. Reject collisions before an HDHomeRun write.
+            let matches = rows.filter { row in
+                let id = row["Id"] as? String
+                if kind == .hdHomeRun { return id?.caseInsensitiveCompare(original.id) == .orderedSame }
+                return id == original.id
+            }
             guard matches.count == 1, let row = matches.first,
                   let current = try AdministrationJellyfinTuner(values: row, accountID: currentAccountID),
-                  current.type == original.type, current.baseline[.deviceID] == original.baseline[.deviceID] else {
+                  current.type == original.type, current.baseline[.deviceID] == original.baseline[.deviceID],
+                  kind != .hdHomeRun || current.matchesSavedDevice(original) else {
                 throw AdministrationConfigurationError.changed
             }
             values = row
+        } else if kind == .m3u {
+            values = ["Type": kind.rawValue, "DeviceId": NSNull(), "ImportFavoritesOnly": false, "AllowHWTranscoding": false]
         } else {
-            values = ["Type": "m3u", "DeviceId": NSNull(), "ImportFavoritesOnly": false, "AllowHWTranscoding": false]
+            values = ["Type": kind.rawValue, "DeviceId": NSNull()]
         }
         let changed = try AdministrationConfigurationDocument.merge(edits, baseline: original?.baseline ?? [:], into: &values)
         if let original, !changed { return original }
         let payload = try JSONSerialization.data(withJSONObject: values, options: [.sortedKeys])
+        let saved: AdministrationJellyfinTuner
         do {
             let data = try await administrationRequest(path: Self.tunerRoute, method: "POST", body: payload,
                                                        contentType: "application/json", isCurrent: isCurrent, cacheControl: "no-store")
             guard let document = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  let saved = try AdministrationJellyfinTuner(values: document, accountID: currentAccountID),
-                  saved.type == "m3u", original == nil || saved.id == original?.id else {
+                  let response = try AdministrationJellyfinTuner(values: document, accountID: currentAccountID),
+                  response.type == kind.rawValue, original == nil || response.id == original?.id else {
                 throw AdministrationJellyfinTunerError.unconfirmed
             }
-            return saved
+            saved = response
         } catch {
             if error is CancellationError { throw error }
             if case MediaServerError.http(let status) = error, (400..<500).contains(status), status != 408 { throw error }
+            throw AdministrationJellyfinTunerError.unconfirmed
+        }
+        if kind == .hdHomeRun {
+            return try await confirmJellyfinHDHomeRunSave(saved, fields: Array(edits.keys), requested: values, isCurrent: isCurrent)
+        }
+        return saved
+    }
+
+    private func confirmJellyfinHDHomeRunSave(_ saved: AdministrationJellyfinTuner, fields: [AdministrationJellyfinTunerField],
+                                             requested: [String: Any], isCurrent: @escaping CurrentScope) async throws
+        -> AdministrationJellyfinTuner {
+        do {
+            let rows = try await jellyfinTunerRows(requiringCompleteInventory: true, isCurrent: isCurrent)
+            let matches = rows.filter { ($0["Id"] as? String)?.caseInsensitiveCompare(saved.id) == .orderedSame }
+            let expected = try AdministrationConfigurationDocument.fragments(fields, in: requested)
+            let null = Data("null".utf8)
+            guard matches.count == 1, let row = matches.first,
+                  let current = try AdministrationJellyfinTuner(values: row, accountID: currentAccountID),
+                  current.matchesSavedDevice(saved),
+                  fields.allSatisfy({ expected[$0] == current.baseline[$0] || (expected[$0] == null && current.baseline[$0] == nil) })
+            else { throw AdministrationJellyfinTunerError.unconfirmed }
+            return current
+        } catch {
+            if error is CancellationError || administrationLiveTVAccessDenied(error) { throw error }
             throw AdministrationJellyfinTunerError.unconfirmed
         }
     }
@@ -214,7 +297,7 @@ extension ServerAdministrationClient {
         guard tuner.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
         let rows = try await jellyfinTunerRows(isCurrent: isCurrent)
         let matches = rows.filter { $0["Id"] as? String == tuner.id }
-        let identity: [AdministrationM3UTunerField] = [.deviceID, .url, .friendlyName]
+        let identity: [AdministrationJellyfinTunerField] = [.deviceID, .url, .friendlyName]
         guard matches.count == 1, let row = matches.first,
               let current = try AdministrationJellyfinTuner(values: row, accountID: currentAccountID),
               current.type == tuner.type, identity.allSatisfy({ current.baseline[$0] == tuner.baseline[$0] }) else {
@@ -266,16 +349,17 @@ extension ServerAdministrationClient {
         return rows
     }
 
-    private func supportsJellyfinM3U(isCurrent: @escaping CurrentScope) async throws -> Bool {
+    private func jellyfinTunerKinds(isCurrent: @escaping CurrentScope) async throws -> Set<AdministrationJellyfinTunerKind> {
         struct TunerType: Decodable {
             let id: String?
             enum CodingKeys: String, CodingKey { case id = "Id" }
         }
         do {
             let data = try await administrationRequest(path: Self.tunerRoute + ["Types"], isCurrent: isCurrent)
-            return (try? JSONDecoder().decode([TunerType].self, from: data))?.contains { $0.id == "m3u" } == true
+            let rows = (try? JSONDecoder().decode([TunerType].self, from: data)) ?? []
+            return Set(rows.compactMap { $0.id.flatMap(AdministrationJellyfinTunerKind.init(rawValue:)) })
         } catch MediaServerError.http(404) {
-            return false
+            return []
         }
     }
 }
@@ -315,14 +399,24 @@ struct AdministrationJellyfinTunersView: View {
                         inventoryRow(tuner, inventory: inventory)
                     }
                 }
-                if inventory.supportsM3U && !refreshRequired {
+                if !inventory.advertised.isEmpty && !refreshRequired {
                     Section {
-                        NavigationLink {
-                            AdministrationM3UTunerEditor(client: client, isCurrent: isCurrent) { revision += 1 }
-                        } label: {
-                            Label("Add tuner device", systemImage: "plus")
+                        if inventory.supportsM3U {
+                            NavigationLink {
+                                AdministrationM3UTunerEditor(client: client, isCurrent: isCurrent) { revision += 1 }
+                            } label: {
+                                Label("Add M3U Tuner", systemImage: "plus")
+                            }
+                            .accessibilityIdentifier("admin.livetv.tuner.add")
                         }
-                        .accessibilityIdentifier("admin.livetv.tuner.add")
+                        if inventory.supportsHDHomeRun {
+                            NavigationLink {
+                                AdministrationHDHomeRunTunerEditor(client: client, isCurrent: isCurrent) { revision += 1 }
+                            } label: {
+                                Label("Add HDHomeRun Tuner", systemImage: "plus")
+                            }
+                            .accessibilityIdentifier("admin.livetv.tuner.add.hdhomerun")
+                        }
                     }
                 }
             } else if let failure {
@@ -357,7 +451,11 @@ struct AdministrationJellyfinTunersView: View {
         Group {
             if inventory.canEdit(tuner) && !refreshRequired {
                 NavigationLink {
-                    AdministrationM3UTunerEditor(client: client, original: tuner, isCurrent: isCurrent) { revision += 1 }
+                    if tuner.hdHomeRunDraft != nil {
+                        AdministrationHDHomeRunTunerEditor(client: client, original: tuner, isCurrent: isCurrent) { revision += 1 }
+                    } else {
+                        AdministrationM3UTunerEditor(client: client, original: tuner, isCurrent: isCurrent) { revision += 1 }
+                    }
                 } label: {
                     tunerRow(tuner)
                 }
@@ -406,7 +504,7 @@ struct AdministrationJellyfinTunersView: View {
             do {
                 let remaining = try await client.removeJellyfinTuner(tuner, isCurrent: isCurrent)
                 guard !Task.isCancelled, isCurrent() else { return }
-                self.inventory = AdministrationJellyfinTunerInventory(hosts: remaining, supportsM3U: inventory.supportsM3U)
+                self.inventory = AdministrationJellyfinTunerInventory(hosts: remaining, advertised: inventory.advertised)
             } catch is CancellationError {
                 return
             } catch {
@@ -432,6 +530,7 @@ struct AdministrationJellyfinTunersView: View {
             VStack(alignment: .leading, spacing: 4) {
                 if !tuner.draft.friendlyName.isEmpty { Text(verbatim: tuner.draft.friendlyName) }
                 else if tuner.type == "m3u" { Text("M3U Tuner") }
+                else if tuner.hdHomeRunDraft != nil { Text("HDHomeRun") }
                 else { Text(verbatim: tuner.type) }
                 if !tuner.displaySource.isEmpty {
                     Text(verbatim: tuner.displaySource)
