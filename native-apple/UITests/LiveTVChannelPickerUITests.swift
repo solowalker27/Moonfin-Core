@@ -3248,6 +3248,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let all = app.buttons["liveGuide.tvFilter.all"]
         let favorites = app.buttons["liveGuide.tvFilter.favorites"]
         let categoryButton = app.buttons["liveGuide.tvFilter." + category.rawValue]
+        let filterRail = [all, favorites, app.buttons["liveGuide.tvFilter.movies"],
+                          app.buttons["liveGuide.tvFilter.series"], app.buttons["liveGuide.tvFilter.genres"]]
         let ordinary = grid.buttons["liveGuide.channel.movie-channel-001"]
         let firstNumber = String(format: "%03d", category.firstMatches.lowerBound)
         let firstID = "movie-channel-" + firstNumber
@@ -3326,7 +3328,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         for _ in 0..<4 where !hasFocus(all) { remote.press(.left) }
         XCTAssertTrue(hasFocus(all), app.debugDescription)
         XCTAssertTrue(categoryButton.isSelected)
-        remote.press(.down)
+        for _ in 0..<3 where !hasFocus(firstMatch) { remote.press(.down) }
         XCTAssertTrue(hasFocus(firstMatch), app.debugDescription)
         for _ in 0..<42 where !hasFocus(nextMatch) { remote.press(.down) }
         XCTAssertTrue(hasFocus(nextMatch), app.debugDescription)
@@ -3339,7 +3341,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(afterScroll.tuneAttempts.isEmpty)
         XCTAssertEqual(afterScroll.invalidRequests, 0)
 
-        for _ in 0..<42 where !hasFocus(all) { remote.press(.up) }
+        for _ in 0..<42 where !filterRail.contains(where: hasFocus) { remote.press(.up) }
+        for _ in 0..<5 where !hasFocus(all) { remote.press(.left) }
         XCTAssertTrue(hasFocus(all), app.debugDescription)
         remote.press(.select)
         XCTAssertTrue(all.wait(for: \.isSelected, toEqual: true, timeout: 8))
@@ -3356,7 +3359,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(firstMatch.waitForExistence(timeout: 8), app.debugDescription)
         for _ in 0..<4 where !hasFocus(all) { remote.press(.left) }
         XCTAssertTrue(hasFocus(all), app.debugDescription)
-        remote.press(.down)
+        for _ in 0..<3 where !hasFocus(firstMatch) { remote.press(.down) }
         XCTAssertTrue(hasFocus(firstMatch), app.debugDescription)
         for _ in 0..<4 where !hasFocus(filtered) { remote.press(.right) }
         XCTAssertTrue(hasFocus(filtered), app.debugDescription)
@@ -3494,6 +3497,248 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(closed.favoriteChanges.isEmpty)
         XCTAssertEqual(closed.recordingWrites, 0)
         XCTAssertEqual(closed.invalidRequests, 0)
+    }
+
+    func testSiriRemoteStandaloneGenresUseExactJellyfinFlagsAndPreserveTheGuide() async throws {
+        let url = try seededGuideFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openStandaloneProgramGuide(in: app, with: remote)
+
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        let ordinary = grid.buttons["liveGuide.channel.movie-channel-001"]
+        let all = app.buttons["liveGuide.tvFilter.all"]
+        let genres = app.buttons["liveGuide.tvFilter.genres"]
+        let cases = [
+            (name: "Sports", flag: "IsSports", matches: 89...118),
+            (name: "News", flag: "IsNews", matches: 124...153),
+            (name: "Kids", flag: "IsKids", matches: 165...194),
+        ]
+        func ids(_ range: ClosedRange<Int>) -> [String] {
+            range.map { String(format: "movie-channel-%03d", $0) }
+        }
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 12), app.debugDescription)
+        let initial = try await readMovieGuideReceipt(url)
+        let window = try XCTUnwrap(initial.guideReads.first)
+        XCTAssertEqual(initial.guideReads.map(\.channels), [ids(1...50)])
+        XCTAssertTrue(initial.tuneAttempts.isEmpty)
+        XCTAssertTrue(genres.waitForExistence(timeout: 8),
+                      "The authorized Apple TV standalone guide must expose one focusable Genres menu.")
+        XCTAssertEqual(genres.label, "Genres")
+        let initialFrame = app.screenshot()
+        let initialCaption = genres.staticTexts.firstMatch
+        try assertRenderedGuideCaption("Genres", in: initialCaption.exists ? initialCaption.frame : genres.frame,
+                                       screenshot: initialFrame, appFrame: app.frame)
+
+        var expectedChannels = [ids(1...50)]
+        var expectedMethods = ["GET"]
+        var expectedFlags: [String?] = [nil]
+        var previousRead = initial
+        var previousRow: XCUIElement?
+        for category in cases {
+            focusGenresMenu(genres, in: app, with: remote)
+            let choice = focusGenreChoice(category.name, in: app, with: remote)
+            XCTAssertTrue(hasFocus(choice), app.debugDescription)
+            if previousRow == nil { XCTAssertTrue(all.isSelected) }
+            let browsing = try await readMovieGuideReceipt(url)
+            XCTAssertEqual(browsing.guideReads, previousRead.guideReads)
+            XCTAssertTrue(browsing.tuneAttempts.isEmpty)
+
+            remote.press(.select)
+            let number = String(format: "%03d", category.matches.lowerBound)
+            let exactRow = grid.buttons["liveGuide.channel.movie-channel-" + number]
+            XCTAssertTrue(exactRow.waitForExistence(timeout: 12), app.debugDescription)
+            XCTAssertTrue(grid.buttons["\(category.name) \(number), Guide Channel \(number)"].exists)
+            XCTAssertEqual(genres.value as? String, category.name)
+            XCTAssertFalse(ordinary.exists)
+            XCTAssertFalse(previousRow?.exists ?? false)
+            XCTAssertFalse(grid.buttons["liveGuide.channel.movie-channel-054"].exists)
+            XCTAssertFalse(grid.buttons["liveGuide.channel.movie-channel-401"].exists)
+            let updated = try await readMovieGuideReceipt(url)
+            expectedChannels += [ids(1...200), ids(category.matches)]
+            expectedMethods += ["POST", "GET"]
+            expectedFlags += [category.flag, nil]
+            XCTAssertEqual(updated.guideReads.map(\.channels), expectedChannels)
+            XCTAssertEqual(updated.guideReads.map(\.method), expectedMethods)
+            XCTAssertEqual(updated.guideReads.map(\.filter), expectedFlags)
+            XCTAssertTrue(updated.guideReads.allSatisfy { $0.start == window.start && $0.end == window.end })
+            XCTAssertTrue(updated.tuneAttempts.isEmpty)
+            XCTAssertEqual(updated.invalidRequests, 0)
+            previousRead = updated
+            previousRow = exactRow
+        }
+
+        let firstKidsChannel = grid.buttons["liveGuide.channel.movie-channel-165"]
+        let rail = [(all, "All"), (app.buttons["liveGuide.tvFilter.favorites"], "Favorites"),
+                    (app.buttons["liveGuide.tvFilter.movies"], "Movies"),
+                    (app.buttons["liveGuide.tvFilter.series"], "Series"), (genres, "Kids")]
+        for _ in 0..<5 where !hasFocus(all) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(all), app.debugDescription)
+        for _ in 0..<3 where !hasFocus(firstKidsChannel) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(firstKidsChannel), app.debugDescription)
+        let activeFrame = app.screenshot()
+        for (button, caption) in rail {
+            XCTAssertTrue(button.exists)
+            XCTAssertEqual(button.frame.height, genres.frame.height, accuracy: 4,
+                           "The \(caption) control must fit on a single line in the Genres rail.")
+            let label = button.staticTexts.firstMatch
+            try assertRenderedGuideCaption(caption, in: label.exists ? label.frame : button.frame,
+                                           screenshot: activeFrame, appFrame: app.frame,
+                                           alternateRecognition: caption == "All" ? "AII" : nil)
+        }
+        XCTAssertEqual(genres.value as? String, "Kids")
+        let capture = XCTAttachment(screenshot: activeFrame)
+        capture.name = "Kids stays selected and legible after Siri Remote focus enters the schedule"
+        capture.lifetime = .keepAlways
+        add(capture)
+
+        for _ in 0..<3 where !rail.contains(where: { hasFocus($0.0) }) { remote.press(.up) }
+        for _ in 0..<5 where !hasFocus(all) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(all), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(firstKidsChannel.exists)
+        let returned = try await readMovieGuideReceipt(url)
+        XCTAssertEqual(returned.guideReads, previousRead.guideReads)
+        XCTAssertTrue(returned.tuneAttempts.isEmpty)
+        XCTAssertEqual(returned.invalidRequests, 0)
+    }
+
+    func testSiriRemoteStandaloneGenresKeepAuthorizationFailureScopedToSports() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_TV_GENRES_DENIED"] == "1" else {
+            throw XCTSkip("Run with the seeded Apple TV Genres fixture returning HTTP 403 for Sports.")
+        }
+        let url = try seededGuideFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openStandaloneProgramGuide(in: app, with: remote)
+
+        let genres = app.buttons["liveGuide.tvFilter.genres"]
+        let ordinary = app.buttons["liveGuide.channel.movie-channel-001"]
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(genres.waitForExistence(timeout: 8))
+        let initial = try await readMovieGuideReceipt(url)
+        let window = try XCTUnwrap(initial.guideReads.first)
+        focusGenresMenu(genres, in: app, with: remote)
+        let sports = focusGenreChoice("Sports", in: app, with: remote)
+        XCTAssertTrue(hasFocus(sports), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(app.staticTexts["Guide Unavailable"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(ordinary.exists)
+        let denied = try await readMovieGuideReceipt(url)
+        XCTAssertEqual(denied.guideReads.map(\.filter), [nil, "IsSports"])
+        XCTAssertEqual(denied.guideReads.map(\.method), ["GET", "POST"])
+        XCTAssertEqual(denied.guideReads.last?.channels, (1...200).map { String(format: "movie-channel-%03d", $0) })
+        XCTAssertTrue(denied.tuneAttempts.isEmpty)
+        XCTAssertEqual(denied.invalidRequests, 0)
+
+        focusGenresMenu(genres, in: app, with: remote)
+        let news = focusGenreChoice("News", in: app, with: remote)
+        XCTAssertTrue(hasFocus(news), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(app.buttons["liveGuide.channel.movie-channel-124"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["News 124, Guide Channel 124"].exists)
+        let restored = try await readMovieGuideReceipt(url)
+        XCTAssertEqual(restored.guideReads.map(\.filter), [nil, "IsSports", "IsNews", nil])
+        XCTAssertEqual(restored.guideReads.map(\.method), ["GET", "POST", "POST", "GET"])
+        let candidateIDs = (1...200).map { String(format: "movie-channel-%03d", $0) }
+        let newsIDs = (124...153).map { String(format: "movie-channel-%03d", $0) }
+        XCTAssertEqual(restored.guideReads.map(\.channels), [window.channels, candidateIDs, candidateIDs, newsIDs])
+        XCTAssertTrue(restored.guideReads.allSatisfy { $0.start == window.start && $0.end == window.end })
+        XCTAssertTrue(restored.tuneAttempts.isEmpty)
+        XCTAssertEqual(restored.invalidRequests, 0)
+    }
+
+    func testSiriRemoteStandaloneGenresOnlyTunesTheExplicitlySelectedNewsCell() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_TV_GENRES_HLS"] == "1" else {
+            throw XCTSkip("Run with the seeded Apple TV Genres rolling HLS fixture.")
+        }
+        let url = try seededGuideFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openStandaloneProgramGuide(in: app, with: remote)
+
+        let all = app.buttons["liveGuide.tvFilter.all"]
+        let genres = app.buttons["liveGuide.tvFilter.genres"]
+        let alpha = app.buttons["liveGuide.channel.alpha"]
+        let beta = app.buttons["liveGuide.channel.beta"]
+        let filtered = app.buttons["liveGuide.filtered.alpha.alpha-program"]
+        XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(alpha.exists)
+        XCTAssertTrue(genres.waitForExistence(timeout: 8))
+        focusGenresMenu(genres, in: app, with: remote)
+        let news = focusGenreChoice("News", in: app, with: remote)
+        XCTAssertTrue(hasFocus(news), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(filtered.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(beta.exists)
+        XCTAssertEqual(genres.value as? String, "News")
+        for _ in 0..<5 where !hasFocus(all) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(all), app.debugDescription)
+        for _ in 0..<3 where !hasFocus(alpha) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(alpha), app.debugDescription)
+        for _ in 0..<6 where !hasFocus(filtered) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(filtered), app.debugDescription)
+        let browsing = try await state(url)
+        XCTAssertEqual(browsing.guideWindows?.map(\.channels), [["alpha", "beta"]])
+        XCTAssertTrue(browsing.lifecycle.isEmpty)
+        XCTAssertTrue(browsing.media.values.allSatisfy { $0 == 0 })
+
+        remote.press(.select)
+        XCTAssertTrue(element("playback-close", in: app).waitForExistence(timeout: 12), app.debugDescription)
+        let alphaTuner = ["prepare:alpha", "start:alpha"]
+        var playing = try await state(url)
+        for _ in 0..<60 where playing.lifecycle != alphaTuner || (playing.media["alpha"] ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            playing = try await state(url)
+        }
+        XCTAssertEqual(playing.lifecycle, alphaTuner)
+        XCTAssertGreaterThan(playing.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(playing.media["beta"], 0)
+        remote.press(.menu)
+        var closed = try await state(url)
+        for _ in 0..<50 where closed.lifecycle.last != "close:alpha" {
+            try await Task.sleep(for: .milliseconds(100))
+            closed = try await state(url)
+        }
+        XCTAssertEqual(closed.lifecycle, alphaTuner + ["stop:alpha", "close:alpha"])
+        XCTAssertTrue(closed.favoriteChanges.isEmpty)
+        XCTAssertEqual(closed.recordingWrites, 0)
+        XCTAssertEqual(closed.invalidRequests, 0)
+    }
+
+    private func focusGenresMenu(_ genres: XCUIElement, in app: XCUIApplication, with remote: XCUIRemote) {
+        if hasFocus(genres) { return }
+        let all = app.buttons["liveGuide.tvFilter.all"]
+        let favorites = app.buttons["liveGuide.tvFilter.favorites"]
+        focusGuideFilters(all: all, favorites: favorites, in: app, with: remote)
+        for _ in 0..<5 where !hasFocus(genres) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(genres), app.debugDescription)
+    }
+
+    private func focusGenreChoice(_ name: String, in app: XCUIApplication, with remote: XCUIRemote) -> XCUIElement {
+        remote.press(.select)
+        let titles = ["Sports", "News", "Kids"]
+        XCTAssertTrue(app.cells.containing(NSPredicate(format: "label == %@", titles[0])).firstMatch.waitForExistence(timeout: 2)
+                      || app.buttons[titles[0]].waitForExistence(timeout: 6), app.debugDescription)
+        let items = titles.map { title in
+            let cell = app.cells.containing(NSPredicate(format: "label == %@", title)).firstMatch
+            return cell.exists ? cell : app.buttons[title].firstMatch
+        }
+        for item in items { XCTAssertTrue(item.exists, app.debugDescription) }
+        let targetIndex = titles.firstIndex(of: name) ?? 0
+        let target = items[targetIndex]
+        for _ in 0..<6 where !hasFocus(target) {
+            let currentIndex = items.firstIndex(where: hasFocus) ?? 0
+            remote.press(currentIndex > targetIndex ? .up : .down)
+        }
+        return target
     }
 
     private func readMovieGuideReceipt(_ url: URL) async throws -> MovieGuideReceipt {

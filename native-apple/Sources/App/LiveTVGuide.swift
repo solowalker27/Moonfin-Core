@@ -956,11 +956,9 @@ struct LiveTVGuideView: View {
                 .padding(.bottom, 8)
             }
             #elseif os(tvOS)
-            HStack(spacing: 0) {
-                if let authorized = filteredChannelAuthorization, authorized() {
-                    tvFilterRail(authorized: authorized)
-                        .padding(.leading)
-                }
+            if let authorized = filteredChannelAuthorization, authorized() {
+                tvGuideWindowControls(authorized: authorized)
+            } else {
                 PickerRow(window: $window)
             }
             #else
@@ -991,14 +989,49 @@ struct LiveTVGuideView: View {
     }
 
     #if os(tvOS)
+    private static let tvGuideGenreOptions: [LiveTVGuideFilter] = [.sports, .news, .kids]
+
+    private var offersTVGuideGenres: Bool {
+        currentChannelID == nil && client.session.kind == .jellyfin
+    }
+
     private var tvGuideFilterOptions: [LiveTVGuideFilter] {
-        guard currentChannelID == nil, client.session.kind == .jellyfin else { return [.all, .favorites] }
-        return [.all, .favorites, .movies, .series]
+        guard offersTVGuideGenres else { return [.all, .favorites] }
+        return [.all, .favorites, .movies, .series] + Self.tvGuideGenreOptions
+    }
+
+    @ViewBuilder
+    private func tvGuideWindowControls(authorized: @escaping () -> Bool) -> some View {
+        let rail = tvFilterRail(authorized: authorized).padding(.leading)
+        let windowControls = PickerRow(window: $window)
+        if offersTVGuideGenres {
+            let singleLineRail = rail.fixedSize(horizontal: true, vertical: false)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    singleLineRail
+                    windowControls
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    ScrollView(.horizontal) {
+                        singleLineRail.padding(.trailing)
+                    }
+                    .scrollIndicators(.hidden)
+                    windowControls
+                }
+            }
+        } else {
+            HStack(spacing: 0) {
+                rail
+                windowControls
+            }
+        }
     }
 
     private func tvFilterRail(authorized: @escaping () -> Bool) -> some View {
-        HStack(spacing: 8) {
-            ForEach(tvGuideFilterOptions, id: \.self) { option in
+        let options = tvGuideFilterOptions
+        let genres = options.filter { Self.tvGuideGenreOptions.contains($0) }
+        return HStack(spacing: 8) {
+            ForEach(options.filter { !Self.tvGuideGenreOptions.contains($0) }, id: \.self) { option in
                 Button {
                     guard authorized() else { return }
                     filter = option
@@ -1013,10 +1046,44 @@ struct LiveTVGuideView: View {
                 .accessibilityAddTraits(filter == option ? .isSelected : [])
                 .accessibilityIdentifier("liveGuide.tvFilter." + option.rawValue)
             }
+            if !genres.isEmpty {
+                tvGuideGenreMenu(genres, authorized: authorized)
+            }
         }
         .buttonStyle(.bordered)
         .disabled(channelWatch != nil)
         .focusSection()
+    }
+
+    private func tvGuideGenreMenu(_ options: [LiveTVGuideFilter], authorized: @escaping () -> Bool) -> some View {
+        let active = options.first { $0 == filter }
+        return Menu {
+            ForEach(options, id: \.self) { option in
+                Button {
+                    guard authorized() else { return }
+                    filter = option
+                } label: {
+                    if option == active {
+                        Label { Text(option.title) } icon: { Image(systemName: "checkmark") }
+                    } else {
+                        Text(option.title)
+                    }
+                }
+            }
+        } label: {
+            Label {
+                if let active { Text(active.title) } else { Text("Genres") }
+            } icon: {
+                Image(systemName: active == nil ? "line.3.horizontal.decrease" : "checkmark.circle.fill")
+            }
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityLabel("Genres")
+        .accessibilityValue(active.map { Text($0.title) } ?? Text(verbatim: ""))
+        .accessibilityAddTraits(active == nil ? [] : .isSelected)
+        .accessibilityIdentifier("liveGuide.tvFilter.genres")
     }
 
     private var focusRefreshDates: [Date] {
