@@ -4455,6 +4455,143 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(closed.invalidRequests, 0)
     }
 
+    func testSiriRemoteStandaloneGuideUsesOnlyTheConfirmedSeriesPrimaryFallback() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_TV_STANDALONE_SERIES_ARTWORK"] == "1" else {
+            throw XCTSkip("Run with the standalone Apple TV Series artwork fixture.")
+        }
+        let url = try seededGuideFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openStandaloneProgramGuide(in: app, with: remote)
+
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        let beta = grid.buttons["liveGuide.channel.beta"]
+        let title = app.staticTexts["liveGuide.standalone.focus.title"]
+        let artwork = app.images["liveGuide.standalone.focus.artwork"]
+        let betaCurrent = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Beta Program")).firstMatch
+        let betaUpcoming = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Beta Upcoming")).firstMatch
+        let alphaCurrent = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Alpha Program")).firstMatch
+        let alphaUpcoming = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Alpha Upcoming")).firstMatch
+        let alphaGap = grid.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "liveGuide.gap.alpha.")).firstMatch
+        let ownColors = [[236, 59, 37], [44, 182, 88], [39, 119, 222], [239, 199, 58]]
+        let seriesColors = [[153, 38, 173], [31, 194, 201], [196, 97, 25], [63, 182, 92]]
+
+        func waitForArtwork(_ message: String, until ready: (ProgramArtworkReceipt) -> Bool) async throws -> ProgramArtworkReceipt {
+            let initial = try await state(url)
+            var receipt = try XCTUnwrap(initial.programArtwork)
+            for _ in 0..<80 where !ready(receipt) {
+                try await Task.sleep(for: .milliseconds(100))
+                let latest = try await state(url)
+                receipt = try XCTUnwrap(latest.programArtwork)
+            }
+            XCTAssertTrue(ready(receipt), message + " \(receipt)")
+            return receipt
+        }
+
+        func assertArtworkColors(_ colors: [[Int]]) throws {
+            XCTAssertTrue(artwork.waitForExistence(timeout: 8), app.debugDescription)
+            let pixels = try livePreviewSample(artwork.screenshot()).rgb
+            for color in colors {
+                let count = stride(from: 0, to: pixels.count, by: 3).filter { index in
+                    zip(pixels[index..<index + 3], color).allSatisfy { abs(Int($0) - $1) <= 26 }
+                }.count
+                XCTAssertGreaterThan(count, 24, "The exact artwork must contain the recognizable color \(color).")
+            }
+        }
+
+        XCTAssertTrue(beta.waitForExistence(timeout: 12), app.debugDescription)
+        let initial = try await state(url)
+        XCTAssertEqual(initial.guideWindows?.map(\.channels), [["alpha", "beta"]])
+        focusGuideChannel(beta, in: app, with: remote)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Beta Program", timeout: 6), app.debugDescription)
+        let held = try await waitForArtwork("The absent own Primary must request the exact advertised series in this user library.") {
+            $0.held && $0.seriesOwners?.contains("held-series") == true
+        }
+        XCTAssertFalse(held.images.contains("held-series"))
+        XCTAssertFalse(artwork.exists)
+
+        for _ in 0..<7 where !hasFocus(betaUpcoming) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(betaUpcoming), app.debugDescription)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Beta Upcoming", timeout: 6), app.debugDescription)
+        try assertArtworkColors(ownColors)
+        try await changeFavoriteGuideFixture("release-program-artwork", at: url)
+        let released = try await waitForArtwork("Release the older series authorization after focus changed.") { $0.released }
+        try assertArtworkColors(ownColors)
+        XCTAssertFalse(released.seriesOwners?.contains("unused-series") ?? true, "A valid own Primary must win before requesting a series owner.")
+        XCTAssertEqual(released.images, ["beta-upcoming"], "The superseded owner must never start an image request.")
+
+        for _ in 0..<4 where !hasFocus(betaCurrent) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(betaCurrent), app.debugDescription)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Beta Program", timeout: 6), app.debugDescription)
+        _ = try await waitForArtwork("Only the confirmed current series should supply the programme picture.") {
+            $0.seriesOwners?.contains("beta-series") == true && $0.images.contains("beta-series")
+        }
+        try assertArtworkColors(seriesColors)
+        let captured = XCTAttachment(screenshot: app.screenshot())
+        captured.name = "Exact verified Series Primary pixels beside the current Beta programme"
+        captured.lifetime = .keepAlways
+        add(captured)
+
+        remote.press(.up)
+        XCTAssertTrue(hasFocus(alphaCurrent), app.debugDescription)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Alpha Program", timeout: 6), app.debugDescription)
+        _ = try await waitForArtwork("Alpha's advertised series must be checked under this user's library access.") {
+            $0.seriesOwners?.contains("denied-series") == true
+        }
+        XCTAssertFalse(artwork.waitForExistence(timeout: 1), "A denied owner provides no artwork.")
+
+        remote.press(.right)
+        XCTAssertTrue(hasFocus(alphaUpcoming), app.debugDescription)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Alpha Upcoming", timeout: 6), app.debugDescription)
+        let redirected = try await waitForArtwork("Request the exact confirmed series image once before refusing its redirect.") {
+            $0.images.contains("redirect-series")
+        }
+        XCTAssertFalse(artwork.waitForExistence(timeout: 1), "The redirect must not provide artwork.")
+        XCTAssertEqual(redirected.redirectTargetHits, 0)
+
+        remote.press(.right)
+        XCTAssertTrue(hasFocus(alphaGap), app.debugDescription)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Alpha Channel", timeout: 6), app.debugDescription)
+        remote.press(.left)
+        XCTAssertTrue(hasFocus(alphaUpcoming), app.debugDescription)
+        let wrongOwner = try await waitForArtwork("The fixture must return the wrong owner for the second advertisement.") { $0.mismatched }
+        XCTAssertFalse(artwork.waitForExistence(timeout: 1), "Requiring a matching owner must keep stale artwork out of the guide.")
+        XCTAssertEqual(wrongOwner.images, ["beta-upcoming", "beta-series", "redirect-series"])
+        XCTAssertEqual(wrongOwner.redirectTargetHits, 0)
+        XCTAssertFalse(wrongOwner.seriesOwners?.contains("unused-series") ?? true)
+
+        remote.press(.down)
+        XCTAssertTrue(hasFocus(betaUpcoming), app.debugDescription)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Beta Upcoming", timeout: 6), app.debugDescription)
+        _ = try await waitForArtwork("Malformed fallback hints must preserve a valid own Primary.") {
+            $0.images.filter { $0 == "beta-upcoming" }.count == 2
+        }
+        try assertArtworkColors(ownColors)
+
+        remote.press(.up)
+        XCTAssertTrue(hasFocus(alphaUpcoming), app.debugDescription)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Alpha Upcoming", timeout: 6), app.debugDescription)
+        _ = try await waitForArtwork("The fixture must advertise malformed fallback data for an airing without its own Primary.") {
+            $0.details.filter { $0 == "alpha-upcoming" }.count == 3
+        }
+        XCTAssertFalse(artwork.waitForExistence(timeout: 1), "Malformed fallback data must leave the programme without artwork.")
+        let malformedFallback = try await state(url)
+        XCTAssertEqual(malformedFallback.programArtwork?.seriesOwners, wrongOwner.seriesOwners)
+        XCTAssertEqual(malformedFallback.programArtwork?.images, wrongOwner.images + ["beta-upcoming"])
+
+        let final = try await state(url)
+        XCTAssertEqual(final.programArtwork?.images, ["beta-upcoming", "beta-series", "redirect-series", "beta-upcoming"])
+        XCTAssertEqual(final.programArtwork?.seriesOwners, wrongOwner.seriesOwners)
+        XCTAssertEqual(final.guideWindows, initial.guideWindows)
+        XCTAssertTrue(final.lifecycle.isEmpty)
+        XCTAssertTrue(final.media.values.allSatisfy { $0 == 0 })
+        XCTAssertTrue(final.favoriteChanges.isEmpty)
+        XCTAssertEqual(final.recordingWrites, 0)
+        XCTAssertEqual(final.invalidRequests, 0)
+    }
+
     func testSiriRemoteStandaloneGuideArtworkKeepsOnlyTheFocusedAuthorizedPrimary() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_TV_STANDALONE_ARTWORK"] == "1" else {
             throw XCTSkip("Run with the standalone Apple TV programme artwork fixture.")
@@ -4819,6 +4956,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
 
     private struct ProgramArtworkReceipt: Decodable {
         let details: [String]
+        let seriesOwners: [String]?
         let images: [String]
         let held: Bool
         let released: Bool
