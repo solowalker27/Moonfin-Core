@@ -210,17 +210,20 @@ private struct AdministrationLibraryDetail: View {
                     .disabled(library.serverID == nil || busy || !isCurrent())
                     .accessibilityIdentifier("admin.library.metadata")
                 }
-                if let scope = client.metadataDownloaderScope(for: library) {
-                    NavigationLink {
-                        AdministrationLibraryMetadataDownloadersView(client: client, library: library, initialScope: scope, isCurrent: isCurrent) { updated in
-                            library = updated
-                            foldersChanged(updated)
+                ForEach(AdministrationLibraryDownloaderKind.allCases, id: \.self) { kind in
+                    if let scope = client.downloaderScope(for: library, kind: kind) {
+                        NavigationLink {
+                            AdministrationLibraryDownloadersView(client: client, library: library, kind: kind,
+                                                                  initialScope: scope, isCurrent: isCurrent) { updated in
+                                library = updated
+                                foldersChanged(updated)
+                            }
+                        } label: {
+                            Label(kind.linkTitle, systemImage: kind.linkIcon)
                         }
-                    } label: {
-                        Label("Metadata Downloaders", systemImage: "arrow.down.circle")
+                        .disabled(library.serverID == nil || busy || !isCurrent())
+                        .accessibilityIdentifier(kind.accessibilityIdentifier)
                     }
-                    .disabled(library.serverID == nil || busy || !isCurrent())
-                    .accessibilityIdentifier("admin.library.metadataFetchers")
                 }
                 Button("Scan Library", systemImage: "arrow.clockwise") { scanning = true }
                     .disabled(library.serverID == nil || busy)
@@ -819,7 +822,30 @@ private struct AdministrationLibraryMetadataView: View {
     }
 }
 
-private struct AdministrationLibraryMetadataDownloadersView: View {
+private extension AdministrationLibraryDownloaderKind {
+    var linkTitle: LocalizedStringResource {
+        switch self {
+        case .metadata: LocalizedStringResource("Metadata Downloaders")
+        case .artwork: LocalizedStringResource("Artwork Downloaders")
+        }
+    }
+
+    var linkIcon: String {
+        switch self {
+        case .metadata: "arrow.down.circle"
+        case .artwork: "photo.stack"
+        }
+    }
+
+    var accessibilityIdentifier: String {
+        switch self {
+        case .metadata: "admin.library.metadataFetchers"
+        case .artwork: "admin.library.artworkFetchers"
+        }
+    }
+}
+
+private struct AdministrationLibraryDownloadersView: View {
     private enum Issue {
         case permission, changed, unconfirmed, unavailable, failed
 
@@ -827,13 +853,22 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
             if administrationLiveTVAccessDenied(error) { self = .permission }
             else if case AdministrationConfigurationError.changed = error { self = .changed }
             else if case AdministrationLibraryError.libraryChanged = error { self = .changed }
-            else if case AdministrationLibraryError.metadataDownloadersUnconfirmed = error { self = .unconfirmed }
+            else if case AdministrationLibraryError.libraryDownloadersUnconfirmed = error { self = .unconfirmed }
             else if case AdministrationConfigurationError.unsupported = error { self = .unavailable }
             else { self = .failed }
         }
 
-        func title(for scope: AdministrationMetadataDownloaderScope) -> LocalizedStringResource {
-            switch (self, scope) {
+        func title(for scope: AdministrationLibraryDownloaderScope, kind: AdministrationLibraryDownloaderKind) -> LocalizedStringResource {
+            if kind == .artwork {
+                switch self {
+                case .permission: return "Administrator Access Required"
+                case .changed: return "Movie Artwork Downloaders Changed on the Server"
+                case .unconfirmed: return "The server did not confirm the movie artwork downloaders."
+                case .unavailable: return "This server exposes no artwork downloaders for this library type."
+                case .failed: return "Couldn’t Load Movie Artwork Downloaders"
+                }
+            }
+            return switch (self, scope) {
             case (.permission, _): "Administrator Access Required"
             case (.changed, .movie): "Movie Metadata Downloaders Changed on the Server"
             case (.changed, .series): "Series Metadata Downloaders Changed on the Server"
@@ -854,14 +889,15 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
 
     let client: ServerAdministrationClient
     let library: AdministrationLibrary
-    let initialScope: AdministrationMetadataDownloaderScope
+    let kind: AdministrationLibraryDownloaderKind
+    let initialScope: AdministrationLibraryDownloaderScope
     let isCurrent: ServerAdministrationClient.CurrentScope
     let updated: (AdministrationLibrary) -> Void
 
-    @State private var original: AdministrationMetadataDownloaderSettings?
-    @State private var chosenScope: AdministrationMetadataDownloaderScope?
-    @State private var availableScopes: [AdministrationMetadataDownloaderScope] = []
-    @State private var providers: [AdministrationMetadataDownloader] = []
+    @State private var original: AdministrationLibraryDownloaderSettings?
+    @State private var chosenScope: AdministrationLibraryDownloaderScope?
+    @State private var availableScopes: [AdministrationLibraryDownloaderScope] = []
+    @State private var providers: [AdministrationLibraryDownloader] = []
     @State private var selection: [Data: Bool] = [:]
     @State private var saved = false
     @State private var issue: Issue?
@@ -881,14 +917,15 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
 
     private var hasEdits: Bool { !edits.isEmpty || requestedOrder != nil }
 
-    private var scope: AdministrationMetadataDownloaderScope { chosenScope ?? initialScope }
+    private var scope: AdministrationLibraryDownloaderScope { chosenScope ?? initialScope }
 
     private var canChooseScope: Bool {
         !hasEdits && saving == nil && (original != nil || issue != nil) && issue != .permission
     }
 
     private var title: LocalizedStringResource {
-        switch scope {
+        if kind == .artwork { return "Movie Artwork Downloaders" }
+        return switch scope {
         case .movie: LocalizedStringResource("Movie Metadata Downloaders")
         case .series: LocalizedStringResource("Series Metadata Downloaders")
         case .season: LocalizedStringResource("Season Metadata Downloaders")
@@ -897,11 +934,19 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
     }
 
     private var savedTitle: LocalizedStringResource {
-        switch scope {
+        if kind == .artwork { return "Movie Artwork Downloaders Saved" }
+        return switch scope {
         case .movie: LocalizedStringResource("Movie Metadata Downloaders Saved")
         case .series: LocalizedStringResource("Series Metadata Downloaders Saved")
         case .season: LocalizedStringResource("Season Metadata Downloaders Saved")
         case .episode: LocalizedStringResource("Episode Metadata Downloaders Saved")
+        }
+    }
+
+    private var inheritedTitle: LocalizedStringResource {
+        switch kind {
+        case .metadata: LocalizedStringResource("This library uses the server’s default metadata downloaders.")
+        case .artwork: LocalizedStringResource("This library uses the server’s default artwork downloaders.")
         }
     }
 
@@ -912,7 +957,7 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
             } else {
                 if let issue {
                     Section {
-                        Label(issue.title(for: scope), systemImage: issue == .permission ? "lock" : "exclamationmark.triangle")
+                        Label(issue.title(for: scope, kind: kind), systemImage: issue == .permission ? "lock" : "exclamationmark.triangle")
                         if issue != .permission {
                             Button("Reload Settings") { revision += 1 }
                         }
@@ -925,7 +970,7 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .accessibilityIdentifier("admin.library.metadataFetchers.scope")
+                    .accessibilityIdentifier("\(kind.accessibilityIdentifier).scope")
                     .disabled(!canChooseScope)
                 }
                 if saved && !hasEdits {
@@ -934,7 +979,7 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
                 if let original, issue != .permission {
                     if !original.canEdit, issue == nil {
                         Section {
-                            Text("This library uses the server’s default metadata downloaders.").foregroundStyle(.secondary)
+                            Text(inheritedTitle).foregroundStyle(.secondary)
                             Button("Reload Settings") { revision += 1 }
                         }
                     }
@@ -947,7 +992,7 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
 
                     if hasEdits {
                         Button("Discard Changes", role: .destructive) { present(original) }
-                            .accessibilityIdentifier("admin.library.metadataFetchers.discard")
+                            .accessibilityIdentifier("\(kind.accessibilityIdentifier).discard")
                             .disabled(saving != nil || issue != nil)
                     }
                 } else if issue == nil {
@@ -960,7 +1005,7 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
             if original != nil, isCurrent(), issue != .permission {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save", action: save)
-                        .accessibilityIdentifier("admin.library.metadataFetchers.save")
+                        .accessibilityIdentifier("\(kind.accessibilityIdentifier).save")
                         .disabled(original?.canEdit != true || saving != nil || issue != nil || !hasEdits)
                 }
             }
@@ -969,7 +1014,7 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
         .onDisappear { saving?.cancel() }
     }
 
-    private func scopeLabel(_ scope: AdministrationMetadataDownloaderScope) -> LocalizedStringResource {
+    private func scopeLabel(_ scope: AdministrationLibraryDownloaderScope) -> LocalizedStringResource {
         switch scope {
         case .movie: "Movie"
         case .series: LocalizedStringResource("Series")
@@ -978,7 +1023,7 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
         }
     }
 
-    private func chooseScope(_ scope: AdministrationMetadataDownloaderScope) {
+    private func chooseScope(_ scope: AdministrationLibraryDownloaderScope) {
         guard isCurrent(), canChooseScope, availableScopes.contains(scope), scope != self.scope else { return }
         chosenScope = scope
         original = nil
@@ -986,8 +1031,8 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
         revision += 1
     }
 
-    private func providerRow(_ provider: AdministrationMetadataDownloader, in settings: AdministrationMetadataDownloaderSettings) -> some View {
-        let identifier = "admin.library.metadataFetchers.\(provider.name)"
+    private func providerRow(_ provider: AdministrationLibraryDownloader, in settings: AdministrationLibraryDownloaderSettings) -> some View {
+        let identifier = "\(kind.accessibilityIdentifier).\(provider.name)"
         return HStack {
             Toggle(provider.name, isOn: Binding(
                 get: { selection[provider.id] ?? settings.isEnabled(provider.id) },
@@ -1017,7 +1062,7 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
         saved = false
     }
 
-    private func present(_ settings: AdministrationMetadataDownloaderSettings) {
+    private func present(_ settings: AdministrationLibraryDownloaderSettings) {
         original = settings
         chosenScope = settings.scope
         availableScopes = settings.availableScopes
@@ -1032,7 +1077,7 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
         original = nil
         saved = false
         do {
-            let loaded = try await client.libraryMetadataDownloaders(for: library, scope: chosenScope, isCurrent: isCurrent)
+            let loaded = try await client.libraryDownloaders(for: library, kind: kind, scope: chosenScope, isCurrent: isCurrent)
             guard !Task.isCancelled, isCurrent() else { return }
             present(loaded)
             updated(loaded.library)
@@ -1047,13 +1092,13 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
     private func save() {
         let changes = edits
         let priority = requestedOrder
-        guard let original, original.scope == scope, isCurrent(), saving == nil, issue == nil,
+        guard let original, original.kind == kind, original.scope == scope, isCurrent(), saving == nil, issue == nil,
               !changes.isEmpty || priority != nil else { return }
         saved = false
         saving = Task {
             defer { saving = nil }
             do {
-                let confirmed = try await client.saveLibraryMetadataDownloaders(changes, order: priority, from: original, isCurrent: isCurrent)
+                let confirmed = try await client.saveLibraryDownloaders(changes, order: priority, from: original, isCurrent: isCurrent)
                 guard !Task.isCancelled, isCurrent() else { return }
                 present(confirmed)
                 updated(confirmed.library)
