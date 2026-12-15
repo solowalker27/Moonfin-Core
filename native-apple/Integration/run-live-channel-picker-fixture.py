@@ -56,6 +56,9 @@ class Fixture(DVR["Fixture"]):
         if route.path == "/fixture/state":
             with self.server.lock:
                 return self.reply(200, self.server.state)
+        if route.path == "/System/Info/Public" and self.server.guide_now_next_profile:
+            name = f"Guide {self.server.guide_now_next_profile.title()} Fixture {self.server.server_port}"
+            return self.reply(200, {"ServerName": name})
         if route.path in ("/Items/alpha/Images/Primary", "/Items/beta/Images/Primary"):
             channel = route.path.split("/")[2]
             key = "ApiKey" if self.server.provider == "jellyfin" else "api_key"
@@ -186,6 +189,8 @@ class Fixture(DVR["Fixture"]):
         if self.server.guide_focus and channel == "beta":
             program.update(Overview="About the current Beta airing.", EpisodeTitle="Evening News",
                            ParentIndexNumber=2, IndexNumber=3, IsSeries=True, TimerId="shown-beta-recording")
+        if self.server.guide_now_next_profile and channel == "beta":
+            program.update(EpisodeTitle="Evening News from the Local Studio", ParentIndexNumber=2, IndexNumber=3)
         return program
 
     def programs(self, channel):
@@ -208,6 +213,8 @@ class Fixture(DVR["Fixture"]):
         if self.server.guide_focus and channel == "beta":
             upcoming.update(Overview="About the next Beta airing.", EpisodeTitle="Night Edition",
                             ParentIndexNumber=2, IndexNumber=4, IsSeries=True)
+        if self.server.guide_now_next_profile and channel == "beta":
+            upcoming.update(EpisodeTitle="Night Edition", ParentIndexNumber=2, IndexNumber=4)
         if self.server.guide_cancel and channel == "beta":
             upcoming["IsSeries"] = True
             upcoming["SeriesTimerId"] = GUIDE_SERIES
@@ -374,6 +381,7 @@ def main():
     parser.add_argument("--guide-extra-categories", action="store_true")
     parser.add_argument("--guide-gaps", action="store_true")
     parser.add_argument("--guide-focus", action="store_true")
+    parser.add_argument("--guide-now-next-profile", choices=["first", "second"])
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-channel-picker-") as temp:
         folder = Path(temp)
@@ -389,6 +397,7 @@ def main():
             server.guide_extra_categories = args.guide_extra_categories
             server.guide_gaps = args.guide_gaps
             server.guide_focus = args.guide_focus
+            server.guide_now_next_profile = args.guide_now_next_profile
             server.gap_beta_replaced = False
             server.arm_favorite_readback_hold = False
             server.favorite_readback_held = False
@@ -397,6 +406,8 @@ def main():
             server.media = {segment: (folder / segment).read_bytes() for _, segment in segments}
             server.lock = Lock()
             server.channels = CHANNELS
+            if args.guide_now_next_profile == "second":
+                server.channels = (CHANNELS[0], dict(CHANNELS[1], Name="Independent Beta Channel"))
             if args.player_order:
                 server.channels = (
                     dict(CHANNELS[0], Name="Later Alpha Channel", ChannelNumber="10.10"),
@@ -409,7 +420,7 @@ def main():
             server.airing_changed = False
             server.beta_in_lineup = True
             server.start = now - timedelta(minutes=5)
-            shortened_window = server.guide_categories or server.guide_extra_categories
+            shortened_window = server.guide_categories or server.guide_extra_categories or server.guide_now_next_profile
             server.end = now + (timedelta(minutes=25) if shortened_window else timedelta(hours=1))
             server.state = dict(lifecycle=[], favoriteChanges=[], invalidRequests=0, recordingWrites=0,
                                 media={"alpha": 0, "beta": 0}, artwork={"alpha": 0, "beta": 0})
@@ -420,7 +431,7 @@ def main():
                 )
             if server.guide_favorite:
                 server.state["favoriteReadbackFailures"] = 0
-            if server.guide_filter or server.guide_categories or server.guide_extra_categories:
+            if server.guide_filter or server.guide_categories or server.guide_extra_categories or server.guide_now_next_profile:
                 server.state["guideWindows"] = []
             if args.guide_cancel:
                 server.state["guideCancellation"] = dict(

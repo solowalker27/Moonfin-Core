@@ -90,6 +90,117 @@ enum LiveTVGuideFilter: Hashable {
 }
 
 #if os(iOS)
+enum LiveTVGuideLayout: String {
+    case list, grid
+
+    static let defaultValue: Self = .list
+
+    static func allowsChoice(in size: CGSize, playerGuide: Bool) -> Bool {
+        !playerGuide && size.width > 0 && size.width < size.height
+    }
+
+    var alternate: Self { self == .list ? .grid : .list }
+    var symbol: String { self == .list ? "list.bullet" : "rectangle.split.3x3" }
+
+    var title: Text {
+        switch self {
+        case .list: Text(verbatim: [String(localized: "Now"), String(localized: "Next")].formatted(.list(type: .and)))
+        case .grid: Text("Guide Timeline")
+        }
+    }
+}
+
+struct LiveTVGuideLayoutPreferences {
+    static let storageKey = "liveTVGuideLayoutByAccount"
+    private var profiles: [String: String]
+
+    init(data: Data = Data()) {
+        profiles = (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }
+
+    var data: Data { (try? JSONEncoder().encode(profiles)) ?? Data() }
+
+    func layout(for accountID: String) -> LiveTVGuideLayout {
+        profiles[accountID].flatMap(LiveTVGuideLayout.init(rawValue:)) ?? .defaultValue
+    }
+
+    mutating func set(_ layout: LiveTVGuideLayout, for accountID: String) {
+        profiles[accountID] = layout.rawValue
+    }
+}
+
+struct LiveTVGuideNowNext {
+    let current: LiveTVProgram?
+    let next: LiveTVProgram?
+    let progress: Double?
+    let remainingMinutes: Int?
+
+    init(cells: [LiveTVGuideCell], channelID: String, filter: LiveTVGuideFilter, at now: Date) {
+        let programs = cells.compactMap(\.program).filter(filter.includes)
+        let schedule = LiveTVOnNowSchedule(programs: programs, channelID: channelID, at: now)
+        current = schedule.current
+        next = schedule.next
+        if let start = current?.start, let end = current?.end {
+            progress = now.timeIntervalSince(start) / end.timeIntervalSince(start)
+            let minutes = Int(end.timeIntervalSince(now) / 60)
+            remainingMinutes = minutes > 0 ? minutes : nil
+        } else {
+            progress = nil
+            remainingMinutes = nil
+        }
+    }
+}
+
+private struct LiveTVGuideNowNextCard: View {
+    let channel: LiveTVItem
+    let showing: LiveTVGuideNowNext
+    let artworkURL: URL?
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            LiveTVChannelLogo(url: artworkURL)
+                .frame(width: 68)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(channel.label)
+                    .font(.headline)
+                    .lineLimit(2)
+                if let current = showing.current {
+                    Text("On Now").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(current.title).font(.subheadline).lineLimit(2)
+                    if let progress = showing.progress {
+                        ProgressView(value: progress).accessibilityHidden(true)
+                    }
+                    if let remaining = showing.remainingMinutes {
+                        LabeledContent("Remaining") {
+                            Text(Duration.seconds(remaining * 60),
+                                 format: .units(allowed: [.hours, .minutes], width: .abbreviated, maximumUnitCount: 2))
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                if let next = showing.next, let start = next.start {
+                    HStack(spacing: 6) {
+                        Text("Next").fontWeight(.semibold)
+                        Text(start, format: .dateTime.hour().minute())
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    Text(next.title)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(14)
+        .background(.thinMaterial, in: .rect(cornerRadius: 16))
+        .contentShape(.rect(cornerRadius: 16))
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct LiveTVGuideFilterPicker: View {
     @Binding var selection: LiveTVGuideFilter
     let options: [LiveTVGuideFilter]
@@ -379,6 +490,13 @@ struct LiveTVGuideView: View {
     @State private var channelWatch: ChannelWatch?
     @State private var watchError: String?
     @AppStorage(LiveTVChannelSortPreferences.storageKey) private var channelSortData = Data()
+    #if os(iOS)
+    @AppStorage(LiveTVGuideLayoutPreferences.storageKey) private var guideLayoutData = Data()
+
+    private var guideLayout: LiveTVGuideLayout {
+        LiveTVGuideLayoutPreferences(data: guideLayoutData).layout(for: client.session.accountID)
+    }
+    #endif
 
     private var channelSort: LiveTVChannelSort {
         LiveTVChannelSortPreferences(data: channelSortData).order(for: client.session.accountID)
@@ -426,34 +544,18 @@ struct LiveTVGuideView: View {
     private var scheduleWidth: CGFloat { columnWidth * CGFloat(LiveTVGuideWindow.duration / LiveTVGuideWindow.interval) }
 
     var body: some View {
-        VStack(spacing: 0) {
-            PickerRow(window: $window)
+        Group {
             #if os(iOS)
-            if allowsGuideRead {
-                LiveTVGuideFilterPicker(selection: $filter, options: LiveTVGuideFilter.available(for: client.session.kind),
-                                        identifier: currentChannelID == nil ? "liveGuide.standalone.filter" : "liveGuide.filter")
-                .disabled(channelWatch != nil)
-                .padding(.horizontal)
-                .padding(.bottom, 8)
-            }
-            #endif
-            if !allowsGuideRead {
-                ContentUnavailableView("Guide Unavailable", systemImage: "tv")
-            } else if let page = visiblePage {
-                schedule(page)
-            } else if let error {
-                ContentUnavailableView {
-                    Label("Guide Unavailable", systemImage: "tv")
-                } description: {
-                    Text(error)
-                } actions: {
-                    Button("Retry") { Task { await load(window, refreshChannels: true) } }
+            if currentChannelID == nil, filteredChannelAuthorization != nil {
+                GeometryReader { geometry in
+                    guideContents(offersLayout: LiveTVGuideLayout.allowsChoice(in: geometry.size, playerGuide: false))
                 }
             } else {
-                Spacer()
-                ProgressView("Loading Guide")
-                Spacer()
+                guideContents()
             }
+            #else
+            guideContents()
+            #endif
         }
         .navigationTitle("Program Guide")
         .toolbar {
@@ -516,6 +618,56 @@ struct LiveTVGuideView: View {
         #endif
     }
 
+    private func guideContents(offersLayout: Bool = false) -> some View {
+        VStack(spacing: 0) {
+            PickerRow(window: $window)
+            #if os(iOS)
+            if allowsGuideRead {
+                HStack {
+                    LiveTVGuideFilterPicker(selection: $filter, options: LiveTVGuideFilter.available(for: client.session.kind),
+                                            identifier: currentChannelID == nil ? "liveGuide.standalone.filter" : "liveGuide.filter")
+                    if offersLayout {
+                        Button("Layout", systemImage: guideLayout.alternate.symbol) {
+                            guard filteredChannelAuthorization?() == true else { return }
+                            var preferences = LiveTVGuideLayoutPreferences(data: guideLayoutData)
+                            preferences.set(guideLayout.alternate, for: client.session.accountID)
+                            guideLayoutData = preferences.data
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("liveGuide.standalone.layout")
+                        .accessibilityValue(guideLayout.title)
+                    }
+                }
+                .disabled(channelWatch != nil)
+                .padding(.horizontal)
+                .padding(.bottom, 8)
+            }
+            #endif
+            if !allowsGuideRead {
+                ContentUnavailableView("Guide Unavailable", systemImage: "tv")
+            } else if let page = visiblePage {
+                #if os(iOS)
+                schedule(page, showsNowNext: offersLayout && guideLayout == .list)
+                #else
+                schedule(page)
+                #endif
+            } else if let error {
+                ContentUnavailableView {
+                    Label("Guide Unavailable", systemImage: "tv")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Retry") { Task { await load(window, refreshChannels: true) } }
+                }
+            } else {
+                Spacer()
+                ProgressView("Loading Guide")
+                Spacer()
+            }
+        }
+    }
+
     #if os(tvOS)
     private var focusRefreshDates: [Date] {
         let now = Date.now
@@ -536,7 +688,7 @@ struct LiveTVGuideView: View {
     #endif
 
     @ViewBuilder
-    private func schedule(_ page: Page) -> some View {
+    private func schedule(_ page: Page, showsNowNext: Bool = false) -> some View {
         let ordered = LiveTVChannelLineup.visible(channelSort.ordered(page.channels),
                                                   query: "", favoritesOnly: filter == .favorites)
         let channels = filter.filtersPrograms ? ordered.filter { channel in
@@ -546,20 +698,60 @@ struct LiveTVGuideView: View {
             ContentUnavailableView(filter == .favorites && !page.channels.isEmpty ? "No Favorite Channels" : "No Live TV Channels",
                                    systemImage: "tv")
         } else {
-            ScrollView([.horizontal, .vertical]) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    timelineHeader(window: page.window)
+            #if os(iOS)
+            if showsNowNext {
+                nowNextList(page, channels: channels)
+            } else {
+                guideGrid(page, channels: channels)
+            }
+            #else
+            guideGrid(page, channels: channels)
+            #endif
+        }
+    }
+
+    private func guideGrid(_ page: Page, channels: [LiveTVItem]) -> some View {
+        ScrollView([.horizontal, .vertical]) {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                timelineHeader(window: page.window)
+                ForEach(channels) { channel in
+                    channelRow(channel, cells: page.cells[channel.id] ?? [])
+                }
+            }
+            .overlay(alignment: .topLeading) { nowLine(in: page.window) }
+            .padding(.horizontal)
+            .padding(.bottom)
+        }
+        .accessibilityIdentifier(currentChannelID == nil ? "liveGuide.standalone.schedule" : "liveGuide.schedule")
+    }
+
+    #if os(iOS)
+    private func nowNextList(_ page: Page, channels: [LiveTVItem]) -> some View {
+        TimelineView(.periodic(from: .now, by: 15)) { timeline in
+            ScrollView {
+                LazyVStack(spacing: 10) {
                     ForEach(channels) { channel in
-                        channelRow(channel, cells: page.cells[channel.id] ?? [])
+                        let showing = LiveTVGuideNowNext(cells: page.cells[channel.id] ?? [], channelID: channel.id,
+                                                        filter: filter, at: timeline.date)
+                        Button {
+                            channelWatch = ChannelWatch(channelID: channel.id, refreshIfUnavailable: true)
+                        } label: {
+                            LiveTVGuideNowNextCard(channel: channel, showing: showing,
+                                                   artworkURL: client.channelArtwork(channel))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(channelWatch != nil)
+                        .accessibilityHint("Watch Channel Live")
+                        .accessibilityIdentifier("liveGuide.nowNext." + channel.id)
                     }
                 }
-                .overlay(alignment: .topLeading) { nowLine(in: page.window) }
                 .padding(.horizontal)
                 .padding(.bottom)
             }
-            .accessibilityIdentifier(currentChannelID == nil ? "liveGuide.standalone.schedule" : "liveGuide.schedule")
+            .accessibilityIdentifier("liveGuide.standalone.nowNext")
         }
     }
+    #endif
 
     private func timelineHeader(window: LiveTVGuideWindow) -> some View {
         HStack(spacing: 0) {

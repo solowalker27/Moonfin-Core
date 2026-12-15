@@ -6,6 +6,70 @@ import XCTest
 final class LiveTVPlayerGuideTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 21_600)
 
+    func testGuideMobileLayoutUsesThePinnedDefaultAndPersistsOnlyTheProfileChoice() {
+        let saved = LiveTVGuideLayoutPreferences(data: Data(#"{"profileA":"grid","profileB":"unknown"}"#.utf8))
+        XCTAssertEqual(LiveTVGuideLayout.defaultValue, .list)
+        XCTAssertEqual(saved.layout(for: "profileA"), .grid)
+        XCTAssertEqual(saved.layout(for: "profileB"), .list)
+        XCTAssertEqual(saved.layout(for: "profileC"), .list)
+        var edited = saved
+        edited.set(.grid, for: "profileC")
+        edited.set(.list, for: "profileA")
+        let reloaded = LiveTVGuideLayoutPreferences(data: edited.data)
+        XCTAssertEqual(reloaded.layout(for: "profileA"), .list)
+        XCTAssertEqual(reloaded.layout(for: "profileC"), .grid)
+        XCTAssertEqual(reloaded.layout(for: "profileB"), .list)
+        XCTAssertEqual(LiveTVGuideLayoutPreferences(data: Data([0xff])).layout(for: "profileA"), .list)
+        XCTAssertEqual(LiveTVGuideLayout.list.rawValue, "list")
+        XCTAssertEqual(LiveTVGuideLayout.grid.rawValue, "grid")
+    }
+
+    func testGuideLayoutSwitchIsAvailableOnlyInTheStandalonePortraitGuide() {
+        let portrait = CGSize(width: 390, height: 700)
+        let landscape = CGSize(width: 800, height: 390)
+        let square = CGSize(width: 500, height: 500)
+        XCTAssertTrue(LiveTVGuideLayout.allowsChoice(in: portrait, playerGuide: false))
+        XCTAssertFalse(LiveTVGuideLayout.allowsChoice(in: portrait, playerGuide: true))
+        XCTAssertFalse(LiveTVGuideLayout.allowsChoice(in: landscape, playerGuide: false))
+        XCTAssertFalse(LiveTVGuideLayout.allowsChoice(in: square, playerGuide: false))
+        XCTAssertFalse(LiveTVGuideLayout.allowsChoice(in: .zero, playerGuide: false))
+    }
+
+    func testNowNextUsesExactFilteredProgramClocksAndKeepsEpisodeLabels() throws {
+        let window = LiveTVGuideWindow(start: now)
+        let start = now.addingTimeInterval(-60).ISO8601Format()
+        let end = now.addingTimeInterval(120).ISO8601Format()
+        let current = try JSONDecoder().decode(LiveTVProgram.self, from: Data("""
+            {"Id":"current","Name":"College Football","ChannelId":"alpha","IsSports":true,
+             "StartDate":"\(start)","EndDate":"\(end)",
+             "EpisodeTitle":"South Alabama at Kentucky","ParentIndexNumber":1,"IndexNumber":5}
+            """.utf8))
+        let next = try program("upcoming", from: 180, to: 260)
+        let rows = try [current, next,
+                        program("foreign", channel: "beta", from: 0, to: 120),
+                        program("expired", from: -600, to: 0)]
+        let cells = LiveTVGuideCell.build(rows, channelID: "alpha", in: window)
+        let active = LiveTVGuideNowNext(cells: cells, channelID: "alpha", filter: .all, at: now)
+        XCTAssertEqual(active.current?.title, "College Football · South Alabama at Kentucky (S1:E5)")
+        XCTAssertEqual(active.next?.id, "upcoming")
+        XCTAssertEqual(try XCTUnwrap(active.progress), 1.0 / 3, accuracy: 0.0001)
+        XCTAssertEqual(active.remainingMinutes, 2)
+
+        let sports = LiveTVGuideNowNext(cells: cells, channelID: "alpha", filter: .sports, at: now)
+        XCTAssertEqual(sports.current?.id, "current")
+        XCTAssertNil(sports.next)
+        let gap = LiveTVGuideNowNext(cells: cells, channelID: "alpha", filter: .all, at: now.addingTimeInterval(120))
+        XCTAssertNil(gap.current)
+        XCTAssertNil(gap.progress)
+        XCTAssertNil(gap.remainingMinutes)
+        XCTAssertEqual(gap.next?.id, "upcoming")
+        let boundary = LiveTVGuideNowNext(cells: cells, channelID: "alpha", filter: .all, at: now.addingTimeInterval(180))
+        XCTAssertEqual(boundary.current?.id, "upcoming")
+        XCTAssertEqual(boundary.progress, 0)
+        XCTAssertEqual(boundary.remainingMinutes, 1)
+        XCTAssertNil(boundary.next)
+    }
+
     func testGuideExtraCategoryAvailabilityMatchesProviderGuideCapability() {
         let complete: [LiveTVGuideFilter] = [.all, .movies, .series, .sports, .news, .kids, .premiere, .favorites]
         XCTAssertEqual(LiveTVGuideFilter.available(for: .jellyfin), complete)

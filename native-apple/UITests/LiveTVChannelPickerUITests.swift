@@ -720,6 +720,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let app = launchHome(provider: "Jellyfin", address: address)
         openLiveTV(in: app)
         tap(app.buttons["Program Guide"])
+        chooseStandaloneGuideGrid(in: app)
 
         let filterID = "liveGuide.standalone.filter"
         let grid = app.scrollViews["liveGuide.standalone.schedule"]
@@ -845,6 +846,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let app = launchHome(provider: provider, address: address)
         openLiveTV(in: app)
         tap(app.buttons["Program Guide"])
+        chooseStandaloneGuideGrid(in: app)
         let filterID = "liveGuide.standalone.filter"
         let grid = app.scrollViews["liveGuide.standalone.schedule"]
         let alpha = grid.buttons["liveGuide.channel.alpha"]
@@ -950,6 +952,136 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(closed.favoriteChanges.isEmpty)
         XCTAssertEqual(closed.recordingWrites, 0)
         XCTAssertEqual(closed.invalidRequests, 0)
+    }
+
+    @MainActor
+    func testStandalonePortraitGuideDefaultsToNowAndNextAndRemembersGridPerProfile() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let firstAddress = environment["MOONFIN_GUIDE_NOW_NEXT_FIRST_URL"],
+              let secondAddress = environment["MOONFIN_GUIDE_NOW_NEXT_SECOND_URL"],
+              let firstURL = URL(string: firstAddress), firstURL.host() == "127.0.0.1", let firstPort = firstURL.port,
+              let secondURL = URL(string: secondAddress), secondURL.host() == "127.0.0.1", firstURL != secondURL else {
+            throw XCTSkip("Run with separate authorized first and second guide fixtures.")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchHome(provider: "Jellyfin", address: firstAddress)
+        openLiveTV(in: app)
+        tap(app.buttons["Program Guide"])
+        let layout = app.buttons["liveGuide.standalone.layout"]
+        let alpha = app.buttons["liveGuide.nowNext.alpha"]
+        let beta = app.buttons["liveGuide.nowNext.beta"]
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        XCTAssertTrue(layout.waitForExistence(timeout: 8),
+                      "The portrait guide should offer the saved Grid / Now & Next choice. \(app.debugDescription)")
+        XCTAssertEqual(layout.value as? String, "Now and Next")
+        XCTAssertFalse(grid.exists)
+        XCTAssertTrue(alpha.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
+        let digest = beta.label + " " + (beta.value as? String ?? "")
+        XCTAssertTrue(digest.contains("101.2"))
+        XCTAssertTrue(digest.contains("Beta Channel"))
+        XCTAssertTrue(digest.contains("Beta Program · Evening News from the Local Studio (S2:E3)"))
+        XCTAssertTrue(digest.contains("Beta Upcoming · Night Edition (S2:E4)"))
+        XCTAssertFalse(digest.contains("Expired"))
+
+        let initial = try await state(firstURL)
+        let windows = try XCTUnwrap(initial.guideWindows)
+        XCTAssertEqual(windows.map(\.channels), [["alpha", "beta"]])
+        XCTAssertTrue(initial.lifecycle.isEmpty)
+        let cardList = XCTAttachment(screenshot: app.screenshot())
+        cardList.name = "Portrait guide with channel numbers, current and upcoming schedule"
+        cardList.lifetime = .keepAlways
+        add(cardList)
+
+        tap(layout)
+        XCTAssertTrue(grid.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(layout.value as? String, "Guide Timeline")
+        XCTAssertFalse(beta.exists)
+        XCTAssertTrue(grid.buttons["liveGuide.channel.beta"].exists)
+        XCTAssertTrue(grid.buttons["Beta Program · Evening News from the Local Studio (S2:E3), Beta Channel"].exists)
+
+        tap(layout)
+        XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(layout.value as? String, "Now and Next")
+        let browsed = try await state(firstURL)
+        XCTAssertEqual(browsed.guideWindows, windows)
+        XCTAssertTrue(browsed.lifecycle.isEmpty)
+
+        var revoke = URLRequest(url: firstURL.appending(path: "fixture/revoke-beta"))
+        revoke.httpMethod = "POST"
+        let (_, revocation) = try await URLSession.shared.data(for: revoke)
+        XCTAssertEqual((revocation as? HTTPURLResponse)?.statusCode, 204)
+        tap(beta)
+        let denied = app.alerts["Live TV Channel"]
+        XCTAssertTrue(denied.waitForExistence(timeout: 8), app.debugDescription)
+        tap(denied.buttons["OK"])
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(alpha.exists)
+        let refused = try await state(firstURL)
+        XCTAssertTrue(refused.lifecycle.isEmpty)
+        XCTAssertEqual(refused.guideWindows?.last?.channels, ["alpha"])
+
+        tap(alpha)
+        tapVisibleLivePlaybackButton("playback.liveGuide", in: app)
+        let playerGrid = app.scrollViews["liveGuide.schedule"]
+        let preview = app.buttons["playback.guide.current"]
+        XCTAssertTrue(playerGrid.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(preview.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(preview.label.contains("Alpha Program"))
+        let playerGuide = XCTAttachment(screenshot: app.screenshot())
+        playerGuide.name = "The live player keeps its grid while the underlying guide uses Now and Next"
+        playerGuide.lifetime = .keepAlways
+        add(playerGuide)
+        XCTAssertFalse(layout.isHittable, "A playback guide must not offer the standalone layout control. \(app.debugDescription)")
+        XCTAssertFalse(alpha.isHittable, "A playback guide must not expose standalone cards for tuning. \(app.debugDescription)")
+        var playing = try await state(firstURL)
+        for _ in 0..<50 where playing.lifecycle.last != "start:alpha" || (playing.media["alpha"] ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            playing = try await state(firstURL)
+        }
+        let tuner = ["prepare:alpha", "start:alpha"]
+        XCTAssertEqual(playing.lifecycle, tuner)
+        XCTAssertGreaterThan(playing.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(playing.media["beta"], 0)
+        tap(app.buttons["playback.guide.close"])
+        tapVisibleLivePlaybackButton("playback-close", in: app)
+        XCTAssertTrue(alpha.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(layout.value as? String, "Now and Next")
+        tap(layout)
+        XCTAssertTrue(grid.waitForExistence(timeout: 8), app.debugDescription)
+
+        app.terminate()
+        let second = launchHome(provider: "Jellyfin", address: secondAddress)
+        openLiveTV(in: second)
+        tap(second.buttons["Program Guide"])
+        let independent = second.buttons["liveGuide.nowNext.beta"]
+        XCTAssertTrue(independent.waitForExistence(timeout: 8), second.debugDescription)
+        XCTAssertTrue(independent.label.contains("Independent Beta Channel"))
+        XCTAssertEqual(second.buttons["liveGuide.standalone.layout"].value as? String, "Now and Next")
+        let secondState = try await state(secondURL)
+        XCTAssertTrue(secondState.lifecycle.isEmpty)
+        XCTAssertEqual(secondState.guideWindows?.map(\.channels), [["alpha", "beta"]])
+        XCTAssertEqual(secondState.invalidRequests, 0)
+
+        second.terminate()
+        app.launch()
+        let firstProfile = "Guide First Fixture \(firstPort)"
+        tap(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", firstProfile)).firstMatch)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        openLiveTV(in: app)
+        tap(app.buttons["Program Guide"])
+        XCTAssertTrue(grid.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(layout.value as? String, "Guide Timeline")
+        XCTAssertFalse(alpha.exists)
+        XCTAssertFalse(grid.buttons["liveGuide.channel.beta"].exists)
+
+        let finished = try await state(firstURL)
+        XCTAssertEqual(finished.lifecycle, tuner + ["stop:alpha", "close:alpha"])
+        XCTAssertEqual(finished.guideWindows?.map(\.channels), [["alpha", "beta"], ["alpha"], ["alpha"], ["alpha"]])
+        XCTAssertEqual(finished.invalidRequests, 0)
+        XCTAssertEqual(finished.recordingWrites, 0)
+        XCTAssertTrue(finished.favoriteChanges.isEmpty)
     }
 
     @MainActor
@@ -1445,6 +1577,16 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     private func state(_ url: URL) async throws -> FixtureState {
         let (data, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/state"))
         return try JSONDecoder().decode(FixtureState.self, from: data)
+    }
+
+    @MainActor
+    private func chooseStandaloneGuideGrid(in app: XCUIApplication) {
+        if app.frame.width < app.frame.height {
+            let layout = app.buttons["liveGuide.standalone.layout"]
+            XCTAssertTrue(layout.waitForExistence(timeout: 8), app.debugDescription)
+            if layout.value as? String != "Guide Timeline" { tap(layout) }
+        }
+        XCTAssertTrue(app.scrollViews["liveGuide.standalone.schedule"].waitForExistence(timeout: 8), app.debugDescription)
     }
 
     @MainActor
