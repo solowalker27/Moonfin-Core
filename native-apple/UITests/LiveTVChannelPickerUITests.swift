@@ -4224,6 +4224,133 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(closed.recordingWrites, 0)
     }
 
+    func testSiriRemoteStandaloneGuideShowsAuthorizedFocusDetailsBeforeExplicitTune() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_TV_STANDALONE_FOCUS"] == "1" else {
+            throw XCTSkip("Run with the seeded standalone Apple TV guide focus fixture.")
+        }
+        let url = try seededGuideFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openStandaloneProgramGuide(in: app, with: remote)
+
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        let all = app.buttons["liveGuide.tvFilter.all"]
+        let favorites = app.buttons["liveGuide.tvFilter.favorites"]
+        let filters = [all, favorites, app.buttons["liveGuide.tvFilter.movies"], app.buttons["liveGuide.tvFilter.series"],
+                       app.buttons["liveGuide.tvFilter.genres"]]
+        let alpha = grid.buttons["liveGuide.channel.alpha"]
+        let beta = grid.buttons["liveGuide.channel.beta"]
+        let betaCurrent = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Beta Program")).firstMatch
+        let betaFuture = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Beta Upcoming")).firstMatch
+        let title = app.staticTexts["liveGuide.standalone.focus.title"]
+        let time = app.staticTexts["liveGuide.standalone.focus.time"]
+        let channel = app.staticTexts["liveGuide.standalone.focus.channel"]
+        let episode = app.staticTexts["liveGuide.standalone.focus.episode"]
+        let overview = app.staticTexts["liveGuide.standalone.focus.overview"]
+
+        XCTAssertTrue(beta.waitForExistence(timeout: 12), app.debugDescription)
+        let initial = try await state(url)
+        let schedule = try XCTUnwrap(initial.focusSchedule)
+        let currentTime = try schedule.range(schedule.start, schedule.end)
+        let nextTime = try schedule.range(schedule.end, schedule.upcomingEnd)
+        let initialWindows = try XCTUnwrap(initial.guideWindows)
+        XCTAssertEqual(initialWindows.map(\.channels), [["alpha", "beta"]])
+        XCTAssertTrue(initial.lifecycle.isEmpty)
+        XCTAssertTrue(initial.media.values.allSatisfy { $0 == 0 })
+        focusGuideChannel(beta, in: app, with: remote)
+        XCTAssertTrue(title.waitForExistence(timeout: 8), "The standalone guide must show the focused channel's current airing.")
+        func assertDetails(title expectedTitle: String, time expectedTime: String,
+                           channel expectedChannel: String, episode expectedEpisode: String?, overview expectedOverview: String) {
+            XCTAssertTrue(title.wait(for: \.label, toEqual: expectedTitle, timeout: 6), app.debugDescription)
+            XCTAssertEqual(time.label, expectedTime)
+            XCTAssertTrue(channel.label.contains(expectedChannel))
+            if let expectedEpisode { XCTAssertEqual(episode.label, expectedEpisode) }
+            else { XCTAssertFalse(episode.exists) }
+            XCTAssertEqual(overview.label, expectedOverview)
+            XCTAssertFalse(hasFocus(title))
+            XCTAssertLessThan(overview.frame.maxY, grid.frame.minY, "Read-only programme details must fit above the schedule.")
+        }
+        assertDetails(title: "Beta Program", time: currentTime, channel: "Beta Channel", episode: "Evening News (S2:E3)",
+                      overview: "About the current Beta airing.")
+        XCTAssertTrue(channel.label.contains("101.2"))
+
+        for _ in 0..<5 where !hasFocus(betaCurrent) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(betaCurrent), app.debugDescription)
+        assertDetails(title: "Beta Program", time: currentTime, channel: "Beta Channel", episode: "Evening News (S2:E3)",
+                      overview: "About the current Beta airing.")
+        for _ in 0..<4 where !hasFocus(betaFuture) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(betaFuture), app.debugDescription)
+        assertDetails(title: "Beta Upcoming", time: nextTime, channel: "Beta Channel", episode: "Night Edition (S2:E4)",
+                      overview: "About the next Beta airing.")
+        let focusedFrame = app.screenshot()
+        for caption in [title, time, channel, episode, overview] {
+            try assertRenderedGuideCaption(caption.label, in: caption.frame, screenshot: focusedFrame, appFrame: app.frame)
+        }
+        let futureCapture = XCTAttachment(screenshot: focusedFrame)
+        futureCapture.name = "Standalone guide shows the focused future airing with each complete caption"
+        futureCapture.lifetime = .keepAlways
+        add(futureCapture)
+        let browsed = try await state(url)
+        XCTAssertEqual(browsed.guideWindows, initialWindows)
+        XCTAssertTrue(browsed.lifecycle.isEmpty)
+        XCTAssertTrue(browsed.media.values.allSatisfy { $0 == 0 })
+        XCTAssertEqual(browsed.invalidRequests, 0)
+
+        for _ in 0..<4 where !filters.contains(where: hasFocus) { remote.press(.up) }
+        for _ in 0..<8 where !hasFocus(all) && !hasFocus(favorites) { remote.press(.left) }
+        if hasFocus(all) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(favorites), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(favorites.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(title.waitForNonExistence(timeout: 4), "An excluded channel's focused airing must clear.")
+        focusGuideChannel(alpha, in: app, with: remote)
+        assertDetails(title: "Alpha Program", time: currentTime, channel: "Alpha Channel", episode: nil,
+                      overview: "Description for the current program.")
+        let filtered = try await state(url)
+        XCTAssertEqual(filtered.guideWindows, initialWindows)
+        XCTAssertTrue(filtered.lifecycle.isEmpty)
+        XCTAssertTrue(filtered.media.values.allSatisfy { $0 == 0 })
+
+        try await changeFavoriteGuideFixture("revoke-beta", at: url)
+        app.terminate()
+        app.launch()
+        openStandaloneProgramGuide(in: app, with: remote)
+        XCTAssertTrue(alpha.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(beta.exists)
+        focusGuideChannel(alpha, in: app, with: remote)
+        assertDetails(title: "Alpha Program", time: currentTime, channel: "Alpha Channel", episode: nil,
+                      overview: "Description for the current program.")
+        let allowed = try await state(url)
+        XCTAssertEqual(allowed.guideWindows?.map(\.channels), [["alpha", "beta"], ["alpha"]])
+        XCTAssertTrue(allowed.lifecycle.isEmpty)
+        XCTAssertTrue(allowed.media.values.allSatisfy { $0 == 0 })
+        XCTAssertTrue(hasFocus(alpha), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(element("playback-close", in: app).waitForExistence(timeout: 12), app.debugDescription)
+        let tuner = ["prepare:alpha", "start:alpha"]
+        var playing = try await state(url)
+        for _ in 0..<60 where playing.lifecycle != tuner || (playing.media["alpha"] ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            playing = try await state(url)
+        }
+        XCTAssertEqual(playing.lifecycle, tuner)
+        XCTAssertGreaterThan(playing.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(playing.media["beta"], 0)
+        remote.press(.menu)
+        var closed = try await state(url)
+        for _ in 0..<50 where closed.lifecycle.last != "close:alpha" {
+            try await Task.sleep(for: .milliseconds(100))
+            closed = try await state(url)
+        }
+        XCTAssertEqual(closed.lifecycle, tuner + ["stop:alpha", "close:alpha"])
+        XCTAssertTrue(closed.favoriteChanges.isEmpty)
+        XCTAssertEqual(closed.recordingWrites, 0)
+        XCTAssertEqual(closed.invalidRequests, 0)
+    }
+
     func testSiriRemoteGuideShowsTheFocusedChannelAndAiringWithoutTuning() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_PLAYER_GUIDE_TV_URL"],
               let url = URL(string: address), url.host == "127.0.0.1" else {

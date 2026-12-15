@@ -182,29 +182,30 @@ struct LiveTVPlayerGuideView: View {
 }
 
 #if os(tvOS)
-private struct LiveTVGuideFocusedProgram: View {
+struct LiveTVGuideFocusedProgram: View {
     let details: LiveTVGuideFocusDetails
+    var accessibilityPrefix = "playback.guide.focus"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(details.title)
                 .font(.headline)
                 .lineLimit(1)
-                .accessibilityIdentifier("playback.guide.focus.title")
+                .accessibilityIdentifier(accessibilityPrefix + ".title")
             HStack {
                 if let time = details.time {
                     Text(time, format: Date.IntervalFormatStyle(date: .omitted, time: .shortened))
-                        .accessibilityIdentifier("playback.guide.focus.time")
+                        .accessibilityIdentifier(accessibilityPrefix + ".time")
                 }
                 if details.channel != details.title {
                     Text(details.channel)
-                        .accessibilityIdentifier("playback.guide.focus.channel")
+                        .accessibilityIdentifier(accessibilityPrefix + ".channel")
                 }
                 if let recording = details.recording {
                     let series = recording == .series
                     Image(systemName: series ? "calendar.badge.checkmark" : "checkmark.circle")
                         .accessibilityLabel(series ? Text("Series Recording Scheduled") : Text("Recording Scheduled"))
-                        .accessibilityIdentifier("playback.guide.focus.recording")
+                        .accessibilityIdentifier(accessibilityPrefix + ".recording")
                 }
             }
             .font(.caption)
@@ -215,14 +216,14 @@ private struct LiveTVGuideFocusedProgram: View {
                     .font(.caption)
                     .lineLimit(1)
                     .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("playback.guide.focus.episode")
+                    .accessibilityIdentifier(accessibilityPrefix + ".episode")
             }
             if let overview = details.overview {
                 Text(overview)
                     .font(.caption)
                     .lineLimit(2)
                     .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("playback.guide.focus.overview")
+                    .accessibilityIdentifier(accessibilityPrefix + ".overview")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

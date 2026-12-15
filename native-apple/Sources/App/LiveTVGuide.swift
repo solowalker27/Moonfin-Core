@@ -465,19 +465,24 @@ struct LiveTVGuideFocusDetails: Equatable {
     let overview: String?
     let recording: Recording?
 
-    init?(target: Target, channels: [LiveTVItem], cells: [LiveTVGuideCell], at now: Date) {
+    init?(target: Target, channels: [LiveTVItem], cells: [LiveTVGuideCell], filter: LiveTVGuideFilter = .all, at now: Date) {
         guard !target.channelID.isEmpty else { return nil }
         let matchingChannels = channels.filter { $0.id == target.channelID }
         guard matchingChannels.count == 1, let channel = matchingChannels.first else { return nil }
 
+        func visibleProgram(in cell: LiveTVGuideCell) -> LiveTVProgram? {
+            guard let program = cell.program, filter.includes(program) else { return nil }
+            return program
+        }
+
         let program: LiveTVProgram?
         switch target {
         case .channel:
-            program = cells.first { $0.start <= now && now < $0.end }?.program
+            program = cells.first { $0.start <= now && now < $0.end }.flatMap(visibleProgram)
         case .cell(_, let start, let programID):
-            let matchingCells = cells.filter { $0.start == start && $0.program?.id == programID }
+            let matchingCells = cells.filter { $0.start == start && visibleProgram(in: $0)?.id == programID }
             guard matchingCells.count == 1, let cell = matchingCells.first else { return nil }
-            program = cell.program
+            program = visibleProgram(in: cell)
         }
 
         title = program?.name ?? channel.name
@@ -960,6 +965,9 @@ struct LiveTVGuideView: View {
             }
             #elseif os(tvOS)
             if let authorized = filteredChannelAuthorization, authorized() {
+                if currentChannelID == nil, authorizesFilteredChannelWatch != nil {
+                    standaloneFocusedProgram
+                }
                 tvGuideWindowControls(authorized: authorized)
             } else {
                 PickerRow(window: $window)
@@ -1089,6 +1097,26 @@ struct LiveTVGuideView: View {
         .accessibilityIdentifier("liveGuide.tvFilter.genres")
     }
 
+    private var standaloneFocusedProgram: some View {
+        TimelineView(.explicit(focusRefreshDates)) { _ in
+            if let details = standaloneFocusedDetails(at: .now) {
+                LiveTVGuideFocusedProgram(details: details, accessibilityPrefix: "liveGuide.standalone.focus")
+                    .frame(minHeight: 184, alignment: .leading)
+            } else {
+                Color.clear.frame(height: 184).accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal)
+        .padding(.bottom, 8)
+    }
+
+    private func standaloneFocusedDetails(at now: Date) -> LiveTVGuideFocusDetails? {
+        guard authorizesFilteredChannelWatch?() == true, let focusedTarget, let page = visiblePage,
+              page.identity == loadIdentity.page, loadedLineupRevision == lineupRevision else { return nil }
+        return LiveTVGuideFocusDetails(target: focusedTarget, channels: displayedChannels(in: page),
+                                       cells: page.cells[focusedTarget.channelID] ?? [], filter: filter, at: now)
+    }
+
     private var focusRefreshDates: [Date] {
         let now = Date.now
         guard let page, page.window == window, case .channel(let channelID) = focusedTarget else {
@@ -1107,23 +1135,27 @@ struct LiveTVGuideView: View {
     }
     #endif
 
-    @ViewBuilder
-    private func schedule(_ page: LiveTVGuideProgramPage, showsNowNext: Bool = false) -> some View {
+    private func displayedChannels(in page: LiveTVGuideProgramPage) -> [LiveTVItem] {
         let ordered = LiveTVChannelLineup.visible(channelSort.ordered(page.channels),
                                                   query: "", favoritesOnly: filter == .favorites)
-        let categoryMatches = currentCategoryPage(for: page)?.matchingChannelIDs
-        let channels: [LiveTVItem] = if filter.filtersPrograms {
-            ordered.filter { channel in
+        if filter.filtersPrograms {
+            let categoryMatches = currentCategoryPage(for: page)?.matchingChannelIDs
+            return ordered.filter { channel in
                 (categoryMatches?.contains(channel.id) != false)
                     && page.cells[channel.id]?.contains { $0.program.map(filter.includes) == true } == true
             }
-        } else if filter == .all {
-            Array(ordered.prefix { page.cells[$0.id] != nil })
-        } else {
-            ordered
         }
+        if filter == .all {
+            return Array(ordered.prefix { page.cells[$0.id] != nil })
+        }
+        return ordered
+    }
+
+    @ViewBuilder
+    private func schedule(_ page: LiveTVGuideProgramPage, showsNowNext: Bool = false) -> some View {
+        let channels = displayedChannels(in: page)
         if channels.isEmpty {
-            if filter == .all, !ordered.isEmpty {
+            if filter == .all, !page.channels.isEmpty {
                 ProgressView("Loading Guide")
             } else {
                 ContentUnavailableView(filter == .favorites && !page.channels.isEmpty ? "No Favorite Channels" : "No Live TV Channels",

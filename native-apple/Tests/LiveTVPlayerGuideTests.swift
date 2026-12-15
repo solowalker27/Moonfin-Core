@@ -1063,14 +1063,47 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         ))
     }
 
+    func testFocusedGuideCategoryHidesExcludedAiringDetailsFromChannelAndCellFocus() throws {
+        let channel = try homeChannel("beta", name: "Beta", number: nil, favorite: false)
+        let excluded = try program("ordinary", channel: channel.id, from: -60, to: 120)
+        let upcoming = try program("movie", channel: channel.id, from: 120, to: 360, isMovie: true)
+        let window = LiveTVGuideWindow(start: now.addingTimeInterval(-30))
+        let cells = LiveTVGuideCell.build([excluded, upcoming], channelID: channel.id, in: window)
+        let excludedStart = try XCTUnwrap(cells.first { $0.program?.id == excluded.id }).start
+        let upcomingStart = try XCTUnwrap(cells.first { $0.program?.id == upcoming.id }).start
+
+        let channelDetails = try XCTUnwrap(LiveTVGuideFocusDetails(
+            target: .channel(channel.id), channels: [channel], cells: cells, filter: .movies, at: now
+        ))
+        XCTAssertEqual(channelDetails.title, "Beta")
+        XCTAssertNil(channelDetails.time)
+        XCTAssertNil(channelDetails.overview)
+        let filteredCell = try XCTUnwrap(LiveTVGuideFocusDetails(
+            target: .cell(channelID: channel.id, start: excludedStart, programID: nil),
+            channels: [channel], cells: cells, filter: .movies, at: now
+        ))
+        XCTAssertEqual(filteredCell, channelDetails)
+        XCTAssertNil(LiveTVGuideFocusDetails(
+            target: .cell(channelID: channel.id, start: excludedStart, programID: excluded.id),
+            channels: [channel], cells: cells, filter: .movies, at: now
+        ))
+        let movie = try XCTUnwrap(LiveTVGuideFocusDetails(
+            target: .cell(channelID: channel.id, start: upcomingStart, programID: upcoming.id),
+            channels: [channel], cells: cells, filter: .movies, at: now
+        ))
+        XCTAssertEqual(movie.title, "movie")
+        XCTAssertEqual(movie.time, try XCTUnwrap(upcoming.start)..<XCTUnwrap(upcoming.end))
+    }
+
     private func program(_ id: String, channel: String = "alpha", from: TimeInterval, to: TimeInterval,
-                         timer: String? = nil) throws -> LiveTVProgram {
-        var fields = [
+                         timer: String? = nil, isMovie: Bool? = nil) throws -> LiveTVProgram {
+        var fields: [String: Any] = [
             "Id": id, "Name": id, "ChannelId": channel,
             "StartDate": now.addingTimeInterval(from).ISO8601Format(),
             "EndDate": now.addingTimeInterval(to).ISO8601Format(),
         ]
-        fields["TimerId"] = timer
-        return try JSONDecoder().decode(LiveTVProgram.self, from: JSONEncoder().encode(fields))
+        if let timer { fields["TimerId"] = timer }
+        if let isMovie { fields["IsMovie"] = isMovie }
+        return try JSONDecoder().decode(LiveTVProgram.self, from: JSONSerialization.data(withJSONObject: fields))
     }
 }

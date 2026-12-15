@@ -446,6 +446,7 @@ def main():
     parser.add_argument("--guide-gaps", action="store_true")
     parser.add_argument("--standalone-guide-gap", action="store_true")
     parser.add_argument("--guide-focus", action="store_true")
+    parser.add_argument("--standalone-guide-focus", action="store_true")
     parser.add_argument("--guide-sort", action="store_true")
     parser.add_argument("--guide-now-next-profile", choices=["first", "second"])
     parser.add_argument("--guide-date", action="store_true")
@@ -467,7 +468,7 @@ def main():
             server.guide_extra_categories = args.guide_extra_categories
             server.guide_gaps = args.guide_gaps or args.standalone_guide_gap
             server.standalone_guide_gap = args.standalone_guide_gap
-            server.guide_focus = args.guide_focus or args.guide_sort or args.guide_tv_favorites
+            server.guide_focus = args.guide_focus or args.standalone_guide_focus or args.guide_sort or args.guide_tv_favorites
             server.guide_now_next_profile = args.guide_now_next_profile
             server.guide_date = args.guide_date
             server.guide_paging = args.guide_paging or args.guide_favorites_paging
@@ -531,7 +532,7 @@ def main():
             if (server.guide_filter or server.guide_categories or server.guide_extra_categories
                     or server.guide_now_next_profile or server.guide_date or server.guide_paging or server.guide_premiere_paging):
                 server.state["guideWindows"] = []
-            if server.standalone_guide_gap:
+            if server.standalone_guide_gap or args.standalone_guide_focus:
                 server.state["guideWindows"] = []
             if args.guide_cancel:
                 server.state["guideCancellation"] = dict(
