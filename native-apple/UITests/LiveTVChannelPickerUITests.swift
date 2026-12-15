@@ -2415,8 +2415,10 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         }
         continueAfterFailure = false
         let provider = ProcessInfo.processInfo.environment["MOONFIN_HOME_ON_NOW_ARTWORK_PROVIDER"] == "emby" ? "Emby" : "Jellyfin"
+        let style = ProcessInfo.processInfo.environment["MOONFIN_HOME_ON_NOW_ARTWORK_STYLE"] == "v2" ? "v2" : "v1"
         let app = launchHome(provider: provider, address: address,
-                             extraArguments: ["-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"])
+                             extraArguments: ["-homeRowsStyle", style, "-alwaysAuthenticateSavedProfiles", "NO",
+                                              "-showServerMessagesButton", "NO"])
 
         func receipt() async throws -> HomeOnNowState {
             let (data, response) = try await URLSession.shared.data(from: url.appending(path: "fixture/state"))
@@ -2700,6 +2702,130 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(final.scheduleChecks.isEmpty)
         XCTAssertEqual(final.invalidRequests, 0)
         XCTAssertEqual(final.recordingWrites, 0)
+    }
+
+    @MainActor
+    func testOnNowCarouselSelectsOnFirstTapRefreshesAndTunesOnlyOnRepeat() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_HOME_ON_NOW_CAROUSEL_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authorized Home On Now Carousel fixture.")
+        }
+        continueAfterFailure = false
+        let provider = ProcessInfo.processInfo.environment["MOONFIN_HOME_ON_NOW_CAROUSEL_PROVIDER"] == "emby" ? "Emby" : "Jellyfin"
+        let app = launchHome(provider: provider, address: address,
+                             extraArguments: ["-homeRowsStyle", "carousel", "-alwaysAuthenticateSavedProfiles", "NO",
+                                              "-showServerMessagesButton", "NO"])
+
+        func receipt() async throws -> HomeOnNowState {
+            let (data, response) = try await URLSession.shared.data(from: url.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(HomeOnNowState.self, from: data)
+        }
+
+        func waitForReceipt(_ message: String, until matches: (HomeOnNowState) -> Bool) async throws -> HomeOnNowState {
+            var state = try await receipt()
+            for _ in 0..<80 where !matches(state) {
+                try await Task.sleep(for: .milliseconds(125))
+                state = try await receipt()
+            }
+            XCTAssertTrue(matches(state), message + " \(state)")
+            return state
+        }
+
+        func assertPanel(_ panel: XCUIElement, title: String, channel: String, overview: String) {
+            let expected = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@ AND label CONTAINS %@",
+                                       title, channel, overview)
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: expected, object: panel)], timeout: 8),
+                           .completed, panel.debugDescription)
+        }
+
+        func capture(_ name: String) {
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        let setting = app.switches["home.row.builtin:onNow"]
+        let form = app.collectionViews.containing(.switch, identifier: "home.activity.merge").firstMatch
+        for _ in 0..<15 where !setting.isHittable {
+            if form.exists { form.swipeUp() } else { app.swipeUp() }
+        }
+        XCTAssertTrue(setting.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(setting.value as? String, "0")
+        for _ in 0..<3 where setting.value as? String != "1" {
+            setting.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(setting.value as? String, "1")
+        tap(app.navigationBars["Edit Home"].buttons["Done"])
+
+        let beta = app.buttons["home.onNow.program.beta-program"]
+        let alpha = app.buttons["home.onNow.program.alpha-program"]
+        let panel = app.descendants(matching: .any)["home.carousel.home.onNow.standalone"].firstMatch
+        XCTAssertTrue(beta.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(alpha.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(panel.waitForExistence(timeout: 8), "Carousel needs the authorized On Now programme panel.")
+        XCTAssertLessThan(beta.frame.minX, alpha.frame.minX)
+        XCTAssertLessThanOrEqual(alpha.frame.maxX, app.frame.maxX, "Both portrait cards must fit without scrolling.")
+        XCTAssertLessThan(beta.frame.width, beta.frame.height)
+        assertPanel(panel, title: "Beta Program", channel: "Beta Channel", overview: "Beta's separate programme summary.")
+
+        tap(alpha)
+        assertPanel(panel, title: "Alpha Program", channel: "Alpha Channel", overview: "Alpha's currently authorized programme summary.")
+        XCTAssertTrue(alpha.isSelected)
+        let selected = try await waitForReceipt("Both visible Carousel cards must use their exact own Primary.") {
+            Set($0.artworkTypes ?? []) == ["beta-program:Primary", "alpha-program:Primary"]
+        }
+        XCTAssertTrue(selected.lifecycle.isEmpty)
+        XCTAssertTrue(selected.scheduleChecks.isEmpty)
+        capture("First tap selects the second authorized Carousel programme without tuning")
+
+        beta.press(forDuration: 0.8)
+        tap(app.buttons["Details"])
+        let details = app.navigationBars["Beta Program"]
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["home.onNow.watch"].exists)
+        XCTAssertTrue(app.staticTexts["Beta's separate programme summary."].exists)
+        let detailReceipt = try await receipt()
+        XCTAssertTrue(detailReceipt.lifecycle.isEmpty)
+        XCTAssertTrue(detailReceipt.scheduleChecks.isEmpty)
+
+        var change = URLRequest(url: url.appending(path: "fixture/change-airing"))
+        change.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: change)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        tap(details.buttons["BackButton"])
+
+        let replacement = app.buttons["home.onNow.program.alpha-replacement"]
+        XCTAssertTrue(replacement.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(alpha.exists)
+        assertPanel(panel, title: "Beta Program", channel: "Beta Channel", overview: "Beta's separate programme summary.")
+        XCTAssertFalse(replacement.isSelected, "The old card's selection cannot arm its replacement.")
+        tap(replacement)
+        assertPanel(panel, title: "Alpha Replacement", channel: "Alpha Channel", overview: "Alpha's replacement programme summary.")
+        XCTAssertTrue(replacement.isSelected)
+        let refreshed = try await receipt()
+        XCTAssertGreaterThan(refreshed.recommendations, selected.recommendations)
+        XCTAssertTrue(refreshed.lifecycle.isEmpty)
+        XCTAssertTrue(refreshed.scheduleChecks.isEmpty)
+        capture("Refreshed airing requires its own explicit Carousel selection")
+
+        tap(replacement)
+        let close = app.buttons["playback-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 15), app.debugDescription)
+        let playing = try await waitForReceipt("Repeat tap must tune the exact replacement's authorized Alpha channel.") {
+            $0.lifecycle == ["prepare:alpha", "start:alpha"] && ($0.segments["alpha"] ?? 0) > 0
+        }
+        XCTAssertEqual(playing.scheduleChecks, ["alpha"])
+        XCTAssertEqual(playing.segments["beta"], 0)
+        tap(close)
+        let closed = try await waitForReceipt("The selected tuner must close normally.") { $0.lifecycle.last == "close:alpha" }
+        XCTAssertEqual(closed.lifecycle, ["prepare:alpha", "start:alpha", "stop:alpha", "close:alpha"])
+        XCTAssertEqual(closed.programmeDetails, [])
+        XCTAssertEqual(closed.invalidRequests, 0)
+        XCTAssertEqual(closed.recordingWrites, 0)
     }
 
     private struct HomeOnNowState: Decodable {

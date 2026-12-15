@@ -48,6 +48,9 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
     let identifier: String
     let media: (Item) -> MediaItem
     var imageType: NativeHomeRowImageType? = nil
+    var selectedPanelID: Item.ID? = nil
+    var carouselMetadata: ((Item) -> String)? = nil
+    var carouselDidScroll: (() -> Void)? = nil
     @ViewBuilder let tile: (Item, Bool, NativeHomeRowImageType?) -> Tile
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var visible: Item.ID?
@@ -76,9 +79,10 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
             .scrollIndicators(.hidden)
             .scrollTargetBehavior(.viewAligned)
             .scrollPosition(id: presentation.showsDetails ? $visible : .constant(nil), anchor: .leading)
+            .onChange(of: visible) { _, _ in carouselDidScroll?() }
 
             if presentation.showsDetails, let item = selectedItem {
-                HomeCarouselTitlePanel(item: media(item))
+                HomeCarouselTitlePanel(item: media(item), metadata: carouselMetadata?(item))
                     .padding(.horizontal, CatalogLayout.inset)
                     .accessibilityIdentifier("home.carousel.\(identifier)")
             }
@@ -87,9 +91,9 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
 
     private var selectedItem: Item? {
         #if os(tvOS)
-        let selection = focused ?? visible
+        let selection = focused ?? selectedPanelID ?? visible
         #else
-        let selection = visible
+        let selection = selectedPanelID ?? visible
         #endif
         return items.first { $0.id == selection } ?? items.first
     }
@@ -111,14 +115,16 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
 
 struct HomeCarouselTitlePanel: View {
     let item: MediaItem
+    var metadata: String? = nil
 
     var body: some View {
+        let caption = metadata ?? item.metadata
         VStack(alignment: .leading, spacing: 6) {
             Text(item.name)
                 .nativeThemeFont(.headline)
                 .nativeThemeTextGlow()
-            if !item.metadata.isEmpty {
-                Text(item.metadata)
+            if !caption.isEmpty {
+                Text(caption)
                     .nativeThemeFont(.caption)
                     .foregroundStyle(.secondary)
             }

@@ -23,6 +23,16 @@ class OnNowFixture(Base):
                 self.server.state["segments"][channel] += 1
         return super().media_response(channel, contents, mime)
 
+    def program(self, channel):
+        item = super().program(channel)
+        if self.server.on_now_carousel:
+            item["Overview"] = {
+                "alpha-program": "Alpha's currently authorized programme summary.",
+                "alpha-replacement": "Alpha's replacement programme summary.",
+                "beta-program": "Beta's separate programme summary.",
+            }[item["Id"]]
+        return item
+
     def do_GET(self):
         target = urlsplit(self.path)
         query = parse_qs(target.query)
@@ -30,7 +40,7 @@ class OnNowFixture(Base):
             with self.server.lock:
                 self.server.state["programmeDetails"].append(target.path)
             return self.reply(403)
-        if self.server.on_now_image_types and target.path.startswith("/Items/") and "/Images/" in target.path:
+        if (self.server.on_now_image_types or self.server.on_now_carousel) and target.path.startswith("/Items/") and "/Images/" in target.path:
             if target.path not in ("/Items/alpha/Images/Primary", "/Items/beta/Images/Primary"):
                 return self.scoped_programme_art(target.path, query)
         if self.server.on_now_artwork:
@@ -71,6 +81,10 @@ class OnNowFixture(Base):
                             item["ImageTags"].update(Thumb=owner + "-thumb", Banner=owner + "-banner")
                     # Deliberately differs from channel-number order and keeps invalid items around the current ones.
                     items = [alpha[0], beta, alpha[1], alpha[2], unknown]
+                if self.server.on_now_carousel and not is_probe:
+                    items = [alpha[0], beta, alpha[1], alpha[2], unknown]
+                    for item in items:
+                        item["ImageTags"] = {"Primary": item["Id"] + "-primary"}
             return self.reply(200, {"Items": items})
         if target.path == "/LiveTv/Channels":
             if not self.authenticated() or query.get("UserId") != ["viewer"]:
@@ -88,7 +102,7 @@ class OnNowFixture(Base):
             key = "scheduleChecks" if query.get("EnableTotalRecordCount") == ["false"] else "playbackScheduleChecks"
             with self.server.lock:
                 self.server.state[key].append(query.get("ChannelIds", [""])[0])
-        if (self.server.on_now_artwork or self.server.on_now_image_types) and target.path.startswith("/LiveTv/Programs/"):
+        if (self.server.on_now_artwork or self.server.on_now_image_types or self.server.on_now_carousel) and target.path.startswith("/LiveTv/Programs/"):
             with self.server.lock:
                 self.server.state["programmeDetails"].append(target.path)
             return self.reply(404)
@@ -173,6 +187,7 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--programme-artwork", action="store_true")
     modes.add_argument("--programme-image-types", action="store_true")
+    modes.add_argument("--programme-carousel", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-home-on-now-hls-") as temp:
         folder = Path(temp)
@@ -182,6 +197,7 @@ if __name__ == "__main__":
         server.provider = args.provider
         server.on_now_artwork = args.programme_artwork
         server.on_now_image_types = args.programme_image_types
+        server.on_now_carousel = args.programme_carousel
         server.release_old_artwork = Event()
         # This fixture reuses the ordinary tuner and guide methods with all extra guide modes off.
         for flag in ("standalone_guide_artwork", "standalone_guide_gap", "standalone_guide_library_artwork",
@@ -209,7 +225,7 @@ if __name__ == "__main__":
                             artwork={"alpha": 0, "beta": 0})
         if server.on_now_artwork:
             server.state.update(programmeImages=[], programmeDetails=[], redirectTargetHits=0, releasedArtwork=False)
-        if server.on_now_image_types:
+        if server.on_now_image_types or server.on_now_carousel:
             server.state.update(artworkTypes=[], programmeDetails=[])
         print(f"MOONFIN_HOME_ON_NOW_URL=http://127.0.0.1:{server.server_port}", flush=True)
         server.serve_forever()

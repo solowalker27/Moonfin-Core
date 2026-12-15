@@ -277,6 +277,7 @@ struct HomeFavoriteChannelsShelf: View {
 
 struct LiveTVChannelLogo: View {
     let url: URL?
+    var height: CGFloat = 78
 
     var body: some View {
         AsyncImage(url: url) { phase in
@@ -287,7 +288,7 @@ struct LiveTVChannelLogo: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 78)
+        .frame(height: height)
         .background(.quaternary, in: .rect(cornerRadius: 13))
         .accessibilityHidden(true)
     }

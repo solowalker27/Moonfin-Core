@@ -9,9 +9,18 @@ enum HomeOnNow {
 
         var id: String { program.id }
 
-        func artwork(for imageType: NativeHomeRowImageType?) -> Artwork? {
-            guard !id.isEmpty, !channel.id.isEmpty, program.channelID == channel.id,
+        var airing: LiveTVGuideFocusDetails.Airing? {
+            guard program.channelID == channel.id, !id.isEmpty, !channel.id.isEmpty,
                   let start = program.start, let end = program.end, start < end else { return nil }
+            return .init(programID: id, channelID: channel.id, time: start..<end)
+        }
+
+        var carouselItem: MediaItem {
+            MediaItem(id: id, name: program.title, type: "LiveTvProgram", overview: program.overview)
+        }
+
+        func artwork(for imageType: NativeHomeRowImageType?) -> Artwork? {
+            guard let airing else { return nil }
             let types: [LiveTVClient.ArtworkImageType] = switch imageType {
             case .none, .poster: [.primary]
             case .thumb: [.thumb, .backdrop, .primary]
@@ -20,7 +29,7 @@ enum HomeOnNow {
             for type in types {
                 let tag = type == .backdrop ? program.backdropImageTags?.first : program.imageTags?[type.rawValue]
                 if let tag, !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return Artwork(programID: id, channelID: channel.id, time: start..<end, type: type, tag: tag)
+                    return Artwork(programID: airing.programID, channelID: airing.channelID, time: airing.time, type: type, tag: tag)
                 }
             }
             return nil
@@ -123,6 +132,7 @@ struct HomeOnNowShelf: View {
     let cards: [HomeOnNow.Card]
     let client: LiveTVClient
     let headingIdentifier: String
+    let style: NativeHomeRowsStyle
     let imageType: NativeHomeRowImageType?
     let watching: Bool
     let authorizesArtwork: (HomeOnNow.Artwork) -> Bool
@@ -130,6 +140,12 @@ struct HomeOnNowShelf: View {
     let showDetails: (HomeOnNow.Card) -> Void
 
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var selection: LiveTVGuideFocusDetails.Airing?
+
+    private var selectedCard: HomeOnNow.Card? {
+        guard let selection, selection.time.contains(.now) else { return nil }
+        return cards.first { $0.airing == selection }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -138,46 +154,100 @@ struct HomeOnNowShelf: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier(headingIdentifier)
                 .padding(.horizontal, CatalogLayout.inset)
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
-                    ForEach(cards) { card in
-                        Button { watch(card) } label: { tile(card) }
-                            #if os(tvOS)
-                            .buttonStyle(.card)
-                            #else
-                            .buttonStyle(.plain)
-                            #endif
-                            .disabled(watching)
-                            .accessibilityLabel(Text("\(card.program.title), \(card.channel.label)"))
-                            .accessibilityHint("Watch Live")
-                            .accessibilityIdentifier("home.onNow.program." + card.id)
-                            .contextMenu {
-                                Button("Details", systemImage: "info.circle") { showDetails(card) }
-                            }
+            if style == .carousel {
+                carousel
+            } else {
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
+                        ForEach(cards) { card in
+                            cardButton(card, height: 78)
+                                .frame(width: CatalogLayout.wideShelfWidth(sizeClass), alignment: .leading)
+                        }
                     }
+                    .scrollTargetLayout()
+                    .padding(.horizontal, CatalogLayout.inset)
+                    #if os(tvOS)
+                    .padding(.vertical, 10)
+                    #endif
                 }
-                .scrollTargetLayout()
-                .padding(.horizontal, CatalogLayout.inset)
-                #if os(tvOS)
-                .padding(.vertical, 10)
-                #endif
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(.viewAligned)
             }
-            .scrollIndicators(.hidden)
-            .scrollTargetBehavior(.viewAligned)
         }
+        .onChange(of: cards.map(\.airing)) { _, _ in
+            if selectedCard == nil { selection = nil }
+        }
+        .onChange(of: style) { _, _ in selection = nil }
         #if os(tvOS)
         .focusSection()
         #endif
     }
 
-    private func tile(_ card: HomeOnNow.Card) -> some View {
+    private var carousel: some View {
+        let scale = style.presentation(prefersWide: false, isAudio: false).widthScale
+        let height = CatalogLayout.posterWidth(sizeClass) * scale * 3 / 2
+        return NativeHomeMediaRow(items: cards, style: style, prefersWide: false, identifier: headingIdentifier,
+                                  media: \.carouselItem, selectedPanelID: selectedCard?.id,
+                                  carouselMetadata: { $0.channel.label }, carouselDidScroll: { selection = nil }) { card, _, _ in
+            cardButton(card, height: height)
+        }
+    }
+
+    private func cardButton(_ card: HomeOnNow.Card, height: CGFloat) -> some View {
+        let selected = selectedCard?.id == card.id
+        return Button { activate(card) } label: { tile(card, height: height, selected: selected) }
+            #if os(tvOS)
+            .buttonStyle(.card)
+            #else
+            .buttonStyle(.plain)
+            #endif
+            .disabled(watching)
+            .accessibilityLabel(Text("\(card.program.title), \(card.channel.label)"))
+            .accessibilityHint(selectionRequiresTap && !selected ? Text("Select") : Text("Watch Live"))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("home.onNow.program." + card.id)
+            .contextMenu {
+                Button("Details", systemImage: "info.circle") { showDetails(card) }
+            }
+    }
+
+    private var selectionRequiresTap: Bool {
+        #if os(iOS)
+        style == .carousel
+        #else
+        false
+        #endif
+    }
+
+    private func activate(_ card: HomeOnNow.Card) {
+        if selectionRequiresTap {
+            guard let airing = card.airing, airing.time.contains(.now) else { return }
+            if selection != airing {
+                selection = airing
+                return
+            }
+        }
+        watch(card)
+    }
+
+    private func tile(_ card: HomeOnNow.Card, height: CGFloat, selected: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             let logo = client.channelArtwork(card.channel)
-            if let artwork = card.artwork(for: imageType), authorizesArtwork(artwork) {
-                HomeOnNowArtworkView(client: client, artwork: artwork, logo: logo) { authorizesArtwork(artwork) }
+            Group {
+                if let artwork = card.artwork(for: imageType), authorizesArtwork(artwork) {
+                    HomeOnNowArtworkView(client: client, artwork: artwork, logo: logo, height: height) {
+                        authorizesArtwork(artwork)
+                    }
                     .id(artwork)
-            } else {
-                LiveTVChannelLogo(url: logo)
+                } else {
+                    LiveTVChannelLogo(url: logo, height: height)
+                }
+            }
+            .overlay {
+                if selected {
+                    RoundedRectangle(cornerRadius: 13).strokeBorder(Color.accentColor, lineWidth: 2)
+                        .accessibilityHidden(true)
+                }
             }
             Text(card.program.title)
                 .font(.headline)
@@ -187,7 +257,7 @@ struct HomeOnNowShelf: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
-        .frame(width: CatalogLayout.wideShelfWidth(sizeClass), alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -195,6 +265,7 @@ private struct HomeOnNowArtworkView: View {
     let client: LiveTVClient
     let artwork: HomeOnNow.Artwork
     let logo: URL?
+    let height: CGFloat
     let isCurrent: () -> Bool
 
     @State private var image: CGImage?
@@ -206,12 +277,12 @@ private struct HomeOnNowArtworkView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: .infinity)
-                    .frame(height: 78)
+                    .frame(height: height)
                     .background(.quaternary, in: .rect(cornerRadius: 13))
                     .clipShape(.rect(cornerRadius: 13))
                     .accessibilityHidden(true)
             } else {
-                LiveTVChannelLogo(url: logo)
+                LiveTVChannelLogo(url: logo, height: height)
             }
         }
         .task {
