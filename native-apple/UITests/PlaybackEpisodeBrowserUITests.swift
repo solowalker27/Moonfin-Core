@@ -302,6 +302,149 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try await verifyStockPlexEpisodePicker(fixture: "MOONFIN_STOCK_PLEX_EPISODE_EMBEDDED_CARRY_URL", selectsEmbeddedCaption: true)
     }
 
+    func testStockPlexPortraitEpisodeToolbarKeepsAirPlayAndSpeedSeparate() async throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = try await openStockPlexToolbarEpisode()
+        try await verifyStockPlexToolbarFrames(in: app, landscape: false)
+    }
+
+    func testStockPlexLandscapeEpisodeToolbarKeepsAirPlayAndSpeedSeparate() async throws {
+        let app = try await openStockPlexToolbarEpisode()
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        try await verifyStockPlexToolbarFrames(in: app, landscape: true)
+    }
+
+    func testStockPlexEpisodeAirPlayTapDoesNotOpenSpeed() async throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = try await openStockPlexToolbarEpisode()
+        let route = app.descendants(matching: .any)["playback.airPlay"].firstMatch
+        let nativeButton = route.buttons["AirPlay"].firstMatch
+        let speed = app.buttons["playback.speed"]
+        try await expectToolbar("AirPlay's native button and Speed should be hittable.") {
+            nativeButton.isHittable && speed.isHittable
+        }
+
+        // This right-hand part of the native button previously landed inside Speed.
+        nativeButton.coordinate(withNormalizedOffset: CGVector(dx: 0.80, dy: 0.50)).tap()
+        XCTAssertFalse(app.buttons["1.5×"].firstMatch.exists, "AirPlay opened the Speed menu.")
+    }
+
+    func testStockPlexEpisodeSpeedAndOneTapPlayerChrome() async throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = try await openStockPlexToolbarEpisode()
+        let route = app.descendants(matching: .any)["playback.airPlay"].firstMatch
+        let speed = app.buttons["playback.speed"]
+        let close = app.buttons["playback-close"]
+        let nativePause = app.buttons["Pause"].firstMatch
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60))
+        try await expectToolbar("AirPlay, Speed, and Close should be hittable.") {
+            route.isHittable && speed.isHittable && close.isHittable
+        }
+        let closeFrame = close.frame
+        let frames = [route.frame, speed.frame, closeFrame]
+        speed.tap()
+        tap(app.buttons["1.5×"].firstMatch)
+        expectValue("1.5×", on: speed)
+
+        func showsActions(_ visible: Bool) -> Bool {
+            guard let pixels = app.screenshot().image.cgImage else { return false }
+            return frames.allSatisfy { app.showsPlaybackControl(in: $0, screenshot: pixels) == visible }
+        }
+        try await expectToolbar("Moonfin actions should hide with native transport.", timeout: 9) {
+            !nativePause.exists && showsActions(false)
+        }
+        captureStockToolbar("Stock episode controls hidden together")
+        picture.tap()
+        try await expectToolbar("A single tap should reveal native transport and Moonfin actions.") {
+            nativePause.exists && showsActions(true)
+        }
+        captureStockToolbar("Stock episode controls revealed in one tap")
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: closeFrame.midX - app.frame.minX, dy: closeFrame.midY - app.frame.minY)).tap()
+        try await expectToolbar("One Close tap should return to the original Details.") {
+            app.buttons["detail.play"].isHittable
+        }
+    }
+
+    private func verifyStockPlexToolbarFrames(in app: XCUIApplication, landscape: Bool) async throws {
+        let window = app.windows.firstMatch
+        try await expectToolbar("The playback window should use the requested orientation.") {
+            let frame = window.frame
+            return landscape ? frame.width > frame.height : frame.width < frame.height
+        }
+        let route = app.descendants(matching: .any)["playback.airPlay"].firstMatch
+        let speed = app.buttons["playback.speed"]
+        let close = app.buttons["playback-close"]
+        let controls = [app.buttons["playback.episodes.open"], app.buttons["playback.audioTracks"],
+                        app.buttons["playback.externalSubtitles"], app.buttons["playback.information.open"], route,
+                        app.buttons["playback.queue"], speed, app.buttons["playback.videoFit"], close]
+        if !close.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60)).tap() }
+        try await expectToolbar("All nine episode actions should be present in the player.") { controls.allSatisfy(\.exists) }
+        let frame = window.frame
+        let pairs = controls.map { ($0.identifier, $0.frame) }
+        print("Stock episode toolbar in \(frame) with frames \(pairs).")
+        captureStockToolbar(landscape ? "Stock episode toolbar in landscape" : "Stock episode toolbar in portrait")
+        XCTAssertFalse(route.frame.intersects(speed.frame), "AirPlay \(route.frame) overlaps Speed \(speed.frame).")
+        for (index, control) in pairs.enumerated() {
+            XCTAssertTrue(frame.contains(control.1), "\(control.0) is outside the playback window: \(control.1).")
+            for adjacent in pairs.dropFirst(index + 1) where !(control.0 == "playback.airPlay" && adjacent.0 == "playback.speed") {
+                XCTAssertFalse(control.1.intersects(adjacent.1), "\(control.0) \(control.1) overlaps \(adjacent.0) \(adjacent.1).")
+            }
+        }
+        XCTAssertGreaterThanOrEqual(close.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(close.frame.height, 44)
+    }
+
+    private func captureStockToolbar(_ name: String) {
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = name
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    private func expectToolbar(_ message: String, timeout: TimeInterval = 7, until condition: () -> Bool) async throws {
+        let end = ContinuousClock.now + .seconds(timeout)
+        repeat {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(100))
+        } while ContinuousClock.now < end
+        XCTAssertTrue(condition(), message)
+    }
+
+    private func openStockPlexToolbarEpisode() async throws -> XCUIApplication {
+        let address = try fixture("MOONFIN_STOCK_PLEX_EPISODE_EMBEDDED_CARRY_URL")
+        let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let stock = try JSONDecoder().decode(StockPlexEpisodeAudio.self, from: data)
+        return try openStockPlexEpisode(at: address, stock: stock, episode: XCTUnwrap(stock.episodes.first))
+    }
+
+    private func openStockPlexEpisode(at address: URL, stock: StockPlexEpisodeAudio,
+                                      episode: StockPlexEpisodeAudio.Episode) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+            "-preferredStartupAccount", "plex|\(address.absoluteString)|viewer",
+            "-alwaysAuthenticateSavedProfiles", "NO", "-mergeOpenServerLibraries", "NO",
+            "-resumePlayback", "YES", "-maximumBitrate", "0"
+        ]
+        app.launch()
+        selectAutomationTab("Libraries", in: app)
+        tap(app.buttons["catalog.library.plex-section:\(stock.library)"].firstMatch)
+        tap(app.buttons["catalog.item.\(stock.series)"].firstMatch)
+        let originalSeason = app.buttons["catalog.item.\(episode.season)"].firstMatch
+        reveal(originalSeason, in: app, attempts: 8)
+        tap(originalSeason)
+        let originalEpisode = app.buttons["catalog.item.\(episode.id)"].firstMatch
+        reveal(originalEpisode, in: app, attempts: 8)
+        tap(originalEpisode)
+        tap(app.buttons["detail.play"])
+        return app
+    }
+
     private func verifyStockPlexEpisodePicker(fixture name: String, selectsPrimaryOff: Bool = false,
                                              selectsNamedCaption: Bool = false, selectsEmbeddedCaption: Bool = false) async throws {
         let address = try fixture(name)
@@ -314,24 +457,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(stock.episodes.count, 2)
         let first = stock.episodes[0]
         let second = stock.episodes[1]
-        let app = XCUIApplication()
-        app.launchArguments = [
-            "-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
-            "-preferredStartupAccount", "plex|\(address.absoluteString)|viewer",
-            "-alwaysAuthenticateSavedProfiles", "NO", "-mergeOpenServerLibraries", "NO",
-            "-resumePlayback", "YES", "-maximumBitrate", "0"
-        ]
-        app.launch()
-        selectAutomationTab("Libraries", in: app)
-        tap(app.buttons["catalog.library.plex-section:\(stock.library)"].firstMatch)
-        tap(app.buttons["catalog.item.\(stock.series)"].firstMatch)
-        let originalSeason = app.buttons["catalog.item.\(first.season)"].firstMatch
-        reveal(originalSeason, in: app, attempts: 8)
-        tap(originalSeason)
-        let originalEpisode = app.buttons["catalog.item.\(first.id)"].firstMatch
-        reveal(originalEpisode, in: app, attempts: 8)
-        tap(originalEpisode)
-        tap(app.buttons["detail.play"])
+        let app = openStockPlexEpisode(at: address, stock: stock, episode: first)
 
         let audio = app.buttons["playback.audioTracks"]
         expectValue("English", on: audio)

@@ -17,17 +17,17 @@ final class PlaybackChromeUITests: XCTestCase {
         XCTAssertEqual(actions.count, actionIDs.count, app.debugDescription)
         let close = app.buttons["playback-close"].frame
         XCTAssertFalse(close.isEmpty)
-        XCTAssertTrue(showsClose(in: app, frame: close))
+        XCTAssertTrue(app.showsPlaybackControl(in: close))
 
         let idle = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            !self.showsClose(in: app, frame: close) && !app.buttons["Pause"].firstMatch.exists
+            !app.showsPlaybackControl(in: close) && !app.buttons["Pause"].firstMatch.exists
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [idle], timeout: 8), .completed,
                        "The video should make both transport and Moonfin actions unavailable after idle. \(app.debugDescription)")
 
         tapVideo(in: app)
         let revealed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            self.showsClose(in: app, frame: close) && app.buttons["Pause"].firstMatch.exists
+            app.showsPlaybackControl(in: close) && app.buttons["Pause"].firstMatch.exists
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [revealed], timeout: 3), .completed, app.debugDescription)
         tapClose(in: app, frame: close)
@@ -44,7 +44,7 @@ final class PlaybackChromeUITests: XCTestCase {
         XCTAssertTrue(nativePlay.waitForExistence(timeout: 4), app.debugDescription)
         let close = app.buttons["playback-close"].frame
         XCTAssertFalse(close.isEmpty)
-        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !self.showsClose(in: app, frame: close) }, object: nil)
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !app.showsPlaybackControl(in: close) }, object: nil)
         hidden.isInverted = true
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 6), .completed)
         tapClose(in: app, frame: close)
@@ -228,11 +228,18 @@ final class PlaybackChromeUITests: XCTestCase {
         origin.withOffset(CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)).tap()
     }
 
-    private func showsClose(in app: XCUIApplication, frame: CGRect) -> Bool {
+}
+
+extension XCUIApplication {
+    func showsPlaybackControl(in frame: CGRect) -> Bool {
+        guard let pixels = screenshot().image.cgImage else { return false }
+        return showsPlaybackControl(in: frame, screenshot: pixels)
+    }
+
+    func showsPlaybackControl(in frame: CGRect, screenshot: CGImage) -> Bool {
         // AVKit and Liquid Glass can leave stale hit points in a snapshot.
-        // The portrait demo's black letterbox gives Close a stable pixel region.
-        guard let screenshot = app.screenshot().image.cgImage else { return false }
-        let bounds = app.frame
+        // Portrait fixtures keep the playback controls over a black letterbox.
+        let bounds = self.frame
         let scaleX = CGFloat(screenshot.width) / bounds.width
         let scaleY = CGFloat(screenshot.height) / bounds.height
         let region = CGRect(x: (frame.minX - bounds.minX) * scaleX, y: (frame.minY - bounds.minY) * scaleY,

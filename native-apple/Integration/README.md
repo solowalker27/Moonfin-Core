@@ -172,6 +172,8 @@ For Plex Direct Play embedded MOV_TEXT captions, use `--carry-embedded chosen` w
 
 Use a separate fixture with `--carry-embedded ambiguous` and `MOONFIN_STOCK_PLEX_EPISODE_EMBEDDED_AMBIGUOUS_URL` for `PlexEpisodeBrowserTests/testStockPlexDirectEpisodesKeepDefaultForAmbiguousNativeEmbeddedCaptions`. Stock Plex offers two indistinguishable full French choices on the replacement, and the signed player follows its automatic English forced-only option.
 
+The same fresh `--carry-embedded chosen` fixture gives the native video toolbar a crowded episode with audio, captions, playback information, and a queue. After seeding the stock profile, run `PlaybackEpisodeBrowserUITests/testStockPlexPortraitEpisodeToolbarKeepsAirPlayAndSpeedSeparate` on the iPhone 17e and iPhone Air. `testStockPlexEpisodeAirPlayTapDoesNotOpenSpeed` taps the native AirPlay button at the formerly overlapping point. `testStockPlexEpisodeSpeedAndOneTapPlayerChrome` checks the actual Speed selection, idle hiding, one-tap reveal, and one-tap Close in a fresh signed fixture. `testStockPlexLandscapeEpisodeToolbarKeepsAirPlayAndSpeedSeparate` measures the same controls after rotating the iPhone. Each geometry test retains a screenshot and records the native hit frames.
+
 Run the signed stock Jellyfin episode test with the local EDL installation and generated TV library.
 
 ```sh

@@ -242,8 +242,8 @@ struct NativePlayerView: View {
                     .accessibilityIdentifier("playback-screen")
             }
         }
-        .overlay(alignment: .topLeading) {
-            HStack {
+        .overlay(alignment: .top) {
+            let leadingActions = HStack {
                 #if os(iOS)
                 if canBrowseEpisodes {
                     Button("Episodes", systemImage: "rectangle.stack.badge.play", action: openEpisodeBrowser)
@@ -331,9 +331,6 @@ struct NativePlayerView: View {
                     }
                 }
             }
-            .padding()
-            .padding(.trailing, session.request.isAudio ? 56 : 0)
-            .padding(.top, playerActionsTopInset)
             #if os(iOS)
             .modifier(NativePlayerActionVisibility(visible: showsPlayerActions && !showsPrimarySubtitleDelay,
                                                    usesCompatibilityPlayback: hasCompatibilityPlayback))
@@ -344,9 +341,8 @@ struct NativePlayerView: View {
             .allowsHitTesting(!showsPrimarySubtitleDelay)
             .accessibilityHidden(showsPrimarySubtitleDelay)
             #endif
-        }
-        .overlay(alignment: .topTrailing) {
-            HStack {
+
+            let trailingActions = HStack {
                 if let onShowQueue {
                     Button("Playback Queue", systemImage: "list.bullet.rectangle", action: onShowQueue)
                         .labelStyle(.iconOnly)
@@ -385,14 +381,43 @@ struct NativePlayerView: View {
                 #endif
                 .accessibilityIdentifier("playback-close")
             }
-            .padding()
-            .padding(.top, playerActionsTopInset)
             #if os(iOS)
             .modifier(NativePlayerActionVisibility(visible: showsPlayerActions,
                                                    usesCompatibilityPlayback: hasCompatibilityPlayback))
             .simultaneousGesture(TapGesture().onEnded { actionChrome.reveal() },
                                  including: usesPictureInPictureSurface ? .all : .none)
             #endif
+
+            let separateActions = ZStack(alignment: .top) {
+                leadingActions
+                    .padding(.trailing, session.request.isAudio ? 56 : 0)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                trailingActions.frame(maxWidth: .infinity, alignment: .topTrailing)
+            }
+
+            Group {
+                #if os(iOS)
+                if !session.request.isAudio {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            leadingActions.fixedSize()
+                            Spacer(minLength: 0)
+                            trailingActions.fixedSize()
+                        }
+                        VStack(spacing: 8) {
+                            trailingActions.frame(maxWidth: .infinity, alignment: .trailing)
+                            leadingActions.frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                } else {
+                    separateActions
+                }
+                #else
+                separateActions
+                #endif
+            }
+            .padding()
+            .padding(.top, playerActionsTopInset)
         }
         #if os(iOS)
         .overlay {
