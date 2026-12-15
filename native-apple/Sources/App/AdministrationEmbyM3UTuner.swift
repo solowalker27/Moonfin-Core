@@ -48,9 +48,9 @@ struct AdministrationEmbyM3UTunerDraft: Equatable, Sendable {
         let address = try Self.clean(source)
         let url = URLComponents(string: address)
         let isWeb = ["http", "https"].contains(url?.scheme?.lowercased() ?? "") && url?.host?.isEmpty == false
-        let isLocal = address.hasPrefix("/") || address.hasPrefix("\\\\")
-            || address.range(of: #"^[A-Za-z]:[\\/]"#, options: .regularExpression) != nil
-        guard isWeb || isLocal else { throw AdministrationEmbyM3UTunerError.invalidSource }
+        guard isWeb || administrationIsAbsoluteServerPath(address) else {
+            throw AdministrationEmbyM3UTunerError.invalidSource
+        }
 
         var edits: [AdministrationEmbyM3UTunerField: AdministrationConfigurationEdit] = [:]
         if original?.source != source { edits[.source] = .string(address) }
@@ -246,6 +246,11 @@ struct AdministrationEmbyM3UTunerEditor: View {
     @State private var denied = false
     @State private var needsRefresh = false
     @State private var saving: Task<Void, Never>?
+    @State private var browsingFile = false
+
+    private var canBrowseFile: Bool {
+        seed != nil && isCurrent() && !denied && !needsRefresh && saving == nil
+    }
 
     private var canSave: Bool {
         guard let seed, isCurrent(), !denied, !needsRefresh, saving == nil,
@@ -285,6 +290,16 @@ struct AdministrationEmbyM3UTunerEditor: View {
                     .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.save")
             }
         }
+        .sheet(isPresented: $browsingFile) {
+            if canBrowseFile {
+                AdministrationServerPathPicker(client: client, selection: .embyFile, isCurrent: { isCurrent() }) { selected in
+                    guard browsingFile, canBrowseFile else { return }
+                    draft.source = selected
+                    failure = nil
+                    browsingFile = false
+                }
+            }
+        }
         .task { await load() }
         .onDisappear { saving?.cancel() }
     }
@@ -299,6 +314,9 @@ struct AdministrationEmbyM3UTunerEditor: View {
                 #endif
                 .autocorrectionDisabled()
                 .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.Url")
+            Button("Browse Server Files", systemImage: "folder") { browsingFile = true }
+                .disabled(!canBrowseFile)
+                .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.browse")
             TextField("Friendly name", text: $draft.friendlyName)
                 .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.FriendlyName")
             TextField("User agent", text: $draft.userAgent)

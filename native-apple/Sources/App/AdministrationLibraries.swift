@@ -1,5 +1,10 @@
 import Foundation
 
+func administrationIsAbsoluteServerPath(_ path: String) -> Bool {
+    path.hasPrefix("/") || path.hasPrefix("\\\\")
+        || path.range(of: #"^[A-Za-z]:[\\/]"#, options: .regularExpression) != nil
+}
+
 extension ServerAdministrationClient {
     func managedLibraries() async throws -> [AdministrationLibrary] {
         let path = isEmby ? ["Library", "VirtualFolders", "Query"] : ["Library", "VirtualFolders"]
@@ -69,10 +74,25 @@ extension ServerAdministrationClient {
     func jellyfinServerFiles(path: String?, isCurrent: @escaping CurrentScope = { true }) async throws
         -> [AdministrationServerPathEntry] {
         guard providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
-        if let path { try requireLocalServerPath(path) }
+        return try await serverFileEntries(path: path, requiringAbsolutePath: false, isCurrent: isCurrent)
+    }
+
+    func embyServerFiles(path: String?, isCurrent: @escaping CurrentScope = { true }) async throws
+        -> [AdministrationServerPathEntry] {
+        guard providerKind == .emby else { throw AdministrationConfigurationError.unsupported }
+        return try await serverFileEntries(path: path, requiringAbsolutePath: true, isCurrent: isCurrent)
+    }
+
+    private func serverFileEntries(path: String?, requiringAbsolutePath: Bool, isCurrent: @escaping CurrentScope) async throws
+        -> [AdministrationServerPathEntry] {
+        func isAccepted(_ candidate: String) -> Bool {
+            (try? requireLocalServerPath(candidate)) != nil
+                && (!requiringAbsolutePath || administrationIsAbsoluteServerPath(candidate))
+        }
+        if let path, !isAccepted(path) { throw AdministrationServerPathError.invalidLocalPath }
         let entries = try await environmentEntries(path: path, includeFiles: true, isCurrent: isCurrent)
         return entries.filter {
-            guard (try? requireLocalServerPath($0.path)) != nil else { return false }
+            guard isAccepted($0.path) else { return false }
             return path == nil ? $0.kind != .file : $0.kind != .unknown
         }
     }
@@ -117,6 +137,13 @@ extension ServerAdministrationClient {
     func validateJellyfinServerFile(_ path: String, isCurrent: @escaping CurrentScope = { true }) async throws {
         guard providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
         try requireLocalServerPath(path)
+        try await validateEnvironmentPath(path, isFile: true, writable: false, isCurrent: isCurrent)
+    }
+
+    func validateEmbyServerFile(_ path: String, isCurrent: @escaping CurrentScope = { true }) async throws {
+        guard providerKind == .emby else { throw AdministrationConfigurationError.unsupported }
+        try requireLocalServerPath(path)
+        guard administrationIsAbsoluteServerPath(path) else { throw AdministrationServerPathError.invalidLocalPath }
         try await validateEnvironmentPath(path, isFile: true, writable: false, isCurrent: isCurrent)
     }
 

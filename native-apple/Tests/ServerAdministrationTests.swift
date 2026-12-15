@@ -1876,6 +1876,141 @@ final class ServerAdministrationTests: XCTestCase {
         XCTAssertTrue(embyCalls.isEmpty)
     }
 
+    func testEmbyServerFilePickerUsesExactEmbyFlagsAndKeepsFolderValidationSeparate() async throws {
+        let trace = EncodingConfigurationTrace()
+        let directory = "/fixture/staging + folder"
+        let playlist = directory + "/example.m3u"
+        let client = makeClient(kind: .emby) { request in
+            await trace.record(request)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/current"):
+                return Self.adminPolicy
+            case ("GET", "/media/Environment/Drives"):
+                XCTAssertNil(request.url?.query)
+                return Data(#"""
+                    [{"Name":"Fixture Drive","Path":"/fixture","Type":"Directory"},
+                     {"Name":"Remote","Path":"https://untrusted.invalid/","Type":"Directory"},
+                     {"Name":"File at root","Path":"/fixture/file.m3u","Type":"File"}]
+                    """#.utf8)
+            case ("GET", "/media/Environment/DirectoryContents"):
+                let url = try XCTUnwrap(request.url)
+                let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+                XCTAssertTrue(url.absoluteString.contains("%2B"))
+                XCTAssertEqual(query.first, URLQueryItem(name: "Path", value: directory))
+                XCTAssertEqual(query.last, URLQueryItem(name: "IncludeDirectories", value: "true"))
+                if query.contains(URLQueryItem(name: "IncludeFiles", value: "false")) {
+                    XCTAssertEqual(query.count, 3)
+                    return Data("[{\"Name\":\"Subfolder\",\"Path\":\"\(directory)/next\",\"Type\":\"Directory\"}]".utf8)
+                }
+                XCTAssertEqual(query, [URLQueryItem(name: "Path", value: directory),
+                                       URLQueryItem(name: "IncludeFiles", value: "true"),
+                                       URLQueryItem(name: "IncludeDirectories", value: "true")])
+                return Data("""
+                    [{"Name":"Subfolder","Path":"\(directory)/next","Type":"Directory"},
+                     {"Name":"Playlist","Path":"\(playlist)","Type":"File"},
+                     {"Name":"Invalid relative path","Path":"relative.m3u","Type":"File"},
+                     {"Name":"Conflicting row","Path":"\(directory)/conflict","Type":"File","IsDirectory":true},
+                     {"Name":"Unrecognized row","Path":"\(directory)/someone","Type":"Unrecognized"}]
+                    """.utf8)
+            case ("GET", "/media/Environment/ParentPath"):
+                let url = try XCTUnwrap(request.url)
+                XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                               [URLQueryItem(name: "Path", value: directory)])
+                return Data("/fixture".utf8)
+            case ("POST", "/media/Environment/ValidatePath"):
+                XCTAssertNil(request.url?.query)
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
+                XCTAssertEqual(Set(body.keys), ["Path", "IsFile", "ValidateWriteable"])
+                XCTAssertEqual(body["ValidateWriteable"] as? Bool, false)
+                if body["Path"] as? String == playlist {
+                    XCTAssertEqual(body["IsFile"] as? Bool, true)
+                } else {
+                    XCTAssertEqual(body["Path"] as? String, directory)
+                    XCTAssertEqual(body["IsFile"] as? Bool, false)
+                }
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+
+        let drives = try await client.embyServerFiles(path: nil)
+        XCTAssertEqual(drives.map(\.path), ["/fixture"])
+        let files = try await client.embyServerFiles(path: directory)
+        XCTAssertEqual(files.map(\.path), [directory + "/next", playlist])
+        XCTAssertEqual(files.map(\.kind), [.directory, .file])
+        let parent = try await client.libraryParentPath(directory)
+        XCTAssertEqual(parent, "/fixture")
+        try await client.validateEmbyServerFile(playlist)
+        let folders = try await client.libraryFolders(path: directory)
+        XCTAssertEqual(folders.map(\.path), [directory + "/next"])
+        try await client.validateLibraryFolder(directory)
+        let paths = await trace.paths
+        XCTAssertEqual(paths, ["GET /media/Users/current", "GET /media/Environment/Drives",
+                               "GET /media/Users/current", "GET /media/Environment/DirectoryContents",
+                               "GET /media/Users/current", "GET /media/Environment/ParentPath",
+                               "GET /media/Users/current", "POST /media/Environment/ValidatePath",
+                               "GET /media/Users/current", "GET /media/Environment/DirectoryContents",
+                               "GET /media/Users/current", "POST /media/Environment/ValidatePath"])
+    }
+
+    func testEmbyServerFilePickerRefusesRemotePathsRetiredScopeWrongProviderAndRevocation() async throws {
+        let untouched = EncodingConfigurationTrace()
+        let client = makeClient(kind: .emby) { request in
+            await untouched.record(request)
+            throw MediaServerError.invalidResponse
+        }
+        for path in ["https://untrusted.invalid/playlist.m3u", "file:///fixture/external.m3u", "relative.m3u"] {
+            do {
+                _ = try await client.embyServerFiles(path: path)
+                XCTFail("The server browser must use an absolute local directory.")
+            } catch AdministrationServerPathError.invalidLocalPath {}
+            do {
+                try await client.validateEmbyServerFile(path)
+                XCTFail("The file picker must use an absolute local file.")
+            } catch AdministrationServerPathError.invalidLocalPath {}
+        }
+        do {
+            try await client.validateEmbyServerFile("/fixture/retired.m3u", isCurrent: { false })
+            XCTFail("A retired scope cannot select server files.")
+        } catch is CancellationError {}
+        let wrong = makeClient(kind: .jellyfin) { request in
+            await untouched.record(request)
+            throw MediaServerError.invalidResponse
+        }
+        do {
+            _ = try await wrong.embyServerFiles(path: "/fixture")
+            XCTFail("Jellyfin cannot use the Emby file picker mode.")
+        } catch AdministrationConfigurationError.unsupported {}
+        do {
+            try await wrong.validateEmbyServerFile("/fixture/wrong.m3u")
+            XCTFail("Jellyfin cannot use the Emby file validation mode.")
+        } catch AdministrationConfigurationError.unsupported {}
+        let noCalls = await untouched.paths
+        XCTAssertTrue(noCalls.isEmpty)
+
+        let denied = EncodingConfigurationTrace()
+        let revoked = makeClient(kind: .emby) { request in
+            let paths = await denied.record(request)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/current"):
+                return paths.contains("GET /media/Environment/DirectoryContents")
+                    ? Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) : Self.adminPolicy
+            case ("GET", "/media/Environment/DirectoryContents"):
+                return Data(#"[{"Name":"Fixture Playlist","Path":"/fixture/selected.m3u","Type":"File"}]"#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let listing = try await revoked.embyServerFiles(path: "/fixture")
+        XCTAssertEqual(listing.first?.path, "/fixture/selected.m3u")
+        do {
+            try await revoked.validateEmbyServerFile("/fixture/selected.m3u")
+            XCTFail("A revoked administrator cannot validate the previously browsed file.")
+        } catch MediaServerError.http(403) {}
+        let deniedPaths = await denied.paths
+        XCTAssertEqual(deniedPaths, ["GET /media/Users/current", "GET /media/Environment/DirectoryContents",
+                                     "GET /media/Users/current"])
+    }
+
     func testEmbyM3URemovalPostsOnlyTheSelectedIDAndConfirmsWithOneCompleteReadback() async throws {
         let config = "/media/System/Configuration/livetv"
         let delete = "/media/LiveTv/TunerHosts/Delete"

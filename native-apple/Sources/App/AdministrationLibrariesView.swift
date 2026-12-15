@@ -362,10 +362,14 @@ struct AdministrationServerPathPicker: View {
     enum Selection {
         case folder(writable: Bool)
         case jellyfinFile
+        case embyFile
         case jellyfinWritableFolder
 
         var selectsFile: Bool {
-            if case .jellyfinFile = self { true } else { false }
+            switch self {
+            case .jellyfinFile, .embyFile: true
+            case .folder, .jellyfinWritableFolder: false
+            }
         }
     }
 
@@ -498,10 +502,14 @@ struct AdministrationServerPathPicker: View {
         entries = []
         do {
             let results: [AdministrationServerPathEntry]
-            if selection.selectsFile {
+            switch selection {
+            case .jellyfinFile:
                 guard let isCurrent else { throw CancellationError() }
                 results = try await client.jellyfinServerFiles(path: requested, isCurrent: isCurrent)
-            } else {
+            case .embyFile:
+                guard let isCurrent else { throw CancellationError() }
+                results = try await client.embyServerFiles(path: requested, isCurrent: isCurrent)
+            case .folder, .jellyfinWritableFolder:
                 results = try await client.libraryFolders(path: requested, isCurrent: isCurrent)
             }
             guard requested == path, !Task.isCancelled else { return }
@@ -546,6 +554,9 @@ struct AdministrationServerPathPicker: View {
                 case .jellyfinFile:
                     guard let isCurrent else { throw CancellationError() }
                     try await client.validateJellyfinServerFile(path, isCurrent: isCurrent)
+                case .embyFile:
+                    guard let isCurrent else { throw CancellationError() }
+                    try await client.validateEmbyServerFile(path, isCurrent: isCurrent)
                 }
                 guard !Task.isCancelled, isCurrent?() ?? true else { return }
                 selected(path)

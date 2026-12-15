@@ -3733,6 +3733,124 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyM3UPickerStagesOnlyAReadOnlyValidatedServerFileUntilSave() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_EMBY_M3U_PICKER_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Emby M3U file picker fixture.")
+        }
+        struct PickerReceipt: Decodable {
+            struct Validation: Decodable, Equatable {
+                let path: String
+                let isFile: Bool
+                let validateWriteable: Bool
+                enum CodingKeys: String, CodingKey {
+                    case path = "Path", isFile = "IsFile", validateWriteable = "ValidateWriteable"
+                }
+            }
+            struct Post: Decodable {
+                let url: String
+                enum CodingKeys: String, CodingKey { case url = "Url" }
+            }
+            let browses: [String]
+            let validations: [Validation]
+            let fileRejects: [String]
+            let posts: [Post]
+            let unexpected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("emby-m3u-picker-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> PickerReceipt {
+            try JSONDecoder().decode(PickerReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(app.buttons["login.type"], in: app)
+        tap(app.buttons["Emby"].firstMatch, in: app)
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["admin.emby.livetv.tuners"].firstMatch, in: app)
+        tap(app.buttons["admin.emby.livetv.tuners.types"].firstMatch, in: app)
+        let types = app.navigationBars["Available Tuner Types"].firstMatch
+        XCTAssertTrue(types.waitForExistence(timeout: 10))
+        let add = app.buttons["admin.emby.livetv.tuner.m3u.add"].firstMatch
+        tap(add, in: app)
+        let source = app.textFields["admin.emby.livetv.tuner.m3u.Url"].firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        let browse = app.buttons["admin.emby.livetv.tuner.m3u.browse"].firstMatch
+        guard browse.waitForExistence(timeout: 10) else {
+            return XCTFail("The Emby M3U editor should let an administrator browse server files.")
+        }
+        let manual = "https://playlist.invalid/manual.m3u"
+        tap(source, in: app)
+        source.typeText(manual)
+
+        let picker = app.navigationBars["Server File"].firstMatch
+        let drive = app.buttons["admin.server-path.entry./fixture"].firstMatch
+        let folder = app.buttons["admin.server-path.entry./fixture/staging + folder"].firstMatch
+        let missing = app.buttons["admin.server-path.entry./fixture/gone.m3u"].firstMatch
+        let available = app.buttons["admin.server-path.entry./fixture/new.m3u"].firstMatch
+
+        tap(browse, in: app)
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        XCTAssertTrue(drive.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Remote Spoof"].exists)
+        tap(drive, in: app)
+        XCTAssertTrue(folder.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Conflicting Row"].exists)
+        tap(folder, in: app)
+        XCTAssertTrue(app.buttons["admin.server-path.entry./fixture/staging + folder/nested.m3u"].waitForExistence(timeout: 10))
+        tap(app.buttons["admin.server-path.parent"].firstMatch, in: app)
+        XCTAssertTrue(missing.waitForExistence(timeout: 10))
+        tap(missing, in: app)
+        XCTAssertTrue(app.staticTexts["Could not validate this server file"].waitForExistence(timeout: 10))
+        let invalid = try await state()
+        XCTAssertEqual(invalid.fileRejects, ["/fixture/gone.m3u"])
+        XCTAssertEqual(invalid.validations.map(\.path), ["/fixture/gone.m3u"])
+        XCTAssertTrue(invalid.browses.contains("directory:/fixture/staging + folder"))
+        XCTAssertTrue(invalid.browses.contains("parent:/fixture/staging + folder"))
+        XCTAssertTrue(invalid.posts.isEmpty)
+        tap(app.buttons["admin.server-path.cancel"].firstMatch, in: app)
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        XCTAssertEqual(source.value as? String, manual)
+
+        tap(browse, in: app)
+        tap(drive, in: app)
+        tap(available, in: app)
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        XCTAssertEqual(source.value as? String, "/fixture/new.m3u")
+        let staged = try await state()
+        XCTAssertEqual(staged.validations.map(\.path), ["/fixture/gone.m3u", "/fixture/new.m3u"])
+        XCTAssertTrue(staged.validations.allSatisfy { $0.isFile && !$0.validateWriteable })
+        XCTAssertTrue(staged.posts.isEmpty)
+        tap(app.buttons["admin.emby.livetv.tuner.m3u.save"].firstMatch, in: app)
+        XCTAssertTrue(types.waitForExistence(timeout: 10))
+        let saved = try await state()
+        XCTAssertEqual(saved.posts.map(\.url), ["/fixture/new.m3u"])
+
+        tap(add, in: app)
+        tap(browse, in: app)
+        tap(drive, in: app)
+        XCTAssertTrue(available.waitForExistence(timeout: 10))
+        let beforeDenial = try await state()
+        _ = try await request("revoke")
+        tap(available, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.validations, beforeDenial.validations)
+        XCTAssertEqual(denied.posts.map(\.url), saved.posts.map(\.url))
+        XCTAssertTrue(denied.unexpected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testEmbyM3UStagesAndSavesOnlyTheSelectedTunerWithFreshAuthorization() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_EMBY_M3U_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
