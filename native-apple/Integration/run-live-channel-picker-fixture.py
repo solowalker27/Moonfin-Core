@@ -125,7 +125,8 @@ class Fixture(DVR["Fixture"]):
                 if any(channel not in known_channels for channel in channels):
                     return self.reject()
                 if self.server.guide_premiere_paging and any(name in query for name in (
-                    "IsPremiere", "IsMovie", "IsSeries", "IsSports", "IsNews", "IsKids",
+                    "IsPremiere", "IsNew", "IsRepeat", "IsNewOrPremiere",
+                    "IsMovie", "IsSeries", "IsSports", "IsNews", "IsKids",
                 )):
                     return self.reject()
                 if "EnableTotalRecordCount" in query and (
@@ -207,6 +208,8 @@ class Fixture(DVR["Fixture"]):
         if number == 54:
             ordinary.pop("IsPremiere")
             ordinary["IsRepeat"] = False
+            if self.server.provider == "emby":
+                ordinary["IsNew"] = True
         if number not in range(61, 91) and number not in range(111, 141):
             return [ordinary]
         premiere = {

@@ -997,9 +997,8 @@ struct LiveTVGuideView: View {
     private var tvGuideFilterOptions: [LiveTVGuideFilter] {
         guard currentChannelID == nil else { return [.all, .favorites] }
         switch client.session.kind {
-        case .jellyfin: return [.all, .favorites, .movies, .series] + Self.tvGuideGenreOptions
-        case .emby:
-            return [.all, .favorites, .movies, .series] + Self.tvGuideGenreOptions.filter { $0 != .premiere }
+        case .jellyfin, .emby:
+            return [.all, .favorites, .movies, .series] + Self.tvGuideGenreOptions
         case .plex: return [.all, .favorites]
         }
     }

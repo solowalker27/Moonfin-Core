@@ -3872,6 +3872,15 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     func testSiriRemoteStandalonePremierePagesRawRowsAndTunesOnlyTheConfirmedChannel() async throws {
+        try await verifyStandalonePremierePagingAndPlayback()
+    }
+
+    func testSiriRemoteStandaloneEmbyPremierePagesRawRowsAndTunesOnlyTheConfirmedChannel() async throws {
+        try requireEmbyTVGuideFixture()
+        try await verifyStandalonePremierePagingAndPlayback()
+    }
+
+    private func verifyStandalonePremierePagingAndPlayback() async throws {
         let url = try seededGuideFixture()
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -4046,8 +4055,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
 
     private func focusGenreChoice(_ name: String, in app: XCUIApplication, with remote: XCUIRemote) -> XCUIElement {
         remote.press(.select)
-        let emby = ProcessInfo.processInfo.environment["MOONFIN_LIVE_PLAYER_GUIDE_TV_PROVIDER"] == "emby"
-        let titles = emby ? ["Sports", "News", "Kids"] : ["Sports", "News", "Kids", "Premiere"]
+        let titles = ["Sports", "News", "Kids", "Premiere"]
         XCTAssertTrue(app.cells.containing(NSPredicate(format: "label == %@", titles[0])).firstMatch.waitForExistence(timeout: 2)
                       || app.buttons[titles[0]].waitForExistence(timeout: 6), app.debugDescription)
         let items = titles.map { title in
@@ -4056,10 +4064,6 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         }
         for (title, item) in zip(titles, items) {
             XCTAssertTrue(item.exists, "The authorized Apple TV Genres menu must expose \(title).")
-        }
-        if emby {
-            let premiereCell = app.cells.containing(NSPredicate(format: "label == %@", "Premiere")).firstMatch
-            XCTAssertFalse(premiereCell.exists || app.buttons["Premiere"].firstMatch.exists)
         }
         let targetIndex = titles.firstIndex(of: name) ?? 0
         let target = items[targetIndex]
@@ -4255,9 +4259,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             XCTAssertFalse(app.buttons["liveGuide.tvFilter.genres"].exists)
         }
         XCTAssertTrue(betaRow.waitForExistence(timeout: 8), app.debugDescription)
-        for _ in 0..<7 where !hasFocus(betaRow) { remote.press(.down) }
-        if !hasFocus(betaRow) { remote.press(.left) }
-        XCTAssertTrue(hasFocus(betaRow), app.debugDescription)
+        focusGuideChannel(betaRow, in: app, with: remote)
         XCTAssertTrue(app.buttons["liveGuide.channel.alpha"].isSelected)
 
         let initial = try await state(url)
