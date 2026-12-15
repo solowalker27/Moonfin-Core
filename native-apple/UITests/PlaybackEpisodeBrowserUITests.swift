@@ -635,6 +635,90 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         tap(app.buttons["playback.next-up.dismiss"])
     }
 
+    func testStockPlexCappedNextUpWaitsForTimelineStopAndExactEncoderRelease() async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_NEXT_UP_CAPPED_URL")
+        let (app, first, next) = try await startStockPlexNextUp(at: address, maximumBitrate: 4_000_000)
+        defer { app.terminate() }
+        let waiting = try await stockNextUpState(at: address) { events in
+            events.contains { $0.event == "stop-requested" && $0.item == first.id }
+        }
+        let prior = try XCTUnwrap(waiting.first { $0.event == "encoder-started" && $0.item == first.id })
+        let preview = try XCTUnwrap(waiting.first { $0.event == "preview-observed" }?.recordedAt)
+        let stopRequest = try XCTUnwrap(waiting.first { $0.event == "stop-requested" && $0.item == first.id })
+        XCTAssertGreaterThan(try XCTUnwrap(stopRequest.recordedAt) - preview, 0.35)
+        XCTAssertEqual(stopRequest.session, prior.session)
+        XCTAssertEqual(stopRequest.time, "86000")
+        try await Task.sleep(for: .milliseconds(6_200))
+        let beforeStopReceipt = try await stockNextUpState(at: address)
+        XCTAssertFalse(beforeStopReceipt.contains { $0.event == "stopped" && $0.item == first.id })
+        XCTAssertFalse(beforeStopReceipt.contains { $0.event == "encoder-release-requested" || $0.item == next.id })
+        try await markStockNextUp(at: address, path: "fixture/next-up-release-stop")
+
+        let heldEncoder = try await stockNextUpState(at: address) { events in
+            events.contains { $0.event == "encoder-release-requested" && $0.session == prior.session }
+        }
+        XCTAssertTrue(heldEncoder.contains { $0.event == "stopped" && $0.session == prior.session })
+        try await Task.sleep(for: .milliseconds(2_000))
+        let beforeReleaseReceipt = try await stockNextUpState(at: address)
+        XCTAssertFalse(beforeReleaseReceipt.contains { $0.event == "encoder-release-receipt" || $0.item == next.id })
+        try await markStockNextUp(at: address, path: "fixture/next-up-release-encoder")
+
+        let started = try await stockNextUpState(at: address) { events in
+            events.contains { $0.event == "playing" && $0.item == next.id }
+                && events.contains { $0.event == "encoder-first-segment" && $0.item == next.id }
+        }
+        let release = try XCTUnwrap(started.first { $0.event == "encoder-release-receipt" && $0.session == prior.session })
+        let receiptTime = try XCTUnwrap(release.recordedAt)
+        let vanished = try XCTUnwrap(started.first {
+            $0.event == "encoder-scoped-absence" && $0.session == prior.session && ($0.recordedAt ?? 0) > receiptTime
+        })
+        let expected = try XCTUnwrap(started.first { $0.event == "encoder-decision-requested" && $0.item == next.id })
+        let fresh = try XCTUnwrap(started.first { $0.event == "encoder-started" && $0.item == next.id })
+        XCTAssertLessThan(try XCTUnwrap(vanished.recordedAt), try XCTUnwrap(expected.recordedAt))
+        XCTAssertEqual(expected.time, "4000")
+        XCTAssertEqual(expected.session, fresh.session)
+        XCTAssertNotEqual(fresh.session, prior.session)
+        XCTAssertEqual(Set(started.filter { $0.event == "encoder-started" && $0.item == next.id }.compactMap(\.session)).count, 1)
+        XCTAssertEqual(started.first { $0.event == "playing" && $0.item == next.id }?.time, "0")
+        XCTAssertEqual(started.filter { $0.event == "stopped" && $0.item == first.id }.count, 1)
+        XCTAssertFalse(started.contains { $0.event == "preference-write" || $0.event == "part" })
+        let playing = try await stockNextUpState(at: address) { events in
+            events.contains { $0.event == "playing" && $0.item == next.id && (Int($0.time ?? "") ?? 0) >= 1_000 }
+        }
+        let requestedCaptions = Set(playing.filter { $0.event == "caption" }.map(\.item))
+        XCTAssertEqual(requestedCaptions, Set([try XCTUnwrap(first.caption), try XCTUnwrap(next.caption)]))
+        let screenshot = XCUIScreen.main.screenshot()
+        let frame = try XCTUnwrap(screenshot.image.cgImage)
+        let area = CGRect(x: Int(Double(frame.width) * 0.82), y: Int(Double(frame.height) * 0.55), width: 12, height: 12)
+        let sample = try XCTUnwrap(frame.cropping(to: area))
+        var rgba = [UInt8](repeating: 0, count: 4)
+        try rgba.withUnsafeMutableBytes { pixels in
+            let context = try XCTUnwrap(CGContext(data: pixels.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                                  bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        XCTAssertGreaterThan(Int(rgba[2]), max(Int(rgba[0]), Int(rgba[1])) + 40, "The successor should draw its distinct navy picture.")
+        let proof = XCTAttachment(screenshot: screenshot)
+        proof.name = "Actual capped successor picture"
+        proof.lifetime = .keepAlways
+        add(proof)
+    }
+
+    func testStockPlexCappedNextUpLeavesTheSuccessorUnopenedWhenTheEncoderReleaseIsRejected() async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_NEXT_UP_CAPPED_RELEASE_REJECTED_URL")
+        let (app, first, next) = try await startStockPlexNextUp(at: address, maximumBitrate: 4_000_000)
+        defer { app.terminate() }
+        _ = try await stockNextUpState(at: address) { events in
+            events.contains { $0.event == "encoder-release-rejected" && $0.item == first.id }
+        }
+        try await Task.sleep(for: .milliseconds(7_400))
+        let events = try await stockNextUpState(at: address)
+        XCTAssertEqual(events.filter { $0.event == "stopped" && $0.item == first.id }.count, 1)
+        XCTAssertEqual(events.filter { $0.event == "encoder-release-requested" && $0.item == first.id }.count, 1)
+        XCTAssertFalse(events.contains { $0.item == next.id || $0.event == "preference-write" })
+    }
+
     func testStockPlexPlayNextConfirmsStopWithoutWaitingForTheCountdown() async throws {
         let address = try fixture("MOONFIN_STOCK_PLEX_NEXT_UP_HELD_URL")
         let (app, first, next) = try await startStockPlexNextUp(at: address)
@@ -858,7 +942,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
     }
 
     private func startStockPlexNextUp(at address: URL, autoplay: Bool = true, choosingJapanese: Bool = false, previewWait: TimeInterval = 52,
-                                     beforePreview: ((XCUIApplication, StockPlexEpisodeAudio.Episode) async throws -> Void)? = nil) async throws
+                                     maximumBitrate: Int = 0, beforePreview: ((XCUIApplication, StockPlexEpisodeAudio.Episode) async throws -> Void)? = nil) async throws
         -> (XCUIApplication, StockPlexEpisodeAudio.Episode, StockPlexEpisodeAudio.Episode) {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -868,7 +952,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(stock.episodes.count, 2)
         let first = try XCTUnwrap(stock.episodes.first)
         let next = try XCTUnwrap(stock.episodes.last)
-        let app = openStockPlexEpisode(at: address, stock: stock, episode: first,
+        let app = openStockPlexEpisode(at: address, stock: stock, episode: first, maximumBitrate: maximumBitrate,
                                      playbackArguments: ["-autoplayNextEpisode", autoplay ? "YES" : "NO", "-playback.nextUpTimeout", "7000",
                                                          "-playback.nextUpDisplay", "extended"])
         tap(app.buttons["playback.speed"])
@@ -945,14 +1029,14 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         return try openStockPlexEpisode(at: address, stock: stock, episode: XCTUnwrap(stock.episodes.first))
     }
 
-    private func openStockPlexEpisode(at address: URL, stock: StockPlexEpisodeAudio,
-                                      episode: StockPlexEpisodeAudio.Episode, playbackArguments: [String] = []) -> XCUIApplication {
+    private func openStockPlexEpisode(at address: URL, stock: StockPlexEpisodeAudio, episode: StockPlexEpisodeAudio.Episode,
+                                      maximumBitrate: Int = 0, playbackArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
             "-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
             "-preferredStartupAccount", "plex|\(address.absoluteString)|viewer",
             "-alwaysAuthenticateSavedProfiles", "NO", "-mergeOpenServerLibraries", "NO",
-            "-resumePlayback", "YES", "-maximumBitrate", "0"
+            "-resumePlayback", "YES", "-maximumBitrate", String(maximumBitrate)
         ] + playbackArguments
         app.launch()
         selectAutomationTab("Libraries", in: app)

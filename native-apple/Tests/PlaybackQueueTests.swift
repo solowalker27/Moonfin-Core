@@ -194,6 +194,17 @@ final class PlaybackQueueTests: XCTestCase {
         noFile.plexDirectEpisodeFile = nil
         var capped = next
         capped.maxStreamingBitrate = 8_000_000
+        var cappedOriginal = first
+        cappedOriginal.maxStreamingBitrate = 8_000_000
+        var cappedQueue = PlaybackQueue(request: cappedOriginal)
+        cappedQueue.append([capped])
+        XCTAssertEqual(cappedQueue.matchingPlexNextUpFile(verifiedPlexFile: active), candidate)
+        var changedCap = capped
+        changedCap.maxStreamingBitrate = 4_000_000
+        var changedCapQueue = PlaybackQueue(request: cappedOriginal)
+        changedCapQueue.append([changedCap])
+        XCTAssertNil(changedCapQueue.matchingPlexNextUpFile(verifiedPlexFile: active))
+
         var differentProfile = episode("two", token: "other-profile")
         differentProfile.plexDirectEpisodeFile = candidate
         var differentDevice = next

@@ -17,6 +17,7 @@ struct PlaybackServer {
         var plexMedia: PlexCatalog.Playable?
         var partIndex = 0
         var encoderSessionID: String?
+        var verifiedPlexNextUpBitrate: Int?
         var usesServerEncoder = false
         var allowsLegacyVideoFallback = false
 
@@ -358,9 +359,10 @@ struct PlaybackServer {
 
     @discardableResult
     func report(_ event: PlaybackEvent, stream: Stream, seconds: Double, paused: Bool, muted: Bool,
-                volume: Int? = nil, canSeek: Bool? = nil) async -> Bool {
+                volume: Int? = nil, canSeek: Bool? = nil, confirmsPlexEncoderRelease: Bool = false) async -> Bool {
         if let plex {
-            return await plex.report(event, playback: request, stream: stream, seconds: seconds, paused: paused)
+            return await plex.report(event, playback: request, stream: stream, seconds: seconds, paused: paused,
+                                     confirmsEncoderRelease: confirmsPlexEncoderRelease)
         }
         let ticks = Int64(exactly: (seconds * 10_000_000).rounded()) ?? 0
         var payload: [String: Any] = [

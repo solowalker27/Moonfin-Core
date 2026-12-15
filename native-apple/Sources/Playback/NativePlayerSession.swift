@@ -80,8 +80,12 @@ final class NativePlayerSession {
     var verifiedPlexNextUpFile: PlexDirectEpisodeFile? {
         #if os(iOS)
         if isFinished { return finishedPlexNextUpFile }
-        guard startedReporting, !isLoading, prompt == nil, permitsPlexEpisodeTracks(for: stream),
+        guard startedReporting, !isLoading, prompt == nil,
               let stream, let media = stream.plexMedia, stream.sourceID == media.sourceID else { return nil }
+        let capped = permitsEpisodeTrackScope && request.serverKind == .plex && request.deviceID?.isEmpty == false
+            && stream.method == "Transcode" && request.maxStreamingBitrate != nil
+            && stream.verifiedPlexNextUpBitrate == request.maxStreamingBitrate
+        guard permitsPlexEpisodeTracks(for: stream) || capped else { return nil }
         #if MOONFIN_AETHER_COMPATIBILITY
         guard compatibilityPlayback == nil else { return nil }
         #endif
@@ -2705,7 +2709,7 @@ final class NativePlayerSession {
         }
         cancelAudiobookSleep()
         finishedPlexNextUpFile = verifiedPlexNextUpFile
-        if finishedPlexNextUpFile != nil {
+        if finishedPlexNextUpFile != nil, request.maxStreamingBitrate == nil {
             let tracks = episodeTrackSelection
             finishedPlexNextUpTracks = tracks.isEmpty ? nil : tracks
         }
@@ -2715,7 +2719,8 @@ final class NativePlayerSession {
         resetExternalSubtitles()
         player.pause()
         if startedReporting {
-            reportProgress(.stop, at: time)
+            let confirmsCappedEncoder = observesNextUp && finishedPlexNextUpFile != nil && request.maxStreamingBitrate != nil
+            reportProgress(.stop, at: time, confirmsPlexEncoderRelease: confirmsCappedEncoder)
         } else if let server, let stream {
             release(stream: stream, from: server)
         }
@@ -2771,7 +2776,8 @@ final class NativePlayerSession {
         }
     }
 
-    private func reportProgress(_ event: PlaybackServer.PlaybackEvent = .progress, at time: Double? = nil) {
+    private func reportProgress(_ event: PlaybackServer.PlaybackEvent = .progress, at time: Double? = nil,
+                                confirmsPlexEncoderRelease: Bool = false) {
         guard let server, let stream else { return }
         let position = time ?? currentMediaTime
         let paused = isPaused
@@ -2783,7 +2789,8 @@ final class NativePlayerSession {
         lastReportedPause = paused
         reportTask = Task {
             _ = await previous?.value
-            return await server.report(event, stream: stream, seconds: position, paused: paused, muted: muted, volume: gain, canSeek: canSeek)
+            return await server.report(event, stream: stream, seconds: position, paused: paused, muted: muted,
+                                       volume: gain, canSeek: canSeek, confirmsPlexEncoderRelease: confirmsPlexEncoderRelease)
         }
     }
 

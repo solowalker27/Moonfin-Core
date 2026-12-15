@@ -137,6 +137,36 @@ final class PlexTests: XCTestCase {
         XCTAssertEqual(resolved.stream.sessionID, resolved.stream.encoderSessionID)
     }
 
+    func testCappedPlexEpisodeRequiresTheExactDecisionSessionAndSavedTrack() throws {
+        let file = try XCTUnwrap(PlexDirectEpisodeFile(sourceID: "18", partID: 42, key: "/library/parts/42/episode.mp4"))
+        let session = UUID().uuidString
+        func accepts(_ changedField: String? = nil) -> Bool {
+            PlexStreamClient.confirmsCappedEpisodeDecision(Self.cappedEpisodeDecision(session: session, changing: changedField),
+                                                           itemID: "41", file: file, sessionID: session, bitrate: 4_000_000, savedAudioID: 7)
+        }
+
+        XCTAssertTrue(accepts())
+        for field in ["item", "version", "part", "session", "bitrate", "audio", "protocol"] {
+            XCTAssertFalse(accepts(field), field)
+        }
+    }
+
+    private static func cappedEpisodeDecision(session: String, changing field: String? = nil) -> Data {
+        let resource = field == "session" ? UUID().uuidString : session
+        let item = field == "item" ? 43 : 41
+        let media = field == "version" ? 19 : 18
+        let part = field == "part" ? 43 : 42
+        let bitrate = field == "bitrate" ? 6_000 : 576
+        let selectedAudio = field == "audio" ? 8 : 7
+        let delivery = field == "protocol" ? "dash" : "hls"
+        return Data("""
+        {"MediaContainer":{"resourceSession":"\(resource)","Metadata":[{"ratingKey":"\(item)","Media":[
+          {"id":"\(media)","protocol":"\(delivery)","Part":[{"id":"\(part)","decision":"transcode","selected":true,
+           "Stream":[{"id":"3","streamType":1,"decision":"transcode","bitrate":\(bitrate)},
+                     {"id":"\(selectedAudio)","streamType":2,"selected":true}]}]}]}]}}
+        """.utf8)
+    }
+
     private func castRequest(_ base: URL) -> PlaybackRequest {
         PlaybackRequest(title: "Fixture Movie", itemID: "41", serverURL: base, userID: "plex-viewer",
                         authorization: "", accessToken: "fixture+token", usesJellyfinEDL: false,

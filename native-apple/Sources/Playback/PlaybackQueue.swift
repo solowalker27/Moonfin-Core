@@ -179,7 +179,8 @@ struct PlaybackQueue {
               !current.accessToken.isEmpty, current.accessToken == next.accessToken, current.authorization == next.authorization,
               let series = current.episodeContext?.seriesID, !series.isEmpty, series == next.episodeContext?.seriesID,
               current.mediaSourceID == nil || current.mediaSourceID == verifiedPlexFile.sourceID,
-              current.maxStreamingBitrate == nil, next.maxStreamingBitrate == nil, next.trackSelection?.isExplicit != true,
+              current.maxStreamingBitrate == next.maxStreamingBitrate, current.maxStreamingBitrate.map({ $0 > 0 }) != false,
+              next.trackSelection?.isExplicit != true,
               let successor = next.plexDirectEpisodeFile,
               next.mediaSourceID == nil || next.mediaSourceID == successor.sourceID else { return nil }
         return successor

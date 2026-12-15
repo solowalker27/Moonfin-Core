@@ -19,6 +19,9 @@ from urllib.request import Request, urlopen
 IMAGE = "sha256:a19e49b18432058b13fef630ae2d42357da3b82f03db692246c236323c35cd95"
 TITLE = "Moonfin Plex Episode Fixture"
 TEST_TOKEN = "stock-plex-synthetic-viewer"
+HLS = "/video/:/transcode/universal"
+ENCODER = r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
+CAPPED_KBPS = "4000"
 EPISODE_CUES = {1: "Default caption from the original episode", 2: "Default caption from the picked episode"}
 CHOSEN_CUES = {1: "Chosen Japanese caption from the original episode", 2: "Chosen Japanese caption from the picked episode"}
 EMBEDDED_DEFAULT_CUES = {1: "English default original episode", 2: "English default picked episode"}
@@ -60,6 +63,8 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
             self.record("preview-observed", self.server.episode_tracks["episodes"][0]["id"])
         elif route.path == "/fixture/next-up-release-stop" and self.server.holds_stop:
             self.server.releases_stop.set()
+        elif route.path == "/fixture/next-up-release-encoder" and self.server.capped == "held":
+            self.server.releases_encoder.set()
         else:
             self.send_error(404)
             return
@@ -89,19 +94,98 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
                 record["recordedAt"] = time.monotonic()
             self.server.events.append(record)
 
+    def capped_request(self, path, query):
+        if not self.server.capped:
+            return None
+        leaf = re.fullmatch(fr"{HLS}/session/({ENCODER})/base/(index\.m3u8|\d+\.ts)", path)
+        if leaf:
+            session, resource = leaf.groups()
+            with self.server.lock:
+                plan = self.server.encoder_plans.get(session)
+            return ("playlist" if resource.endswith(".m3u8") else "segment", plan, session) if plan else None
+        if path not in (HLS + "/decision", HLS + "/start.m3u8", HLS + "/stop"):
+            return None
+        session = query.get("session", [None])[0]
+        if not session or not re.fullmatch(ENCODER, session):
+            return None
+        if path.endswith("/stop"):
+            with self.server.lock:
+                plan = self.server.encoder_plans.get(session)
+            return "release", plan, session
+        if (query.get("maxVideoBitrate") != [CAPPED_KBPS] or query.get("protocol") != ["hls"]
+                or query.get("mediaIndex") != ["0"] or query.get("partIndex") != ["0"]):
+            return None
+        episode = next((ep for ep in self.server.episode_tracks["episodes"]
+                        if query.get("path") == [f"/library/metadata/{ep['id']}"]), None)
+        if not episode:
+            return None
+        return ("decision" if path.endswith("/decision") else "start", episode, session)
+
+    def before_capped_request(self, action, episode, session):
+        if action not in {"decision", "start", "release"}:
+            return True
+        item = episode["id"] if episode else ""
+        self.record("encoder-" + action + "-requested", item, session, CAPPED_KBPS if action != "release" else None)
+        if action == "release" and item == self.server.episode_tracks["episodes"][0]["id"]:
+            if self.server.capped == "rejected":
+                self.record("encoder-release-rejected", item, session)
+                self.send_error(503)
+                return False
+            if self.server.capped == "held" and not self.server.releases_encoder.wait(timeout=18):
+                self.send_error(504)
+                return False
+        return True
+
+    def after_capped_request(self, action, episode, session, status, body, path):
+        if not episode or self.command != "GET":
+            return
+        item = episode["id"]
+        if action == "decision" and status == 200:
+            container = json.loads(body)["MediaContainer"]
+            selected = container["Metadata"][0]
+            media = selected["Media"][0]
+            part = media["Part"][0]
+            audio = [int(track["id"]) for track in part["Stream"]
+                     if track["streamType"] == 2 and track.get("selected")]
+            if (str(selected["ratingKey"]) != item or str(media["id"]) != episode["rendition"]
+                    or str(part["id"]) != episode["part"] or part["decision"] != "transcode"
+                    or container["resourceSession"] != session or audio != [episode["defaultAudioID"]]):
+                raise ValueError("Stock Plex did not confirm the exact capped file and saved audio.")
+            with self.server.lock:
+                self.server.encoder_plans[session] = episode
+            self.record("encoder-decision-confirmed", item, session, str(media["bitrate"]))
+        elif action == "release":
+            self.record("encoder-release-receipt", item, session, str(status))
+        elif action == "start" and status == 200:
+            self.record("encoder-started", item, session)
+        elif action == "playlist" and status == 404:
+            self.record("encoder-scoped-absence", item, session, str(status))
+        elif action == "segment" and status in (200, 206) and path.endswith("/00000.ts"):
+            if self.server.capped_artifacts and status == 200:
+                (self.server.capped_artifacts / f"episode-{item}-first.ts").write_bytes(body)
+            self.record("encoder-first-segment", item, session)
+
     def forward(self):
         route = urlsplit(self.path)
         query = parse_qs(route.query)
+        capped = self.capped_request(route.path, query)
         is_caption = any(episode.get("caption") == route.path
                          or any(track["route"] == route.path for track in episode.get("alternates", []))
                          for episode in (self.server.episode_tracks or {}).get("episodes", []))
         if not (route.path == "/:/timeline" or route.path.startswith(("/library/sections", "/library/metadata/", "/library/parts/"))
-                or (is_caption and self.server.episode_tracks)):
+                or (is_caption and self.server.episode_tracks) or capped):
             self.send_error(404)
             return
         device = self.headers.get("X-Plex-Client-Identifier") or query.get("X-Plex-Client-Identifier", [None])[0]
+        # AVPlayer obtains child playlist and segment URLs from the approved stock master.
         if not self.is_fixture_viewer(query):
-            self.send_error(401)
+            token = self.headers.get("X-Plex-Token") or query.get("X-Plex-Token", [None])[0]
+            if (not capped or capped[0] not in {"playlist", "segment"}
+                    or token not in (None, TEST_TOKEN) or device not in (None, "plex-episode-browser")):
+                self.send_error(401)
+                return
+            device = "plex-episode-browser"
+        if capped and not self.before_capped_request(*capped):
             return
         if is_caption and self.command == "GET":
             self.record("caption", route.path)
@@ -123,7 +207,7 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
                     return
         query.pop("X-Plex-Token", None)
         forwarded = self.server.upstream + route.path + "?" + urlencode(query, doseq=True)
-        media_request = "/parts/" in route.path or is_caption
+        media_request = "/parts/" in route.path or is_caption or (capped and capped[0] in {"start", "playlist", "segment"})
         headers = {"X-Plex-Client-Identifier": device, "X-Plex-Product": "Moonfin", "Accept": "*/*" if media_request else "application/json"}
         if range_header := self.headers.get("Range"):
             headers["Range"] = range_header
@@ -134,6 +218,11 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
             response = error
         with contextlib.closing(response):
             body = response.read() if self.command != "HEAD" else b""
+            if capped:
+                self.after_capped_request(*capped, response.code, body, route.path)
+            if is_caption and self.server.capped_artifacts and response.code == 200 and self.command == "GET":
+                track_id = route.path.rsplit("/", 1)[-1]
+                (self.server.capped_artifacts / f"saved-caption-{track_id}.srt").write_bytes(body)
             if self.server.episode_tracks and response.code < 300 and self.command == "GET":
                 if route.path == "/:/timeline":
                     self.record(query.get("state", ["unknown"])[0], query.get("ratingKey", [""])[0],
@@ -152,7 +241,7 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
                     pass
 
 
-def create_episode_audio(output, color, tracks, embedded=(), duration=120):
+def create_episode_audio(output, color, tracks, embedded=(), duration=120, capped=False):
     arguments = ["ffmpeg", "-nostdin", "-v", "error", "-filter_threads", "1",
                  "-f", "lavfi", "-i", f"color=c={color}:s=320x180:r=12"]
     for _, frequency in tracks:
@@ -161,6 +250,9 @@ def create_episode_audio(output, color, tracks, embedded=(), duration=120):
         arguments.extend(("-i", str(path)))
     arguments.extend(("-map", "0:v", "-t", str(duration), "-c:v", "libx264", "-threads", "1",
                       "-preset", "ultrafast", "-c:a", "aac", "-movflags", "+faststart"))
+    if capped:
+        arguments.extend(("-b:v", "6000k", "-minrate", "6000k", "-maxrate", "6000k", "-bufsize", "12000k",
+                          "-x264-params", "nal-hrd=cbr"))
     for index, (language, _) in enumerate(tracks):
         arguments.extend(("-map", f"{index + 1}:a", f"-metadata:s:a:{index}", f"language={language}",
                           f"-disposition:a:{index}", "default" if index == 0 else "0"))
@@ -291,7 +383,16 @@ def main():
                         help="Add named and forced stock SRT choices to Next Up, with optional fallback cases.")
     parser.add_argument("--next-up-embedded", choices=("chosen", "ambiguous", "forced"),
                         help="Generate full and forced stock native text captions for Next Up.")
+    parser.add_argument("--next-up-capped", choices=("held", "rejected"),
+                        help="Use 4 Mbps capped HLS and hold or reject the old encoder release.")
+    parser.add_argument("--capped-artifacts", type=Path, help="Save real negotiated test HLS sample segments.")
     args = parser.parse_args()
+    if args.next_up_capped and not args.next_up:
+        parser.error("--next-up-capped requires --next-up")
+    if args.capped_artifacts:
+        if not args.next_up_capped:
+            parser.error("--capped-artifacts requires --next-up-capped")
+        args.capped_artifacts.mkdir(parents=True, exist_ok=True)
     if (args.next_up_subtitle_default or args.next_up_subtitles or args.next_up_embedded) and not args.next_up:
         parser.error("Next Up subtitle options require --next-up")
     if args.next_up_audio and not args.next_up:
@@ -333,7 +434,7 @@ def main():
                         write_embedded_cue(subtitle, cue)
                         embedded.append((language, subtitle, forced))
                 duration = 180 if embedded_mode else opening_duration if args.next_up and season == 1 else 120
-                create_episode_audio(output, color, tracks, embedded, duration=duration)
+                create_episode_audio(output, color, tracks, embedded, duration=duration, capped=bool(args.next_up_capped))
                 captions = {}
                 if selected_srt:
                     captions["en"] = EPISODE_CUES[season]
@@ -406,6 +507,17 @@ def main():
                     detail = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
                     part = detail["Media"][0]["Part"][0]
                     record = {"id": str(episode), "season": str(season_id), "part": str(part["id"])}
+                    if args.next_up_capped:
+                        languages = {"ja", "jpn"} if season["index"] == 2 else {"en", "eng"}
+                        audio = next(row for row in part["Stream"]
+                                     if row["streamType"] == 2 and row.get("languageCode") in languages)
+                        upstream(f"/library/parts/{part['id']}?audioStreamID={audio['id']}&allParts=0", "PUT")
+                        fresh = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]["Media"][0]
+                        saved = [row["id"] for row in fresh["Part"][0]["Stream"]
+                                 if row["streamType"] == 2 and row.get("selected")]
+                        if saved != [audio["id"]] or fresh["Part"][0]["id"] != part["id"]:
+                            raise RuntimeError("Plex did not retain the fixture's exact saved audio choice.")
+                        record.update(rendition=str(fresh["id"]), defaultAudioID=audio["id"])
                     if selected_srt:
                         record.update(fixture_captions(upstream, episode, part, season["index"], subtitle_carry))
                         if season["index"] == 2 and subtitle_carry == "unavailable":
@@ -437,6 +549,10 @@ def main():
                 proxy.holds_stop = args.next_up == "held"
                 proxy.rejects_stop = args.next_up == "rejected"
                 proxy.releases_stop = Event()
+                proxy.capped = args.next_up_capped
+                proxy.capped_artifacts = args.capped_artifacts
+                proxy.releases_encoder = Event()
+                proxy.encoder_plans = {}
                 proxy.unavailable_caption = unavailable_caption
                 proxy.upstream = f"http://{host}"
                 print(f"MOONFIN_STOCK_PLEX_EPISODE_BROWSER_URL=http://127.0.0.1:{proxy.server_port}", flush=True)

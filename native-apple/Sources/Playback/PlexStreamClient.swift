@@ -85,13 +85,14 @@ struct PlexStreamClient {
         let requestedPosition = initialTime ?? Double(playback.resumeTicks) / 10_000_000
         let session = UUID().uuidString
         if let required = playback.requiredPlexNextUpFile {
-            guard !transcode, playback.isEpisode, let context = playback.episodeContext,
+            guard !transcode || (playback.maxStreamingBitrate ?? 0) > 0,
+                  playback.isEpisode, let context = playback.episodeContext,
                   let media = try? PlexCatalog.decodePlayback(data, preferredID: required.sourceID,
                                                                preplayItemID: playback.itemID, episodeSeriesID: context.seriesID),
                   PlexDirectEpisodeFile(media: media) == required else {
                 throw PlaybackFailure(String(localized: "The Plex episode file changed. Reopen the episode to play it."))
             }
-            return try await resolvePart(0, of: media, playback: playback, logicalSessionID: session, transcode: false)
+            return try await resolvePart(0, of: media, playback: playback, logicalSessionID: session, transcode: transcode)
         }
         if let selection = playback.trackSelection, selection.isExplicit {
             guard !playback.isAudio, !playback.isLive, let source = selection.sourceID,
@@ -205,6 +206,7 @@ struct PlexStreamClient {
 
     private static func receiverDecision(_ response: Data, itemID: String, version: String?, partID: Int,
                                          partIDs: [Int]? = nil,
+                                         capped: (sessionID: String, maxVideoBitrate: Int, savedAudioID: Int?)? = nil,
                                          failure: String = "Plex couldn’t prepare this version for Chromecast.") throws -> String {
         func matches(_ field: Any?, _ expected: String?) -> Bool {
             guard let field else { return true }
@@ -242,7 +244,32 @@ struct PlexStreamClient {
         guard let decision = part["decision"] as? String, ["directplay", "transcode"].contains(decision) else {
             throw PlaybackFailure(failure)
         }
+        if let capped {
+            func integer(_ field: Any?) -> Int? { (field as? Int) ?? (field as? String).flatMap(Int.init) }
+
+            let streams = part["Stream"] as? [[String: Any]] ?? []
+            let video = streams.filter { integer($0["streamType"]) == 1 }
+            let audio = streams.filter { integer($0["streamType"]) == 2 && $0["selected"] as? Bool == true }
+            let bitrate = integer(video.first?["bitrate"])
+            guard media["protocol"] as? String == "hls", container["resourceSession"] as? String == capped.sessionID,
+                  video.count == 1, let bitrate, bitrate > 0, bitrate <= capped.maxVideoBitrate else {
+                throw PlaybackFailure(failure)
+            }
+            if let saved = capped.savedAudioID {
+                guard audio.count == 1, let id = audio.first?["id"], matches(id, String(saved)) else {
+                    throw PlaybackFailure(failure)
+                }
+            }
+        }
         return decision
+    }
+
+    static func confirmsCappedEpisodeDecision(_ response: Data, itemID: String, file: PlexDirectEpisodeFile,
+                                              sessionID: String, bitrate: Int, savedAudioID: Int?) -> Bool {
+        guard bitrate > 0, UUID(uuidString: sessionID) != nil else { return false }
+        return (try? receiverDecision(response, itemID: itemID, version: file.sourceID,
+                                      partID: file.part.partID, partIDs: [file.part.partID],
+                                      capped: (sessionID, max(1, bitrate / 1_000), savedAudioID))) == "transcode"
     }
 
     private func playbackMetadata(_ data: Data, sourceID: String?, preplayItemID: String? = nil,
@@ -411,6 +438,8 @@ struct PlexStreamClient {
         }
         // Each transcoder can stop independently while Plex keeps one movie timeline.
         let encoderID = replacementEncoderID ?? (transcode && multipart ? UUID().uuidString : nil)
+        let requiresCappedNextUp = transcode && playback.requiredPlexNextUpFile != nil
+        var verifiedNextUpBitrate: Int?
         let url: URL
         if transcode {
             let prefix = Self.transcoder(isAudio: playback.isAudio)
@@ -420,6 +449,17 @@ struct PlexStreamClient {
                                        burnSubtitle: encoderCaption != nil || activeSubtitle?.canBurn == true)
             do {
                 let decision = try await send(PlexCatalog.Route(path: prefix + "/decision", query: query))
+                let cappedFailure = String(localized: "Plex couldn’t confirm capped playback for this episode. Reopen the episode to play it.")
+                if let bitrate = playback.maxStreamingBitrate, bitrate > 0, playback.isEpisode, !playback.isAudio, !playback.isLive,
+                   playback.trackSelection?.isExplicit != true, encoderID == nil,
+                   let file = PlexDirectEpisodeFile(media: verifiedMedia),
+                   Self.confirmsCappedEpisodeDecision(decision, itemID: playback.itemID, file: file,
+                                                     sessionID: logicalSessionID, bitrate: bitrate, savedAudioID: part.selectedAudioID) {
+                    verifiedNextUpBitrate = bitrate
+                }
+                if requiresCappedNextUp, verifiedNextUpBitrate == nil {
+                    throw PlaybackFailure(cappedFailure)
+                }
                 if replacementEncoderID != nil || localSubtitleChoice != nil || verifiesSavedTracks, let partID = part.id {
                     if verifiesSavedTracks {
                         let failure = "Plex did not confirm the encoder for this file."
@@ -439,7 +479,7 @@ struct PlexStreamClient {
                 }
                 url = try PlexCatalog.url(base: baseURL, path: prefix + "/start.m3u8", query: query, token: token)
             } catch {
-                if localSubtitleChoice != nil || verifiesSavedTracks {
+                if localSubtitleChoice != nil || verifiesSavedTracks || requiresCappedNextUp {
                     await stopEncoder(encoderID ?? logicalSessionID, isAudio: false)
                 }
                 try Task.checkCancellation()
@@ -458,7 +498,8 @@ struct PlexStreamClient {
                                      usesPlexPreplaySubtitle: localSubtitleChoice != nil && encoderCaption == nil && !encoderSubtitlesOff,
                                      preferredPlexAudio: transcode ? nil : preferredAudio,
                                      preferredPlexEmbeddedSubtitle: transcode ? nil : embeddedSubtitle,
-                                     plexMedia: verifiedMedia, partIndex: index, encoderSessionID: encoderID)
+                                     plexMedia: verifiedMedia, partIndex: index, encoderSessionID: encoderID,
+                                     verifiedPlexNextUpBitrate: verifiedNextUpBitrate)
     }
 
     func replacingBurnedSubtitle(_ id: Int?, in stream: PlaybackServer.Stream,
@@ -636,14 +677,24 @@ struct PlexStreamClient {
 
     @discardableResult
     func report(_ event: PlaybackServer.PlaybackEvent, playback: PlaybackRequest, stream: PlaybackServer.Stream,
-                seconds: Double, paused: Bool) async -> Bool {
+                seconds: Double, paused: Bool, confirmsEncoderRelease: Bool = false) async -> Bool {
         let state = event == .stop ? "stopped" : (paused && event == .progress ? "paused" : "playing")
         let query = PlexCatalog.timeline(itemID: playback.itemID, state: state, seconds: seconds,
                                          runtime: stream.runtime, sessionID: stream.sessionID)
         let reported = (try? await send(PlexCatalog.Route(path: "/:/timeline", query: query))) != nil
         guard event == .stop else { return true }
-        await release(stream, isAudio: playback.isAudio)
-        return reported
+        guard confirmsEncoderRelease else {
+            await release(stream, isAudio: playback.isAudio)
+            return reported
+        }
+        guard stream.method == "Transcode", stream.verifiedPlexNextUpBitrate != nil,
+              let session = stream.encoderSessionID ?? stream.sessionID, UUID(uuidString: session) != nil else {
+            await release(stream, isAudio: playback.isAudio)
+            return false
+        }
+        let stopped = await stopEncoder(session, isAudio: false)
+        guard reported, stopped else { return false }
+        return await confirmsPlexEncoderEnded(session)
     }
 
     func release(_ stream: PlaybackServer.Stream, isAudio: Bool) async {
@@ -651,11 +702,29 @@ struct PlexStreamClient {
         await stopEncoder(id, isAudio: isAudio)
     }
 
-    private func stopEncoder(_ id: String, isAudio: Bool) async {
-        _ = try? await send(PlexCatalog.Route(path: Self.transcoder(isAudio: isAudio) + "/stop", query: [
-            URLQueryItem(name: "session", value: id),
-            URLQueryItem(name: "X-Plex-Session-Identifier", value: id)
-        ]))
+    @discardableResult
+    private func stopEncoder(_ id: String, isAudio: Bool) async -> Bool {
+        do {
+            _ = try await send(PlexCatalog.Route(path: Self.transcoder(isAudio: isAudio) + "/stop", query: [
+                URLQueryItem(name: "session", value: id),
+                URLQueryItem(name: "X-Plex-Session-Identifier", value: id)
+            ]))
+            return true
+        } catch MediaServerError.http(404) {
+            // Stock Plex can send 404 when the stopped timeline already ended this encoder.
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func confirmsPlexEncoderEnded(_ session: String) async -> Bool {
+        let path = Self.transcoder(isAudio: false) + "/session/\(session)/base/index.m3u8"
+        guard let url = try? PlexCatalog.url(base: baseURL, path: path, query: identity, token: token) else { return false }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        PlexLinkClient.configure(&request, deviceID: deviceID, token: token)
+        guard let (_, response) = try? await MediaServer.stream(for: request, allowsRedirects: false) else { return false }
+        return response.statusCode == 404
     }
 
     func transcodeQuery(itemID: String, mediaIndex: Int, partIndex: Int = 0, isAudio: Bool,
