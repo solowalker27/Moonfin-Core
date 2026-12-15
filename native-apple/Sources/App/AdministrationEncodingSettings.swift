@@ -723,8 +723,8 @@ struct AdministrationEncodingSettingsView: View {
             if isCurrent() {
                 let field = choice.field
                 let path = draft[field, default: ""]
-                AdministrationLibraryFolderPicker(client: client, path: path.isEmpty ? nil : path,
-                                                  writable: field.needsWritableFolder, isCurrent: isCurrent) { selected in
+                AdministrationServerPathPicker(client: client, path: path.isEmpty ? nil : path,
+                                               selection: .folder(writable: field.needsWritableFolder), isCurrent: isCurrent) { selected in
                     guard browsingPath?.id == choice.id, isCurrent() else { return }
                     draft[field] = selected
                     browsingPath = nil

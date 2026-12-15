@@ -62,19 +62,35 @@ extension ServerAdministrationClient {
         _ = try await administrationRequest(path: ["Library", "VirtualFolders"], query: query, method: "DELETE")
     }
 
-    func libraryFolders(path: String?, isCurrent: CurrentScope? = nil) async throws -> [AdministrationLibraryFolder] {
+    func libraryFolders(path: String?, isCurrent: CurrentScope? = nil) async throws -> [AdministrationServerPathEntry] {
+        try await environmentEntries(path: path, includeFiles: false, isCurrent: isCurrent)
+    }
+
+    func jellyfinServerFiles(path: String?, isCurrent: @escaping CurrentScope = { true }) async throws
+        -> [AdministrationServerPathEntry] {
+        guard providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
+        if let path { try requireLocalServerPath(path) }
+        let entries = try await environmentEntries(path: path, includeFiles: true, isCurrent: isCurrent)
+        return entries.filter {
+            guard (try? requireLocalServerPath($0.path)) != nil else { return false }
+            return path == nil ? $0.kind != .file : $0.kind != .unknown
+        }
+    }
+
+    private func environmentEntries(path: String?, includeFiles: Bool, isCurrent: CurrentScope?) async throws
+        -> [AdministrationServerPathEntry] {
         let data: Data
         if let path {
             let query = [
                 URLQueryItem(name: isEmby ? "Path" : "path", value: path),
-                URLQueryItem(name: isEmby ? "IncludeFiles" : "includeFiles", value: "false"),
+                URLQueryItem(name: isEmby ? "IncludeFiles" : "includeFiles", value: String(includeFiles)),
                 URLQueryItem(name: isEmby ? "IncludeDirectories" : "includeDirectories", value: "true")
             ]
             data = try await administrationRequest(path: ["Environment", "DirectoryContents"], query: query, isCurrent: isCurrent)
         } else {
             data = try await administrationRequest(path: ["Environment", "Drives"], isCurrent: isCurrent)
         }
-        return try JSONDecoder().decode(AdministrationRecords<AdministrationLibraryFolder>.self, from: data).items
+        return try JSONDecoder().decode(AdministrationRecords<AdministrationServerPathEntry>.self, from: data).items
             .filter { !$0.path.isEmpty }
     }
 
@@ -87,10 +103,32 @@ extension ServerAdministrationClient {
     }
 
     func validateLibraryFolder(_ path: String, writable: Bool = false, isCurrent: CurrentScope? = nil) async throws {
+        try await validateEnvironmentPath(path, isFile: false, writable: writable, isCurrent: isCurrent)
+    }
+
+    func validateJellyfinServerFile(_ path: String, isCurrent: @escaping CurrentScope = { true }) async throws {
+        guard providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
+        try requireLocalServerPath(path)
+        try await validateEnvironmentPath(path, isFile: true, writable: false, isCurrent: isCurrent)
+    }
+
+    private func validateEnvironmentPath(_ path: String, isFile: Bool, writable: Bool, isCurrent: CurrentScope?) async throws {
         let body = try JSONSerialization.data(withJSONObject: [
-            isEmby ? "ValidateWriteable" : "ValidateWritable": writable, "Path": path, "IsFile": false
+            isEmby ? "ValidateWriteable" : "ValidateWritable": writable, "Path": path, "IsFile": isFile
         ])
         _ = try await administrationRequest(path: ["Environment", "ValidatePath"], method: "POST", body: body, isCurrent: isCurrent)
+    }
+
+    private func requireLocalServerPath(_ path: String) throws {
+        let candidate = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty, path.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw AdministrationServerPathError.invalidLocalPath
+        }
+        if let scheme = candidate.range(of: #"^[A-Za-z][A-Za-z0-9+.-]*:"#,
+                                        options: .regularExpression) {
+            let windowsPath = candidate[scheme].count == 2 && !candidate[scheme.upperBound...].hasPrefix("//")
+            guard windowsPath else { throw AdministrationServerPathError.invalidLocalPath }
+        }
     }
 
     private func libraryName(_ input: String) throws -> String {
@@ -179,19 +217,35 @@ enum AdministrationLibraryKind: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-struct AdministrationLibraryFolder: Decodable, Identifiable, Sendable {
+enum AdministrationServerPathError: Error {
+    case invalidLocalPath
+}
+
+struct AdministrationServerPathEntry: Decodable, Identifiable, Sendable {
+    enum Kind: Equatable, Sendable { case directory, file, unknown }
+
     let name: String
     let path: String
+    let kind: Kind
 
     var id: String { path }
 
-    enum CodingKeys: String, CodingKey { case name = "Name", path = "Path" }
+    enum CodingKeys: String, CodingKey {
+        case name = "Name", path = "Path", type = "Type", isDirectory = "IsDirectory"
+    }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         path = try values.decodeIfPresent(String.self, forKey: .path) ?? ""
         let label = try values.decodeIfPresent(String.self, forKey: .name)
         name = label?.isEmpty == false ? label ?? path : path
+        let flag = (try? values.decodeIfPresent(Bool.self, forKey: .isDirectory)).map { $0 ? Kind.directory : .file }
+        let declared: Kind? = switch try? values.decodeIfPresent(String.self, forKey: .type) {
+        case "Directory": .directory
+        case "File": .file
+        default: nil
+        }
+        kind = if let declared, let flag, declared != flag { .unknown } else { declared ?? flag ?? .unknown }
     }
 }
 

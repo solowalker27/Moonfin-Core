@@ -374,6 +374,7 @@ private struct AdministrationXMLTVGuideEditor: View {
     @State private var saving: Task<Void, Never>?
     @State private var denied = false
     @State private var needsRefresh = false
+    @State private var browsingFile = false
 
     init(client: ServerAdministrationClient, initial: AdministrationXMLTVGuideSeed? = nil,
          isCurrent: @escaping ServerAdministrationClient.CurrentScope, reload: @escaping () -> Void) {
@@ -419,6 +420,15 @@ private struct AdministrationXMLTVGuideEditor: View {
                     .accessibilityIdentifier("admin.livetv.guide.save")
             }
         }
+        .sheet(isPresented: $browsingFile) {
+            if isCurrent() {
+                AdministrationServerPathPicker(client: client, selection: .jellyfinFile, isCurrent: isCurrent) { selected in
+                    guard browsingFile, isCurrent(), !denied, !needsRefresh else { return }
+                    draft.path = selected
+                    browsingFile = false
+                }
+            }
+        }
         .task { await loadDefaults() }
         .onDisappear { saving?.cancel() }
     }
@@ -430,6 +440,11 @@ private struct AdministrationXMLTVGuideEditor: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .accessibilityIdentifier("admin.livetv.guide.field.Path")
+            Button("Browse Server Files", systemImage: "folder") {
+                guard isCurrent() else { return }
+                browsingFile = true
+            }
+            .accessibilityIdentifier("admin.livetv.guide.browseFile")
         } footer: {
             Text("A path or URL to an XMLTV file. The server reads it and checks it for updates. You are responsible for creating and updating the file.")
         }

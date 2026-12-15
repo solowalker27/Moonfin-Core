@@ -2140,6 +2140,116 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinXMLTVServerFilePickerStagesOnlyAValidatedReadableFile() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_GUIDE_FILE_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable XMLTV server file picker fixture.")
+        }
+        struct FileReceipt: Decodable {
+            struct Provider: Decodable {
+                let id: String
+                let path: String
+
+                enum CodingKeys: String, CodingKey { case id = "Id", path = "Path" }
+            }
+
+            let browse: [String]
+            let validations: [String]
+            let posts: [Provider]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("guide-file-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> FileReceipt {
+            try JSONDecoder().decode(FileReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["admin.livetv.guide"].firstMatch, in: app)
+        let existing = app.buttons["admin.livetv.guide.edit.xmltv-one"].firstMatch
+        tap(existing, in: app)
+        XCTAssertTrue(app.navigationBars["XMLTV"].waitForExistence(timeout: 10))
+        let browse = app.buttons["admin.livetv.guide.browseFile"].firstMatch
+        guard browse.waitForExistence(timeout: 10) else {
+            return XCTFail("The native XMLTV form should offer a server file picker.")
+        }
+        let source = app.textFields["admin.livetv.guide.field.Path"].firstMatch
+        let save = app.buttons["admin.livetv.guide.save"].firstMatch
+        let picker = app.navigationBars["Server File"].firstMatch
+        let cancel = app.buttons["admin.server-path.cancel"].firstMatch
+        let updated = app.buttons["admin.server-path.entry./srv/edited.xml"].firstMatch
+        XCTAssertEqual(source.value as? String, "/srv/previous.xml")
+
+        @MainActor
+        func openFiles() {
+            tap(browse, in: app)
+            XCTAssertTrue(picker.waitForExistence(timeout: 10))
+            tap(app.buttons["admin.server-path.entry./"].firstMatch, in: app)
+            tap(app.buttons["admin.server-path.entry./srv"].firstMatch, in: app)
+            XCTAssertTrue(updated.waitForExistence(timeout: 10))
+        }
+
+        openFiles()
+        XCTAssertFalse(app.buttons["admin.server-path.entry.https://source.invalid/remote.xml"].exists)
+        XCTAssertFalse(app.buttons["admin.server-path.entry./srv/unknown.xml"].exists)
+        tap(app.buttons["admin.server-path.entry./srv/archive"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["No files or folders to display."].waitForExistence(timeout: 10))
+        tap(app.buttons["admin.server-path.parent"].firstMatch, in: app)
+        XCTAssertTrue(updated.waitForExistence(timeout: 10))
+        let beforeChoice = try await state()
+        XCTAssertEqual(beforeChoice.browse, ["drives", "directory /", "directory /srv", "directory /srv/archive",
+                                             "parent /srv/archive", "directory /srv"])
+        XCTAssertTrue(beforeChoice.validations.isEmpty && beforeChoice.posts.isEmpty)
+        tap(app.buttons["admin.server-path.entry./srv/missing.xml"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["Could not validate this server file"].waitForExistence(timeout: 10))
+        tap(cancel, in: app)
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        XCTAssertEqual(source.value as? String, "/srv/previous.xml")
+        XCTAssertFalse(save.isEnabled)
+        let canceled = try await state()
+        XCTAssertEqual(canceled.validations, ["/srv/missing.xml"])
+        XCTAssertTrue(canceled.posts.isEmpty)
+
+        openFiles()
+        tap(updated, in: app)
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        XCTAssertEqual(source.value as? String, "/srv/edited.xml")
+        XCTAssertTrue(save.isEnabled)
+        let staged = try await state()
+        XCTAssertEqual(staged.validations, ["/srv/missing.xml", "/srv/edited.xml"])
+        XCTAssertTrue(staged.posts.isEmpty)
+        tap(save, in: app)
+        XCTAssertTrue(app.navigationBars["Guide Data Providers"].waitForExistence(timeout: 10))
+        let saved = try await state()
+        XCTAssertEqual(saved.posts.count, 1)
+        XCTAssertEqual(saved.posts.first?.id, "xmltv-one")
+        XCTAssertEqual(saved.posts.first?.path, "/srv/edited.xml")
+
+        tap(existing, in: app)
+        openFiles()
+        let beforeRevocation = try await state()
+        _ = try await request("revoke")
+        tap(updated, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.browse, beforeRevocation.browse)
+        XCTAssertEqual(denied.validations, beforeRevocation.validations)
+        XCTAssertEqual(denied.posts.count, 1)
+        XCTAssertTrue(denied.rejected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinXMLTVMappingConfirmsTheExactProviderAndPair() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_MAPPING_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

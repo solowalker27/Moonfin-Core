@@ -1713,6 +1713,142 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testJellyfinGuideFileBrowserUsesExactDirectoryAndReadOnlyFileValidation() async throws {
+        let drives = "/media/Environment/Drives"
+        let contents = "/media/Environment/DirectoryContents"
+        let parent = "/media/Environment/ParentPath"
+        let validation = "/media/Environment/ValidatePath"
+        let folder = #"D:\Guide + Daily"#
+        let file = #"D:\Guide + Daily\Schedule & Data.xml"#
+        let child = #"D:\Guide + Daily\Subfolder"#
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            await trace.record(request)
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+            let items = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"): return Self.adminPolicy
+            case ("GET", drives):
+                XCTAssertNil(items)
+                return Data(#"[{"Name":"Media","Path":"D:\\","Type":"Directory"}]"#.utf8)
+            case ("GET", contents):
+                XCTAssertEqual(items, [URLQueryItem(name: "path", value: folder), URLQueryItem(name: "includeFiles", value: "true"),
+                                       URLQueryItem(name: "includeDirectories", value: "true")])
+                let listing: [[String: Any]] = [
+                    ["Name": "Exact Guide", "Path": file, "Type": "File"],
+                    ["Name": "Subfolder", "Path": child, "IsDirectory": true],
+                    ["Name": "External", "Path": "https://source.invalid/guide.xml", "Type": "File"],
+                    ["Name": "Unknown", "Path": "/srv/unknown", "Type": "Other"],
+                    ["Name": "Ambiguous", "Path": "/srv/mismatch", "Type": "File", "IsDirectory": true],
+                    ["Name": "Empty", "Path": "", "Type": "File"],
+                ]
+                return try JSONSerialization.data(withJSONObject: listing)
+            case ("GET", parent):
+                XCTAssertEqual(items, [URLQueryItem(name: "path", value: child)])
+                return try JSONEncoder().encode(folder)
+            case ("POST", validation):
+                XCTAssertNil(items)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+                XCTAssertEqual(Set(body.keys), ["Path", "IsFile", "ValidateWritable"])
+                XCTAssertEqual(body["Path"] as? String, file)
+                XCTAssertEqual(body["IsFile"] as? Bool, true)
+                XCTAssertEqual(body["ValidateWritable"] as? Bool, false)
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let roots = try await client.jellyfinServerFiles(path: nil)
+        XCTAssertEqual(roots.map(\.path), [#"D:\"#])
+        let entries = try await client.jellyfinServerFiles(path: folder)
+        XCTAssertEqual(entries.map(\.path), [file, child])
+        XCTAssertEqual(entries.map(\.kind), [.file, .directory])
+        let up = try await client.libraryParentPath(child)
+        XCTAssertEqual(up, folder)
+        try await client.validateJellyfinServerFile(file)
+        let calls = await trace.paths
+        XCTAssertEqual(calls, ["GET /media/Users/Me", "GET \(drives)", "GET /media/Users/Me", "GET \(contents)",
+                               "GET /media/Users/Me", "GET \(parent)", "GET /media/Users/Me", "POST \(validation)"])
+    }
+
+    func testJellyfinGuideFileBrowserRejectsRemotePathsDeniedRolesAndRetiredResults() async throws {
+        let validation = "/media/Environment/ValidatePath"
+        let contents = "/media/Environment/DirectoryContents"
+        for scenario in ["revoked", "retired-before", "retired-after", "missing-file", "remote-path", "emby"] {
+            let trace = EncodingConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: scenario == "emby" ? .emby : .jellyfin) { request in
+                await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    return scenario == "revoked" ? Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) : Self.adminPolicy
+                case ("POST", validation):
+                    if scenario == "retired-after" { await scope.retire() }
+                    if scenario == "missing-file" { throw MediaServerError.http(404) }
+                    return Data()
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            if scenario == "retired-before" { await scope.retire() }
+            if scenario == "remote-path" {
+                do {
+                    _ = try await client.jellyfinServerFiles(path: "https://untrusted.invalid/folder", isCurrent: { scope.current })
+                    XCTFail("The server file browser must not send a remote URL to the filesystem endpoint.")
+                } catch AdministrationServerPathError.invalidLocalPath {}
+            }
+            let file = scenario == "remote-path" ? "file:///srv/example.xml" : "/srv/example.xml"
+            do {
+                try await client.validateJellyfinServerFile(file, isCurrent: { scope.current })
+                XCTFail("The invalid or retired file should not be selected: \(scenario).")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch MediaServerError.http(404) {
+                XCTAssertEqual(scenario, "missing-file")
+            } catch is CancellationError {
+                XCTAssertTrue(scenario.hasPrefix("retired"))
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertEqual(scenario, "emby")
+            } catch AdministrationServerPathError.invalidLocalPath {
+                XCTAssertEqual(scenario, "remote-path")
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains("GET \(contents)"))
+            XCTAssertEqual(calls.contains("POST \(validation)"), ["retired-after", "missing-file"].contains(scenario))
+            if ["retired-before", "remote-path", "emby"].contains(scenario) { XCTAssertTrue(calls.isEmpty) }
+        }
+    }
+
+    func testFolderBrowsingStillRequestsFoldersAndValidatesTheirExistingMode() async throws {
+        let trace = EncodingConfigurationTrace()
+        let directories = "/media/Environment/DirectoryContents"
+        let validation = "/media/Environment/ValidatePath"
+        let client = makeClient(kind: .jellyfin) { request in
+            await trace.record(request)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"): return Self.adminPolicy
+            case ("GET", directories):
+                let items = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
+                XCTAssertEqual(items, [URLQueryItem(name: "path", value: "/media"), URLQueryItem(name: "includeFiles", value: "false"),
+                                       URLQueryItem(name: "includeDirectories", value: "true")])
+                return Data(#"[{"Name":"Movies","Path":"/media/Movies"}]"#.utf8)
+            case ("POST", validation):
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+                XCTAssertEqual(body["Path"] as? String, "/media/Movies")
+                XCTAssertEqual(body["IsFile"] as? Bool, false)
+                XCTAssertEqual(body["ValidateWritable"] as? Bool, true)
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let results = try await client.libraryFolders(path: "/media")
+        let folder = try XCTUnwrap(results.first)
+        XCTAssertEqual(folder.path, "/media/Movies")
+        XCTAssertEqual(folder.kind, .unknown)
+        try await client.validateLibraryFolder(folder.path, writable: true)
+        let posts = await trace.posts
+        XCTAssertEqual(posts.count, 1)
+    }
+
     func testJellyfinChannelMappingWritesTheExactConfirmedProviderAndPair() async throws {
         let config = "/media/System/Configuration/livetv"
         let options = "/media/LiveTv/ChannelMappingOptions"

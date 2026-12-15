@@ -336,7 +336,7 @@ private struct AdministrationNewLibrary: View {
             }
         }
         .sheet(isPresented: $browsing) {
-            AdministrationLibraryFolderPicker(client: client) { path in
+            AdministrationServerPathPicker(client: client) { path in
                 if !paths.contains(path) { paths.append(path) }
                 browsing = false
             }
@@ -358,105 +358,209 @@ private struct AdministrationNewLibrary: View {
     }
 }
 
-struct AdministrationLibraryFolderPicker: View {
+struct AdministrationServerPathPicker: View {
+    enum Selection {
+        case folder(writable: Bool)
+        case jellyfinFile
+
+        var selectsFile: Bool {
+            if case .jellyfinFile = self { true } else { false }
+        }
+    }
+
     let client: ServerAdministrationClient
     let selected: (String) -> Void
-    private let writable: Bool
+    private let selection: Selection
     private let isCurrent: ServerAdministrationClient.CurrentScope?
+
     @Environment(\.dismiss) private var dismiss
     @State private var path: String?
     @State private var typedPath: String
-    @State private var entries: [AdministrationLibraryFolder] = []
+    @State private var entries: [AdministrationServerPathEntry] = []
     @State private var loading = false
-    @State private var selecting = false
-    @State private var failure: String?
+    @State private var selecting: Task<Void, Never>?
+    @State private var navigating: Task<Void, Never>?
+    @State private var browsingFailure: String?
+    @State private var validationFailure: LocalizedStringResource?
+    @State private var accessDenied = false
 
-    init(client: ServerAdministrationClient, path: String? = nil, writable: Bool = false,
+    init(client: ServerAdministrationClient, path: String? = nil, selection: Selection = .folder(writable: false),
          isCurrent: ServerAdministrationClient.CurrentScope? = nil, selected: @escaping (String) -> Void) {
         self.client = client
-        self.writable = writable
+        self.selection = selection
         self.isCurrent = isCurrent
         self.selected = selected
         _path = State(initialValue: path)
         _typedPath = State(initialValue: path ?? "")
     }
 
+    private var busy: Bool { selecting != nil || navigating != nil }
+
     var body: some View {
         NavigationStack {
             Form {
-                Section("Enter a Folder Path") {
-                    TextField("Server Folder Path", text: $typedPath)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Button("Add This Path") { Task { await choose(typedPath.trimmingCharacters(in: .whitespacesAndNewlines)) } }
-                        .disabled(typedPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selecting)
-                }
-                if let path {
-                    Section("Current Folder") {
-                        Text(path).foregroundStyle(.secondary)
-                        Button("Use This Folder", systemImage: "checkmark") { Task { await choose(path) } }.disabled(selecting)
-                        Button("Go to Parent Folder", systemImage: "arrow.up") { Task { await goUp(from: path) } }.disabled(loading)
-                        Button("Show Drives", systemImage: "externaldrive") { self.path = nil }
-                    }
-                }
-                Section(path == nil ? "Server Drives" : "Subfolders") {
-                    if loading { ProgressView("Loading Folders") }
-                    if let failure {
-                        Text(failure).foregroundStyle(.secondary)
-                        Button("Retry Folder Listing") { Task { await load() } }.disabled(loading)
-                    }
-                    ForEach(entries) { entry in
-                        Button(entry.name, systemImage: "folder") { path = entry.path }
-                    }
-                    if !loading && entries.isEmpty && failure == nil { Text("No folders to display.").foregroundStyle(.secondary) }
+                if accessDenied {
+                    Label("Administrator Access Required", systemImage: "lock")
+                } else {
+                    typedSelection
+                    if let path { currentLocation(path) }
+                    listing
                 }
             }
-            .navigationTitle("Server Folder")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .navigationTitle(selection.selectsFile ? Text("Server File") : Text("Server Folder"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: cancel)
+                        .accessibilityIdentifier("admin.server-path.cancel")
+                }
+            }
             .task(id: path) { await load() }
             .onChange(of: isCurrent?() ?? true) { _, current in
-                if !current { dismiss() }
+                if !current { cancel() }
+            }
+            .onDisappear {
+                selecting?.cancel()
+                navigating?.cancel()
             }
         }
     }
 
+    private var typedSelection: some View {
+        Section {
+            TextField(selection.selectsFile ? "Server File Path" : "Server Folder Path", text: $typedPath)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button {
+                choose(typedPath.trimmingCharacters(in: .whitespacesAndNewlines))
+            } label: {
+                if selection.selectsFile { Text("Select File") } else { Text("Add This Path") }
+            }
+            .disabled(typedPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
+            if let validationFailure {
+                Text(validationFailure).foregroundStyle(.secondary)
+            }
+        } header: {
+            if selection.selectsFile { Text("Enter a File Path") } else { Text("Enter a Folder Path") }
+        }
+    }
+
+    private func currentLocation(_ path: String) -> some View {
+        Section("Current Folder") {
+            Text(verbatim: path).foregroundStyle(.secondary)
+            if !selection.selectsFile {
+                Button("Use This Folder", systemImage: "checkmark") { choose(path) }.disabled(busy)
+            }
+            Button("Go to Parent Folder", systemImage: "arrow.up") { goUp(from: path) }.disabled(loading || busy)
+                .accessibilityIdentifier("admin.server-path.parent")
+            Button("Show Drives", systemImage: "externaldrive") { self.path = nil }.disabled(busy)
+        }
+    }
+
+    private var listing: some View {
+        Section {
+            if loading { ProgressView(selection.selectsFile ? "Loading Server Files" : "Loading Folders") }
+            if let browsingFailure {
+                Text(verbatim: browsingFailure).foregroundStyle(.secondary)
+                Button {
+                    Task { await load() }
+                } label: {
+                    if selection.selectsFile { Text("Retry File Listing") } else { Text("Retry Folder Listing") }
+                }
+                .disabled(loading || busy)
+            }
+            ForEach(entries) { entry in
+                let selectsEntry = selection.selectsFile && entry.kind == .file
+                Button(entry.name, systemImage: selectsEntry ? "doc" : "folder") {
+                    if selectsEntry { choose(entry.path) }
+                    else { path = entry.path }
+                }
+                .accessibilityIdentifier("admin.server-path.entry.\(entry.path)")
+                .disabled(busy)
+            }
+            if !loading && entries.isEmpty && browsingFailure == nil {
+                if selection.selectsFile { Text("No files or folders to display.").foregroundStyle(.secondary) }
+                else { Text("No folders to display.").foregroundStyle(.secondary) }
+            }
+        } header: {
+            if path == nil { Text("Server Drives") }
+            else if selection.selectsFile { Text("Files and Folders") }
+            else { Text("Subfolders") }
+        }
+    }
+
     private func load() async {
+        guard !accessDenied, isCurrent?() ?? true else { return }
         let requested = path
         loading = true
-        failure = nil
+        browsingFailure = nil
+        validationFailure = nil
         entries = []
         do {
-            let results = try await client.libraryFolders(path: requested, isCurrent: isCurrent)
+            let results: [AdministrationServerPathEntry]
+            if selection.selectsFile {
+                guard let isCurrent else { throw CancellationError() }
+                results = try await client.jellyfinServerFiles(path: requested, isCurrent: isCurrent)
+            } else {
+                results = try await client.libraryFolders(path: requested, isCurrent: isCurrent)
+            }
             guard requested == path, !Task.isCancelled else { return }
             entries = results.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             loading = false
         } catch {
             guard requested == path, !Task.isCancelled else { return }
-            failure = error.localizedDescription
             loading = false
+            if selection.selectsFile && administrationLiveTVAccessDenied(error) { accessDenied = true }
+            else { browsingFailure = error.localizedDescription }
         }
     }
 
-    private func goUp(from path: String) async {
-        do {
-            let parent = try await client.libraryParentPath(path, isCurrent: isCurrent)
-            if self.path == path { self.path = parent == path ? nil : parent }
-        } catch {
-            failure = error.localizedDescription
+    private func goUp(from path: String) {
+        guard !busy, isCurrent?() ?? true else { return }
+        navigating = Task {
+            defer { navigating = nil }
+            do {
+                let parent = try await client.libraryParentPath(path, isCurrent: isCurrent)
+                guard !Task.isCancelled, self.path == path, isCurrent?() ?? true else { return }
+                self.path = parent == path ? nil : parent
+            } catch {
+                guard !Task.isCancelled else { return }
+                if selection.selectsFile && administrationLiveTVAccessDenied(error) { accessDenied = true }
+                else { browsingFailure = error.localizedDescription }
+            }
         }
     }
 
-    private func choose(_ path: String) async {
-        guard !path.isEmpty, !selecting else { return }
-        selecting = true
-        failure = nil
-        defer { selecting = false }
-        do {
-            try await client.validateLibraryFolder(path, writable: writable, isCurrent: isCurrent)
-            guard !Task.isCancelled, isCurrent?() ?? true else { return }
-            selected(path)
-        } catch {
-            failure = error.localizedDescription
+    private func choose(_ path: String) {
+        guard !path.isEmpty, !busy, !accessDenied, isCurrent?() ?? true else { return }
+        validationFailure = nil
+        selecting = Task {
+            defer { selecting = nil }
+            do {
+                switch selection {
+                case let .folder(writable):
+                    try await client.validateLibraryFolder(path, writable: writable, isCurrent: isCurrent)
+                case .jellyfinFile:
+                    guard let isCurrent else { throw CancellationError() }
+                    try await client.validateJellyfinServerFile(path, isCurrent: isCurrent)
+                }
+                guard !Task.isCancelled, isCurrent?() ?? true else { return }
+                selected(path)
+            } catch {
+                guard !Task.isCancelled, isCurrent?() ?? true else { return }
+                if selection.selectsFile {
+                    if administrationLiveTVAccessDenied(error) { accessDenied = true }
+                    else if error is AdministrationServerPathError { validationFailure = "Enter a local server file path" }
+                    else { validationFailure = "Could not validate this server file" }
+                } else {
+                    browsingFailure = error.localizedDescription
+                }
+            }
         }
+    }
+
+    private func cancel() {
+        selecting?.cancel()
+        navigating?.cancel()
+        dismiss()
     }
 }
