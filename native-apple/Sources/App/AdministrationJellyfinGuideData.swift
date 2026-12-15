@@ -2,13 +2,14 @@ import Foundation
 import SwiftUI
 
 enum AdministrationJellyfinGuideError: Error {
-    case sourceRequired, invalidText, unconfirmed
+    case sourceRequired, invalidText, unconfirmed, removalUnconfirmed
 
     var description: LocalizedStringResource {
         switch self {
         case .sourceRequired: "Enter an XMLTV file or URL."
         case .invalidText: "Enter each text value on one line."
         case .unconfirmed: "The server did not confirm the guide provider save. Refresh the list before trying again."
+        case .removalUnconfirmed: "The server did not confirm the guide provider removal. Refresh the list before trying again."
         }
     }
 }
@@ -165,6 +166,10 @@ extension ServerAdministrationClient {
     func jellyfinGuideDataInventory(isCurrent: @escaping CurrentScope = { true }) async throws
         -> AdministrationJellyfinGuideInventory {
         let configuration = try await jellyfinLiveTVConfiguration(isCurrent: isCurrent)
+        return try guideInventory(from: configuration)
+    }
+
+    private func guideInventory(from configuration: [String: Any]) throws -> AdministrationJellyfinGuideInventory {
         let providers = try guideRows("ListingProviders", from: configuration).compactMap {
             try AdministrationJellyfinGuideProvider(values: $0, accountID: currentAccountID)
         }
@@ -242,6 +247,44 @@ extension ServerAdministrationClient {
         }
     }
 
+    func removeJellyfinXMLTVGuideProvider(_ provider: AdministrationJellyfinGuideProvider,
+                                         isCurrent: @escaping CurrentScope = { true }) async throws
+        -> AdministrationJellyfinGuideInventory {
+        guard providerKind == .jellyfin, provider.isXMLTV else { throw AdministrationConfigurationError.unsupported }
+        guard provider.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
+
+        let configuration = try await jellyfinLiveTVConfiguration(isCurrent: isCurrent)
+        let matches = try guideRows("ListingProviders", from: configuration).filter { $0["Id"] as? String == provider.id }
+        guard matches.count == 1, let row = matches.first,
+              let current = try AdministrationJellyfinGuideProvider(values: row, accountID: currentAccountID),
+              current.matchesGuideSource(provider) else { throw AdministrationConfigurationError.changed }
+
+        do {
+            _ = try await administrationRequest(path: Self.listingProvidersRoute,
+                query: [URLQueryItem(name: "id", value: current.id)], method: "DELETE", isCurrent: isCurrent,
+                cacheControl: "no-store")
+        } catch {
+            if error is CancellationError { throw error }
+            if case MediaServerError.http(let status) = error, (400..<500).contains(status), status != 404 && status != 408 {
+                throw error
+            }
+            // An uncertain reply still permits a readback of the original listing.
+        }
+
+        do {
+            let current = try await jellyfinLiveTVConfiguration(isCurrent: isCurrent)
+            guard let rows = current["ListingProviders"] as? [[String: Any]],
+                  rows.allSatisfy({ ($0["Id"] as? String)?.isEmpty == false && $0["Type"] is String }),
+                  !rows.contains(where: { $0["Id"] as? String == provider.id }) else {
+                throw AdministrationJellyfinGuideError.removalUnconfirmed
+            }
+            return try guideInventory(from: current)
+        } catch {
+            if error is CancellationError || administrationLiveTVAccessDenied(error) { throw error }
+            throw AdministrationJellyfinGuideError.removalUnconfirmed
+        }
+    }
+
     private func guideRows(_ field: String, from configuration: [String: Any]) throws -> [[String: Any]] {
         guard let entries = configuration[field], !(entries is NSNull) else { return [] }
         guard let objects = entries as? [[String: Any]] else { throw MediaServerError.invalidResponse }
@@ -268,24 +311,33 @@ struct AdministrationJellyfinGuideDataView: View {
     @State private var inventory: AdministrationJellyfinGuideInventory?
     @State private var failure: LocalizedStringResource?
     @State private var revision = 0
+    @State private var inventoryLoadGeneration = 0
+    @State private var removalCandidate: AdministrationJellyfinGuideProvider?
+    @State private var confirmingRemoval = false
+    @State private var removal: Task<Void, Never>?
+    @State private var refreshRequired = false
 
     var body: some View {
         List {
             if !isCurrent() {
                 guideErrorLabel("Administrator Access Required")
             } else if let inventory {
+                if let failure {
+                    Section {
+                        guideErrorLabel(failure)
+                        if refreshRequired {
+                            Button("Refresh Guide Data Providers") { revision += 1 }
+                        }
+                    }
+                }
+                if removal != nil { ProgressView("Removing guide provider…") }
                 if inventory.providers.isEmpty {
                     Section { Text("No listing providers configured").foregroundStyle(.secondary) }
                 }
                 ForEach(Array(inventory.providers.enumerated()), id: \.offset) { _, provider in
                     Section {
-                        if let seed = inventory.xmltvSeed(for: provider) {
-                            NavigationLink {
-                                AdministrationXMLTVGuideEditor(client: client, initial: seed, isCurrent: isCurrent) { revision += 1 }
-                            } label: {
-                                providerLabel(provider)
-                            }
-                            .accessibilityIdentifier("admin.livetv.guide.edit.\(provider.id)")
+                        if !refreshRequired, let seed = inventory.xmltvSeed(for: provider) {
+                            editableProvider(provider, seed: seed)
                             NavigationLink {
                                 AdministrationJellyfinChannelMappingsView(client: client, provider: provider, isCurrent: isCurrent)
                             } label: {
@@ -297,13 +349,15 @@ struct AdministrationJellyfinGuideDataView: View {
                         }
                     }
                 }
-                Section {
-                    NavigationLink {
-                        AdministrationXMLTVGuideEditor(client: client, isCurrent: isCurrent) { revision += 1 }
-                    } label: {
-                        Label("Add XMLTV provider", systemImage: "plus")
+                if !refreshRequired {
+                    Section {
+                        NavigationLink {
+                            AdministrationXMLTVGuideEditor(client: client, isCurrent: isCurrent) { revision += 1 }
+                        } label: {
+                            Label("Add XMLTV provider", systemImage: "plus")
+                        }
+                        .accessibilityIdentifier("admin.livetv.guide.add")
                     }
-                    .accessibilityIdentifier("admin.livetv.guide.add")
                 }
             } else if let failure {
                 guideErrorLabel(failure)
@@ -315,13 +369,83 @@ struct AdministrationJellyfinGuideDataView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Refresh", systemImage: "arrow.clockwise") { revision += 1 }
-                    .disabled(!isCurrent())
+                    .disabled(!isCurrent() || removal != nil)
             }
         }
+        .disabled(removal != nil)
+        .alert("Delete guide provider", isPresented: $confirmingRemoval, presenting: removalCandidate) { provider in
+            Button("Cancel", role: .cancel) { removalCandidate = nil }
+            Button("Delete", role: .destructive) { remove(provider) }
+        } message: { provider in
+            let source = provider.displaySource.isEmpty ? "XMLTV" : provider.displaySource
+            Text("Delete \(source) from this server?")
+        }
         .task(id: revision) { await loadInventory() }
+        .onDisappear { removal?.cancel() }
         #if os(iOS)
         .refreshable { await loadInventory() }
         #endif
+    }
+
+    private func editableProvider(_ provider: AdministrationJellyfinGuideProvider, seed: AdministrationXMLTVGuideSeed) -> some View {
+        NavigationLink {
+            AdministrationXMLTVGuideEditor(client: client, initial: seed, isCurrent: isCurrent) { revision += 1 }
+        } label: {
+            providerLabel(provider)
+        }
+        .accessibilityIdentifier("admin.livetv.guide.edit.\(provider.id)")
+        #if os(iOS)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            removalAction(provider).tint(.red)
+        }
+        #else
+        .contextMenu {
+            removalAction(provider, role: .destructive)
+        }
+        #endif
+    }
+
+    private func removalAction(_ provider: AdministrationJellyfinGuideProvider, role: ButtonRole? = nil) -> some View {
+        Button(role: role) {
+            guard isCurrent(), removal == nil, !refreshRequired else { return }
+            removalCandidate = provider
+            confirmingRemoval = true
+        } label: {
+            Label("Delete guide provider", systemImage: "trash")
+        }
+        .accessibilityIdentifier("admin.livetv.guide.delete.\(provider.id)")
+    }
+
+    private func remove(_ provider: AdministrationJellyfinGuideProvider) {
+        removalCandidate = nil
+        guard isCurrent(), removal == nil, !refreshRequired, let inventory,
+              inventory.xmltvSeed(for: provider) != nil else { return }
+        inventoryLoadGeneration += 1
+        failure = nil
+        removal = Task {
+            defer { removal = nil }
+            do {
+                let remaining = try await client.removeJellyfinXMLTVGuideProvider(provider, isCurrent: isCurrent)
+                guard !Task.isCancelled, isCurrent() else { return }
+                self.inventory = remaining
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                if administrationLiveTVAccessDenied(error) {
+                    self.inventory = nil
+                    failure = "Administrator Access Required"
+                } else if case AdministrationConfigurationError.changed = error {
+                    refreshRequired = true
+                    failure = "Guide provider changed on the server"
+                } else if case AdministrationJellyfinGuideError.removalUnconfirmed = error {
+                    refreshRequired = true
+                    failure = AdministrationJellyfinGuideError.removalUnconfirmed.description
+                } else {
+                    failure = "Could not remove guide provider"
+                }
+            }
+        }
     }
 
     private func providerLabel(_ provider: AdministrationJellyfinGuideProvider) -> some View {
@@ -346,16 +470,19 @@ struct AdministrationJellyfinGuideDataView: View {
     }
 
     private func loadInventory() async {
-        guard isCurrent() else { return }
+        guard isCurrent(), removal == nil else { return }
+        inventoryLoadGeneration += 1
+        let generation = inventoryLoadGeneration
         do {
             let loaded = try await client.jellyfinGuideDataInventory(isCurrent: isCurrent)
-            guard !Task.isCancelled, isCurrent() else { return }
+            guard !Task.isCancelled, isCurrent(), generation == inventoryLoadGeneration else { return }
             inventory = loaded
+            refreshRequired = false
             failure = nil
         } catch is CancellationError {
             return
         } catch {
-            guard !Task.isCancelled, isCurrent() else { return }
+            guard !Task.isCancelled, isCurrent(), generation == inventoryLoadGeneration else { return }
             inventory = nil
             failure = administrationLiveTVAccessDenied(error) ? "Administrator Access Required" : "Could not load guide data providers"
         }

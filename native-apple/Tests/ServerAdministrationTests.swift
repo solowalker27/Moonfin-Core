@@ -1713,6 +1713,167 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testJellyfinXMLTVRemovalTargetsTheExactProviderAndReadsBackTheRemainingPeer() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let providers = "/media/LiveTv/ListingProviders"
+        let chosen = "guide+& exact"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            let calls = await trace.record(request)
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"): return Self.adminPolicy
+            case ("GET", config):
+                let peer = ["Id": "another", "Type": "xmltv", "Path": "/same.xml"]
+                let selected = ["Id": chosen, "Type": "xmltv", "Path": "/same.xml"]
+                let entries = calls.contains("DELETE \(providers)") ? [peer] : [selected, peer]
+                return try JSONSerialization.data(withJSONObject: ["ListingProviders": entries])
+            case ("DELETE", providers):
+                let components = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)
+                XCTAssertEqual(components?.queryItems, [URLQueryItem(name: "id", value: chosen)])
+                XCTAssertEqual(components?.percentEncodedQuery, "id=guide%2B%26%20exact")
+                XCTAssertNil(request.httpBody)
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+
+        let inventory = try await client.jellyfinGuideDataInventory()
+        XCTAssertEqual(inventory.providers.map(\.displaySource), ["/same.xml", "/same.xml"])
+        let selected = try XCTUnwrap(inventory.providers.first)
+        let remaining = try await client.removeJellyfinXMLTVGuideProvider(selected)
+        XCTAssertEqual(remaining.providers.map(\.id), ["another"])
+        let calls = await trace.paths
+        XCTAssertEqual(calls, [
+            "GET /media/Users/Me", "GET \(config)",
+            "GET /media/Users/Me", "GET \(config)",
+            "GET /media/Users/Me", "DELETE \(providers)",
+            "GET /media/Users/Me", "GET \(config)",
+        ])
+    }
+
+    func testJellyfinXMLTVRemovalRejectsRevokedRetiredReplacedAndDuplicateSelections() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let providers = "/media/LiveTv/ListingProviders"
+        for scenario in ["revoked", "retired", "replaced", "duplicate", "missing"] {
+            let trace = EncodingConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(config)" }.count
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if scenario == "revoked", reads == 2 {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", config):
+                    var rows = [["Id": "selected", "Type": "xmltv", "Path": "/source.xml"]]
+                    if reads == 2 {
+                        switch scenario {
+                        case "retired": await scope.retire()
+                        case "replaced": rows[0]["Path"] = "/replacement.xml"
+                        case "duplicate": rows.append(rows[0])
+                        case "missing": rows = []
+                        default: break
+                        }
+                    }
+                    return try JSONSerialization.data(withJSONObject: ["ListingProviders": rows])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let initial = try await client.jellyfinGuideDataInventory(isCurrent: { scope.current })
+            let selected = try XCTUnwrap(initial.providers.first)
+            do {
+                _ = try await client.removeJellyfinXMLTVGuideProvider(selected, isCurrent: { scope.current })
+                XCTFail("Removal requires the same authorized XMLTV provider: \(scenario).")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["replaced", "duplicate", "missing"].contains(scenario))
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains("DELETE \(providers)"))
+        }
+    }
+
+    func testJellyfinXMLTVRemovalReconcilesUncertainRepliesWithoutAnotherDelete() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let providers = "/media/LiveTv/ListingProviders"
+        for scenario in ["still-present", "lost-response", "malformed-inventory", "readback-unavailable"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"): return Self.adminPolicy
+                case ("GET", config):
+                    if calls.contains("DELETE \(providers)") {
+                        switch scenario {
+                        case "lost-response": return Data(#"{"ListingProviders":[]}"#.utf8)
+                        case "malformed-inventory": return Data(#"{}"#.utf8)
+                        case "readback-unavailable": throw URLError(.cannotConnectToHost)
+                        default: break
+                        }
+                    }
+                    return Data(#"{"ListingProviders":[{"Id":"selected","Type":"xmltv","Path":"/source.xml"}]}"#.utf8)
+                case ("DELETE", providers):
+                    if scenario == "lost-response" { throw URLError(.timedOut) }
+                    return Data()
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let initial = try await client.jellyfinGuideDataInventory()
+            let selected = try XCTUnwrap(initial.providers.first)
+            do {
+                let remaining = try await client.removeJellyfinXMLTVGuideProvider(selected)
+                XCTAssertEqual(scenario, "lost-response")
+                XCTAssertTrue(remaining.providers.isEmpty)
+            } catch AdministrationJellyfinGuideError.removalUnconfirmed {
+                XCTAssertNotEqual(scenario, "lost-response")
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "DELETE \(providers)" }.count, 1)
+            XCTAssertEqual(calls.filter { $0 == "GET \(config)" }.count, 3)
+        }
+    }
+
+    func testXMLTVRemovalRejectsEmbyAndOtherGuideTypesBeforeTransport() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let trace = EncodingConfigurationTrace()
+        let jellyfin = makeClient(kind: .jellyfin) { request in
+            await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/Me": return Self.adminPolicy
+            case config:
+                return Data(#"{"ListingProviders":[{"Id":"xmltv","Type":"xmltv","Path":"/media.xml"},{"Id":"sd","Type":"SchedulesDirect"}]}"#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let inventory = try await jellyfin.jellyfinGuideDataInventory()
+        let unsupported = try XCTUnwrap(inventory.providers.last)
+        do {
+            _ = try await jellyfin.removeJellyfinXMLTVGuideProvider(unsupported)
+            XCTFail("A different guide type must not use the XMLTV removal action.")
+        } catch AdministrationConfigurationError.unsupported {}
+        let calls = await trace.paths
+        XCTAssertEqual(calls, ["GET /media/Users/Me", "GET \(config)"])
+
+        let forbidden = EncodingConfigurationTrace()
+        let emby = makeClient(kind: .emby) { request in
+            await forbidden.record(request)
+            throw MediaServerError.invalidResponse
+        }
+        do {
+            let selected = try XCTUnwrap(inventory.providers.first)
+            _ = try await emby.removeJellyfinXMLTVGuideProvider(selected)
+            XCTFail("Emby must not issue Jellyfin guide deletion.")
+        } catch AdministrationConfigurationError.unsupported {}
+        let embyCalls = await forbidden.paths
+        XCTAssertTrue(embyCalls.isEmpty)
+    }
+
     func testJellyfinGuideFileBrowserUsesExactDirectoryAndReadOnlyFileValidation() async throws {
         let drives = "/media/Environment/Drives"
         let contents = "/media/Environment/DirectoryContents"

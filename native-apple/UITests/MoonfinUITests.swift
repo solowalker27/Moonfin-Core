@@ -2140,6 +2140,114 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinXMLTVRemovalConfirmsExactProviderAndRequiresReadback() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_GUIDE_REMOVAL_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable XMLTV guide removal fixture.")
+        }
+        struct RemovalReceipt: Decodable {
+            struct Provider: Decodable {
+                let id: String
+
+                enum CodingKeys: String, CodingKey { case id = "Id" }
+            }
+
+            let reads: Int
+            let deletes: [String]
+            let providers: [Provider]
+            let rejected: [String]
+            let posts: [Provider]
+            let otherWrites: [Receipt.Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("guide-removal-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> RemovalReceipt {
+            try JSONDecoder().decode(RemovalReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["admin.livetv.guide"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Guide Data Providers"].waitForExistence(timeout: 10))
+        let first = app.buttons["admin.livetv.guide.edit.xmltv-one"].firstMatch
+        let peer = app.buttons["admin.livetv.guide.edit.xmltv-peer"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertTrue(peer.exists)
+        let alert = app.alerts["Delete guide provider"].firstMatch
+
+        @MainActor
+        func openRemoval(_ item: XCUIElement, id: String, path: String) {
+            item.swipeLeft()
+            let action = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                "admin.livetv.guide.delete.\(id)", "Delete guide provider")).firstMatch
+            guard action.waitForExistence(timeout: 10) else {
+                return XCTFail("A saved XMLTV provider should offer an explicit deletion action.")
+            }
+            tap(action, in: app)
+            XCTAssertTrue(alert.waitForExistence(timeout: 10))
+            XCTAssertTrue(alert.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", path)).firstMatch.exists)
+        }
+        let confirm = alert.buttons["Delete"].firstMatch
+        let refresh = app.buttons["Refresh"].firstMatch
+
+        let before = try await state()
+        openRemoval(first, id: "xmltv-one", path: "/srv/selected.xml")
+        tap(alert.buttons["Cancel"].firstMatch, in: app)
+        XCTAssertTrue(first.exists && peer.exists)
+        let canceled = try await state()
+        XCTAssertEqual(canceled.reads, before.reads)
+        XCTAssertTrue(canceled.deletes.isEmpty)
+
+        openRemoval(first, id: "xmltv-one", path: "/srv/selected.xml")
+        tap(confirm, in: app)
+        for _ in 0..<48 where first.exists { try await Task.sleep(for: .milliseconds(250)) }
+        XCTAssertFalse(first.exists)
+        XCTAssertTrue(peer.exists)
+        let confirmed = try await state()
+        XCTAssertEqual(confirmed.reads, before.reads + 2)
+        XCTAssertEqual(confirmed.deletes, ["xmltv-one"])
+        XCTAssertEqual(confirmed.providers.map(\.id), ["xmltv-peer"])
+
+        openRemoval(peer, id: "xmltv-peer", path: "/srv/peer.xml")
+        _ = try await request("replace-peer")
+        tap(confirm, in: app)
+        XCTAssertTrue(app.staticTexts["Guide provider changed on the server"].waitForExistence(timeout: 10))
+        let replaced = try await state()
+        XCTAssertEqual(replaced.deletes, ["xmltv-one"])
+
+        tap(refresh, in: app)
+        XCTAssertTrue(peer.waitForExistence(timeout: 10))
+        openRemoval(peer, id: "xmltv-peer", path: "/srv/replacement.xml")
+        _ = try await request("unconfirmed")
+        tap(confirm, in: app)
+        XCTAssertTrue(app.staticTexts["The server did not confirm the guide provider removal. Refresh the list before trying again."].waitForExistence(timeout: 10))
+        let uncertain = try await state()
+        XCTAssertEqual(uncertain.deletes, ["xmltv-one", "xmltv-peer"])
+        XCTAssertEqual(uncertain.providers.map(\.id), ["xmltv-peer"])
+
+        tap(refresh, in: app)
+        XCTAssertTrue(peer.waitForExistence(timeout: 10))
+        openRemoval(peer, id: "xmltv-peer", path: "/srv/replacement.xml")
+        let beforeRevocation = try await state()
+        _ = try await request("revoke")
+        tap(confirm, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.deletes, beforeRevocation.deletes)
+        XCTAssertEqual(denied.reads, beforeRevocation.reads)
+        XCTAssertTrue(denied.rejected.isEmpty && denied.posts.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinXMLTVServerFilePickerStagesOnlyAValidatedReadableFile() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_GUIDE_FILE_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
