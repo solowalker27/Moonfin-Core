@@ -302,8 +302,9 @@ struct LiveTVGuideView: View {
     @State private var error: String?
     @State private var guideChannels: [LiveTVItem]?
     @State private var loadedLineupRevision: Int?
-    @State private var gapChannelID: String?
-    @State private var gapError: String?
+    @State private var favoritesOnly = false
+    @State private var channelWatch: ChannelWatch?
+    @State private var watchError: String?
     @AppStorage(LiveTVChannelSortPreferences.storageKey) private var channelSortData = Data()
 
     private var channelSort: LiveTVChannelSort {
@@ -322,6 +323,19 @@ struct LiveTVGuideView: View {
         let cells: [String: [LiveTVGuideCell]]
     }
 
+    private struct ChannelWatch: Equatable {
+        let channelID: String
+        var refreshIfUnavailable = false
+    }
+
+    private var allowsGuideRead: Bool { authorizesChannelWatch?() != false }
+
+    private var visiblePage: Page? {
+        guard let page, page.window == window,
+              !favoritesOnly || loadedLineupRevision == lineupRevision else { return nil }
+        return page
+    }
+
     #if os(tvOS)
     private let labelWidth: CGFloat = 240
     private let columnWidth: CGFloat = 224
@@ -337,22 +351,23 @@ struct LiveTVGuideView: View {
     var body: some View {
         VStack(spacing: 0) {
             PickerRow(window: $window)
-            if let page, page.window == window {
-                if page.channels.isEmpty {
-                    ContentUnavailableView("No Live TV Channels", systemImage: "tv")
-                } else {
-                    ScrollView([.horizontal, .vertical]) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            timelineHeader(window: page.window)
-                            ForEach(channelSort.ordered(page.channels)) { channel in
-                                channelRow(channel, cells: page.cells[channel.id] ?? [])
-                            }
-                        }
-                        .overlay(alignment: .topLeading) { nowLine(in: page.window) }
-                        .padding(.horizontal)
-                        .padding(.bottom)
-                    }
+            #if os(iOS)
+            if allowsGuideRead {
+                Picker("Channels", selection: $favoritesOnly) {
+                    Text("All").tag(false)
+                    Text("Favorites").tag(true)
                 }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("liveGuide.filter")
+                .disabled(channelWatch != nil)
+                .padding(.horizontal)
+                .padding(.bottom, 8)
+            }
+            #endif
+            if !allowsGuideRead {
+                ContentUnavailableView("Guide Unavailable", systemImage: "tv")
+            } else if let page = visiblePage {
+                schedule(page)
             } else if let error {
                 ContentUnavailableView {
                     Label("Guide Unavailable", systemImage: "tv")
@@ -392,23 +407,28 @@ struct LiveTVGuideView: View {
                                lineupRevision: lineupRevision)) {
             await load(window, refreshChannels: loadedLineupRevision != lineupRevision)
         }
-        .task(id: gapChannelID) {
-            guard let selected = gapChannelID, let authorizesChannelWatch else { return }
-            defer { gapChannelID = nil }
-            let action = LiveTVGuideProgramWatch(channelID: selected, authorized: authorizesChannelWatch, tune: tune)
+        .task(id: channelWatch) {
+            guard let selection = channelWatch, let authorizesChannelWatch else { return }
+            defer { channelWatch = nil }
+            let action = LiveTVGuideProgramWatch(channelID: selection.channelID,
+                                                 authorized: authorizesChannelWatch, tune: tune)
             do {
                 try await action.watchChannel(in: client.channels)
             } catch where Task.isCancelled {
                 return
             } catch {
-                gapError = error.localizedDescription
+                if selection.refreshIfUnavailable, error as? LiveTVGuideProgramWatch.Unavailable == .channel {
+                    loadedLineupRevision = nil
+                    await load(window, refreshChannels: true)
+                }
+                if !Task.isCancelled { watchError = error.localizedDescription }
             }
         }
         .alert("Live TV Channel", isPresented: Binding(
-            get: { gapError != nil }, set: { if !$0 { gapError = nil } }
+            get: { watchError != nil }, set: { if !$0 { watchError = nil } }
         )) {
-            Button("OK", role: .cancel) { gapError = nil }
-        } message: { Text(gapError ?? "") }
+            Button("OK", role: .cancel) { watchError = nil }
+        } message: { Text(watchError ?? "") }
         #if os(tvOS)
         .background {
             if let onFocusedDetailsChanged {
@@ -443,6 +463,28 @@ struct LiveTVGuideView: View {
     }
     #endif
 
+    @ViewBuilder
+    private func schedule(_ page: Page) -> some View {
+        let channels = LiveTVChannelLineup.visible(channelSort.ordered(page.channels),
+                                                  query: "", favoritesOnly: favoritesOnly)
+        if channels.isEmpty {
+            ContentUnavailableView(favoritesOnly && !page.channels.isEmpty ? "No Favorite Channels" : "No Live TV Channels",
+                                   systemImage: "tv")
+        } else {
+            ScrollView([.horizontal, .vertical]) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    timelineHeader(window: page.window)
+                    ForEach(channels) { channel in
+                        channelRow(channel, cells: page.cells[channel.id] ?? [])
+                    }
+                }
+                .overlay(alignment: .topLeading) { nowLine(in: page.window) }
+                .padding(.horizontal)
+                .padding(.bottom)
+            }
+        }
+    }
+
     private func timelineHeader(window: LiveTVGuideWindow) -> some View {
         HStack(spacing: 0) {
             Text("Channel")
@@ -461,7 +503,13 @@ struct LiveTVGuideView: View {
 
     private func channelRow(_ channel: LiveTVItem, cells: [LiveTVGuideCell]) -> some View {
         HStack(spacing: 0) {
-            Button { tune(channel) } label: {
+            Button {
+                if favoritesOnly, authorizesChannelWatch != nil {
+                    channelWatch = ChannelWatch(channelID: channel.id, refreshIfUnavailable: true)
+                } else {
+                    tune(channel)
+                }
+            } label: {
                 Text(channel.label)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(2)
@@ -472,6 +520,7 @@ struct LiveTVGuideView: View {
             #if os(tvOS)
             .focused($focusedTarget, equals: .channel(channel.id))
             #endif
+            .disabled(channelWatch != nil)
             .accessibilityHint("Watch live")
             .accessibilityIdentifier("liveGuide.channel." + channel.id)
             .accessibilityAddTraits(currentChannelID == channel.id ? .isSelected : [])
@@ -526,14 +575,14 @@ struct LiveTVGuideView: View {
             if width > 58 { Text("No Program").font(.caption).foregroundStyle(.secondary).padding(5) }
         }
         if authorizesChannelWatch != nil, !channel.id.isEmpty {
-            Button { gapChannelID = channel.id } label: {
+            Button { channelWatch = ChannelWatch(channelID: channel.id) } label: {
                 label.contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             #if os(tvOS)
             .focused($focusedTarget, equals: .cell(channelID: channel.id, start: cell.start, programID: nil))
             #endif
-            .disabled(gapChannelID != nil)
+            .disabled(channelWatch != nil)
             .accessibilityLabel(Text(channel.label))
             .accessibilityValue(Text("No Program"))
             .accessibilityHint("Watch Channel Live")
@@ -558,6 +607,7 @@ struct LiveTVGuideView: View {
     }
 
     private func load(_ requested: LiveTVGuideWindow, refreshChannels: Bool = false) async {
+        guard allowsGuideRead else { return }
         error = nil
         do {
             let channels: [LiveTVItem]
@@ -566,9 +616,11 @@ struct LiveTVGuideView: View {
             } else {
                 channels = try await client.channels()
             }
+            try Task.checkCancellation()
+            guard allowsGuideRead else { return }
             let programs = try await client.guide(channelIDs: channels.map(\.id), in: requested)
             try Task.checkCancellation()
-            guard window == requested else { return }
+            guard window == requested, allowsGuideRead else { return }
             let byChannel = Dictionary(grouping: programs) { $0.channelID ?? "" }
             guideChannels = channels
             loadedLineupRevision = lineupRevision

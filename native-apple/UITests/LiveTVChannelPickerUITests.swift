@@ -549,6 +549,182 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
+    func testGuideFiltersConfirmedFavoritesAndKeepsThePlayingChannel() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_FILTER_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the scoped favorite filter and rolling HLS fixture.")
+        }
+        continueAfterFailure = false
+        let app = launchChannel(provider: "Jellyfin", address: address)
+        let filter = app.segmentedControls["liveGuide.filter"]
+        let all = filter.buttons["All"]
+        let favorites = filter.buttons["Favorites"]
+        let alpha = app.buttons["liveGuide.channel.alpha"]
+        let beta = app.buttons["liveGuide.channel.beta"]
+        let current = app.buttons["playback.guide.current"]
+        let favorite = app.buttons["playback.guide.favoriteChannel"]
+        let refresh = app.buttons["playback.guide.refreshFavorite"]
+        let alphaTuner = ["prepare:alpha", "start:alpha"]
+
+        func changeFixture(_ action: String) async throws {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+
+        func selectFilter(_ option: XCUIElement) {
+            XCTAssertTrue(option.wait(for: \.isHittable, toEqual: true, timeout: 8), app.debugDescription)
+            for _ in 0..<2 where !option.isSelected {
+                let viewport = app.frame
+                let frame = option.frame
+                XCTAssertTrue(viewport.contains(CGPoint(x: frame.midX, y: frame.midY)), app.debugDescription)
+                let origin = app.coordinate(withNormalizedOffset: .zero)
+                origin.withOffset(CGVector(dx: frame.midX - viewport.minX, dy: frame.midY - viewport.minY)).tap()
+                if option.wait(for: \.isSelected, toEqual: true, timeout: 2) { return }
+            }
+            XCTAssertTrue(option.isSelected, app.debugDescription)
+        }
+
+        func checkAlphaGuide() {
+            XCTAssertTrue(alpha.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(alpha.isSelected)
+            XCTAssertTrue(current.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(current.label.contains("Alpha Program"))
+        }
+
+        func returnToGuide() {
+            tap(app.navigationBars["Beta Upcoming"].buttons["BackButton"])
+            XCTAssertTrue(filter.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        tapVisibleLivePlaybackButton("playback.liveGuide", in: app)
+        checkAlphaGuide()
+        XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(filter.waitForExistence(timeout: 6),
+                      "The program guide should show All and Favorites as separate filters. \(app.debugDescription)")
+        XCTAssertTrue(all.isSelected)
+        let initial = try await state(url)
+        let initialWindows = try XCTUnwrap(initial.guideWindows)
+        XCTAssertEqual(initialWindows.map(\.channels), [["alpha", "beta"]])
+
+        selectFilter(favorites)
+        XCTAssertTrue(favorites.isSelected)
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 6), app.debugDescription)
+        checkAlphaGuide()
+        selectFilter(all)
+        XCTAssertTrue(beta.waitForExistence(timeout: 6), app.debugDescription)
+        let afterFilters = try await state(url)
+        XCTAssertEqual(afterFilters.guideWindows, initialWindows)
+        XCTAssertEqual(afterFilters.lifecycle, alphaTuner)
+        XCTAssertTrue(afterFilters.favoriteChanges.isEmpty)
+
+        openBetaUpcoming(in: app)
+        XCTAssertTrue(app.staticTexts["Description for the next program."].exists)
+        XCTAssertTrue(favorite.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(favorite.label, "Favorite Channel")
+        try await changeFixture("hold-favorite-readback")
+        tap(favorite)
+        XCTAssertTrue(refresh.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(favorite.exists)
+        var pending = try await state(url)
+        for _ in 0..<40 where (pending.favoriteReadbackFailures ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            pending = try await state(url)
+        }
+        XCTAssertEqual(pending.favoriteChanges, ["+beta"])
+        XCTAssertGreaterThan(pending.favoriteReadbackFailures ?? 0, 0)
+        XCTAssertEqual(pending.guideWindows, initialWindows)
+        XCTAssertEqual(pending.lifecycle, alphaTuner)
+        XCTAssertTrue(refresh.wait(for: \.isEnabled, toEqual: true, timeout: 8), app.debugDescription)
+
+        try await changeFixture("release-favorite-readback")
+        tap(refresh)
+        XCTAssertTrue(favorite.wait(for: \.label, toEqual: "Unfavorite Channel", timeout: 8), app.debugDescription)
+        returnToGuide()
+        selectFilter(favorites)
+        XCTAssertTrue(favorites.isSelected)
+        XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
+        checkAlphaGuide()
+        let confirmed = try await state(url)
+        let confirmedWindows = try XCTUnwrap(confirmed.guideWindows)
+        XCTAssertGreaterThan(confirmedWindows.count, initialWindows.count)
+        XCTAssertTrue(confirmedWindows.allSatisfy { $0 == initialWindows[0] })
+        XCTAssertEqual(confirmed.favoriteChanges, ["+beta"])
+        let filteredGuide = XCTAttachment(screenshot: app.screenshot())
+        filteredGuide.name = "Confirmed favorites while Alpha plays"
+        filteredGuide.lifetime = .keepAlways
+        add(filteredGuide)
+
+        openBetaUpcoming(in: app)
+        XCTAssertTrue(app.staticTexts["Description for the next program."].exists)
+        returnToGuide()
+        XCTAssertTrue(favorites.isSelected)
+        let grid = app.scrollViews.containing(.button, identifier: "liveGuide.channel.beta").firstMatch
+        for _ in 0..<4 where !beta.isHittable { grid.swipeRight() }
+        XCTAssertTrue(beta.isHittable, app.debugDescription)
+        try await changeFixture("revoke-beta")
+        tap(beta)
+        let revoked = app.alerts["Live TV Channel"]
+        XCTAssertTrue(revoked.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(revoked.staticTexts["This channel is no longer available."].exists)
+        tap(revoked.buttons["OK"])
+        XCTAssertTrue(favorites.isSelected)
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 8), app.debugDescription)
+        let refreshed = try await state(url)
+        XCTAssertEqual(refreshed.guideWindows?.last?.channels, ["alpha"])
+        XCTAssertEqual(refreshed.guideWindows?.last?.start, initialWindows[0].start)
+        XCTAssertEqual(refreshed.guideWindows?.last?.end, initialWindows[0].end)
+        XCTAssertEqual(refreshed.lifecycle, alphaTuner)
+        tap(app.buttons["playback.guide.close"])
+        tapVisibleLivePlaybackButton("playback.liveGuide", in: app)
+        checkAlphaGuide()
+        XCTAssertTrue(all.isSelected)
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 6), app.debugDescription)
+        selectFilter(favorites)
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 6), app.debugDescription)
+        let afterRevocation = try await state(url)
+        let reopenedWindow = try XCTUnwrap(afterRevocation.guideWindows?.last)
+        XCTAssertEqual(reopenedWindow.channels, ["alpha"])
+        let start = try Date.ISO8601FormatStyle().parse(reopenedWindow.start)
+        let end = try Date.ISO8601FormatStyle().parse(reopenedWindow.end)
+        XCTAssertEqual(end.timeIntervalSince(start), 3 * 3600)
+        XCTAssertEqual(afterRevocation.favoriteChanges, ["+beta"])
+        XCTAssertEqual(afterRevocation.lifecycle, alphaTuner)
+
+        try await changeFixture("restore-beta")
+        tap(app.buttons["playback.guide.close"])
+        tapVisibleLivePlaybackButton("playback.liveGuide", in: app)
+        checkAlphaGuide()
+        selectFilter(favorites)
+        XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
+        openBetaUpcoming(in: app)
+        XCTAssertTrue(favorite.wait(for: \.label, toEqual: "Unfavorite Channel", timeout: 8), app.debugDescription)
+        tap(favorite)
+        XCTAssertTrue(favorite.wait(for: \.label, toEqual: "Favorite Channel", timeout: 8), app.debugDescription)
+        returnToGuide()
+        XCTAssertTrue(favorites.isSelected)
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 8), app.debugDescription)
+        selectFilter(all)
+        XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
+        checkAlphaGuide()
+
+        tap(app.buttons["playback.guide.close"])
+        tapVisibleLivePlaybackButton("playback-close", in: app)
+        var final = try await state(url)
+        for _ in 0..<50 where final.lifecycle.last != "close:alpha" {
+            try await Task.sleep(for: .milliseconds(100))
+            final = try await state(url)
+        }
+        XCTAssertEqual(final.lifecycle, alphaTuner + ["stop:alpha", "close:alpha"])
+        XCTAssertEqual(final.favoriteChanges, ["+beta", "-beta"])
+        XCTAssertGreaterThan(final.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(final.media["beta"], 0)
+        XCTAssertEqual(final.recordingWrites, 0)
+        XCTAssertEqual(final.invalidRequests, 0)
+    }
+
+    @MainActor
     func testEmptyGuideCellWatchesOnlyItsExactAuthorizedChannel() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_GAP_URL"],
               let url = URL(string: address), url.host() == "127.0.0.1" else {
@@ -1023,6 +1199,13 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let recordingWrites: Int?
         let guideCancellation: GuideCancellationReceipt?
         let favoriteReadbackFailures: Int?
+        let guideWindows: [GuideWindowReceipt]?
+    }
+
+    private struct GuideWindowReceipt: Decodable, Equatable {
+        let channels: [String]
+        let start: String
+        let end: String
     }
 
     private struct GuideCancellationReceipt: Decodable {

@@ -125,6 +125,21 @@ class Fixture(DVR["Fixture"]):
                 ):
                     return self.reject()
                 with self.server.lock:
+                    if self.server.guide_filter and "EnableTotalRecordCount" not in query:
+                        start = query.get("MinEndDate", [""])[0]
+                        end = query.get("MaxStartDate", [""])[0]
+                        try:
+                            start_time = datetime.fromisoformat(start.replace("Z", "+00:00"))
+                            end_time = datetime.fromisoformat(end.replace("Z", "+00:00"))
+                            duration = end_time - start_time
+                        except ValueError:
+                            self.server.state["invalidRequests"] += 1
+                            return self.reply(422)
+                        if duration == timedelta(hours=3):
+                            if "beta" in channels and not self.server.beta_in_lineup:
+                                self.server.state["invalidRequests"] += 1
+                                return self.reply(422)
+                            self.server.state["guideWindows"].append(dict(channels=channels, start=start, end=end))
                     if self.server.guide_gaps:
                         # Alpha has no timetable. Beta has a future airing after a real gap.
                         rows = (
@@ -338,6 +353,7 @@ def main():
     parser.add_argument("--player-order", choices=["iphone", "tvos"])
     parser.add_argument("--guide-cancel", action="store_true")
     parser.add_argument("--guide-favorite", action="store_true")
+    parser.add_argument("--guide-filter", action="store_true")
     parser.add_argument("--guide-gaps", action="store_true")
     parser.add_argument("--guide-focus", action="store_true")
     args = parser.parse_args()
@@ -347,7 +363,8 @@ def main():
         with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
             server.provider = args.provider
             server.guide_cancel = args.guide_cancel
-            server.guide_favorite = args.guide_favorite
+            server.guide_favorite = args.guide_favorite or args.guide_filter
+            server.guide_filter = args.guide_filter
             server.guide_gaps = args.guide_gaps
             server.guide_focus = args.guide_focus
             server.gap_beta_replaced = False
@@ -378,8 +395,10 @@ def main():
                     start=server.start.isoformat(), end=server.end.isoformat(),
                     upcomingEnd=(server.end + timedelta(hours=1)).isoformat(),
                 )
-            if args.guide_favorite:
+            if server.guide_favorite:
                 server.state["favoriteReadbackFailures"] = 0
+            if server.guide_filter:
+                server.state["guideWindows"] = []
             if args.guide_cancel:
                 server.state["guideCancellation"] = dict(
                     timerIDs=[GUIDE_TIMER, GUIDE_OTHER_TIMER], seriesIDs=[GUIDE_SERIES], deleteAttempts=[]
