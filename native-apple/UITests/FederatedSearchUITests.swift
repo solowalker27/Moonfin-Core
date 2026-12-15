@@ -1655,9 +1655,17 @@ final class FederatedSearchUITests: XCTestCase {
         func enableListening() {
             tap(app.buttons["home.options"])
             tap(app.buttons["Edit Home"].firstMatch)
-            let form = app.collectionViews.containing(.switch, identifier: "home.activity.merge").firstMatch
             let listening = app.switches["home.row.builtin:resumeAudio"]
-            for _ in 0..<12 where !listening.isHittable { form.swipeUp() }
+            let collection = app.collectionViews.containing(.switch, identifier: "home.activity.merge").firstMatch
+            let form = collection.exists ? collection.frame : app.frame
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let x = form.minX + form.width * 0.6 - app.frame.minX
+            let upper = origin.withOffset(CGVector(dx: x, dy: form.minY + form.height * 0.36 - app.frame.minY))
+            let lower = origin.withOffset(CGVector(dx: x, dy: form.minY + form.height * 0.78 - app.frame.minY))
+            for _ in 0..<15 {
+                if listening.exists, form.insetBy(dx: 12, dy: 30).contains(CGPoint(x: listening.frame.midX, y: listening.frame.midY)) { break }
+                lower.press(forDuration: 0.08, thenDragTo: upper)
+            }
             XCTAssertTrue(listening.waitForExistence(timeout: 8), app.debugDescription)
             XCTAssertEqual(listening.value as? String, "0", app.debugDescription)
             for _ in 0..<3 where listening.value as? String != "1" {
@@ -1670,7 +1678,17 @@ final class FederatedSearchUITests: XCTestCase {
         tap(tab("Libraries", in: app))
         let merged = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
         if !merged.waitForExistence(timeout: 3) {
-            tap(app.buttons["catalog.libraries.scope"])
+            let scope = app.buttons["catalog.libraries.scope"]
+            if scope.exists {
+                tap(scope)
+            } else {
+                let overflow = app.navigationBars["Libraries"].buttons["TopOverflowBarButtonItem"]
+                tap(overflow)
+                let merge = app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch
+                if !merge.exists {
+                    tap(app.descendants(matching: .any)["Library Scope"].firstMatch)
+                }
+            }
             tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
         }
         tap(tab("Home", in: app))
@@ -2619,7 +2637,7 @@ final class FederatedSearchUITests: XCTestCase {
         let url = try fixtureURL()
         let app = launchChooser()
         signIn(on: url.appendingPathComponent("alpha"), with: app, usingPublicProfiles: usingPublicProfiles)
-        let settings = app.tabBars.buttons["Settings"].firstMatch
+        let settings = tab("Settings", in: app)
         for _ in 0..<4 where !settings.isHittable { app.swipeDown() }
         XCTAssertTrue(settings.isHittable, app.debugDescription)
         let settingsBar = app.navigationBars["Settings"]
@@ -2697,6 +2715,14 @@ final class FederatedSearchUITests: XCTestCase {
             if !profile.waitForExistence(timeout: 3) {
                 scrollTo(browse, in: app, aboveKeyboard: true)
                 browse.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)).tap()
+            }
+            let accountForm = app.collectionViews.containing(.textField, identifier: "login.address").firstMatch
+            if !profile.isHittable, accountForm.exists {
+                let start = accountForm.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.86))
+                let end = accountForm.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.50))
+                for _ in 0..<4 where !profile.isHittable {
+                    start.press(forDuration: 0.05, thenDragTo: end)
+                }
             }
             XCTAssertTrue(profile.waitForExistence(timeout: 10), app.debugDescription)
             tap(profile)

@@ -821,7 +821,7 @@ Run `python3 native-apple/Integration/run-home-listening-fixture.py` and pass th
 
 ## Federated Continue Listening
 
-Run `python3 native-apple/Integration/run-federated-listening-fixture.py` and set `TEST_RUNNER_MOONFIN_FEDERATED_FIXTURE_URL` to the printed loopback address. Set `TEST_RUNNER_MOONFIN_FEDERATED_LISTENING=1` for `FederatedSearchUITests/testFederatedContinueListeningOpensTheCurrentBookmarkOnlyOnItsAuthorizedOrigin`. The signed iPhone test uses two origins with colliding audio IDs, checks PIN cancellation and a denied origin, and plays the newer bookmark from the exact authorized source.
+Run `python3 native-apple/Integration/run-federated-listening-fixture.py` and set `TEST_RUNNER_MOONFIN_FEDERATED_FIXTURE_URL` to the printed loopback address. Set `TEST_RUNNER_MOONFIN_FEDERATED_LISTENING=1` for `FederatedSearchUITests/testFederatedContinueListeningOpensTheCurrentBookmarkOnlyOnItsAuthorizedOrigin`. The signed iPhone and iPad test uses two origins with colliding audio IDs, checks PIN cancellation and a denied origin, and plays the newer bookmark from the exact authorized source.
 
 ## Home On Now
 
