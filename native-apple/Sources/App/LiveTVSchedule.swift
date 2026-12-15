@@ -1,0 +1,365 @@
+import Foundation
+import SwiftUI
+
+struct ScheduledLiveTVRecording: Decodable, Hashable {
+    let id: String
+    let name: String?
+    let programID: String?
+    let seriesTimerID: String?
+    let channelID: String?
+    let channelName: String?
+    let status: String?
+    let startDate: String?
+    let endDate: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id = "Id", name = "Name", programID = "ProgramId", seriesTimerID = "SeriesTimerId"
+        case channelID = "ChannelId", channelName = "ChannelName", status = "Status"
+        case startDate = "StartDate", endDate = "EndDate"
+    }
+
+    var start: Date? { Self.timestamp(startDate) }
+    var end: Date? { Self.timestamp(endDate) }
+    var isCancelled: Bool { status == "Cancelled" }
+    var isRecording: Bool { status == "InProgress" }
+
+    private static func timestamp(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        return try? Date.ISO8601FormatStyle(includingFractionalSeconds: value.contains(".")).parse(value)
+    }
+
+    func isUpcoming(at now: Date) -> Bool {
+        guard start != nil, !isCancelled, status != "Completed", status != "Error" else { return false }
+        return end.map { $0 > now } ?? true
+    }
+
+    func isCancellable(at now: Date) -> Bool {
+        isUpcoming(at: now) && (endDate == nil || end != nil)
+    }
+
+    func matches(_ other: Self) -> Bool {
+        id.caseInsensitiveCompare(other.id) == .orderedSame && name == other.name && programID == other.programID &&
+            seriesTimerID == other.seriesTimerID && channelID == other.channelID && start == other.start &&
+            end == other.end && (end != nil || endDate == other.endDate)
+    }
+}
+
+private struct LiveTVScheduleResponse: Decodable {
+    let items: [ScheduledLiveTVRecording]
+    enum CodingKeys: String, CodingKey { case items = "Items" }
+}
+
+private struct LiveTVScheduleUser: Decodable {
+    struct Policy: Decodable {
+        let isAdministrator: Bool?
+        let isDisabled: Bool?
+        let canManageLiveTV: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case isAdministrator = "IsAdministrator", isDisabled = "IsDisabled", canManageLiveTV = "EnableLiveTvManagement"
+        }
+    }
+
+    let id: String
+    let policy: Policy?
+
+    enum CodingKeys: String, CodingKey { case id = "Id", policy = "Policy" }
+}
+
+private enum LiveTVScheduleCancellation {
+    case cancelled, changed(ScheduledLiveTVRecording), unconfirmed
+}
+
+extension LiveTVClient {
+    func timers() async throws -> [ScheduledLiveTVRecording] {
+        let request = try MediaServer(session: session).request(path: ["LiveTv", "Timers"], query: [
+            URLQueryItem(name: "UserId", value: session.userID)
+        ])
+        let response = try await scheduleResponse(for: request)
+        return try JSONDecoder().decode(LiveTVScheduleResponse.self, from: response.data).items
+    }
+
+    @MainActor
+    fileprivate func cancelScheduledRecording(
+        _ expected: ScheduledLiveTVRecording, isCurrent: () -> Bool
+    ) async throws -> LiveTVScheduleCancellation {
+        func requireCurrent() throws {
+            try Task.checkCancellation()
+            guard isCurrent() else { throw CancellationError() }
+        }
+
+        try requireCurrent()
+        try await requireScheduledRecordingManagement()
+        try requireCurrent()
+        guard let fresh = try await exactScheduledRecording(expected.id) else {
+            try requireCurrent()
+            return .cancelled
+        }
+        try requireCurrent()
+        guard expected.matches(fresh) else { return .changed(fresh) }
+        if fresh.isCancelled { return .cancelled }
+        guard fresh.isCancellable(at: .now) else { return .changed(fresh) }
+
+        let request = try cancellationRequest(expected.id, series: false)
+        do {
+            _ = try await scheduleResponse(for: request)
+        } catch MediaServerError.http(let status) where status < 500 && status != 404 {
+            throw MediaServerError.http(status)
+        } catch {
+            // A lost response may follow a committed cancellation. Read back once without replaying the DELETE.
+            try requireCurrent()
+        }
+
+        try requireCurrent()
+        let confirmed = try await exactScheduledRecording(expected.id)
+        try requireCurrent()
+        guard let confirmed else { return .cancelled }
+        guard expected.matches(confirmed) else { return .changed(confirmed) }
+        return confirmed.isCancelled ? .cancelled : .unconfirmed
+    }
+
+    private func requireScheduledRecordingManagement() async throws {
+        let accountPath = session.kind == .emby ? session.userID : "Me"
+        let request = try MediaServer(session: session).request(path: ["Users", accountPath])
+        let response = try await scheduleResponse(for: request)
+        let user = try JSONDecoder().decode(LiveTVScheduleUser.self, from: response.data)
+        guard user.id.caseInsensitiveCompare(session.userID) == .orderedSame,
+              let policy = user.policy, policy.isDisabled != true,
+              policy.canManageLiveTV == true || (session.kind == .jellyfin && policy.isAdministrator == true) else {
+            throw MediaServerError.http(403)
+        }
+    }
+
+    private func exactScheduledRecording(_ id: String) async throws -> ScheduledLiveTVRecording? {
+        let request = try MediaServer(session: session).request(path: ["LiveTv", "Timers", id])
+        let response: (data: Data, status: Int)
+        do {
+            response = try await scheduleResponse(for: request)
+        } catch MediaServerError.http(404) where session.kind == .emby {
+            return nil
+        }
+        if session.kind == .emby, response.status == 204, response.data.isEmpty {
+            return nil
+        }
+        let timer = try JSONDecoder().decode(ScheduledLiveTVRecording?.self, from: response.data)
+        if let timer, timer.id.caseInsensitiveCompare(id) != .orderedSame {
+            throw MediaServerError.invalidResponse
+        }
+        return timer
+    }
+
+    private func scheduleResponse(for request: URLRequest) async throws -> (data: Data, status: Int) {
+        guard let url = request.url, PlaybackHTTP.sameOrigin(url, session.baseURL) else {
+            throw MediaServerError.invalidURL
+        }
+        var request = request
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.httpShouldHandleCookies = false
+        let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+        defer { bytes.task.cancel() }
+        guard response.url == url else { throw MediaServerError.invalidResponse }
+        guard (200..<300).contains(response.statusCode) else { throw MediaServerError.http(response.statusCode) }
+        let data = try await withTaskCancellationHandler {
+            try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
+                                                  limit: 16 * 1024 * 1024, oversizedError: MediaServerError.invalidResponse)
+        } onCancel: {
+            bytes.task.cancel()
+        }
+        return (data, response.statusCode)
+    }
+}
+
+struct LiveTVScheduleView: View {
+    private struct Day: Identifiable {
+        let id: Date
+        let recordings: [ScheduledLiveTVRecording]
+    }
+
+    private struct Selection: Hashable {
+        let scope: HomeLiveTV.Scope
+        let recording: ScheduledLiveTVRecording
+    }
+
+    let client: LiveTVClient
+    @Environment(Accounts.self) private var accounts
+    @Environment(\.calendar) private var calendar
+    @Environment(\.locale) private var locale
+    @State private var loadedScope: HomeLiveTV.Scope?
+    @State private var recordings: [ScheduledLiveTVRecording]?
+    @State private var loadRevision = UUID()
+    @State private var loadError: String?
+    @State private var confirmation: Selection?
+    @State private var cancellation: Selection?
+    @State private var cancellationError: String?
+
+    private var scope: HomeLiveTV.Scope? { HomeLiveTV.scope(session: client.session, accounts: accounts) }
+
+    var body: some View {
+        List {
+            if let scope, loadedScope == scope {
+                if let recordings {
+                    schedule(recordings, scope: scope)
+                } else if let loadError {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(loadError).foregroundStyle(.secondary)
+                        Button("Try Again") { Task { await reload(scope) } }
+                    }
+                } else {
+                    ProgressView()
+                }
+            } else if scope != nil {
+                ProgressView()
+            }
+        }
+        .navigationTitle("Scheduled Recordings")
+        .task(id: scope) {
+            if let scope { await reload(scope) }
+        }
+        .task(id: cancellation) {
+            if let cancellation { await cancel(cancellation) }
+        }
+        .onChange(of: scope) { _, _ in
+            confirmation = nil
+            cancellation = nil
+            cancellationError = nil
+        }
+        .onDisappear {
+            confirmation = nil
+            cancellation = nil
+            loadRevision = UUID()
+        }
+        #if os(iOS)
+        .refreshable {
+            if let scope { await reload(scope) }
+        }
+        #endif
+        .confirmationDialog("Cancel Recording?", isPresented: Binding(
+            get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
+        ), titleVisibility: .visible, presenting: confirmation) { target in
+            Button("Cancel Recording", role: .destructive) {
+                guard scope == target.scope, cancellation == nil else { return }
+                loadRevision = UUID()
+                cancellation = target
+            }
+        } message: { target in
+            Text(target.recording.name ?? "")
+        }
+        .alert("Scheduled Recording", isPresented: Binding(
+            get: { cancellationError != nil }, set: { if !$0 { cancellationError = nil } }
+        )) {
+            Button("OK", role: .cancel) { cancellationError = nil }
+        } message: {
+            Text(cancellationError ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private func schedule(_ recordings: [ScheduledLiveTVRecording], scope: HomeLiveTV.Scope) -> some View {
+        let now = Date.now
+        let idCounts = Dictionary(grouping: recordings, by: { $0.id.lowercased() }).mapValues(\.count)
+        let upcoming = recordings.filter { timer in
+            !timer.id.isEmpty && idCounts[timer.id.lowercased()] == 1 && timer.isUpcoming(at: now)
+        }
+        let grouped = Dictionary(grouping: upcoming) { timer in
+            calendar.startOfDay(for: timer.start ?? now)
+        }
+        let days = grouped.map { Day(id: $0.key, recordings: $0.value) }.sorted { $0.id < $1.id }
+        if days.isEmpty {
+            ContentUnavailableView("No Scheduled Recordings", systemImage: "calendar")
+        }
+        ForEach(days) { day in
+            Section {
+                ForEach(day.recordings, id: \.id) { timer in
+                    Button {
+                        confirmation = Selection(scope: scope, recording: timer)
+                    } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 4) {
+                                if let name = timer.name, !name.isEmpty {
+                                    Text(name)
+                                } else {
+                                    Text("Scheduled Recording")
+                                }
+                                if let start = timer.start {
+                                    Text(start, format: .dateTime.hour().minute())
+                                        .foregroundStyle(.secondary)
+                                }
+                                if let channel = timer.channelName, !channel.isEmpty {
+                                    Text(channel)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .foregroundStyle(Color.primary)
+                        } icon: {
+                            Image(systemName: timer.isRecording ? "record.circle" : "calendar.badge.clock")
+                                .foregroundStyle(timer.isRecording ? Color.red : Color.accentColor)
+                        }
+                    }
+                    .disabled(cancellation != nil || !timer.isCancellable(at: now))
+                    .accessibilityIdentifier("liveTV.schedule.\(timer.id)")
+                }
+            } header: {
+                Text(dayLabel(day.id, now: now))
+            }
+        }
+    }
+
+    private func dayLabel(_ day: Date, now: Date) -> String {
+        let currentDay = calendar.startOfDay(for: now)
+        if let offset = calendar.dateComponents([.day], from: currentDay, to: day).day, (-1...1).contains(offset) {
+            let formatter = RelativeDateTimeFormatter()
+            formatter.calendar = calendar
+            formatter.locale = locale
+            formatter.dateTimeStyle = .named
+            return formatter.localizedString(from: DateComponents(day: offset)).capitalized(with: locale)
+        }
+        var format = Date.FormatStyle().weekday(.abbreviated).month(.abbreviated).day().locale(locale)
+        format.calendar = calendar
+        format.timeZone = calendar.timeZone
+        return day.formatted(format)
+    }
+
+    private func reload(_ expectedScope: HomeLiveTV.Scope) async {
+        guard scope == expectedScope, cancellation == nil else { return }
+        if loadedScope != expectedScope {
+            recordings = nil
+            loadedScope = expectedScope
+        }
+        let revision = UUID()
+        loadRevision = revision
+        loadError = nil
+        do {
+            let loaded = try await client.timers()
+            guard !Task.isCancelled, scope == expectedScope, loadRevision == revision else { return }
+            recordings = loaded
+        } catch {
+            guard !Task.isCancelled, scope == expectedScope, loadRevision == revision else { return }
+            loadError = error.localizedDescription
+        }
+    }
+
+    private func cancel(_ target: Selection) async {
+        defer {
+            if cancellation == target { cancellation = nil }
+        }
+        func isCurrent() -> Bool { scope == target.scope && cancellation == target }
+        do {
+            let result = try await client.cancelScheduledRecording(target.recording, isCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent() else { return }
+            switch result {
+            case .cancelled:
+                recordings?.removeAll { $0.id == target.recording.id }
+            case .changed(let latest):
+                if let index = recordings?.firstIndex(where: { $0.id == target.recording.id }) {
+                    recordings?[index] = latest
+                }
+                cancellationError = String(localized: "This recording changed. Review the latest schedule and try again.")
+            case .unconfirmed:
+                cancellationError = LiveTVGuideFutureCancellation.Failure.notConfirmed.localizedDescription
+            }
+        } catch {
+            guard !Task.isCancelled, isCurrent(), !(error is CancellationError) else { return }
+            cancellationError = error.localizedDescription
+        }
+    }
+}

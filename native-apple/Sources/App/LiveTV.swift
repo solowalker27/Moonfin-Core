@@ -448,10 +448,6 @@ struct LiveTVClient {
         try await items("Recordings")
     }
 
-    func timers() async throws -> [LiveTVItem] {
-        try await items("Timers")
-    }
-
     func seriesTimers() async throws -> [LiveTVItem] {
         try await items("SeriesTimers")
     }
@@ -578,16 +574,12 @@ struct LiveTVDestinationView: View {
         case .recordings:
             LiveTVSavedRecordingsView(client: client) { play($0, false) }
         case .schedule:
-            LiveTVList(title: "Scheduled Recordings", empty: "No Scheduled Recordings", load: client.timers) {
-                EmptyView()
-            } row: { timer in
-                RecordingTimerRow(client: client, timer: timer)
-            }
+            LiveTVScheduleView(client: client)
         case .series:
             LiveTVList(title: "Series Recordings", empty: "No Series Recordings", load: client.seriesTimers) {
                 EmptyView()
             } row: { timer in
-                RecordingTimerRow(client: client, timer: timer, series: true)
+                SeriesRecordingTimerRow(client: client, timer: timer)
             }
         }
     }
@@ -876,44 +868,18 @@ struct LiveTVProgramView: View {
     }
 }
 
-private struct RecordingTimerRow: View {
+private struct SeriesRecordingTimerRow: View {
     let client: LiveTVClient
     let timer: LiveTVItem
-    var series = false
-    @State private var confirmation = false
     @State private var cancelled = false
-    @State private var saving = false
-    @State private var error: String?
 
     var body: some View {
-        if !cancelled, series {
+        if !cancelled {
             NavigationLink {
                 LiveTVSeriesRecordingView(client: client, timerID: timer.id, name: timer.name, onCancelled: { cancelled = true })
             } label: {
                 Label(timer.name, systemImage: "calendar.badge.clock")
             }
-        } else if !cancelled {
-            Button(timer.name, systemImage: "calendar.badge.minus") { confirmation = true }
-                .disabled(saving)
-                .confirmationDialog("Cancel this recording?", isPresented: $confirmation, titleVisibility: .visible) {
-                    Button("Cancel Recording", role: .destructive) {
-                        saving = true
-                        Task {
-                            defer { saving = false }
-                            do {
-                                try await client.cancel(timer.id, series: false)
-                                cancelled = true
-                            } catch {
-                                self.error = error.localizedDescription
-                            }
-                        }
-                    }
-                }
-                .alert("Scheduled Recording", isPresented: Binding(
-                    get: { error != nil }, set: { if !$0 { error = nil } }
-                )) {
-                    Button("OK", role: .cancel) { error = nil }
-                } message: { Text(error ?? "") }
         }
     }
 }

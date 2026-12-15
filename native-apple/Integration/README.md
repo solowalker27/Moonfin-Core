@@ -889,6 +889,12 @@ For the confirmed Quest reroll UI tests, start disposable fixtures with `--quest
 
 Run `python3 native-apple/Integration/update-native-localizations.py` after changing SwiftUI labels or updating Flutter translations. The script imports exact English literal matches into the native string catalog. Pass `--check` to verify the checked-in catalog.
 
+## Scheduled recordings
+
+Run `python3 native-apple/Integration/run-dvr-schedule-fixture.py jellyfin` or `python3 native-apple/Integration/run-dvr-schedule-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_LIVE_DVR_SCHEDULE_URL` to the printed loopback URL and `TEST_RUNNER_MOONFIN_LIVE_DVR_SCHEDULE_PROVIDER` to `Jellyfin` or `Emby`. Run `LiveTVSeriesRecordingUITests/testScheduledRecordingsGroupsEligibleTimersAndCancelsOnlyTheConfirmedTimer` on an iPhone simulator.
+
+The fixtures keep synthetic timers in memory. They exercise local date sections, provider ordering, exact authorized cancellation and readback, external changes and permission revocation. Their receipts show zero tuner requests and zero series-rule writes. A populated stock Emby setup requires an Emby Premiere entitlement.
+
 ## DVR series recording
 
 Run `python3 native-apple/Integration/run-dvr-series-fixture.py jellyfin` and `python3 native-apple/Integration/run-dvr-series-fixture.py emby` separately. Set `TEST_RUNNER_MOONFIN_JELLYFIN_DVR_URL` and `TEST_RUNNER_MOONFIN_EMBY_DVR_URL` to the printed loopback URLs for `LiveTVSeriesRecordingUITests`. The fixtures cover series-specific episode choices, authenticated full-rule updates based on the latest server state, and existing recording and cancellation routes.
