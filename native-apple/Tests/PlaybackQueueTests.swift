@@ -421,14 +421,95 @@ final class PlaybackQueueTests: XCTestCase {
             XCTAssertFalse(queue.startsNextUpCountdownInPreview(verifiedPlexFile: file))
         }
         single.maxStreamingBitrate = 4_000_000
-        multiple.maxStreamingBitrate = 4_000_000
-        var capped = PlaybackQueue(request: single)
-        capped.append([multiple])
-        XCTAssertNil(capped.mixedPlexNextUpTarget)
-        XCTAssertFalse(capped.startsNextUpCountdownInPreview(verifiedPlexFile: file))
+        var mismatchedCap = PlaybackQueue(request: single)
+        mismatchedCap.append([multiple])
+        XCTAssertNil(mismatchedCap.mixedPlexNextUpTarget)
+        XCTAssertFalse(mismatchedCap.startsNextUpCountdownInPreview(verifiedPlexFile: file))
         #endif
     }
 
+
+    func testMixedCappedPlexNextUpPinsTheExactShapesWithNoCarriedTrackPreferences() throws {
+        #if os(iOS)
+        func episode(_ id: String, source: String) -> PlaybackRequest {
+            var request = serverRequest(id, kind: .plex)
+            request.deviceID = "mixed-capped-player"
+            request.episodeContext = PlaybackEpisodeContext(item: MediaItem(id: id, name: id, type: "Episode", seriesID: "series"))
+            request.mediaSourceID = source
+            request.maxStreamingBitrate = 4_000_000
+            request.resumeTicks = 650_000_000
+            return request
+        }
+        let single = try XCTUnwrap(PlexDirectEpisodeFile(sourceID: "31", partID: 51, key: "/library/parts/51/movie.mp4"))
+        let files = try [52, 53].map { (part: Int) in
+            try XCTUnwrap(PlexPreplayFile(partID: part, key: "/library/parts/\(part)/movie.mp4"))
+        }
+        let split = try XCTUnwrap(PlexSplitEpisode(sourceID: "32", files: files))
+        var one = episode("single", source: single.sourceID)
+        one.plexDirectEpisodeFile = single
+        var two = episode("split", source: split.sourceID)
+        two.plexSplitEpisode = split
+        let cappedChild = PlexSplitNextUpChild(rendition: split, session: .capped(UUID()))
+        let directChild = PlexSplitNextUpChild(rendition: split, session: .direct(UUID()))
+
+        var singleToSplit = PlaybackQueue(request: one)
+        singleToSplit.append([two])
+        let splitOffer = try XCTUnwrap(singleToSplit.nextUpPreview)
+        XCTAssertEqual(singleToSplit.mixedPlexNextUpTarget, .split(split))
+        XCTAssertNil(singleToSplit.timedNextUp(preview: splitOffer, timeout: .sevenSeconds, autoplay: true))
+        let pendingSplit = try XCTUnwrap(singleToSplit.timedNextUp(preview: splitOffer, timeout: .sevenSeconds, autoplay: true,
+                                                                  verifiedPlexFile: single))
+        XCTAssertTrue(singleToSplit.finish(playbackID: singleToSplit.playbackID))
+        XCTAssertNil(singleToSplit.timedNextUp(preview: nil, timeout: .sevenSeconds, autoplay: true))
+        XCTAssertEqual(singleToSplit.timedNextUp(preview: nil, timeout: .sevenSeconds, autoplay: true,
+                                                verifiedPlexFile: single), pendingSplit)
+        XCTAssertFalse(singleToSplit.advance(splitOffer))
+        XCTAssertTrue(singleToSplit.advance(splitOffer, requiringMixedPlexTarget: .split(split)))
+        XCTAssertEqual(singleToSplit.current.requiredPlexCappedSplitEpisode, split)
+        XCTAssertNil(singleToSplit.current.requiredPlexDirectSplitEpisode)
+        XCTAssertNil(singleToSplit.current.requiredPlexNextUpFile)
+        XCTAssertEqual(singleToSplit.current.resumeTicks, 0)
+        XCTAssertEqual(singleToSplit.current.maxStreamingBitrate, 4_000_000)
+
+        var splitToSingle = PlaybackQueue(request: two)
+        splitToSingle.append([one])
+        let singleOffer = try XCTUnwrap(splitToSingle.nextUpPreview)
+        XCTAssertEqual(splitToSingle.mixedPlexNextUpTarget, .file(single))
+        XCTAssertNil(splitToSingle.timedNextUp(preview: singleOffer, timeout: .sevenSeconds, autoplay: true,
+                                              verifiedPlexSplitChild: directChild))
+        let pendingSingle = try XCTUnwrap(splitToSingle.timedNextUp(preview: singleOffer, timeout: .sevenSeconds, autoplay: true,
+                                                                  verifiedPlexSplitChild: cappedChild))
+        XCTAssertTrue(splitToSingle.finish(playbackID: splitToSingle.playbackID))
+        XCTAssertNil(splitToSingle.timedNextUp(preview: nil, timeout: .sevenSeconds, autoplay: true, verifiedPlexSplitChild: directChild))
+        XCTAssertEqual(splitToSingle.timedNextUp(preview: nil, timeout: .sevenSeconds, autoplay: true,
+                                                verifiedPlexSplitChild: cappedChild), pendingSingle)
+        XCTAssertTrue(splitToSingle.advance(singleOffer, requiringMixedPlexTarget: .file(single)))
+        XCTAssertEqual(splitToSingle.current.requiredPlexNextUpFile, single)
+        XCTAssertNil(splitToSingle.current.requiredPlexCappedSplitEpisode)
+        XCTAssertNil(splitToSingle.current.requiredPlexNextUpAudio)
+        XCTAssertNil(splitToSingle.current.requiredPlexNextUpSidecar)
+        XCTAssertNil(splitToSingle.current.requiredPlexNextUpEmbedded)
+        XCTAssertFalse(splitToSingle.current.requiredPlexNextUpSubtitleOff)
+        XCTAssertEqual(splitToSingle.current.resumeTicks, 0)
+
+        var differentRate = two
+        differentRate.maxStreamingBitrate = 6_000_000
+        var differentProfile = two
+        differentProfile.accountID = "another-profile"
+        var differentVersion = two
+        differentVersion.mediaSourceID = "33"
+        var selections = PlaybackTrackSelection()
+        selections.audioIndex = 12
+        var explicit = two
+        explicit.trackSelection = selections
+        for candidate in [differentRate, differentProfile, differentVersion, explicit] {
+            var queue = PlaybackQueue(request: one)
+            queue.append([candidate])
+            XCTAssertNil(queue.mixedPlexNextUpTarget)
+            XCTAssertFalse(queue.startsNextUpCountdownInPreview(verifiedPlexFile: single))
+        }
+        #endif
+    }
 
     func testOnlyAnExactFinalCappedChildCanStartOrCompleteTheSplitPreviewTimer() throws {
         #if os(iOS)

@@ -285,18 +285,18 @@ struct PlaybackQueue {
     var mixedPlexNextUpTarget: MixedPlexNextUpTarget? {
         #if os(iOS)
         let current = self.current
-        guard let next = plexNextUpCandidate, current.maxStreamingBitrate == nil,
-              current.trackSelection?.isExplicit != true else { return nil }
+        guard let next = plexNextUpCandidate, current.trackSelection?.isExplicit != true else { return nil }
+        let capped = current.maxStreamingBitrate != nil
         if let old = current.plexDirectEpisodeFile, let split = next.plexSplitEpisode,
            current.plexSplitEpisode == nil, next.plexDirectEpisodeFile == nil,
-           old.sourceID != split.sourceID, split.supportsNativeTracks,
+           old.sourceID != split.sourceID, capped || split.supportsNativeTracks,
            current.mediaSourceID == nil || current.mediaSourceID == old.sourceID,
            next.mediaSourceID == nil || next.mediaSourceID == split.sourceID {
             return .split(split)
         }
         if let old = current.plexSplitEpisode, let file = next.plexDirectEpisodeFile,
            current.plexDirectEpisodeFile == nil, next.plexSplitEpisode == nil,
-           old.sourceID != file.sourceID, old.supportsNativeTracks,
+           old.sourceID != file.sourceID, capped || old.supportsNativeTracks,
            current.mediaSourceID == nil || current.mediaSourceID == old.sourceID,
            next.mediaSourceID == nil || next.mediaSourceID == file.sourceID {
             return .file(file)
@@ -401,7 +401,12 @@ struct PlaybackQueue {
         guard nextUp == prompt, mixedPlexNextUpTarget == target, playUpcoming(at: 0) else { return false }
         switch target {
         case .file(let file): plexEpisodePlayback = (file, nil)
-        case .split(let split): plexDirectSplitEpisode = split
+        case .split(let split):
+            if current.maxStreamingBitrate == nil {
+                plexDirectSplitEpisode = split
+            } else {
+                plexCappedSplitEpisode = split
+            }
         }
         return true
     }
