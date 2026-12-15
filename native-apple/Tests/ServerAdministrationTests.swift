@@ -1908,6 +1908,225 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testEmbyLibraryThumbnailsKeepTheLegacyIntervalUntilAnExactExplicitSave() async throws {
+        let inventory = "/media/Library/VirtualFolders/Query"
+        let write = "/media/Library/VirtualFolders/LibraryOptions"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .emby) { request in
+            let calls = await trace.record(request)
+            let reads = calls.filter { $0 == "GET \(inventory)" }.count
+            let writes = calls.filter { $0 == "POST \(write)" }.count
+            let paths: [[String: Any]] = reads > 2
+                ? [["Path": "/srv/films", "NetworkPath": "/fresh"], ["Path": "/srv/new", "Unknown": ["values": [2, 3]]]]
+                : [["Path": "/srv/films", "NetworkPath": "/initial"]]
+            let interval = writes >= 3 ? -1 : writes == 2 ? 10 : 17
+            let options: [String: Any] = [
+                "PathInfos": paths, "EnableRealtimeMonitor": false, "AutomaticRefreshIntervalDays": 19,
+                "PreferredMetadataLanguage": reads > 2 ? "fr" : "en", "EnableChapterImageExtraction": reads > 2,
+                "ExtractChapterImagesDuringLibraryScan": false, "ThumbnailImagesIntervalSeconds": interval,
+                "SaveLocalThumbnailSets": writes > 0, "FutureOption": ["values": [NSNull(), true, "keep"]],
+            ]
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/current"): return Self.adminPolicy
+            case ("GET", inventory):
+                let selected: [String: Any] = ["ItemId": "library+exact", "Name": "Films", "CollectionType": "movies",
+                                              "Locations": paths.compactMap { $0["Path"] as? String }, "LibraryOptions": options]
+                let peer: [String: Any] = ["ItemId": "music", "Name": "Music", "CollectionType": "music", "Locations": ["/srv/music"],
+                                          "LibraryOptions": ["PathInfos": [["Path": "/srv/music"]], "ThumbnailImagesIntervalSeconds": 17]]
+                return try JSONSerialization.data(withJSONObject: ["Items": [selected, peer], "TotalRecordCount": 2])
+            case ("POST", write):
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                XCTAssertNil(request.url?.query)
+                let data = try XCTUnwrap(request.httpBody)
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+                XCTAssertEqual(body, ["Id": "library+exact", "LibraryOptions": options] as NSDictionary)
+                struct Posted: Decodable {
+                    struct Options: Decodable {
+                        let interval: Int
+                        let saveWithMedia: Bool
+                        enum CodingKeys: String, CodingKey {
+                            case interval = "ThumbnailImagesIntervalSeconds", saveWithMedia = "SaveLocalThumbnailSets"
+                        }
+                    }
+                    let options: Options
+                    enum CodingKeys: String, CodingKey { case options = "LibraryOptions" }
+                }
+                let preview = try JSONDecoder().decode(Posted.self, from: data).options
+                XCTAssertEqual(preview.interval, interval)
+                XCTAssertTrue(preview.saveWithMedia)
+                if writes == 1 { throw URLError(.timedOut) }
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let libraries = try await client.managedLibraries()
+        let loaded = try await client.libraryScanningSettings(for: XCTUnwrap(libraries.first), isCurrent: { true })
+        XCTAssertEqual(loaded.previewThumbnailInterval, 17)
+        XCTAssertEqual(loaded.previewThumbnailIntervals, [10, -1, 17])
+        XCTAssertEqual(loaded.savePreviewThumbnailsWithMedia, false)
+        let first = try await client.saveLibraryScanningSettings([.savePreviewThumbnailsWithMedia: .bool(true)], from: loaded, isCurrent: { true })
+        XCTAssertEqual(first.previewThumbnailInterval, 17)
+        XCTAssertEqual(first.savePreviewThumbnailsWithMedia, true)
+        XCTAssertEqual(first.extractChapterImages, true)
+        XCTAssertEqual(first.library.locations, ["/srv/films", "/srv/new"])
+        let cadence = try await client.saveLibraryScanningSettings([.previewThumbnailInterval: .integer(10)], from: first, isCurrent: { true })
+        XCTAssertEqual(cadence.previewThumbnailInterval, 10)
+        XCTAssertEqual(cadence.previewThumbnailIntervals, [10, -1])
+        let chapters = try await client.saveLibraryScanningSettings([.previewThumbnailInterval: .integer(-1)], from: cadence, isCurrent: { true })
+        XCTAssertEqual(chapters.previewThumbnailInterval, -1)
+        XCTAssertEqual(chapters.previewThumbnailIntervals, [10, -1])
+        XCTAssertEqual(chapters.savePreviewThumbnailsWithMedia, true)
+        XCTAssertEqual(chapters.refreshDays, 19)
+        let calls = await trace.paths.filter { !$0.hasSuffix("/Users/current") }
+        XCTAssertEqual(calls, [
+            "GET \(inventory)", "GET \(inventory)", "GET \(inventory)", "POST \(write)", "GET \(inventory)",
+            "GET \(inventory)", "POST \(write)", "GET \(inventory)", "GET \(inventory)", "POST \(write)", "GET \(inventory)",
+        ])
+    }
+
+    func testLibraryPreviewThumbnailControlsRespectProviderCollectionAndAdvertisedTypes() async throws {
+        let cases: [(kind: ServerKind, type: String?, options: String, cadence: Int?, storage: Bool?)] = [
+            (.emby, "movies", #"{"ThumbnailImagesIntervalSeconds":17,"SaveLocalThumbnailSets":true}"#, 17, true),
+            (.jellyfin, "movies", #"{"ThumbnailImagesIntervalSeconds":17,"SaveLocalThumbnailSets":true}"#, nil, nil),
+            (.emby, "music", #"{"ThumbnailImagesIntervalSeconds":10,"SaveLocalThumbnailSets":false}"#, nil, nil),
+            (.emby, "mixed", #"{"ThumbnailImagesIntervalSeconds":10,"SaveLocalThumbnailSets":false}"#, nil, nil),
+            (.emby, nil, #"{"ThumbnailImagesIntervalSeconds":-1}"#, -1, nil),
+            (.emby, "tvshows", #"{"ThumbnailImagesIntervalSeconds":-3,"SaveLocalThumbnailSets":false}"#, -3, false),
+            (.emby, "homevideos", #"{"ThumbnailImagesIntervalSeconds":null,"SaveLocalThumbnailSets":false}"#, nil, false),
+            (.emby, "musicvideos", #"{"ThumbnailImagesIntervalSeconds":17.5,"SaveLocalThumbnailSets":1}"#, nil, nil),
+            (.emby, "movies", #"{"ThumbnailImagesIntervalSeconds":true,"SaveLocalThumbnailSets":"false"}"#, nil, nil),
+        ]
+        for scenario in cases {
+            let trace = EncodingConfigurationTrace()
+            let emby = scenario.kind == .emby
+            let user = emby ? "/media/Users/current" : "/media/Users/Me"
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let client = makeClient(kind: scenario.kind) { request in
+                await trace.record(request)
+                XCTAssertEqual(request.httpMethod, "GET")
+                switch request.url?.path {
+                case user: return Self.adminPolicy
+                case inventory:
+                    var options = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(scenario.options.utf8)) as? [String: Any])
+                    options["PathInfos"] = [["Path": "/srv/main"]]
+                    options["EnableRealtimeMonitor"] = true
+                    var row: [String: Any] = ["ItemId": "exact", "Name": "Library", "Locations": ["/srv/main"], "LibraryOptions": options]
+                    row["CollectionType"] = scenario.type
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": [row], "TotalRecordCount": 1] as Any : [row])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let list = try await client.managedLibraries()
+            let settings = try await client.libraryScanningSettings(for: XCTUnwrap(list.first), isCurrent: { true })
+            XCTAssertEqual(settings.previewThumbnailInterval, scenario.cadence)
+            XCTAssertEqual(settings.savePreviewThumbnailsWithMedia, scenario.storage)
+            XCTAssertEqual(settings.monitor, true)
+            if let cadence = scenario.cadence {
+                XCTAssertEqual(settings.previewThumbnailIntervals, [10, -1].contains(cadence) ? [10, -1] : [10, -1, cadence])
+            } else {
+                XCTAssertTrue(settings.previewThumbnailIntervals.isEmpty)
+            }
+            do {
+                let proposed = scenario.cadence == nil ? 10 : 22
+                _ = try await client.saveLibraryScanningSettings([.previewThumbnailInterval: .integer(proposed)], from: settings, isCurrent: { true })
+                XCTFail("Unsupported or unadvertised cadence must never be written.")
+            } catch AdministrationConfigurationError.unsupported {}
+            if scenario.storage == nil {
+                do {
+                    _ = try await client.saveLibraryScanningSettings([.savePreviewThumbnailsWithMedia: .bool(true)], from: settings, isCurrent: { true })
+                    XCTFail("Unavailable thumbnail storage must never be written.")
+                } catch AdministrationConfigurationError.unsupported {}
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") })
+        }
+    }
+
+    func testEmbyThumbnailStoragePreservesAbsentExplicitDefaultAndMalformedRawCadence() async throws {
+        let inventory = "/media/Library/VirtualFolders/Query"
+        let write = "/media/Library/VirtualFolders/LibraryOptions"
+        for raw in ["{}", #"{"ThumbnailImagesIntervalSeconds":-1}"#, #"{"ThumbnailImagesIntervalSeconds":null}"#,
+                    #"{"ThumbnailImagesIntervalSeconds":"17"}"#, #"{"ThumbnailImagesIntervalSeconds":-3}"#] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                let posted = calls.contains("POST \(write)")
+                var options = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
+                options["PathInfos"] = [["Path": "/srv/films", "Unknown": "preserve"]]
+                options["SaveLocalThumbnailSets"] = posted
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/current"): return Self.adminPolicy
+                case ("GET", inventory):
+                    let row: [String: Any] = ["ItemId": "exact", "Name": "Films", "CollectionType": "movies",
+                                              "Locations": ["/srv/films"], "LibraryOptions": options]
+                    return try JSONSerialization.data(withJSONObject: ["Items": [row], "TotalRecordCount": 1])
+                case ("POST", write):
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary)
+                    XCTAssertEqual(body, ["Id": "exact", "LibraryOptions": options] as NSDictionary)
+                    return Data()
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let list = try await client.managedLibraries()
+            let original = try await client.libraryScanningSettings(for: XCTUnwrap(list.first), isCurrent: { true })
+            let saved = try await client.saveLibraryScanningSettings([.savePreviewThumbnailsWithMedia: .bool(true)], from: original, isCurrent: { true })
+            XCTAssertEqual(saved.previewThumbnailInterval, original.previewThumbnailInterval, raw)
+            XCTAssertEqual(saved.savePreviewThumbnailsWithMedia, true, raw)
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "POST \(write)" }.count, 1, raw)
+        }
+    }
+
+    func testEmbyThumbnailCadenceRejectsStaleValuesBeforeWriting() async throws {
+        let inventory = "/media/Library/VirtualFolders/Query"
+        for scenario in ["changed interval", "removed interval", "malformed interval", "revoked", "retired", "already desired"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                XCTAssertEqual(request.httpMethod, "GET", scenario)
+                switch request.url?.path {
+                case "/media/Users/current":
+                    if scenario == "revoked", reads > 1 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case inventory:
+                    var options: [String: Any] = ["ThumbnailImagesIntervalSeconds": 17, "SaveLocalThumbnailSets": false,
+                                                  "PathInfos": [["Path": "/srv/films"]]]
+                    if reads > 2 {
+                        switch scenario {
+                        case "changed interval": options["ThumbnailImagesIntervalSeconds"] = 23
+                        case "removed interval": options.removeValue(forKey: "ThumbnailImagesIntervalSeconds")
+                        case "malformed interval": options["ThumbnailImagesIntervalSeconds"] = "10"
+                        case "already desired": options["ThumbnailImagesIntervalSeconds"] = 10
+                        default: break
+                        }
+                    }
+                    let row: [String: Any] = ["ItemId": "exact", "Name": "Films", "CollectionType": "movies",
+                                              "Locations": ["/srv/films"], "LibraryOptions": options]
+                    return try JSONSerialization.data(withJSONObject: ["Items": [row], "TotalRecordCount": 1])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let list = try await client.managedLibraries()
+            let settings = try await client.libraryScanningSettings(for: XCTUnwrap(list.first), isCurrent: { true })
+            do {
+                let verified = try await client.saveLibraryScanningSettings([.previewThumbnailInterval: .integer(10)], from: settings,
+                                                                             isCurrent: { scenario != "retired" })
+                XCTAssertEqual(scenario, "already desired")
+                XCTAssertEqual(verified.previewThumbnailInterval, 10)
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["changed interval", "removed interval", "malformed interval"].contains(scenario), scenario)
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") }, scenario)
+        }
+    }
+
     func testJellyfinLibraryTrickplayPreservesFreshPathsChapterAndUnknownOptions() async throws {
         let inventory = "/media/Library/VirtualFolders"
         let write = inventory + "/LibraryOptions"

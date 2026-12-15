@@ -445,6 +445,8 @@ private struct AdministrationLibraryScanningView: View {
     @State private var extractTrickplayImages = false
     @State private var extractTrickplayImagesDuringScan = false
     @State private var saveTrickplayWithMedia = false
+    @State private var previewThumbnailInterval = -1
+    @State private var savePreviewThumbnailsWithMedia = false
     @State private var saved = false
     @State private var issue: Issue?
     @State private var revision = 0
@@ -469,6 +471,12 @@ private struct AdministrationLibraryScanningView: View {
         }
         if let old = original.saveTrickplayWithMedia, saveTrickplayWithMedia != old {
             changes[.saveTrickplayWithMedia] = .bool(saveTrickplayWithMedia)
+        }
+        if let old = original.previewThumbnailInterval, previewThumbnailInterval != old {
+            changes[.previewThumbnailInterval] = .integer(previewThumbnailInterval)
+        }
+        if let old = original.savePreviewThumbnailsWithMedia, savePreviewThumbnailsWithMedia != old {
+            changes[.savePreviewThumbnailsWithMedia] = .bool(savePreviewThumbnailsWithMedia)
         }
         return changes
     }
@@ -563,6 +571,22 @@ private struct AdministrationLibraryScanningView: View {
                 Toggle("Extract chapter images during the library scan", isOn: $extractChapterImagesDuringScan)
                     .accessibilityIdentifier("admin.library.scanning.chapterImagesDuringScan")
             }
+            if settings.previewThumbnailInterval != nil {
+                Picker("Preview thumbnail interval", selection: $previewThumbnailInterval) {
+                    ForEach(settings.previewThumbnailIntervals, id: \.self) { seconds in
+                        if seconds < 0 { Text("At chapter markers").tag(seconds) }
+                        else { Text("Every \(seconds.formatted()) seconds").tag(seconds) }
+                    }
+                }
+                #if os(iOS)
+                .pickerStyle(.menu)
+                #endif
+                .accessibilityIdentifier("admin.library.scanning.previewThumbnailInterval")
+            }
+            if settings.savePreviewThumbnailsWithMedia != nil {
+                Toggle("Save preview thumbnails into media folders", isOn: $savePreviewThumbnailsWithMedia)
+                    .accessibilityIdentifier("admin.library.scanning.previewThumbnailsWithMedia")
+            }
         }
         .disabled(saving != nil || issue != nil)
     }
@@ -576,6 +600,8 @@ private struct AdministrationLibraryScanningView: View {
         extractTrickplayImages = settings.extractTrickplayImages ?? false
         extractTrickplayImagesDuringScan = settings.extractTrickplayImagesDuringScan ?? false
         saveTrickplayWithMedia = settings.saveTrickplayWithMedia ?? false
+        previewThumbnailInterval = settings.previewThumbnailInterval ?? -1
+        savePreviewThumbnailsWithMedia = settings.savePreviewThumbnailsWithMedia ?? false
         saved = false
     }
 

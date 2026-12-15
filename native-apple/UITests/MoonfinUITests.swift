@@ -2332,6 +2332,212 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
 
 
     @MainActor
+    func testEmbyLibraryPreviewThumbnailsKeepLegacyCadenceUntilExplicitSave() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let raw = environment["MOONFIN_ADMIN_LIBRARY_EMBY_THUMBNAILS_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Emby thumbnail settings fixture.")
+        }
+        let emby = environment["MOONFIN_ADMIN_LIBRARY_EMBY_THUMBNAILS_PROVIDER"] == "emby"
+        struct Options: Decodable, Equatable {
+            struct Path: Decodable, Equatable {
+                let path: String
+                let network: String?
+                enum CodingKeys: String, CodingKey { case path = "Path", network = "NetworkPath" }
+            }
+            struct Future: Decodable, Equatable { let revision: Int }
+            let interval: Int?
+            let withMedia: Bool?
+            let chapters: Bool
+            let chapterScan: Bool
+            let monitor: Bool
+            let refresh: Int
+            let metadataLanguage: String?
+            let paths: [Path]
+            let future: Future
+            enum CodingKeys: String, CodingKey {
+                case interval = "ThumbnailImagesIntervalSeconds", withMedia = "SaveLocalThumbnailSets"
+                case chapters = "EnableChapterImageExtraction", chapterScan = "ExtractChapterImagesDuringLibraryScan"
+                case monitor = "EnableRealtimeMonitor", refresh = "AutomaticRefreshIntervalDays", metadataLanguage = "PreferredMetadataLanguage"
+                case paths = "PathInfos", future = "FutureOptions"
+            }
+        }
+        struct Change: Decodable {
+            let id: String
+            let options: Options
+            enum CodingKeys: String, CodingKey { case id = "Id", options = "LibraryOptions" }
+        }
+        struct Library: Decodable, Equatable {
+            let id: String
+            let locations: [String]
+            let options: Options
+            enum CodingKeys: String, CodingKey { case id = "ItemId", locations = "Locations", options = "LibraryOptions" }
+        }
+        struct ThumbnailReceipt: Decodable {
+            let events: [String]
+            let posts: [Change]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+            let libraries: [Library]
+        }
+        func request(_ action: String) async throws -> Data {
+            let route = fixture.appendingPathComponent("library-emby-thumbnails-fixture/\(action)")
+            let (data, response) = try await URLSession.shared.data(from: route)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> ThumbnailReceipt {
+            try JSONDecoder().decode(ThumbnailReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["Manage Libraries"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
+        tap(app.buttons.containing(.staticText, identifier: "Fixture Movies").firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Fixture Movies"].waitForExistence(timeout: 10))
+        tap(app.buttons["admin.library.scanning"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Library Scanning"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.switches["admin.library.scanning.monitor"].firstMatch.waitForExistence(timeout: 10))
+
+        let interval = app.buttons["admin.library.scanning.previewThumbnailInterval"].firstMatch
+        let withMedia = app.switches["admin.library.scanning.previewThumbnailsWithMedia"].firstMatch
+        let save = app.buttons["admin.library.scanning.save"].firstMatch
+        let discard = app.buttons["admin.library.scanning.discard"].firstMatch
+        let saved = app.staticTexts["Library Scanning Settings Saved"]
+        let changed = app.staticTexts["Library Scanning Settings Changed on the Server"]
+
+        if !emby {
+            XCTAssertTrue(app.switches["admin.library.scanning.chapterImages"].firstMatch.exists)
+            XCTAssertTrue(app.switches["admin.library.scanning.trickplay"].firstMatch.exists)
+            XCTAssertFalse(interval.exists || withMedia.exists)
+            let isolated = try await state()
+            XCTAssertTrue(isolated.posts.isEmpty && isolated.otherWrites.isEmpty && isolated.rejected.isEmpty)
+            return
+        }
+
+        guard interval.waitForExistence(timeout: 10) else {
+            return XCTFail("An Emby movie library should expose its advertised preview thumbnail interval.")
+        }
+        XCTAssertTrue(withMedia.exists)
+        XCTAssertFalse(save.isEnabled)
+
+        @MainActor func showsCadence(_ title: String) -> Bool {
+            interval.label.contains(title) || (interval.value as? String)?.contains(title) == true
+                || interval.staticTexts[title].exists
+        }
+
+        @MainActor func choose(_ title: String) {
+            tap(interval, in: app)
+            tap(app.buttons[title].firstMatch, in: app)
+        }
+
+        @MainActor func setStorage(_ enabled: Bool) async throws {
+            let value = enabled ? "1" : "0"
+            guard withMedia.value as? String != value else { return }
+            for _ in 0..<3 where !withMedia.isHittable { app.swipeUp() }
+            XCTAssertTrue(withMedia.isHittable && withMedia.isEnabled)
+            let width = withMedia.frame.width
+            // SwiftUI reports the full row, so tap the trailing switch track.
+            withMedia.coordinate(withNormalizedOffset: CGVector(dx: width > 100 ? (width - 48) / width : 0.5, dy: 0.5)).tap()
+            for _ in 0..<20 {
+                if withMedia.value as? String == value { return }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTAssertEqual(withMedia.value as? String, value)
+        }
+
+        XCTAssertTrue(showsCadence("Every 17 seconds"))
+        tap(interval, in: app)
+        XCTAssertTrue(app.buttons["Every 17 seconds"].exists)
+        XCTAssertTrue(app.buttons["Every 10 seconds"].exists)
+        tap(app.buttons["At chapter markers"].firstMatch, in: app)
+        XCTAssertTrue(save.isEnabled)
+        tap(discard, in: app)
+        XCTAssertTrue(showsCadence("Every 17 seconds"))
+        XCTAssertFalse(save.isEnabled)
+        let discarded = try await state()
+        XCTAssertTrue(discarded.posts.isEmpty)
+
+        try await setStorage(true)
+        _ = try await request("concurrent")
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertTrue(showsCadence("Every 17 seconds"))
+        let first = try await state()
+        let captured = try XCTUnwrap(first.posts.first)
+        XCTAssertEqual(first.events, discarded.events + ["read", "post", "read"])
+        XCTAssertEqual(first.posts.count, 1)
+        XCTAssertEqual(captured.id, "fixture+movies")
+        XCTAssertEqual(captured.options.interval, 17)
+        XCTAssertEqual(captured.options.withMedia, true)
+        XCTAssertTrue(captured.options.chapters)
+        XCTAssertFalse(captured.options.chapterScan || captured.options.monitor)
+        XCTAssertEqual(captured.options.refresh, 17)
+        XCTAssertEqual(captured.options.metadataLanguage, "fr")
+        XCTAssertEqual(captured.options.future.revision, 2)
+        XCTAssertEqual(captured.options.paths.first?.network, "/fixtures/fresh")
+        XCTAssertEqual(first.libraries.first?.locations, ["/fixture-media/Original", "/new/thumbnails"])
+        XCTAssertEqual(first.libraries.last, discarded.libraries.last)
+
+        choose("Every 10 seconds")
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertTrue(showsCadence("Every 10 seconds"))
+        let second = try await state()
+        XCTAssertEqual(second.events, first.events + ["read", "post", "read"])
+        XCTAssertEqual(second.posts.count, 2)
+        XCTAssertEqual(second.posts.last?.options.interval, 10)
+        XCTAssertEqual(second.posts.last?.options.withMedia, true)
+
+        choose("At chapter markers")
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertTrue(showsCadence("At chapter markers"))
+        let third = try await state()
+        XCTAssertEqual(third.events, second.events + ["read", "post", "read"])
+        XCTAssertEqual(third.posts.count, 3)
+        XCTAssertEqual(third.posts.last?.options.interval, -1)
+        XCTAssertEqual(third.posts.last?.options.withMedia, true)
+
+        choose("Every 10 seconds")
+        _ = try await request("stale")
+        tap(save, in: app)
+        XCTAssertTrue(changed.waitForExistence(timeout: 10))
+        let stale = try await state()
+        XCTAssertEqual(stale.events, third.events + ["read"])
+        XCTAssertEqual(stale.posts.count, 3)
+        XCTAssertEqual(stale.libraries.first?.options.interval, 23)
+
+        tap(app.buttons["Reload Settings"].firstMatch, in: app)
+        XCTAssertTrue(changed.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(interval.waitForExistence(timeout: 10))
+        XCTAssertTrue(showsCadence("Every 23 seconds"))
+
+        try await setStorage(false)
+        let beforeDenial = try await state()
+        _ = try await request("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(interval.exists || withMedia.exists)
+        let denied = try await state()
+        XCTAssertEqual(denied.events, beforeDenial.events)
+        XCTAssertEqual(denied.posts.count, 3)
+        XCTAssertEqual(denied.libraries.last, discarded.libraries.last)
+        XCTAssertTrue(denied.rejected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinLibraryTrickplaySavesExactAdvertisedSettings() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let raw = environment["MOONFIN_ADMIN_LIBRARY_TRICKPLAY_FIXTURE_URL"],

@@ -13,6 +13,8 @@ enum AdministrationLibraryScanningField: String, CaseIterable, Sendable {
     case extractTrickplayImages = "EnableTrickplayImageExtraction"
     case extractTrickplayImagesDuringScan = "ExtractTrickplayImagesDuringLibraryScan"
     case saveTrickplayWithMedia = "SaveTrickplayWithMedia"
+    case previewThumbnailInterval = "ThumbnailImagesIntervalSeconds"
+    case savePreviewThumbnailsWithMedia = "SaveLocalThumbnailSets"
 }
 
 struct AdministrationLibraryScanningSettings: Sendable {
@@ -30,13 +32,23 @@ struct AdministrationLibraryScanningSettings: Sendable {
     var extractTrickplayImages: Bool? { supportsTrickplay ? value(.extractTrickplayImages) : nil }
     var extractTrickplayImagesDuringScan: Bool? { supportsTrickplay ? value(.extractTrickplayImagesDuringScan) : nil }
     var saveTrickplayWithMedia: Bool? { supportsTrickplay ? value(.saveTrickplayWithMedia) : nil }
+    var previewThumbnailInterval: Int? { supportsPreviewThumbnails ? value(.previewThumbnailInterval) : nil }
+    var savePreviewThumbnailsWithMedia: Bool? { supportsPreviewThumbnails ? value(.savePreviewThumbnailsWithMedia) : nil }
+    var previewThumbnailIntervals: [Int] {
+        guard let stored = previewThumbnailInterval else { return [] }
+        let presets = [10, -1]
+        return presets.contains(stored) ? presets : presets + [stored]
+    }
+
     var hasEditableSettings: Bool { monitor != nil || refreshDays != nil || hasImageSettings }
     var hasImageSettings: Bool {
         extractChapterImages != nil || extractChapterImagesDuringScan != nil
             || extractTrickplayImages != nil || extractTrickplayImagesDuringScan != nil || saveTrickplayWithMedia != nil
+            || previewThumbnailInterval != nil || savePreviewThumbnailsWithMedia != nil
     }
 
     private var supportsTrickplay: Bool { provider == .jellyfin && supportsLibraryImages }
+    private var supportsPreviewThumbnails: Bool { provider == .emby && supportsLibraryImages }
 
     private var supportsLibraryImages: Bool {
         switch library.collectionType {
@@ -232,6 +244,10 @@ extension ServerAdministrationClient {
                 return previous.extractTrickplayImagesDuringScan != nil
             case (.saveTrickplayWithMedia, .bool):
                 return previous.saveTrickplayWithMedia != nil
+            case (.previewThumbnailInterval, .integer(let seconds)):
+                return previous.previewThumbnailIntervals.contains(seconds)
+            case (.savePreviewThumbnailsWithMedia, .bool):
+                return previous.savePreviewThumbnailsWithMedia != nil
             case (.refreshDays, .integer(let days)):
                 return previous.refreshDays != nil && (AdministrationLibraryScanningSettings.refreshPresets.contains(days)
                     || previous.refreshDays == days)

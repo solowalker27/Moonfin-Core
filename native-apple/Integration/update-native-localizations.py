@@ -40,6 +40,7 @@ TRANSLATION_KEYS = {
 }
 INTERPOLATED_TRANSLATION_KEYS = {
     "%@ days": ("adminLibRefreshDays", "{days}"),
+    "Every %@ seconds": ("adminLibThumbnailEverySeconds", "{count}"),
     "Ends at %@": ("endsAt", "{time}"),
     "Watching %@": ("friendsWatching", "{title}"),
     "Last watched %@": ("friendsLastWatched", "{title}"),
