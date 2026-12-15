@@ -175,9 +175,10 @@ final class PlaybackChromeUITests: XCTestCase {
         tapVideo(in: app)
         XCTAssertTrue(slider.waitForExistence(timeout: 3), app.debugDescription)
         XCTAssertTrue(nativePause.waitForExistence(timeout: 3), app.debugDescription)
-        let close = app.buttons["playback-close"]
-        XCTAssertTrue(close.isHittable)
-        tapClose(in: app, frame: close.frame)
+        let closeFrame = app.buttons["playback-close"].frame
+        XCTAssertFalse(closeFrame.isEmpty)
+        XCTAssertTrue(app.showsPlaybackControl(in: closeFrame), "The picture tap should render the timeline's Close action.")
+        tapClose(in: app, frame: closeFrame)
         XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 5), app.debugDescription)
     }
 
