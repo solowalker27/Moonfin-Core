@@ -225,6 +225,8 @@ class Fixture(CINEMA["Fixture"]):
                 if self.server.detail_phase == "replaced":
                     return self.data(self.server.recordings[self.server.older_id])
             item = self.server.recordings[identifier]
+            if self.server.resume and identifier == self.server.movie_id:
+                item = {**item, "UserData": {"PlaybackPositionTicks": self.server.bookmark, "Played": False}}
             return self.data({**item, "Overview": "Exact saved synopsis for " + item["Name"],
                               "EpisodeTitle": "Fixture broadcast edition", "ChannelName": "Fixture DVR Channel",
                               "StartDate": "2026-01-08T13:00:00Z", "EndDate": "2026-01-08T13:45:00Z"})
@@ -286,6 +288,9 @@ class Fixture(CINEMA["Fixture"]):
     def do_POST(self):
         route = urlsplit(self.path)
         path = route.path
+        if self.server.resume and path == "/fixture/advance-recorded-bookmark":
+            self.server.bookmark = 160_000_000
+            return self.reply(204)
         if path.startswith("/fixture/recorded-detail/"):
             phase = path.removeprefix("/fixture/recorded-detail/")
             if phase not in ("valid", "revoked", "replaced"):
@@ -343,6 +348,7 @@ def main():
     parser.add_argument("provider", choices=("jellyfin", "emby"))
     parser.add_argument("--categories", action="store_true")
     parser.add_argument("--next-24", action="store_true")
+    parser.add_argument("--resume", action="store_true")
     parser.add_argument("--artwork", action="store_true")
     parser.add_argument("--backdrop", action="store_true")
     args = parser.parse_args()
@@ -351,6 +357,8 @@ def main():
         with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
             server.movie = movie
             server.provider = args.provider
+            server.resume = args.resume
+            server.bookmark = 120_000_000
             server.upcoming = args.next_24
             server.artwork = args.artwork or args.backdrop
             server.backdrop = args.backdrop

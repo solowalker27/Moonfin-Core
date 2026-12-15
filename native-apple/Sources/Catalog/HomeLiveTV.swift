@@ -178,7 +178,7 @@ struct LiveTVChannelSortPreferences {
 struct HomeLiveTVHub: View {
     let client: LiveTVClient
     let authorized: () -> Bool
-    let play: (LiveTVItem, Bool) -> Void
+    let play: (_ item: LiveTVItem, _ isLive: Bool, _ resumeTicks: Int64) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -191,8 +191,8 @@ struct HomeLiveTVHub: View {
                     NavigationLink {
                         if authorized() {
                             LiveTVDestinationView(destination: destination, client: client,
-                                                  authorizesFilteredChannelWatch: authorized) { item, isLive in
-                                if authorized() { play(item, isLive) }
+                                                  authorizesFilteredChannelWatch: authorized) { item, isLive, resumeTicks in
+                                if authorized() { play(item, isLive, resumeTicks) }
                             }
                         }
                     } label: {

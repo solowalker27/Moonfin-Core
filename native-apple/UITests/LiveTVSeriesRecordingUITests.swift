@@ -555,6 +555,62 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
     }
 
     @MainActor
+    func testSavedRecordingResumesLatestVerifiedBookmarkAndRestartsFromBeginning() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_DVR_SAVED_RESUME"] == "YES",
+              let address = environment["MOONFIN_DVR_SAVED_SHELVES_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let provider = environment["MOONFIN_DVR_SAVED_SHELVES_PROVIDER"] else {
+            throw XCTSkip("Run with the authenticated saved recordings bookmark fixture.")
+        }
+        continueAfterFailure = false
+        let resume = environment["MOONFIN_DVR_SAVED_RESUME_DISABLED"] != "YES"
+        let id = provider == "Emby" ? "52" : "aaaa0000000000000000000000000002"
+        let app = signIn(provider: provider, address: address, extraArguments: ["-resumePlayback", resume ? "YES" : "NO"])
+        openLiveTV(in: app)
+        tap(app.buttons["Recordings"])
+        let movie = app.buttons["Archive Movie Recording"]
+        let detail = try await openSavedRecording(movie, id: id, in: app, at: url)
+        let play = app.buttons["dvr.recording.play"]
+        let restart = app.buttons["dvr.recording.restart"]
+        XCTAssertEqual(play.label, resume ? "Resume" : "Play", "The exact viewer bookmark should drive the primary action.")
+        XCTAssertEqual(restart.exists, resume)
+
+        if resume {
+            try await changeSavedRecordingDetail(at: url, phase: "revoked")
+            tap(play)
+            let refused = app.alerts.firstMatch
+            XCTAssertTrue(refused.waitForExistence(timeout: 8))
+            tap(refused.buttons["OK"])
+            let denied = try await savedRecordingsFixtureState(at: url)
+            XCTAssertTrue(denied.negotiations.isEmpty)
+            XCTAssertTrue(denied.streams.isEmpty)
+            try await changeSavedRecordingDetail(at: url, phase: "valid")
+            var update = URLRequest(url: url.appending(path: "fixture/advance-recorded-bookmark"))
+            update.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: update)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+
+        try await playFromSavedRecordingDetail(detail, id: id, in: app, at: url,
+                                               minimumProgress: resume ? 160_000_000 : 1_000_000)
+        if resume {
+            try await playFromSavedRecordingDetail(detail, id: id, in: app, at: url, control: restart)
+        }
+        let final = try await savedRecordingsFixtureState(at: url)
+        XCTAssertEqual(final.details, resume ? [id, id, id, id] : [id, id])
+        XCTAssertEqual(final.negotiations, resume ? [id, id] : [id])
+        let starts = final.reports.filter { $0.phase == "start" }.map(\.position)
+        XCTAssertEqual(starts, resume ? [160_000_000, 0] : [0])
+        XCTAssertEqual(final.reports.filter { $0.phase == "stop" }.map(\.id), resume ? [id, id] : [id])
+        XCTAssertEqual(Set(final.streams), [id])
+        XCTAssertTrue(final.invalidReads.isEmpty)
+        XCTAssertTrue(final.invalidWrites.isEmpty)
+        tap(detail.buttons.firstMatch)
+        XCTAssertTrue(movie.waitForExistence(timeout: 8))
+    }
+
+    @MainActor
     func testSavedRecordingsShowsTypedSeriesSportsAndKidsAndPlaysTheirOwnItems() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["MOONFIN_DVR_SAVED_CATEGORIES"] == "YES",
@@ -645,13 +701,18 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
     }
 
     @MainActor
-    private func playFromSavedRecordingDetail(_ detail: XCUIElement, id: String, in app: XCUIApplication, at url: URL) async throws {
+    private func playFromSavedRecordingDetail(
+        _ detail: XCUIElement, id: String, in app: XCUIApplication, at url: URL,
+        control: XCUIElement? = nil, minimumProgress: Int64 = 1_000_000
+    ) async throws {
         let before = try await savedRecordingsFixtureState(at: url)
         let player = app.descendants(matching: .any)["playback-screen"].firstMatch
-        tap(app.buttons["dvr.recording.play"])
+        tap(control ?? app.buttons["dvr.recording.play"])
         XCTAssertTrue(player.waitForExistence(timeout: 12), app.debugDescription)
         let playing: (SavedRecordingsFixtureState) -> Bool = { state in
-            state.reports.contains { $0.phase == "progress" && $0.id == id && ($0.position ?? 0) > 1_000_000 }
+            state.reports.dropFirst(before.reports.count).contains {
+                $0.phase == "progress" && $0.id == id && ($0.position ?? 0) > minimumProgress
+            }
         }
         let playback = try await waitForSavedRecordingsState(at: url, satisfying: playing)
         XCTAssertEqual(Set(playback.streams.dropFirst(before.streams.count)), [id])
@@ -699,7 +760,7 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
         ).tap()
         XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
         let stopped: (SavedRecordingsFixtureState) -> Bool = { state in
-            state.reports.contains { $0.phase == "stop" && $0.id == id }
+            state.reports.dropFirst(before.reports.count).contains { $0.phase == "stop" && $0.id == id }
         }
         let final = try await waitForSavedRecordingsState(at: url, satisfying: stopped)
         XCTAssertTrue(stopped(final))
@@ -780,9 +841,9 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
     }
 
     @MainActor
-    private func signIn(provider: String, address: String) -> XCUIApplication {
+    private func signIn(provider: String, address: String, extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"] + extraArguments
         app.launch()
         for (field, text) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
             reveal(field, in: app)

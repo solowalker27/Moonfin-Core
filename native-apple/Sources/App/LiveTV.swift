@@ -127,6 +127,12 @@ struct LiveTVRecordingDetails: Decodable {
     var start: Date? { date(item.startDate) }
     var end: Date? { date(endDate) }
 
+    var bookmark: Int64? {
+        guard let ticks = item.userData?.positionTicks, ticks > 0 else { return nil }
+        if let duration = item.runtimeTicks, duration > 0, ticks >= duration { return nil }
+        return ticks
+    }
+
     private func date(_ value: String?) -> Date? {
         guard let value else { return nil }
         return try? Date.ISO8601FormatStyle(includingFractionalSeconds: value.contains(".")).parse(value)
@@ -688,16 +694,16 @@ struct LiveTVDestinationView: View {
     let destination: LiveTVDestination
     let client: LiveTVClient
     var authorizesFilteredChannelWatch: (() -> Bool)? = nil
-    let play: (LiveTVItem, Bool) -> Void
+    let play: (_ item: LiveTVItem, _ isLive: Bool, _ resumeTicks: Int64) -> Void
 
     var body: some View {
         switch destination {
         case .guide:
             LiveTVGuideView(client: client, authorizesFilteredChannelWatch: authorizesFilteredChannelWatch) {
-                play($0, true)
+                play($0, true, 0)
             }
         case .recordings:
-            LiveTVSavedRecordingsView(client: client) { play($0, false) }
+            LiveTVSavedRecordingsView(client: client) { play($0, false, $1) }
         case .schedule:
             LiveTVScheduleView(client: client)
         case .series:
@@ -713,7 +719,7 @@ struct LiveTVDestinationView: View {
 struct LiveTVView: View {
     let session: ServerSession
     var authorizesFilteredChannelWatch: (() -> Bool)? = nil
-    let play: (_ id: String, _ title: String, _ runtimeTicks: Int64?, _ isLive: Bool) -> Void
+    let play: (_ id: String, _ title: String, _ runtimeTicks: Int64?, _ isLive: Bool, _ resumeTicks: Int64) -> Void
     private var client: LiveTVClient { LiveTVClient(session: session) }
 
     var body: some View {
@@ -753,9 +759,9 @@ struct LiveTVView: View {
     private func link(_ destination: LiveTVDestination) -> some View {
         NavigationLink {
             LiveTVDestinationView(destination: destination, client: client,
-                                  authorizesFilteredChannelWatch: authorizesFilteredChannelWatch) { item, isLive in
+                                  authorizesFilteredChannelWatch: authorizesFilteredChannelWatch) { item, isLive, resumeTicks in
                 if isLive { tune(item) }
-                else { play(item.id, item.name, item.runtimeTicks, false) }
+                else { play(item.id, item.name, item.runtimeTicks, false, resumeTicks) }
             }
         } label: {
             Label { Text(destination.title) } icon: { Image(systemName: destination.icon) }
@@ -763,7 +769,7 @@ struct LiveTVView: View {
     }
 
     private func tune(_ channel: LiveTVItem) {
-        play(channel.id, channel.name, nil, true)
+        play(channel.id, channel.name, nil, true, 0)
     }
 }
 

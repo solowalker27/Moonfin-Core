@@ -538,9 +538,10 @@ struct MoonfinLibraryShell: View {
                                   detail: detail, remote: homeRemote, remoteEnabled: remoteControlActive) { open in
                     HomeView(catalog: catalog, accounts: accounts,
                              allowsFeaturedRotation: selectedTab == .home && playback == nil && quickLook == nil && !screensaverShowing,
-                             open: open, playLiveTV: { item, origin, isLive in
+                             open: open, playLiveTV: { item, origin, isLive, resumeTicks in
                                  guard kidsModePolicy.allows(.liveTV), accounts.active == origin, session == origin else { return }
-                                 play(itemID: item.id, title: item.name, runtimeTicks: item.runtimeTicks, isLive: isLive)
+                                 play(itemID: item.id, title: item.name, resumeTicks: resumeTicks,
+                                      runtimeTicks: item.runtimeTicks, isLive: isLive)
                              })
                         .toolbar {
                             if !kidsModePolicy.enabled {
@@ -596,9 +597,10 @@ struct MoonfinLibraryShell: View {
                                                 accounts.active == session && accounts.activeProfileRevision == revision
                                                     && kidsModePolicy.allows(.liveTV)
                                             }
-                                            LiveTVView(session: session, authorizesFilteredChannelWatch: authorized) { id, title, runtime, live in
+                                            LiveTVView(session: session, authorizesFilteredChannelWatch: authorized) { id, title, runtime, live, resumeTicks in
                                                 guard authorized() else { return }
-                                                play(itemID: id, title: title, runtimeTicks: runtime, isLive: live)
+                                                play(itemID: id, title: title, resumeTicks: resumeTicks,
+                                                     runtimeTicks: runtime, isLive: live)
                                             }
                                             .id(revision)
                                         } label: {

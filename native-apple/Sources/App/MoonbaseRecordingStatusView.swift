@@ -49,7 +49,7 @@ struct LiveTVSavedRecordingsView: View {
 
     let client: LiveTVClient
     var showsAllRecordings = false
-    let play: (LiveTVItem) -> Void
+    let play: (_ item: LiveTVItem, _ resumeTicks: Int64) -> Void
 
     @Environment(Accounts.self) private var accounts
     @State private var collection: Collection?
@@ -291,26 +291,43 @@ struct LiveTVSavedRecordingsView: View {
 }
 
 private struct LiveTVSavedRecordingDetail: View {
+    private struct PlaybackSelection: Equatable {
+        let id = UUID()
+        let resumes: Bool
+    }
+
     let client: LiveTVClient
     let scope: HomeLiveTV.Scope
     let recording: LiveTVRecordingDetails
-    let play: (LiveTVItem) -> Void
+    let play: (_ item: LiveTVItem, _ resumeTicks: Int64) -> Void
     let onStatusDismissed: () -> Void
 
     @Environment(Accounts.self) private var accounts
+    @AppStorage("resumePlayback") private var resumeEnabled = true
     @State private var status: MoonbaseIncompleteRecordingSnapshot?
-    @State private var playbackRequest: UUID?
+    @State private var confirmedRecording: LiveTVRecordingDetails?
+    @State private var playbackRequest: PlaybackSelection?
     @State private var playbackError: String?
 
     private var isCurrent: Bool { HomeLiveTV.scope(session: client.session, accounts: accounts) == scope }
     private var moonbase: MoonbaseIncompleteRecordingsClient { .init(session: client.session) }
+    private var canResume: Bool { resumeEnabled && (confirmedRecording ?? recording).bookmark != nil }
 
     var body: some View {
         List {
             if isCurrent {
-                Button("Play", systemImage: "play.fill") { playbackRequest = UUID() }
+                Button(canResume ? "Resume" : "Play", systemImage: "play.fill") {
+                    playbackRequest = PlaybackSelection(resumes: canResume)
+                }
                     .accessibilityIdentifier("dvr.recording.play")
                     .disabled(playbackRequest != nil)
+                if canResume {
+                    Button("Restart", systemImage: "restart") {
+                        playbackRequest = PlaybackSelection(resumes: false)
+                    }
+                    .accessibilityIdentifier("dvr.recording.restart")
+                    .disabled(playbackRequest != nil)
+                }
                 if let status {
                     MoonbaseRecordingStatusView(client: moonbase, snapshot: status, recordingID: recording.item.id) {
                         self.status?.remove(recording.item.id)
@@ -364,13 +381,19 @@ private struct LiveTVSavedRecordingDetail: View {
         if let overview = recording.overview, !overview.isEmpty { Text(overview) }
     }
 
-    private func preparePlayback(_ request: UUID) async {
+    private func preparePlayback(_ request: PlaybackSelection) async {
         defer { if playbackRequest == request { playbackRequest = nil } }
         guard !Task.isCancelled, isCurrent, playbackRequest == request else { return }
         do {
             let authorized = try await client.recordedItem(id: recording.item.id)
             guard !Task.isCancelled, isCurrent, playbackRequest == request else { return }
-            play(authorized.item)
+            confirmedRecording = authorized
+            if request.resumes {
+                guard resumeEnabled, let bookmark = authorized.bookmark else { return }
+                play(authorized.item, bookmark)
+            } else {
+                play(authorized.item, 0)
+            }
         } catch {
             guard !Task.isCancelled, isCurrent, playbackRequest == request else { return }
             playbackError = error.localizedDescription

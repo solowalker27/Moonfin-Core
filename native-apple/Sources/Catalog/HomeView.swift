@@ -128,7 +128,7 @@ struct HomeView: View {
     let accounts: Accounts
     let allowsFeaturedRotation: Bool
     let open: (MediaItem) -> Void
-    let playLiveTV: (LiveTVItem, ServerSession, Bool) -> Void
+    let playLiveTV: (_ item: LiveTVItem, _ origin: ServerSession, _ isLive: Bool, _ resumeTicks: Int64) -> Void
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(\.catalogIsAtRoot) private var atCatalogRoot
@@ -1199,8 +1199,8 @@ struct HomeView: View {
         return VStack(alignment: .leading, spacing: 24) {
             HomeLiveTVHub(client: client, authorized: {
                 scope == liveTVScope && liveTVOptions.showsHub
-            }) { item, isLive in
-                playLiveTV(item, scope.session, isLive)
+            }) { item, isLive, resumeTicks in
+                playLiveTV(item, scope.session, isLive, resumeTicks)
             }
             if liveTVOptions.showsBundledOnNow, !onNow.isEmpty {
                 onNowShelf(onNow, scope: scope, row: HomeLayout.liveTV, heading: "home.liveTV.onNow")
@@ -1234,7 +1234,7 @@ struct HomeView: View {
     }
 
     private func tuneLiveTV(_ channel: LiveTVItem, origin: ServerSession) {
-        playLiveTV(channel, origin, true)
+        playLiveTV(channel, origin, true, 0)
     }
 
     private func watchLiveTV(_ watch: HomeLiveTV.Watch?) async {
