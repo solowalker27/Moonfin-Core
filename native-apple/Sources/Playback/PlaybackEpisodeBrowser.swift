@@ -48,7 +48,7 @@ struct PlaybackEpisodeBrowserRequest {
     }
 
     func permitsTrackCarry(to playback: PlaybackRequest) -> Bool {
-        guard profile.kind != .plex, playback.itemID != currentID, playback.trackSelection?.isExplicit != true,
+        guard playback.itemID != currentID, playback.trackSelection?.isExplicit != true,
               let next = Self(playback: playback, session: profile) else { return false }
         return next.context.seriesID == context.seriesID
     }

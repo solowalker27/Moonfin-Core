@@ -256,11 +256,13 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let subtitle = app.buttons["playback.externalSubtitles"]
 
         expectValue("English", on: audio)
-        tap(audio)
-        tap(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Japanese")).firstMatch)
+        let japanese = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Japanese")).firstMatch
+        openPlayerControl(audio, revealing: japanese, in: app)
+        tap(japanese)
         expectValue("Japanese", on: audio)
-        tap(subtitle)
-        tap(app.buttons["French Full Captions"].firstMatch)
+        let french = app.buttons["French Full Captions"].firstMatch
+        openPlayerControl(subtitle, revealing: french, in: app)
+        tap(french)
         let oldCue = app.staticTexts.matching(NSPredicate(format: "label == %@", "Full French cue from the first episode")).firstMatch
         XCTAssertTrue(oldCue.waitForExistence(timeout: 8), app.debugDescription)
 
@@ -281,6 +283,88 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(delivered.events.filter { $0.event == "caption" }.map(\.item),
                        ["episode-current/12", "episode-picked/32"])
         tap(app.buttons["playback-close"])
+    }
+
+    func testStockPlexEpisodePickerCarriesTheExplicitAudioToTheReorderedDirectFile() async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL")
+        func stockState() async throws -> StockPlexEpisodeAudio {
+            let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(StockPlexEpisodeAudio.self, from: data)
+        }
+        let stock = try await stockState()
+        XCTAssertEqual(stock.episodes.count, 2)
+        let first = stock.episodes[0]
+        let second = stock.episodes[1]
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+            "-preferredStartupAccount", "plex|\(address.absoluteString)|viewer",
+            "-alwaysAuthenticateSavedProfiles", "NO", "-mergeOpenServerLibraries", "NO",
+            "-resumePlayback", "YES", "-maximumBitrate", "0"
+        ]
+        app.launch()
+        selectAutomationTab("Libraries", in: app)
+        tap(app.buttons["catalog.library.plex-section:\(stock.library)"].firstMatch)
+        tap(app.buttons["catalog.item.\(stock.series)"].firstMatch)
+        let originalSeason = app.buttons["catalog.item.\(first.season)"].firstMatch
+        reveal(originalSeason, in: app, attempts: 8)
+        tap(originalSeason)
+        let originalEpisode = app.buttons["catalog.item.\(first.id)"].firstMatch
+        reveal(originalEpisode, in: app, attempts: 8)
+        tap(originalEpisode)
+        tap(app.buttons["detail.play"])
+
+        let audio = app.buttons["playback.audioTracks"]
+        expectValue("English", on: audio)
+        tap(audio)
+        tap(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Japanese")).firstMatch)
+        expectValue("Japanese", on: audio)
+
+        openEpisodesSheet(in: app)
+        tap(app.buttons["playback.episodes.season.\(second.season)"])
+        let destination = app.buttons["playback.episodes.item.\(second.id)"]
+        tap(destination)
+        XCTAssertTrue(destination.waitForNonExistence(timeout: 8))
+        expectValue("Japanese", on: audio)
+
+        let limit = ContinuousClock.now + .seconds(8)
+        var current = try await stockState()
+        while !current.events.contains(where: { $0.event == "playing" && $0.item == second.id }), ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(100))
+            current = try await stockState()
+        }
+        let stopped = try XCTUnwrap(current.events.firstIndex { $0.event == "stopped" && $0.item == first.id })
+        let replacement = try XCTUnwrap(current.events.firstIndex { $0.event == "part" && $0.item == second.part })
+        XCTAssertLessThan(stopped, replacement)
+        let originalSession = try XCTUnwrap(current.events.first { $0.event == "playing" && $0.item == first.id }?.session)
+        XCTAssertEqual(current.events[stopped].session, originalSession)
+        XCTAssertEqual(current.events.filter { $0.event == "stopped" && $0.item == first.id }.count, 1)
+        let resumed = try XCTUnwrap(current.events.first { $0.event == "playing" && $0.item == second.id })
+        XCTAssertNotEqual(resumed.session, originalSession)
+        XCTAssertEqual(Double(resumed.time ?? "") ?? 0, 65_000, accuracy: 750)
+        XCTAssertFalse(current.events.contains { $0.event == "preference-write" })
+        tap(app.buttons["playback-close"])
+    }
+
+    private struct StockPlexEpisodeAudio: Decodable {
+        struct Episode: Decodable {
+            let id: String
+            let season: String
+            let part: String
+        }
+
+        struct Event: Decodable {
+            let event: String
+            let item: String
+            let session: String?
+            let time: String?
+        }
+
+        let library: String
+        let series: String
+        let episodes: [Episode]
+        let events: [Event]
     }
 
     func testUnchangedTracksUseIncomingDefaultsAndExplicitOffContinues() async throws {
@@ -933,12 +1017,27 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
     }
 
     private func pickSecondSeasonEpisode(_ id: String, in app: XCUIApplication) {
-        tap(app.buttons["playback.episodes.open"])
+        openEpisodesSheet(in: app)
         let row = app.buttons["playback.episodes.item.\(id)"]
         if !row.waitForExistence(timeout: 2) {
             tap(app.buttons["playback.episodes.season.season-2"])
         }
         tap(row)
+    }
+
+    private func openEpisodesSheet(in app: XCUIApplication) {
+        openPlayerControl(app.buttons["playback.episodes.open"], revealing: app.navigationBars["Episodes"], in: app)
+    }
+
+    private func openPlayerControl(_ control: XCUIElement, revealing destination: XCUIElement, in app: XCUIApplication) {
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60))
+        for _ in 0..<3 where !destination.exists {
+            if !control.isHittable { picture.tap() }
+            XCTAssertTrue(control.waitForExistence(timeout: 4))
+            control.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.5)).tap()
+            if destination.waitForExistence(timeout: 2) { break }
+        }
+        XCTAssertTrue(destination.exists, app.debugDescription)
     }
 
     private func expectValue(_ value: String, on button: XCUIElement) {

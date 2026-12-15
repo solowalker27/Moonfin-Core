@@ -11,6 +11,7 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Lock
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
@@ -34,10 +35,36 @@ def timeline_seed(upstream, episode):
 
 class AuthenticatedLoopback(BaseHTTPRequestHandler):
     def do_GET(self):
+        if urlsplit(self.path).path == "/fixture/episode-audio" and self.server.episode_audio:
+            with self.server.lock:
+                body = json.dumps({**self.server.episode_audio, "events": self.server.events}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         self.forward()
 
     def do_HEAD(self):
         self.forward()
+
+    def do_PUT(self):
+        route = urlsplit(self.path)
+        if self.server.episode_audio and re.fullmatch(r"/library/parts/\d+", route.path):
+            query = parse_qs(route.query)
+            if self.is_fixture_viewer(query):
+                self.record("preference-write", route.path.rsplit("/", 1)[-1])
+        self.send_error(405)
+
+    def is_fixture_viewer(self, query):
+        token = self.headers.get("X-Plex-Token") or query.get("X-Plex-Token", [None])[0]
+        device = self.headers.get("X-Plex-Client-Identifier") or query.get("X-Plex-Client-Identifier", [None])[0]
+        return token == TEST_TOKEN and device == "plex-episode-browser"
+
+    def record(self, event, item, session=None, time=None):
+        with self.server.lock:
+            self.server.events.append({"event": event, "item": item, "session": session, "time": time})
 
     def forward(self):
         route = urlsplit(self.path)
@@ -45,9 +72,8 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
         if not (route.path == "/:/timeline" or route.path.startswith(("/library/sections", "/library/metadata/", "/library/parts/"))):
             self.send_error(404)
             return
-        token = self.headers.get("X-Plex-Token") or query.get("X-Plex-Token", [None])[0]
         device = self.headers.get("X-Plex-Client-Identifier") or query.get("X-Plex-Client-Identifier", [None])[0]
-        if token != TEST_TOKEN or device != "plex-episode-browser":
+        if not self.is_fixture_viewer(query):
             self.send_error(401)
             return
         query.pop("X-Plex-Token", None)
@@ -62,6 +88,12 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
             response = error
         with contextlib.closing(response):
             body = response.read() if self.command != "HEAD" else b""
+            if self.server.episode_audio and response.code < 300 and self.command == "GET":
+                if route.path == "/:/timeline":
+                    self.record(query.get("state", ["unknown"])[0], query.get("ratingKey", [""])[0],
+                                query.get("X-Plex-Session-Identifier", [None])[0], query.get("time", [None])[0])
+                elif match := re.match(r"/library/parts/(\d+)(?:/|$)", route.path):
+                    self.record("part", match[1])
             self.send_response(response.code)
             for field in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
                 if response.headers.get(field):
@@ -74,6 +106,19 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
                     pass
 
 
+def create_episode_audio(output, color, tracks):
+    arguments = ["ffmpeg", "-nostdin", "-v", "error", "-filter_threads", "1",
+                 "-f", "lavfi", "-i", f"color=c={color}:s=320x180:r=12"]
+    for _, frequency in tracks:
+        arguments.extend(("-f", "lavfi", "-i", f"sine=frequency={frequency}:sample_rate=44100"))
+    arguments.extend(("-map", "0:v", "-t", "120", "-c:v", "libx264", "-threads", "1",
+                      "-preset", "ultrafast", "-c:a", "aac", "-movflags", "+faststart"))
+    for index, (language, _) in enumerate(tracks):
+        arguments.extend(("-map", f"{index + 1}:a", f"-metadata:s:a:{index}", f"language={language}",
+                          f"-disposition:a:{index}", "default" if index == 0 else "0"))
+    command(*arguments, str(output))
+
+
 def main():
     def stop(signum, _):
         raise SystemExit(signum)
@@ -82,7 +127,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--image", default=IMAGE, help="Locally available stock Plex Media Server image.")
+    audio = parser.add_mutually_exclusive_group()
+    audio.add_argument("--carry-audio", action="store_true", help="Generate reordered languages and distinct audio tones.")
+    audio.add_argument("--ambiguous-audio", action="store_true", help="Give the destination two indistinguishably named Japanese choices.")
     args = parser.parse_args()
+    uses_episode_audio = args.carry_audio or args.ambiguous_audio
     with tempfile.TemporaryDirectory(prefix="moonfin-plex-episode-stock-") as temp:
         root = Path(temp)
         config = root / "config"
@@ -96,10 +145,17 @@ def main():
         for season, color in [(1, "teal"), (2, "navy")]:
             folder = shows / TITLE / f"Season {season:02d}"
             folder.mkdir(parents=True)
-            command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s=320x180:r=12",
-                    "-f", "lavfi", "-i", f"sine=frequency={430 + season * 110}:sample_rate=44100",
-                    "-t", "120", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
-                    "-movflags", "+faststart", str(folder / f"{TITLE} - s{season:02d}e01.mp4"))
+            output = folder / f"{TITLE} - s{season:02d}e01.mp4"
+            if uses_episode_audio:
+                tracks = [("eng", 440), ("jpn", 660)] if season == 1 else [("eng", 490), ("fra", 550), ("jpn", 990)]
+                if args.ambiguous_audio and season == 2:
+                    tracks.append(("jpn", 1100))
+                create_episode_audio(output, color, tracks)
+            else:
+                command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s=320x180:r=12",
+                        "-f", "lavfi", "-i", f"sine=frequency={430 + season * 110}:sample_rate=44100",
+                        "-t", "120", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+                        "-movflags", "+faststart", str(output))
         container = None
         network = command("docker", "network", "create", f"moonfin-plex-episodes-{uuid.uuid4().hex[:8]}")
         try:
@@ -145,7 +201,21 @@ def main():
             host = command("docker", "port", container, "32400/tcp")
             if not re.fullmatch(r"127\.0\.0\.1:\d+", host):
                 raise RuntimeError("Plex did not publish its disposable port to loopback.")
+            episode_audio = None
+            if uses_episode_audio:
+                records = []
+                for season in sorted(children, key=lambda row: row["index"]):
+                    season_id = season["ratingKey"]
+                    index = json.loads(upstream(f"/library/metadata/{season_id}/children"))["MediaContainer"]
+                    episode = index["Metadata"][0]["ratingKey"]
+                    detail = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
+                    part = detail["Media"][0]["Part"][0]
+                    records.append({"id": str(episode), "season": str(season_id), "part": str(part["id"])})
+                episode_audio = {"library": str(section), "series": str(series), "episodes": records}
             with ThreadingHTTPServer(("127.0.0.1", args.port), AuthenticatedLoopback) as proxy:
+                proxy.lock = Lock()
+                proxy.events = []
+                proxy.episode_audio = episode_audio
                 proxy.upstream = f"http://{host}"
                 print(f"MOONFIN_STOCK_PLEX_EPISODE_BROWSER_URL=http://127.0.0.1:{proxy.server_port}", flush=True)
                 proxy.serve_forever()

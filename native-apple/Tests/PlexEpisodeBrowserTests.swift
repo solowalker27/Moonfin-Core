@@ -1,5 +1,7 @@
 import AVFoundation
 import Foundation
+import MediaToolbox
+import Synchronization
 import XCTest
 @testable import MoonfinNative
 
@@ -15,7 +17,16 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         XCTAssertEqual(scope.context.seasonID, "71")
         XCTAssertEqual(scope.currentID, "81")
         let next = MediaItem(id: "92", name: "Station Echo", type: "Episode", seriesID: scope.context.seriesID, seasonID: "72")
-        XCTAssertFalse(scope.permitsTrackCarry(to: try playback(next, account: viewer)))
+        XCTAssertTrue(scope.permitsTrackCarry(to: try playback(next, account: viewer)))
+        XCTAssertFalse(scope.permitsTrackCarry(to: request))
+        let foreign = MediaItem(id: "93", name: "Different Series", type: "Episode", seriesID: "other", seasonID: "72")
+        XCTAssertFalse(scope.permitsTrackCarry(to: try playback(foreign, account: viewer)))
+        XCTAssertFalse(scope.permitsTrackCarry(to: try playback(next, account: profile(at: url, token: "changed"))))
+        var explicit = try playback(next, account: viewer)
+        var preplay = PlaybackTrackSelection()
+        preplay.audioIndex = 99
+        explicit.trackSelection = preplay
+        XCTAssertFalse(scope.permitsTrackCarry(to: explicit))
         XCTAssertNil(PlaybackEpisodeBrowserRequest(playback: request, session: profile(at: url, user: "other-viewer")))
         XCTAssertNil(PlaybackEpisodeBrowserRequest(playback: request, session: profile(at: url, token: "other-token")))
         XCTAssertNil(PlaybackEpisodeBrowserRequest(playback: request, session: profile(at: url, token: "")))
@@ -152,6 +163,114 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         await next.stopAndWaitForReporting()
     }
 
+    func testSeedStockPlexEpisodeAudioProfile() throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL")
+        let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")
+        let defaults = UserDefaults.standard
+        var styles = NativeDetailStylePreferences(data: defaults.data(forKey: NativeDetailStylePreferences.storageKey) ?? Data())
+        styles.set(.classic, for: viewer.accountID)
+        defaults.set(styles.data, forKey: NativeDetailStylePreferences.storageKey)
+        let accounts = Accounts(demo: false, defaults: defaults)
+        try accounts.add(viewer)
+        XCTAssertEqual(accounts.active, viewer)
+    }
+
+    func testStockPlexDirectEpisodesCarryTheSelectedAudioIntoTheNewPart() async throws {
+        try await verifyStockPlexEpisodeAudio(fixture: "MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL",
+                                             destinationLanguage: "ja", destinationTracks: 3)
+    }
+
+    func testStockPlexDirectEpisodesKeepTheIncomingDefaultForAmbiguousAudio() async throws {
+        try await verifyStockPlexEpisodeAudio(fixture: "MOONFIN_STOCK_PLEX_EPISODE_AMBIGUOUS_AUDIO_URL",
+                                             destinationLanguage: "en", destinationTracks: 4)
+    }
+
+    private func verifyStockPlexEpisodeAudio(fixture name: String, destinationLanguage: String,
+                                            destinationTracks: Int) async throws {
+        let address = try fixture(name)
+        let initial = try await stockAudioReceipt(at: address)
+        XCTAssertEqual(initial.episodes.count, 2)
+        let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")
+        let catalog = MediaServer(session: viewer)
+        let from = initial.episodes[0]
+        let to = initial.episodes[1]
+        let initialDetails = try await catalog.page(.detail(from.id))
+        let oldEpisode = try XCTUnwrap(initialDetails.items.first)
+        let oldRequest = try playback(oldEpisode, account: viewer)
+        let original = NativePlayerSession(request: oldRequest)
+        defer { original.stop() }
+        await original.start()
+        try await wait("The original English Direct Play did not start.") {
+            original.navigationPosition > 0.1 && audioLanguage(in: original) == "en"
+        }
+        let japanese = try XCTUnwrap(original.audioTracks.first { $0.episodeIdentity?.language == "ja" })
+        let originalIndex = try XCTUnwrap(original.audioTracks.firstIndex { $0.id == japanese.id })
+        original.selectAudioTrack(japanese.id)
+        XCTAssertEqual(audioLanguage(in: original), "ja")
+
+        let scope = try XCTUnwrap(PlaybackEpisodeBrowserRequest(playback: oldRequest, session: viewer))
+        let browser = PlaybackEpisodeBrowser(request: scope, policy: KidsModePolicy(enabled: false), isCurrent: { true })
+        browser.open(scope, policy: KidsModePolicy(enabled: false))
+        defer { browser.close() }
+        try await wait("The authorized stock Plex season list did not load.") {
+            browser.seasons.contains { $0.id == to.season }
+        }
+        browser.selectSeason(to.season)
+        try await wait("The authorized destination episode did not load.") {
+            browser.episodes?.contains { $0.id == to.id } == true
+        }
+        let selection = try await browser.confirmEpisode(to.id)
+        let incoming = selection.episodes[selection.index]
+        let newRequest = try playback(incoming, account: viewer, resumeTicks: incoming.userData?.positionTicks ?? 0)
+        let carried = scope.permitsTrackCarry(to: newRequest) ? original.episodeTrackSelection : nil
+        XCTAssertEqual(carried?.audio, japanese.episodeIdentity)
+        let stoppedID = try XCTUnwrap(original.resolvedPlaySessionID)
+        await original.stopAndWaitForReporting()
+
+        let next = NativePlayerSession(request: newRequest, episodeTrackSelection: carried)
+        defer { next.stop() }
+        await next.start()
+        try await wait("The fresh stock Plex file did not play from its original bookmark.") {
+            next.navigationPosition > 65.1 && next.audioTracks.count == destinationTracks
+        }
+        let item = try XCTUnwrap(next.player.currentItem)
+        let group = try await item.asset.loadMediaSelectionGroup(for: .audible)
+        let audio = try XCTUnwrap(group)
+        let selectedLanguage = try XCTUnwrap(item.currentMediaSelection.selectedMediaOption(in: audio)?.extendedLanguageTag)
+        XCTAssertEqual(selectedLanguage, destinationLanguage)
+        XCTAssertEqual(audioLanguage(in: next), destinationLanguage)
+        XCTAssertEqual(next.audioTracks.filter { $0.episodeIdentity?.language == "ja" }.count, destinationTracks == 4 ? 2 : 1)
+        XCTAssertNotEqual(next.audioTracks.firstIndex { $0.id == next.selectedAudioTrack }, originalIndex)
+        XCTAssertLessThan(next.navigationPosition, 70)
+        if #available(iOS 27, tvOS 27, *) {
+            let meter = PlexEpisodeAudioMeter()
+            try await meter.observe(item, language: selectedLanguage)
+            var live: [Double] = []
+            for _ in 0..<10 {
+                try await Task.sleep(for: .milliseconds(175))
+                if meter.frequency > 0 { live.append(meter.frequency) }
+            }
+            item.audioMix = nil
+            let decoded = try await PlexEpisodeAudioMeter().decodeSelectedPart(of: item, language: selectedLanguage, time: 65.1)
+            print("Stock Plex successor live PCM estimates \(live) Hz at \(meter.rate) Hz. Selected file decodes at \(decoded) Hz with audible language \(selectedLanguage).")
+            let expected = destinationLanguage == "ja" ? 990.0 : 490.0
+            XCTAssertEqual(decoded, expected, accuracy: 90)
+            XCTAssertGreaterThanOrEqual(live.count, 5, "The active stock player must deliver decoded audio.")
+            if !live.isEmpty { XCTAssertEqual(live.sorted()[live.count / 2], expected, accuracy: 90) }
+        }
+        let newID = try XCTUnwrap(next.resolvedPlaySessionID)
+        XCTAssertNotEqual(newID, stoppedID)
+
+        let events = try await stockAudioReceipt(at: address).events
+        let stop = try XCTUnwrap(events.firstIndex { $0.event == "stopped" && $0.item == from.id })
+        let file = try XCTUnwrap(events.firstIndex { $0.event == "part" && $0.item == to.part })
+        XCTAssertLessThan(stop, file)
+        XCTAssertEqual(events[stop].session, stoppedID)
+        XCTAssertEqual(events.filter { $0.event == "stopped" && $0.item == from.id }.count, 1)
+        XCTAssertFalse(events.contains { $0.event == "preference-write" })
+        await next.stopAndWaitForReporting()
+    }
+
     private func audioLanguage(in session: NativePlayerSession) -> String? {
         session.audioTracks.first { $0.id == session.selectedAudioTrack }?.languageTag
             .flatMap { Locale.Language(identifier: $0).languageCode?.identifier }
@@ -209,6 +328,29 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         return try JSONDecoder().decode(Receipt.self, from: data)
     }
 
+    private func stockAudioReceipt(at address: URL) async throws -> StockAudioReceipt {
+        let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return try JSONDecoder().decode(StockAudioReceipt.self, from: data)
+    }
+
+    private struct StockAudioReceipt: Decodable {
+        struct Episode: Decodable {
+            let id: String
+            let season: String
+            let part: String
+        }
+
+        struct Event: Decodable {
+            let event: String
+            let item: String
+            let session: String?
+        }
+
+        let episodes: [Episode]
+        let events: [Event]
+    }
+
     private struct Receipt: Decodable {
         struct Event: Decodable {
             let kind: String
@@ -218,5 +360,126 @@ final class PlexEpisodeBrowserTests: XCTestCase {
             let oldStopped: Bool?
         }
         let events: [Event]
+    }
+}
+
+private final class PlexEpisodeAudioMeter: Sendable {
+    private let sampleRate = Atomic<Int>(0)
+    private let measuredFrequency = Atomic<Int>(0)
+
+    var frequency: Double { Double(measuredFrequency.load(ordering: .relaxed)) }
+    var rate: Int { sampleRate.load(ordering: .relaxed) }
+
+    @MainActor
+    @available(iOS 27, tvOS 27, *)
+    func observe(_ item: AVPlayerItem, language: String) async throws {
+        let track = try await audibleTrack(in: item.asset, language: language)
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 44_100,
+                                         channels: 1, interleaved: false) else {
+            throw PlaybackFailure("The stock episode test could not create its audio meter format.")
+        }
+        var callbacks = MTAudioProcessingTapCallbacks(
+            version: kMTAudioProcessingTapCallbacksVersion_0,
+            clientInfo: Unmanaged.passUnretained(self).toOpaque(),
+            init: { _, context, storage in
+                storage.pointee = Unmanaged<PlexEpisodeAudioMeter>.fromOpaque(context!).retain().toOpaque()
+            },
+            finalize: { tap in
+                Unmanaged<PlexEpisodeAudioMeter>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).release()
+            },
+            prepare: { tap, _, format in
+                let meter = Unmanaged<PlexEpisodeAudioMeter>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+                let description = format.pointee
+                let isFloat = description.mFormatID == kAudioFormatLinearPCM
+                    && description.mFormatFlags & kAudioFormatFlagIsFloat != 0 && description.mBitsPerChannel == 32
+                meter.sampleRate.store(isFloat ? Int(description.mSampleRate) : 0, ordering: .relaxed)
+            },
+            unprepare: nil,
+            process: { tap, frames, _, output, received, flags in
+                guard MTAudioProcessingTapGetSourceAudio(tap, frames, output, flags, nil, received) == noErr else { return }
+                let meter = Unmanaged<PlexEpisodeAudioMeter>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+                meter.measure(output.pointee.mBuffers, frames: received.pointee)
+            }
+        )
+        var created: MTAudioProcessingTap?
+        let result = MTAudioProcessingTapCreateWithPreferredFormat(kCFAllocatorDefault, &callbacks,
+            kMTAudioProcessingTapCreationFlag_PostEffects, format.formatDescription, &created)
+        guard result == noErr, let created else {
+            throw PlaybackFailure("The stock episode test could not tap AVPlayer's mixed audio (\(result)).")
+        }
+        let input = AVMutableAudioMixInputParameters(track: track)
+        input.audioTapProcessor = created
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = [input]
+        item.audioMix = mix
+    }
+
+    @MainActor
+    func decodeSelectedPart(of item: AVPlayerItem, language: String, time: Double) async throws -> Double {
+        let streamed = try XCTUnwrap(item.asset as? AVURLAsset)
+        let (download, response) = try await URLSession.shared.download(from: streamed.url)
+        defer { try? FileManager.default.removeItem(at: download) }
+        guard (response as? HTTPURLResponse)?.statusCode == 200, response.url?.host() == streamed.url.host(),
+              response.url?.port == streamed.url.port, response.url?.path() == streamed.url.path() else {
+            throw PlaybackFailure("The stock episode test could not read the exact Direct Play file.")
+        }
+        let original = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).mp4")
+        try FileManager.default.moveItem(at: download, to: original)
+        defer { try? FileManager.default.removeItem(at: original) }
+        let asset = AVURLAsset(url: original)
+        let track = try await audibleTrack(in: asset, language: language)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsNonInterleaved: false, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 1
+        ])
+        guard reader.canAdd(output) else { throw PlaybackFailure("The selected stock audio could not be decoded.") }
+        reader.add(output)
+        reader.timeRange = CMTimeRange(start: CMTime(seconds: time, preferredTimescale: 1_000),
+                                       duration: CMTime(seconds: 0.5, preferredTimescale: 1_000))
+        guard reader.startReading() else {
+            throw reader.error ?? PlaybackFailure("Reading the selected stock audio failed.")
+        }
+        sampleRate.store(44_100, ordering: .relaxed)
+        while frequency == 0, let samples = output.copyNextSampleBuffer() {
+            try samples.withAudioBufferList { buffers, _ in
+                if let buffer = buffers.first { measure(buffer, frames: samples.numSamples) }
+            }
+        }
+        reader.cancelReading()
+        XCTAssertGreaterThan(frequency, 0)
+        return frequency
+    }
+
+    private func audibleTrack(in asset: AVAsset, language: String) async throws -> AVAssetTrack {
+        let code = PlaybackEpisodeTrackIdentity(language: language, title: nil)?.language
+        var options: [AVAssetTrack] = []
+        for track in try await asset.loadTracks(withMediaType: .audio) {
+            let tag = try await track.load(.extendedLanguageTag)
+            let languageCode = try await track.load(.languageCode)
+            let codeInFile = PlaybackEpisodeTrackIdentity(language: tag ?? languageCode, title: nil)?.language
+            if code != nil && code == codeInFile { options.append(track) }
+        }
+        XCTAssertEqual(options.count, 1)
+        return try XCTUnwrap(options.first)
+    }
+
+    private func measure(_ buffer: AudioBuffer, frames: Int) {
+        let rate = sampleRate.load(ordering: .relaxed)
+        let channels = Int(buffer.mNumberChannels)
+        guard rate > 0, frames >= 512, channels > 0,
+              Int(buffer.mDataByteSize) >= frames * channels * MemoryLayout<Float>.stride, let data = buffer.mData else { return }
+        let samples = data.assumingMemoryBound(to: Float.self)
+        var crossings = 0
+        var previous = samples[0]
+        var peak = abs(previous)
+        for frame in 1..<frames {
+            let current = samples[frame * channels]
+            if previous <= 0 && current > 0 { crossings += 1 }
+            peak = max(peak, abs(current))
+            previous = current
+        }
+        guard peak > 0.025, crossings > 0 else { return }
+        measuredFrequency.store(crossings * rate / (frames - 1), ordering: .relaxed)
     }
 }

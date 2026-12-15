@@ -160,6 +160,8 @@ Run `python3 native-apple/Integration/run-plex-episode-browser-fixture.py` and s
 
 Run `python3 native-apple/Integration/run-live-plex-episode-browser.py` with the locally available stock Plex Docker image and set `MOONFIN_STOCK_PLEX_EPISODE_BROWSER_URL` for the same suite. The runner creates a temporary two-season library, seeds a 65-second bookmark, and serves the disposable server through a loopback proxy that checks the synthetic profile credential. Pass `--image` to select a different locally available stock image.
 
+For Plex Direct Play audio carryover, append `--carry-audio` and use the printed loopback address as `MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL`. Run `PlexEpisodeBrowserTests/testStockPlexDirectEpisodesCarryTheSelectedAudioIntoTheNewPart` with a fresh fixture. For the signed UI check, start a separate fresh fixture, run `PlexEpisodeBrowserTests/testSeedStockPlexEpisodeAudioProfile`, then run `PlaybackEpisodeBrowserUITests/testStockPlexEpisodePickerCarriesTheExplicitAudioToTheReorderedDirectFile` on the same simulator. The cases open two real Plex files with different track orders, verify the replacement at the 65-second bookmark, and check the old session's Stop and zero saved-track updates. The hosted test compares the AVPlayer output tone with the separately decoded PCM from the exact selected stock file. Use `--ambiguous-audio` and `MOONFIN_STOCK_PLEX_EPISODE_AMBIGUOUS_AUDIO_URL` with `PlexEpisodeBrowserTests/testStockPlexDirectEpisodesKeepTheIncomingDefaultForAmbiguousAudio` to verify the incoming default when two options match.
+
 Run the signed stock Jellyfin episode test with the local EDL installation and generated TV library.
 
 ```sh
