@@ -37,6 +37,7 @@ struct PlexStreamClient {
 
     func resolve(_ playback: PlaybackRequest, forceTranscoding: Bool, initialTime: Double? = nil) async throws -> PlaybackServer.Stream {
         let transcode = forceTranscoding || playback.maxStreamingBitrate != nil
+        if playback.requiredPlexDirectSplitEpisode != nil, transcode { throw Self.unverifiedDirectSplitEpisode }
         if playback.requiredPlexNextUpAudio != nil || playback.requiredPlexNextUpSidecar != nil
             || playback.requiredPlexNextUpEmbedded != nil {
             guard let file = playback.requiredPlexNextUpFile, hasVerifiedCappedEpisodeScope(playback) else {
@@ -78,8 +79,11 @@ struct PlexStreamClient {
     }
 
     private func hasVerifiedCappedEpisodeScope(_ playback: PlaybackRequest) -> Bool {
-        (playback.maxStreamingBitrate ?? 0) > 0
-            && playback.serverKind == .plex && playback.serverURL == baseURL && playback.deviceID == deviceID
+        (playback.maxStreamingBitrate ?? 0) > 0 && hasVerifiedEpisodeScope(playback)
+    }
+
+    private func hasVerifiedEpisodeScope(_ playback: PlaybackRequest) -> Bool {
+        playback.serverKind == .plex && playback.serverURL == baseURL && playback.deviceID == deviceID
             && playback.accessToken == token && !token.isEmpty && playback.accountID?.isEmpty == false
             && !playback.userID.isEmpty && playback.localURL == nil && playback.episodeContext != nil
             && playback.isEpisode && !playback.isAudio && !playback.isLive && playback.trackSelection?.isExplicit != true
@@ -131,6 +135,17 @@ struct PlexStreamClient {
             }
             return try await resolvePart(0, of: media, playback: playback, logicalSessionID: session, transcode: transcode)
         }
+        #if os(iOS)
+        if let split = playback.requiredPlexDirectSplitEpisode ?? playback.plexSplitEpisode, !transcode {
+            let scoped = try? await verifiedDirectSplitMetadata(data, playback: playback, split: split)
+            try Task.checkCancellation()
+            if let scoped, requestedPosition >= 0, let duration = scoped.runtime, requestedPosition < duration {
+                return try await resolvePart(scoped.partIndex(at: requestedPosition), of: scoped, playback: playback,
+                                             logicalSessionID: session, transcode: false, directSplitEpisode: split)
+            }
+        }
+        #endif
+        guard playback.requiredPlexDirectSplitEpisode == nil else { throw Self.unverifiedDirectSplitEpisode }
         if let split = playback.requiredPlexCappedSplitEpisode ?? playback.plexSplitEpisode,
            transcode, hasVerifiedCappedEpisodeScope(playback), let context = playback.episodeContext,
            playback.mediaSourceID == nil || playback.mediaSourceID == split.sourceID {
@@ -355,10 +370,35 @@ struct PlexStreamClient {
         }
     }
 
+    #if os(iOS)
+    private func verifiedDirectSplitMetadata(_ data: Data, playback: PlaybackRequest,
+                                             split: PlexSplitEpisode) async throws -> PlexCatalog.Playable? {
+        guard playback.maxStreamingBitrate == nil, hasVerifiedEpisodeScope(playback), split.supportsNativeTracks,
+              playback.mediaSourceID == nil || playback.mediaSourceID == split.sourceID,
+              let context = playback.episodeContext else { return nil }
+        return try await playbackMetadata(data, sourceID: split.sourceID, preplayItemID: playback.itemID,
+                                          multipartFiles: split.files, episodeSeriesID: context.seriesID)
+    }
+    #endif
+
     func resolvePart(_ index: Int, of stream: PlaybackServer.Stream, playback: PlaybackRequest) async throws -> PlaybackServer.Stream {
         guard let previous = stream.plexMedia, let sessionID = stream.sessionID else {
             throw PlaybackFailure("The server did not provide the selected media part.")
         }
+        #if os(iOS)
+        if let split = stream.verifiedDirectSplitEpisode {
+            if let data = try? await send(PlexCatalog.route(for: .detail(playback.itemID))),
+               let fresh = try? await verifiedDirectSplitMetadata(data, playback: playback, split: split),
+               fresh.runtime == previous.runtime, fresh.parts.map(\.offset) == previous.parts.map(\.offset) {
+                try Task.checkCancellation()
+                return try await resolvePart(index, of: fresh, playback: playback, logicalSessionID: sessionID,
+                                             transcode: false, directSplitEpisode: split)
+            }
+            try Task.checkCancellation()
+            guard playback.requiredPlexDirectSplitEpisode == nil else { throw Self.unverifiedDirectSplitEpisode }
+            return try await resolvePart(index, of: previous, playback: playback, logicalSessionID: sessionID, transcode: false)
+        }
+        #endif
         if let split = stream.verifiedCappedSplitEpisode {
             guard hasVerifiedCappedEpisodeScope(playback), let context = playback.episodeContext else {
                 throw Self.unverifiedCappedEpisode
@@ -403,6 +443,10 @@ struct PlexStreamClient {
 
     private static var multipartSubtitleRequiresCap: PlaybackFailure {
         PlaybackFailure(String(localized: "These subtitles require a Plex streaming quality limit. Set Maximum Streaming Quality or choose Automatic subtitles and try again."))
+    }
+
+    private static var unverifiedDirectSplitEpisode: PlaybackFailure {
+        PlaybackFailure(String(localized: "The Plex episode file changed. Reopen the episode to play it."))
     }
 
     private static var unverifiedCappedEpisode: PlaybackFailure {
@@ -479,7 +523,8 @@ struct PlexStreamClient {
                      embeddedSubtitle: PlexPreplayCaptions.Choice? = nil,
                      splitSidecar: PlexPreplayCaptions.Choice? = nil,
                      requiresVerifiedCappedEpisode: Bool = false,
-                     cappedSplitEpisode: PlexSplitEpisode? = nil) async throws -> PlaybackServer.Stream {
+                     cappedSplitEpisode: PlexSplitEpisode? = nil,
+                     directSplitEpisode: PlexSplitEpisode? = nil) async throws -> PlaybackServer.Stream {
         guard media.parts.indices.contains(index) else {
             throw PlaybackFailure("Plex did not provide the selected media part.")
         }
@@ -627,6 +672,7 @@ struct PlexStreamClient {
                                      plexMedia: verifiedMedia, partIndex: index, encoderSessionID: encoderID,
                                      verifiedPlexNextUpBitrate: verifiedNextUpBitrate,
                                      verifiedCappedSplitEpisode: verifiedCappedSplitEpisode,
+                                     verifiedDirectSplitEpisode: transcode ? nil : directSplitEpisode,
                                      allowsCappedPlexSubtitleOff: allowsCappedPlexSubtitleOff,
                                      nextUpPlexExternalSubtitle: nextUpPlexExternalSubtitle,
                                      verifiedCappedPlexEmbeddedSubtitle: verifiedCappedPlexEmbeddedSubtitle)

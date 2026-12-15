@@ -100,9 +100,9 @@ final class NativePlayerSession {
         #if os(iOS)
         if isFinished { return finishedPlexNextUpSplitChild }
         guard observesNextUp, permitsEpisodeTrackScope, request.serverKind == .plex, request.deviceID?.isEmpty == false,
-              request.trackSelection?.isExplicit != true, (request.maxStreamingBitrate ?? 0) > 0,
-              startedReporting, !seeking, !isLoading, prompt == nil,
-              let child = stream?.verifiedFinalCappedSplitChild, child.rendition == request.plexSplitEpisode else { return nil }
+              request.trackSelection?.isExplicit != true, startedReporting, !seeking, !isLoading, prompt == nil,
+              let child = stream?.verifiedFinalSplitChild, child.rendition == request.plexSplitEpisode,
+              child.isCapped ? (request.maxStreamingBitrate ?? 0) > 0 : request.maxStreamingBitrate == nil else { return nil }
         return child
         #else
         return nil
@@ -1593,6 +1593,7 @@ final class NativePlayerSession {
 
     private var canTranscode: Bool {
         !forceTranscoding && request.requiredPlexNextUpFile == nil && request.requiredPlexCappedSplitEpisode == nil
+            && request.requiredPlexDirectSplitEpisode == nil
             && !hasExplicitMultipartPlexTracks
             && !(hasExplicitPlexTracks && request.maxStreamingBitrate != nil)
             && request.serverURL != nil && request.localURL == nil
@@ -2953,7 +2954,7 @@ final class NativePlayerSession {
         player.pause()
         if startedReporting {
             let confirmsCappedEncoder = observesNextUp && request.maxStreamingBitrate != nil
-                && (finishedPlexNextUpFile != nil || finishedPlexNextUpSplitChild != nil)
+                && (finishedPlexNextUpFile != nil || finishedPlexNextUpSplitChild?.isCapped == true)
             reportProgress(.stop, at: time, confirmsPlexEncoderRelease: confirmsCappedEncoder)
         } else if let server, let stream {
             release(stream: stream, from: server)

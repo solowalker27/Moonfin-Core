@@ -1789,6 +1789,143 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         }
     }
 
+    func testStockPlexDirectSplitNextUpKeepsTheDeadlineAndWaitsForTheLogicalStop() async throws {
+        try await verifyStockPlexDirectSplitNextUp(.timed)
+    }
+
+    func testStockPlexDirectSplitNextUpLeavesEverySuccessorOriginalUnopenedWhenStopIsRefused() async throws {
+        try await verifyStockPlexDirectSplitNextUp(.timelineRefused)
+    }
+
+    func testStockPlexDirectSplitPlayNowKeepsZeroTimeoutAndVerifiesTheNextOriginal() async throws {
+        try await verifyStockPlexDirectSplitNextUp(.playNow)
+    }
+
+    private enum StockDirectSplitNextUp {
+        case timed, timelineRefused, playNow
+    }
+
+    private func verifyStockPlexDirectSplitNextUp(_ mode: StockDirectSplitNextUp) async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_DIRECT_SPLIT_NEXT_UP_URL")
+        let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let stock = try JSONDecoder().decode(StockPlexEpisodeAudio.self, from: data)
+        XCTAssertEqual(stock.episodes.count, 2)
+        let first = try XCTUnwrap(stock.episodes.first)
+        let next = try XCTUnwrap(stock.episodes.last)
+        let originalFiles = try XCTUnwrap(first.splitParts)
+        let successorFiles = try XCTUnwrap(next.splitParts)
+        let oldFinal = try XCTUnwrap(originalFiles.last)
+        let nextFirst = try XCTUnwrap(successorFiles.first)
+        let originalDuration = originalFiles.reduce(0) { $0 + $1.duration }
+        let successorIDs = Set(successorFiles.map(\.part))
+        let app = openStockPlexEpisode(at: address, stock: stock, episode: first,
+                                       playbackArguments: ["-autoplayNextEpisode", "YES", "-playback.nextUpDisplay", "extended",
+                                                           "-playback.nextUpTimeout", mode == .playNow ? "0" : "7000"])
+        defer { app.terminate() }
+        try await captureSplitDirectPicture(channel: 2, name: "Old final Direct original")
+        let opening = try await stockNextUpState(at: address) { events in
+            events.contains { $0.event == "part" && $0.item == oldFinal.part }
+                && events.contains { $0.event == "playing" && $0.item == first.id }
+        }
+        let old = try XCTUnwrap(opening.first { $0.event == "playing" && $0.item == first.id })
+        XCTAssertEqual(old.time, "62000")
+        XCTAssertEqual(Set(opening.filter { $0.event == "part" }.map(\.item)), [oldFinal.part])
+
+        let play = app.buttons["playback.next-up.play"]
+        let countdown = nextUpCountdown(in: app)
+        try await expectToolbar("The verified final Direct original should show its Next Up card.", timeout: 80) {
+            mode == .playNow ? play.exists : countdown.exists
+        }
+        try await markStockNextUp(at: address, path: "fixture/next-up-preview-observed")
+        if mode == .playNow {
+            XCTAssertFalse(countdown.exists, "The zero timer must keep the pre-end card untimed.")
+        }
+        let waiting = try await stockNextUpState(at: address) { rows in
+            rows.contains { $0.event == "stop-requested" && $0.session == old.session }
+        }
+        let previewAt = try XCTUnwrap(waiting.first { $0.event == "preview-observed" }?.recordedAt)
+        let stop = try XCTUnwrap(waiting.first { $0.event == "stop-requested" && $0.item == first.id })
+        let stopAt = try XCTUnwrap(stop.recordedAt)
+        XCTAssertEqual(stop.session, old.session)
+        XCTAssertEqual(try XCTUnwrap(stop.time.flatMap(Double.init)), Double(originalDuration), accuracy: 2)
+        XCTAssertFalse(waiting.contains { $0.event == "part" && successorIDs.contains($0.item) })
+        if mode == .playNow {
+            XCTAssertFalse(countdown.exists, "The zero timer must remain untimed at EOF.")
+            tap(play)
+        } else {
+            XCTAssertGreaterThan(stopAt - previewAt, 0.30, "The countdown should begin on the final Direct original before EOF.")
+        }
+
+        if mode == .timelineRefused {
+            _ = try await stockNextUpState(at: address) { rows in
+                rows.contains { $0.event == "stop-rejected" && $0.item == first.id }
+            }
+            try await Task.sleep(for: .milliseconds(7_400))
+            let blocked = try await stockNextUpState(at: address)
+            XCTAssertEqual(blocked.filter { $0.event == "stop-requested" && $0.item == first.id }.count, 1)
+            XCTAssertFalse(blocked.contains { $0.item == next.id || ($0.event == "part" && successorIDs.contains($0.item)) })
+            XCTAssertFalse(blocked.contains { $0.event.contains("encoder") || $0.event.contains("preference-write") })
+            return
+        }
+
+        try await markStockNextUp(at: address, path: "fixture/next-up-release-stop")
+        let launched = try await stockNextUpState(at: address) { rows in
+            rows.contains { $0.event == "playing" && $0.item == next.id }
+                && rows.contains { $0.event == "part" && $0.item == nextFirst.part }
+        }
+        let confirmed = try XCTUnwrap(launched.first { $0.event == "stopped" && $0.session == old.session })
+        let freshPart = try XCTUnwrap(launched.first { $0.event == "part" && successorIDs.contains($0.item) })
+        let firstRead = try XCTUnwrap(freshPart.recordedAt)
+        XCTAssertEqual(freshPart.item, nextFirst.part)
+        XCTAssertLessThan(try XCTUnwrap(confirmed.recordedAt), firstRead)
+        XCTAssertEqual(launched.filter { $0.event == "stop-requested" && $0.item == first.id }.count, 1)
+        XCTAssertEqual(launched.filter { $0.event == "stopped" && $0.item == first.id }.count, 1)
+        let successor = try XCTUnwrap(launched.first { $0.event == "playing" && $0.item == next.id })
+        XCTAssertEqual(successor.time, "0")
+        XCTAssertNotEqual(successor.session, old.session)
+        XCTAssertFalse(launched.contains { $0.event.contains("encoder") || $0.event.contains("preference-write") })
+        if mode == .timed {
+            XCTAssertGreaterThan(firstRead - previewAt, 5.5)
+            XCTAssertLessThan(firstRead - previewAt, 8.35)
+            XCTAssertLessThan(firstRead - stopAt, 6.90, "EOF must preserve time already elapsed on the visible countdown.")
+        }
+        try await captureSplitDirectPicture(channel: 0, name: "Successor first Direct original")
+        tap(app.revealPlayerCloseControl())
+    }
+
+    private func stockVideoPixel(_ screenshot: XCUIScreenshot) throws -> [UInt8] {
+        let frame = try XCTUnwrap(screenshot.image.cgImage)
+        let area = CGRect(x: Int(Double(frame.width) * 0.82), y: Int(Double(frame.height) * 0.55), width: 12, height: 12)
+        let sample = try XCTUnwrap(frame.cropping(to: area))
+        var rgba = [UInt8](repeating: 0, count: 4)
+        try rgba.withUnsafeMutableBytes { pixels in
+            let context = try XCTUnwrap(CGContext(data: pixels.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                                  bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        return rgba
+    }
+
+    private func captureSplitDirectPicture(channel: Int, name: String) async throws {
+        let deadline = ContinuousClock.now + .seconds(15)
+        while ContinuousClock.now < deadline {
+            let screenshot = XCUIScreen.main.screenshot()
+            let rgba = try stockVideoPixel(screenshot)
+            let otherChannels = (0..<3).filter { $0 != channel }.map { Int(rgba[$0]) }
+            if Int(rgba[channel]) > (otherChannels.max() ?? 0) + 40 {
+                let attachment = XCTAttachment(screenshot: screenshot)
+                attachment.name = name
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTFail("No visible video frame matched \(name).")
+    }
+
     func testStockPlexCappedSplitNextUpKeepsThePreviewDeadlineAcrossVerifiedFinalChildRelease() async throws {
         try await verifyStockPlexCappedSplitNextUp(.timed)
     }
@@ -1985,16 +2122,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let requestedCaptions = Set(playing.filter { $0.event == "caption" }.map(\.item))
         XCTAssertEqual(requestedCaptions, Set([try XCTUnwrap(first.caption), try XCTUnwrap(next.caption)]))
         let screenshot = XCUIScreen.main.screenshot()
-        let frame = try XCTUnwrap(screenshot.image.cgImage)
-        let area = CGRect(x: Int(Double(frame.width) * 0.82), y: Int(Double(frame.height) * 0.55), width: 12, height: 12)
-        let sample = try XCTUnwrap(frame.cropping(to: area))
-        var rgba = [UInt8](repeating: 0, count: 4)
-        try rgba.withUnsafeMutableBytes { pixels in
-            let context = try XCTUnwrap(CGContext(data: pixels.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
-                                                  bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
-                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-            context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        }
+        let rgba = try stockVideoPixel(screenshot)
         XCTAssertGreaterThan(Int(rgba[2]), max(Int(rgba[0]), Int(rgba[1])) + 40, "The successor should draw its distinct navy picture.")
         let proof = XCTAttachment(screenshot: screenshot)
         proof.name = "Actual capped successor picture"

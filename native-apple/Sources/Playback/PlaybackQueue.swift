@@ -72,8 +72,18 @@ enum PlaybackNextUpDisplay: String, CaseIterable, Identifiable {
 }
 
 struct PlexSplitNextUpChild: Hashable {
+    enum Session: Hashable {
+        case direct(UUID)
+        case capped(UUID)
+    }
+
     let rendition: PlexSplitEpisode
-    let encoderID: UUID
+    let session: Session
+
+    var isCapped: Bool {
+        if case .capped = session { return true }
+        return false
+    }
 }
 
 struct PlaybackNextUpPreview {
@@ -132,6 +142,7 @@ struct PlaybackQueue {
     private var nextUpDismissed = false
     private var plexEpisodePlayback: (file: PlexDirectEpisodeFile, tracks: PlaybackEpisodeTrackSelection?)?
     private var plexCappedSplitEpisode: PlexSplitEpisode?
+    private var plexDirectSplitEpisode: PlexSplitEpisode?
 
     init(request: PlaybackRequest, prerolls: [PlaybackRequest] = []) {
         items = (prerolls + [request]).map(Entry.init(request:))
@@ -159,6 +170,7 @@ struct PlaybackQueue {
         }
         plexEpisodePlayback = file.map { ($0, PlaybackEpisodeTrackSelection(audio: tracks?.audio, subtitle: subtitle)) }
         plexCappedSplitEpisode = split
+        plexDirectSplitEpisode = nil
         return true
     }
 
@@ -166,6 +178,7 @@ struct PlaybackQueue {
         var request = items[position].request
         request.requiredPlexNextUpFile = plexEpisodePlayback?.file
         request.requiredPlexCappedSplitEpisode = plexCappedSplitEpisode
+        request.requiredPlexDirectSplitEpisode = plexDirectSplitEpisode
         request.requiredPlexNextUpAudio = request.maxStreamingBitrate != nil ? plexEpisodePlayback?.tracks?.audio : nil
         request.requiredPlexNextUpSubtitleOff = request.maxStreamingBitrate != nil && plexEpisodePlayback?.tracks?.subtitle == .off
         if request.maxStreamingBitrate != nil, case let .track(identity) = plexEpisodePlayback?.tracks?.subtitle, !identity.isForced {
@@ -208,8 +221,8 @@ struct PlaybackQueue {
             return current.serverKind == next.serverKind && current.serverURL == next.serverURL
                 && current.userID == next.userID && current.accountID == next.accountID
         }
-        if requiresCappedSplitNextUpProof {
-            return cappedSplitNextUpTarget != nil && matchesCappedSplitNextUpChild(verifiedPlexSplitChild)
+        if requiresSplitNextUpProof {
+            return splitNextUpTarget != nil && matchesSplitNextUpChild(verifiedPlexSplitChild)
         }
         return matchingPlexNextUpFile(verifiedPlexFile: verifiedPlexFile) != nil
     }
@@ -227,24 +240,30 @@ struct PlaybackQueue {
         #endif
     }
 
-    var requiresCappedSplitNextUpProof: Bool {
+    var requiresSplitNextUpProof: Bool {
         #if os(iOS)
-        current.serverKind == .plex && current.plexSplitEpisode != nil && (current.maxStreamingBitrate ?? 0) > 0
+        let current = self.current
+        guard current.serverKind == .plex, let split = current.plexSplitEpisode else { return false }
+        if let cap = current.maxStreamingBitrate { return cap > 0 }
+        return current.isEpisode && current.localURL == nil && current.trackSelection?.isExplicit != true
+            && split.supportsNativeTracks
         #else
-        false
+        return false
         #endif
     }
 
-    var cappedSplitNextUpTarget: PlexSplitEpisode? {
-        guard requiresCappedSplitNextUpProof, let currentSplit = current.plexSplitEpisode,
+    var splitNextUpTarget: PlexSplitEpisode? {
+        guard requiresSplitNextUpProof, let currentSplit = current.plexSplitEpisode,
               current.mediaSourceID == nil || current.mediaSourceID == currentSplit.sourceID,
               let next = plexNextUpCandidate, let split = next.plexSplitEpisode, split.sourceID != currentSplit.sourceID,
+              next.maxStreamingBitrate != nil || split.supportsNativeTracks,
               next.mediaSourceID == nil || next.mediaSourceID == split.sourceID else { return nil }
         return split
     }
 
-    func matchesCappedSplitNextUpChild(_ child: PlexSplitNextUpChild?) -> Bool {
-        guard requiresCappedSplitNextUpProof, let child, child.rendition == current.plexSplitEpisode else { return false }
+    func matchesSplitNextUpChild(_ child: PlexSplitNextUpChild?) -> Bool {
+        guard requiresSplitNextUpProof, let child, child.rendition == current.plexSplitEpisode,
+              child.isCapped == (current.maxStreamingBitrate != nil) else { return false }
         return current.mediaSourceID == nil || current.mediaSourceID == child.rendition.sourceID
     }
 
@@ -270,9 +289,9 @@ struct PlaybackQueue {
         let startsInPreview = startsNextUpCountdownInPreview(verifiedPlexFile: verifiedPlexFile,
                                                             verifiedPlexSplitChild: verifiedPlexSplitChild)
         guard (nextUp == offer || (startsInPreview && preview == offer)),
-              !requiresCappedSplitNextUpProof || startsInPreview else { return nil }
+              !requiresSplitNextUpProof || startsInPreview else { return nil }
         return PlaybackNextUpCountdown(offer: offer, timeout: timeout, autoplay: autoplay,
-                                       plexSplitChild: requiresCappedSplitNextUpProof ? verifiedPlexSplitChild : nil)
+                                       plexSplitChild: requiresSplitNextUpProof ? verifiedPlexSplitChild : nil)
     }
 
     private var nextOffer: NextUp? {
@@ -309,13 +328,17 @@ struct PlaybackQueue {
 
     @discardableResult
     mutating func advance(_ prompt: NextUp, requiring file: PlexDirectEpisodeFile? = nil,
-                          requiringCappedPlexSplit split: PlexSplitEpisode? = nil,
+                          requiringPlexSplit split: PlexSplitEpisode? = nil,
                           carryingPlexTracks tracks: PlaybackEpisodeTrackSelection? = nil) -> Bool {
         guard nextUp == prompt, file == nil || upcomingEntries.first?.request.plexDirectEpisodeFile == file,
-              split == nil || (file == nil && cappedSplitNextUpTarget == split),
+              split == nil || (file == nil && splitNextUpTarget == split),
               playUpcoming(at: 0) else { return false }
         plexEpisodePlayback = file.map { ($0, tracks) }
-        plexCappedSplitEpisode = split
+        if current.maxStreamingBitrate == nil {
+            plexDirectSplitEpisode = split
+        } else {
+            plexCappedSplitEpisode = split
+        }
         return true
     }
 
@@ -342,6 +365,7 @@ struct PlaybackQueue {
         nextUpDismissed = false
         plexEpisodePlayback = nil
         plexCappedSplitEpisode = nil
+        plexDirectSplitEpisode = nil
     }
 
     mutating func removeUpcoming(at offsets: IndexSet) {

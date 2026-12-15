@@ -19,6 +19,7 @@ struct PlaybackServer {
         var encoderSessionID: String?
         var verifiedPlexNextUpBitrate: Int?
         var verifiedCappedSplitEpisode: PlexSplitEpisode?
+        var verifiedDirectSplitEpisode: PlexSplitEpisode?
         var allowsCappedPlexSubtitleOff = false
         var nextUpPlexExternalSubtitle: PlaybackSubtitleTrack?
         var verifiedCappedPlexEmbeddedSubtitle: PlaybackEpisodeTrackIdentity?
@@ -34,14 +35,22 @@ struct PlaybackServer {
 
         var partOffset: Double { plexPart?.offset ?? 0 }
 
-        var verifiedFinalCappedSplitChild: PlexSplitNextUpChild? {
-            guard method == "Transcode", let split = verifiedCappedSplitEpisode, let media = plexMedia,
-                  sourceID == split.sourceID, media.sourceID == split.sourceID,
+        var verifiedFinalSplitChild: PlexSplitNextUpChild? {
+            guard let sessionID, let logicalSession = UUID(uuidString: sessionID) else { return nil }
+            let child: PlexSplitNextUpChild
+            if method == "DirectPlay", let split = verifiedDirectSplitEpisode, encoderSessionID == nil {
+                child = PlexSplitNextUpChild(rendition: split, session: .direct(logicalSession))
+            } else if method == "Transcode", let split = verifiedCappedSplitEpisode,
+                      let encoderSessionID, let encoder = UUID(uuidString: encoderSessionID), encoder != logicalSession {
+                child = PlexSplitNextUpChild(rendition: split, session: .capped(encoder))
+            } else {
+                return nil
+            }
+            let split = child.rendition
+            guard let media = plexMedia, sourceID == split.sourceID, media.sourceID == split.sourceID,
                   partIndex == split.files.count - 1, media.parts.count == split.files.count,
-                  zip(media.parts, split.files).allSatisfy({ $0.id == $1.partID && $0.key == $1.key }),
-                  let sessionID, let logicalSession = UUID(uuidString: sessionID),
-                  let encoderSessionID, let encoder = UUID(uuidString: encoderSessionID), encoder != logicalSession else { return nil }
-            return PlexSplitNextUpChild(rendition: split, encoderID: encoder)
+                  zip(media.parts, split.files).allSatisfy({ $0.id == $1.partID && $0.key == $1.key }) else { return nil }
+            return child
         }
 
         var cappedPlexAudioChoices: [PlexPreplayAudio.Choice] {

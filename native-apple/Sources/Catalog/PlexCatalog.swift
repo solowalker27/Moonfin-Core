@@ -828,6 +828,10 @@ struct PlexSplitEpisode: Hashable, Sendable {
     let sourceID: String
     let files: [PlexPreplayFile]
 
+    var supportsNativeTracks: Bool {
+        files.allSatisfy { PlexCatalog.supportsNativeTracks(in: $0.key) }
+    }
+
     init?(sourceID: String, files: [PlexPreplayFile]) {
         guard let version = Int(sourceID), version > 0, String(version) == sourceID,
               files.count > 1, Set(files.map(\.partID)).count == files.count else { return nil }

@@ -372,6 +372,75 @@ final class PlexMultipartTests: XCTestCase {
         return request
     }
 
+    #if os(iOS)
+    func testUncappedEpisodeNextUpPinsTheFreshAuthorizedSplitOriginals() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example.net/proxy"))
+        let metadata = """
+        {"MediaContainer":{"Metadata":[{"ratingKey":"23070","grandparentRatingKey":"11","type":"episode",
+          "Media":[{"id":31042,"Part":[{"id":401,"key":"/library/parts/401/first.mp4","duration":20000},
+                                        {"id":402,"key":"/library/parts/402/second.mp4","duration":24000}]}]}]}}
+        """
+        let parts = try [401: "first", 402: "second"].sorted { $0.key < $1.key }.map { id, name in
+            try XCTUnwrap(PlexPreplayFile(partID: id, key: "/library/parts/\(id)/\(name).mp4"))
+        }
+        let split = try XCTUnwrap(PlexSplitEpisode(sourceID: "31042", files: parts))
+        let fixture = PremiereStackMetadata(Data(metadata.utf8))
+        var playback = Self.playbackRequest(base, resume: 1, accessToken: "split-viewer")
+        playback.accountID = "verified-profile"
+        playback.isEpisode = true
+        playback.episodeContext = PlaybackEpisodeContext(item: MediaItem(id: "23070", name: "Episode", type: "Episode", seriesID: "11"))
+        playback.plexSplitEpisode = split
+        let original = PlaybackServer(request: playback, baseURL: base, plexTransport: { try await fixture.send($0) })
+        let first = try await original.resolve()
+        XCTAssertEqual(first.url.path, "/proxy/library/parts/401/first.mp4")
+        XCTAssertEqual(first.verifiedDirectSplitEpisode, split)
+        XCTAssertNil(first.verifiedFinalSplitChild)
+        let reached = try await original.resolvePart(1, of: first)
+        XCTAssertEqual(reached.sessionID, first.sessionID)
+        XCTAssertEqual(reached.url.path, "/proxy/library/parts/402/second.mp4")
+        XCTAssertEqual(reached.verifiedFinalSplitChild?.rendition, split)
+        XCTAssertNil(reached.encoderSessionID)
+        XCTAssertEqual(reached.partOffset, 20)
+
+        playback.resumeTicks = 0
+        playback.requiredPlexDirectSplitEpisode = split
+        let pinned = PlaybackServer(request: playback, baseURL: base, plexTransport: { try await fixture.send($0) })
+        let fresh = try await pinned.resolve()
+        XCTAssertEqual(fresh.method, "DirectPlay")
+        XCTAssertEqual(fresh.partIndex, 0)
+        XCTAssertEqual(fresh.verifiedDirectSplitEpisode, split)
+        XCTAssertNil(fresh.preferredPlexAudio)
+        XCTAssertNil(fresh.preferredPlexEmbeddedSubtitle)
+
+        let changedFiles = metadata.replacingOccurrences(of: "/402/second.mp4", with: "/402/other.mp4")
+        await fixture.replace(with: Data(changedFiles.utf8))
+        do {
+            _ = try await pinned.resolve()
+            XCTFail("A changed original must not be used as a verified successor.")
+        } catch is PlaybackFailure {}
+        let ordinary = try await original.resolvePart(1, of: first)
+        XCTAssertEqual(ordinary.url.path, "/proxy/library/parts/402/second.mp4")
+        XCTAssertNil(ordinary.verifiedFinalSplitChild, "The ordinary split can continue but stale metadata cannot authorize Next Up.")
+        do {
+            _ = try await pinned.resolvePart(1, of: fresh)
+            XCTFail("The pinned successor must retain its exact original graph when it reaches file two.")
+        } catch is PlaybackFailure {}
+        let wrongSeries = metadata.replacingOccurrences(of: #""grandparentRatingKey":"11""#, with: #""grandparentRatingKey":"12""#)
+        await fixture.replace(with: Data(wrongSeries.utf8))
+        do {
+            _ = try await pinned.resolve()
+            XCTFail("The same file IDs in a different series cannot verify this successor.")
+        } catch is PlaybackFailure {}
+        do {
+            _ = try await pinned.resolve(forceTranscoding: true)
+            XCTFail("This exact Direct Play request must not fall back to an encoder.")
+        } catch is PlaybackFailure {}
+
+        let paths = await fixture.calls
+        XCTAssertEqual(paths, Array(repeating: "/proxy/library/metadata/23070", count: 7))
+    }
+    #endif
+
     func testPremiereDirectAudioReresolvesEachExactPartOnTheOriginalTimeline() async throws {
         let metadata = Self.premierePayload()
         let fixture = PremiereStackMetadata(metadata)
