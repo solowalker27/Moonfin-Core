@@ -126,13 +126,13 @@ enum LiveTVGuideServerCategory: String, CaseIterable {
 }
 
 struct LiveTVGuideCategoryPage {
-    static let batchSize = 200
+    private static let serverBatchSize = 200
     static let matchesPerPage = 24
 
     struct Identity: Hashable {
         let guide: LiveTVGuideProgramPage.Identity
         let sort: LiveTVChannelSort
-        let category: LiveTVGuideServerCategory
+        let filter: LiveTVGuideFilter
     }
 
     struct Batch: Hashable {
@@ -152,7 +152,8 @@ struct LiveTVGuideCategoryPage {
     var hasScanned: Bool { scanned > 0 || orderedChannelIDs.isEmpty }
 
     var nextBatch: Batch? {
-        let ids = Array(orderedChannelIDs.dropFirst(scanned).prefix(Self.batchSize))
+        let limit = identity.filter.serverCategory == nil ? LiveTVGuideProgramPage.batchSize : Self.serverBatchSize
+        let ids = Array(orderedChannelIDs.dropFirst(scanned).prefix(limit))
         guard !ids.isEmpty else { return nil }
         return Batch(identity: identity, pageID: id, channelIDs: ids)
     }
@@ -167,8 +168,7 @@ struct LiveTVGuideCategoryPage {
         guard nextBatch == batch else { return false }
         let requested = Set(batch.channelIDs)
         let window = identity.guide.window
-        let filter = identity.category.filter
-        for program in programs where filter.includes(program) && !program.id.isEmpty {
+        for program in programs where identity.filter.includes(program) && !program.id.isEmpty {
             guard let channelID = program.channelID, requested.contains(channelID),
                   let start = program.start, let end = program.end,
                   start < end, start < window.end, end > window.start else { continue }
@@ -726,7 +726,7 @@ struct LiveTVGuideView: View {
     private enum ProgramRead: Hashable {
         case all(LiveTVChannelSort)
         case favorites(LiveTVChannelSort)
-        case category(LiveTVGuideServerCategory, LiveTVChannelSort)
+        case category(LiveTVGuideFilter, LiveTVChannelSort)
         case complete
 
         var firstPageSort: LiveTVChannelSort? {
@@ -763,9 +763,12 @@ struct LiveTVGuideView: View {
         if currentChannelID == nil, filteredChannelAuthorization != nil {
             if filter == .all { return LoadIdentity(page: identity, read: .all(channelSort)) }
             if filter == .favorites { return LoadIdentity(page: identity, read: .favorites(channelSort)) }
+            if client.supportsGuideCategories, filter == .premiere {
+                return LoadIdentity(page: identity, read: .category(filter, channelSort))
+            }
             if client.supportsGuideCategories, let category = filter.serverCategory,
                unsupportedCategoryScopes[category] != identity {
-                return LoadIdentity(page: identity, read: .category(category, channelSort))
+                return LoadIdentity(page: identity, read: .category(filter, channelSort))
             }
         }
         #endif
@@ -1240,9 +1243,9 @@ struct LiveTVGuideView: View {
                 loaded = LiveTVGuideProgramPage(identity: identity.page, channels: channels)
             }
 
-            if case .category(let category, let sort) = identity.read,
+            if case .category(let filter, let sort) = identity.read,
                loaded.channels.count > LiveTVGuideProgramPage.batchSize, !loaded.isComplete {
-                let scope = LiveTVGuideCategoryPage.Identity(guide: identity.page, sort: sort, category: category)
+                let scope = LiveTVGuideCategoryPage.Identity(guide: identity.page, sort: sort, filter: filter)
                 var filteredPage: LiveTVGuideCategoryPage
                 if let categoryPage, !refreshChannels, categoryPage.identity == scope {
                     filteredPage = categoryPage
@@ -1272,7 +1275,7 @@ struct LiveTVGuideView: View {
             page = loaded
         } catch LiveTVGuideCategoryPage.QueryFailure.unsupportedFilter {
             if loadingPage == token, loadIdentity == identity, allowsGuideRead,
-               case .category(let category, _) = identity.read {
+               case .category(let filter, _) = identity.read, let category = filter.serverCategory {
                 unsupportedCategoryScopes[category] = identity.page
             }
         } catch where Task.isCancelled || error is CancellationError {
@@ -1288,7 +1291,7 @@ struct LiveTVGuideView: View {
               loadingPage == nil, nextBatch == nil, nextCategoryBatch == nil, continuationError == nil else { return }
         if let categoryPage = currentCategoryPage(for: page) {
             if let channelID {
-                let includes = categoryPage.identity.category.filter.includes
+                let includes = categoryPage.identity.filter.includes
                 let displayed = categoryPage.orderedChannelIDs.filter { id in
                     categoryPage.matchingChannelIDs.contains(id)
                         && page.cells[id]?.contains { $0.program.map(includes) == true } == true
@@ -1333,8 +1336,8 @@ struct LiveTVGuideView: View {
 
     private func currentCategoryPage(for page: LiveTVGuideProgramPage) -> LiveTVGuideCategoryPage? {
         let identity = loadIdentity
-        guard !page.isComplete, page.identity == identity.page, case .category(let category, let sort) = identity.read,
-              let categoryPage, categoryPage.identity == .init(guide: identity.page, sort: sort, category: category) else {
+        guard !page.isComplete, page.identity == identity.page, case .category(let filter, let sort) = identity.read,
+              let categoryPage, categoryPage.identity == .init(guide: identity.page, sort: sort, filter: filter) else {
             return nil
         }
         return categoryPage
@@ -1354,8 +1357,9 @@ struct LiveTVGuideView: View {
             categoryPage = filteredPage
             page = rawPage
         } catch LiveTVGuideCategoryPage.QueryFailure.unsupportedFilter {
-            if loadIdentity == identity, nextCategoryBatch == batch, allowsGuideRead {
-                unsupportedCategoryScopes[batch.identity.category] = identity.page
+            if loadIdentity == identity, nextCategoryBatch == batch, allowsGuideRead,
+               let category = batch.identity.filter.serverCategory {
+                unsupportedCategoryScopes[category] = identity.page
             }
         } catch where Task.isCancelled || error is CancellationError {
         } catch {
@@ -1368,33 +1372,45 @@ struct LiveTVGuideView: View {
     private func loadCategoryPage(_ filteredPage: inout LiveTVGuideCategoryPage, rawPage: inout LiveTVGuideProgramPage,
                                   authorized: () -> Bool) async throws {
         let target = filteredPage.matchingChannelIDs.count + LiveTVGuideCategoryPage.matchesPerPage
+        let category = filteredPage.identity.filter.serverCategory
         while filteredPage.matchingChannelIDs.count < target, let batch = filteredPage.nextBatch {
             try Task.checkCancellation()
             guard authorized() else { throw CancellationError() }
             let programs: [LiveTVProgram]
-            do {
-                programs = try await client.guide(channelIDs: batch.channelIDs, in: rawPage.window,
-                                                  category: batch.identity.category, authorized: authorized)
-            } catch {
-                try Task.checkCancellation()
-                guard authorized() else { throw CancellationError() }
-                if LiveTVGuideCategoryPage.permitsOrdinaryFallback(for: error) {
-                    throw LiveTVGuideCategoryPage.QueryFailure.unsupportedFilter
+            if let category {
+                do {
+                    programs = try await client.guide(channelIDs: batch.channelIDs, in: rawPage.window,
+                                                      category: category, authorized: authorized)
+                } catch {
+                    try Task.checkCancellation()
+                    guard authorized() else { throw CancellationError() }
+                    if LiveTVGuideCategoryPage.permitsOrdinaryFallback(for: error) {
+                        throw LiveTVGuideCategoryPage.QueryFailure.unsupportedFilter
+                    }
+                    throw error
                 }
-                throw error
+            } else {
+                try await loadRawSchedule(for: batch.channelIDs, page: &rawPage, authorized: authorized)
+                programs = batch.channelIDs.flatMap { rawPage.cells[$0, default: []].compactMap(\.program) }
             }
             try Task.checkCancellation()
             guard authorized(), filteredPage.merge(programs, from: batch) else { throw CancellationError() }
         }
 
+        guard category != nil else { return }
         // A category response does not distinguish omitted airings from empty time ranges.
         let matched = filteredPage.orderedChannelIDs.filter { filteredPage.matchingChannelIDs.contains($0) }
-        while let batch = rawPage.nextBatch(in: matched, limit: LiveTVGuideProgramPage.batchSize) {
+        try await loadRawSchedule(for: matched, page: &rawPage, authorized: authorized)
+    }
+
+    private func loadRawSchedule(for channelIDs: [String], page: inout LiveTVGuideProgramPage,
+                                 authorized: () -> Bool) async throws {
+        while let batch = page.nextBatch(in: channelIDs, limit: LiveTVGuideProgramPage.batchSize) {
             try Task.checkCancellation()
             guard authorized() else { throw CancellationError() }
-            let programs = try await client.guide(channelIDs: batch.channelIDs, in: rawPage.window, authorized: authorized)
+            let programs = try await client.guide(channelIDs: batch.channelIDs, in: page.window, authorized: authorized)
             try Task.checkCancellation()
-            guard authorized(), rawPage.merge(programs, from: batch) else { throw CancellationError() }
+            guard authorized(), page.merge(programs, from: batch) else { throw CancellationError() }
         }
     }
 }

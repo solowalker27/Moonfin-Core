@@ -88,7 +88,7 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         let ids = (1...425).map { String(format: "movie-channel-%03d", $0) }
         let window = LiveTVGuideWindow(start: now)
         let identity = LiveTVGuideCategoryPage.Identity(
-            guide: .init(accountID: "viewer", window: window, recordingRevision: 0, lineupRevision: 0), sort: .number, category: .movies)
+            guide: .init(accountID: "viewer", window: window, recordingRevision: 0, lineupRevision: 0), sort: .number, filter: .movies)
         var page = LiveTVGuideCategoryPage(identity: identity, orderedChannelIDs: ids)
         let first = try XCTUnwrap(page.nextBatch)
         XCTAssertEqual(first.channelIDs, Array(ids.prefix(200)))
@@ -108,7 +108,7 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         let second = try XCTUnwrap(page.nextBatch)
         XCTAssertEqual(second.channelIDs, Array(ids[200..<400]))
         let replacementIdentity = LiveTVGuideCategoryPage.Identity(
-            guide: .init(accountID: "viewer", window: window.shifted(by: 1), recordingRevision: 0, lineupRevision: 0), sort: .number, category: .movies)
+            guide: .init(accountID: "viewer", window: window.shifted(by: 1), recordingRevision: 0, lineupRevision: 0), sort: .number, filter: .movies)
         var replacement = LiveTVGuideCategoryPage(identity: replacementIdentity, orderedChannelIDs: ids)
         XCTAssertFalse(replacement.merge([foreign], from: second))
         XCTAssertTrue(replacement.matchingChannelIDs.isEmpty)
@@ -128,11 +128,11 @@ final class LiveTVPlayerGuideTests: XCTestCase {
                                        "EndDate": now.addingTimeInterval(60).ISO8601Format()]
             return try JSONDecoder().decode(LiveTVProgram.self, from: JSONSerialization.data(withJSONObject: data))
         }
-        let retired = LiveTVGuideCategoryPage(identity: .init(guide: guide, sort: .number, category: .movies),
+        let retired = LiveTVGuideCategoryPage(identity: .init(guide: guide, sort: .number, filter: .movies),
                                              orderedChannelIDs: ids)
         let retiredBatch = try XCTUnwrap(retired.nextBatch)
         for (category, id, _) in cases {
-            var page = LiveTVGuideCategoryPage(identity: .init(guide: guide, sort: .number, category: category),
+            var page = LiveTVGuideCategoryPage(identity: .init(guide: guide, sort: .number, filter: category.filter),
                                               orderedChannelIDs: ids)
             XCTAssertFalse(page.merge(rows, from: retiredBatch))
             XCTAssertTrue(page.matchingChannelIDs.isEmpty)
@@ -140,6 +140,34 @@ final class LiveTVPlayerGuideTests: XCTestCase {
             XCTAssertTrue(page.merge(rows, from: current))
             XCTAssertEqual(page.matchingChannelIDs, [id])
         }
+    }
+
+    func testLocalPremierePageUsesOrdinaryFiftyChannelCandidatesAndConfirmedFlags() throws {
+        let ids = (1...175).map { String(format: "guide-%03d", $0) }
+        let guide = LiveTVGuideProgramPage.Identity(accountID: "viewer", window: .init(start: now),
+                                                     recordingRevision: 0, lineupRevision: 0)
+        let identity = LiveTVGuideCategoryPage.Identity(guide: guide, sort: .number, filter: .premiere)
+        var page = LiveTVGuideCategoryPage(identity: identity, orderedChannelIDs: ids)
+        let first = try XCTUnwrap(page.nextBatch)
+        XCTAssertEqual(first.channelIDs, Array(ids.prefix(50)))
+        XCTAssertTrue(page.merge([], from: first))
+        let second = try XCTUnwrap(page.nextBatch)
+        XCTAssertEqual(second.channelIDs, Array(ids[50..<100]))
+        func airing(_ id: String, channel: String, premiere: Bool) throws -> LiveTVProgram {
+            let data: [String: Any] = ["Id": id, "Name": "Premiere Marathon", "ChannelId": channel,
+                                       "IsPremiere": premiere, "IsNew": true,
+                                       "StartDate": now.addingTimeInterval(10).ISO8601Format(),
+                                       "EndDate": now.addingTimeInterval(60).ISO8601Format()]
+            return try JSONDecoder().decode(LiveTVProgram.self, from: JSONSerialization.data(withJSONObject: data))
+        }
+        let exact = try airing("exact", channel: ids[60], premiere: true)
+        let featured = try airing("new-only", channel: ids[61], premiere: false)
+        let foreign = try airing("foreign", channel: ids[100], premiere: true)
+        XCTAssertTrue(page.merge([exact, featured, foreign], from: second))
+        XCTAssertEqual(page.matchingChannelIDs, [ids[60]])
+        XCTAssertFalse(page.merge([exact], from: second))
+        XCTAssertEqual(page.nextBatch?.channelIDs, Array(ids[100..<150]))
+        XCTAssertNil(identity.filter.serverCategory)
     }
 
     func testGuideFavoritesSelectsOnlyConfirmedMissingChannelIDsWithoutDiscardingTheFirstPage() throws {

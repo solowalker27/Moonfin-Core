@@ -109,6 +109,7 @@ class Fixture(DVR["Fixture"]):
                              CurrentProgram=self.program(channel["Id"]))
                         for channel in self.server.channels
                         if channel["Id"] != "beta" or self.server.beta_in_lineup
+                        if channel["Id"] != "alpha" or self.server.alpha_in_lineup
                     ]
                     if self.server.gap_beta_replaced:
                         for row in rows:
@@ -117,10 +118,15 @@ class Fixture(DVR["Fixture"]):
                 return self.reply(200, {"Items": rows})
             if route.path == "/LiveTv/Programs":
                 channels = query.get("ChannelIds", [""])[0].split(",")
-                known_channels = {channel["Id"] for channel in self.server.channels} if self.server.guide_paging else {"alpha", "beta"}
+                uses_large_lineup = self.server.guide_paging or self.server.guide_premiere_paging
+                known_channels = {channel["Id"] for channel in self.server.channels} if uses_large_lineup else {"alpha", "beta"}
                 if self.server.guide_gaps:
                     known_channels.add("beta-replacement")
                 if any(channel not in known_channels for channel in channels):
+                    return self.reject()
+                if self.server.guide_premiere_paging and any(name in query for name in (
+                    "IsPremiere", "IsMovie", "IsSeries", "IsSports", "IsNews", "IsKids",
+                )):
                     return self.reject()
                 if "EnableTotalRecordCount" in query and (
                     len(channels) != 1 or query.get("EnableTotalRecordCount") != ["false"]
@@ -140,7 +146,8 @@ class Fixture(DVR["Fixture"]):
                             self.server.state["invalidRequests"] += 1
                             return self.reply(422)
                         if duration == timedelta(hours=3):
-                            if "beta" in channels and not self.server.beta_in_lineup:
+                            if (("beta" in channels and not self.server.beta_in_lineup)
+                                    or ("alpha" in channels and not self.server.alpha_in_lineup)):
                                 self.server.state["invalidRequests"] += 1
                                 return self.reply(422)
                             self.server.state["guideWindows"].append(dict(channels=channels, start=start, end=end))
@@ -161,6 +168,8 @@ class Fixture(DVR["Fixture"]):
                             "StartDate": (start_time + timedelta(minutes=5)).isoformat(),
                             "EndDate": (start_time + timedelta(minutes=45)).isoformat(),
                         } for channel in channels]
+                    elif self.server.guide_premiere_paging and start_time and duration == timedelta(hours=3):
+                        rows = [program for channel in channels for program in self.premiere_programs(channel, start_time)]
                     elif self.server.guide_paging and start_time and duration == timedelta(hours=3):
                         rows = [{
                             "Id": channel + "-window-program",
@@ -187,6 +196,21 @@ class Fixture(DVR["Fixture"]):
                 )
             return self.reply(200, {"Items": rows})
         return super().do_GET()
+
+    def premiere_programs(self, channel, start):
+        number = 61 if channel == "alpha" else int(channel.removeprefix("guide-"))
+        ordinary = {
+            "Id": channel + "-premiere-ordinary", "Name": f"Premiere Marathon on {number:03d}", "ChannelId": channel,
+            "StartDate": start.isoformat(), "EndDate": (start + timedelta(minutes=15)).isoformat(), "IsPremiere": False,
+        }
+        if number not in range(61, 91) and number not in range(111, 141):
+            return [ordinary]
+        premiere = {
+            "Id": channel + "-premiere", "Name": f"Premiere {number:03d}", "ChannelId": channel,
+            "StartDate": (start + timedelta(minutes=35)).isoformat(),
+            "EndDate": (start + timedelta(minutes=65)).isoformat(), "IsPremiere": True,
+        }
+        return [ordinary, premiere]
 
     def program(self, channel):
         changed = channel == "alpha" and self.server.airing_changed
@@ -278,6 +302,12 @@ class Fixture(DVR["Fixture"]):
             with self.server.lock:
                 self.server.beta_in_lineup = path.endswith("/restore-beta")
             return self.reply(204)
+        if path in ("/fixture/revoke-alpha", "/fixture/restore-alpha"):
+            if not self.server.guide_premiere_paging:
+                return self.reply(404)
+            with self.server.lock:
+                self.server.alpha_in_lineup = path.endswith("/restore-alpha")
+            return self.reply(204)
         if path in ("/fixture/replace-gap-channel", "/fixture/restore-gap-channel"):
             if not self.server.guide_gaps:
                 return self.reply(404)
@@ -319,6 +349,9 @@ class Fixture(DVR["Fixture"]):
                 return self.reply(422)
             if path in ("/Items/alpha/PlaybackInfo", "/Items/beta/PlaybackInfo"):
                 requested = path.split("/")[2]
+                if requested == "alpha" and not self.server.alpha_in_lineup:
+                    state["invalidRequests"] += 1
+                    return self.reply(422)
                 ordered = state["lifecycle"] in ([], ["prepare:alpha", "start:alpha", "stop:alpha", "close:alpha"])
                 expected = "alpha" if not state["lifecycle"] else "beta"
                 allowed = requested != "beta" or (self.server.beta_in_lineup and not self.server.gap_beta_replaced)
@@ -405,11 +438,12 @@ def main():
     parser.add_argument("--guide-date", action="store_true")
     parser.add_argument("--guide-paging", action="store_true")
     parser.add_argument("--guide-favorites-paging", action="store_true")
+    parser.add_argument("--guide-premiere-paging", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-channel-picker-") as temp:
         folder = Path(temp)
         # A real rolling stream must outlast native Picker accessibility transitions.
-        duration = 600 if args.guide_extra_categories else 180
+        duration = 600 if args.guide_extra_categories or args.guide_premiere_paging else 180
         segments = generate_segments(folder, duration=duration)
         with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
             server.provider = args.provider
@@ -423,6 +457,7 @@ def main():
             server.guide_now_next_profile = args.guide_now_next_profile
             server.guide_date = args.guide_date
             server.guide_paging = args.guide_paging or args.guide_favorites_paging
+            server.guide_premiere_paging = args.guide_premiere_paging
             server.gap_beta_replaced = False
             server.arm_favorite_readback_hold = False
             server.favorite_readback_held = False
@@ -435,6 +470,12 @@ def main():
                 server.channels = tuple({
                     "Id": f"guide-{number:03d}", "Name": f"Guide Channel {number:03d}", "ChannelNumber": str(number),
                 } for number in range(1, 106))
+            if server.guide_premiere_paging:
+                server.channels = tuple(
+                    dict(CHANNELS[0], ChannelNumber="61") if number == 61 else
+                    {"Id": f"guide-{number:03d}", "Name": f"Guide Channel {number:03d}", "ChannelNumber": str(number)}
+                    for number in range(1, 176)
+                )
             if args.guide_now_next_profile == "second":
                 server.channels = (CHANNELS[0], dict(CHANNELS[1], Name="Independent Beta Channel"))
             if args.player_order:
@@ -453,6 +494,7 @@ def main():
             now = datetime.now(timezone.utc)
             server.airing_changed = False
             server.beta_in_lineup = True
+            server.alpha_in_lineup = True
             server.start = now - timedelta(minutes=5)
             shortened_window = server.guide_categories or server.guide_extra_categories or server.guide_now_next_profile
             server.end = now + (timedelta(minutes=25) if shortened_window else timedelta(hours=1))
@@ -466,7 +508,7 @@ def main():
             if server.guide_favorite:
                 server.state["favoriteReadbackFailures"] = 0
             if (server.guide_filter or server.guide_categories or server.guide_extra_categories
-                    or server.guide_now_next_profile or server.guide_date or server.guide_paging):
+                    or server.guide_now_next_profile or server.guide_date or server.guide_paging or server.guide_premiere_paging):
                 server.state["guideWindows"] = []
             if args.guide_cancel:
                 server.state["guideCancellation"] = dict(

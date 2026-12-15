@@ -1261,6 +1261,129 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
+    func testStandalonePremierePagesAuthoritativeRawRowsAndTunesOnlyTheConfirmedChannel() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_LIVE_GUIDE_PREMIERE_PAGING_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authorized sparse Premiere guide and rolling HLS fixture.")
+        }
+        continueAfterFailure = false
+        let provider = environment["MOONFIN_LIVE_GUIDE_PREMIERE_PAGING_PROVIDER"] == "emby" ? "Emby" : "Jellyfin"
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchHome(provider: provider, address: address)
+        openLiveTV(in: app)
+        tap(app.buttons["Program Guide"])
+        chooseStandaloneGuideGrid(in: app)
+        let schedule = app.scrollViews["liveGuide.standalone.schedule"]
+        let filter = "liveGuide.standalone.filter"
+        let ordinary = schedule.buttons["liveGuide.channel.guide-001"]
+        let firstPremiere = schedule.buttons["liveGuide.channel.alpha"]
+        let nextPremiere = schedule.buttons["liveGuide.channel.guide-111"]
+        let feature = schedule.buttons["Premiere 061, Alpha Channel"]
+        let filtered = schedule.buttons["liveGuide.filtered.alpha.alpha-premiere-ordinary"]
+        func ids(_ range: ClosedRange<Int>) -> [String] {
+            range.map { $0 == 61 ? "alpha" : String(format: "guide-%03d", $0) }
+        }
+        func changeFixture(_ action: String) async throws {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 12), app.debugDescription)
+        let initial = try await state(url)
+        let window = try XCTUnwrap(initial.guideWindows?.first)
+        XCTAssertEqual(initial.guideWindows?.map(\.channels), [ids(1...50)])
+        XCTAssertTrue(initial.lifecycle.isEmpty)
+
+        selectGuideFilter("Premiere", identifier: filter, in: app)
+        XCTAssertTrue(firstPremiere.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(feature.exists)
+        XCTAssertFalse(schedule.buttons["liveGuide.channel.guide-054"].exists)
+        let selected = try await state(url)
+        XCTAssertEqual(selected.guideWindows?.map(\.channels), [ids(1...50), ids(51...100)],
+                       "Reuse the seen raw prefix and scan the next 50 channels for enough confirmed premieres.")
+
+        XCTAssertTrue(filtered.exists)
+        XCTAssertNotEqual(filtered.value as? String, "No Program")
+        let filteredFrame = filtered.frame
+        let featureFrame = feature.frame
+        XCTAssertTrue(schedule.staticTexts.matching(identifier: "No Program").allElementsBoundByIndex.contains { label in
+            let frame = label.frame
+            return featureFrame.minY <= frame.midY && frame.midY <= featureFrame.maxY
+                && filteredFrame.maxX <= frame.minX && frame.minX < featureFrame.minX
+        }, "The actual gap between Alpha's excluded airing and Premiere must show No Program.")
+        let firstPage = XCTAttachment(screenshot: app.screenshot())
+        firstPage.name = "Locally filtered Premiere rows with the original schedule gap"
+        firstPage.lifetime = .keepAlways
+        add(firstPage)
+
+        XCTAssertFalse(nextPremiere.isHittable)
+        var paged = selected
+        for _ in 0..<14 where (paged.guideWindows?.count ?? 0) < 3 {
+            schedule.swipeUp(velocity: .slow)
+            paged = try await state(url)
+        }
+        for _ in 0..<8 where !nextPremiere.isHittable { schedule.swipeUp(velocity: .slow) }
+        XCTAssertTrue(nextPremiere.isHittable, app.debugDescription)
+        let afterScroll = try await state(url)
+        let windows = try XCTUnwrap(afterScroll.guideWindows)
+        XCTAssertEqual(windows.map(\.channels), [ids(1...50), ids(51...100), ids(101...150)])
+        XCTAssertTrue(windows.allSatisfy { $0.start == window.start && $0.end == window.end })
+        XCTAssertTrue(afterScroll.lifecycle.isEmpty)
+        XCTAssertEqual(afterScroll.invalidRequests, 0)
+
+        selectGuideFilter("All", identifier: filter, in: app)
+        XCTAssertTrue(schedule.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<8 where !ordinary.isHittable { schedule.swipeDown(velocity: .fast) }
+        XCTAssertTrue(ordinary.isHittable, app.debugDescription)
+        let returned = try await state(url)
+        XCTAssertEqual(returned.guideWindows, windows)
+        XCTAssertTrue(returned.lifecycle.isEmpty)
+
+        selectGuideFilter("Premiere", identifier: filter, in: app)
+        XCTAssertTrue(firstPremiere.waitForExistence(timeout: 12), app.debugDescription)
+        try await changeFixture("revoke-alpha")
+        tap(filtered)
+        let error = app.alerts["Live TV Channel"]
+        XCTAssertTrue(error.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(error.staticTexts["This channel is no longer available."].exists)
+        let denied = try await state(url)
+        XCTAssertTrue(denied.lifecycle.isEmpty)
+        XCTAssertTrue(denied.media.values.allSatisfy { $0 == 0 })
+        XCTAssertEqual(denied.invalidRequests, 0)
+        tap(error.buttons["OK"])
+
+        try await changeFixture("restore-alpha")
+        tap(app.navigationBars["Program Guide"].buttons["BackButton"])
+        tap(app.buttons["Program Guide"])
+        chooseStandaloneGuideGrid(in: app)
+        selectGuideFilter("Premiere", identifier: filter, in: app)
+        XCTAssertTrue(firstPremiere.waitForExistence(timeout: 12), app.debugDescription)
+        tap(filtered)
+        let alphaTuner = ["prepare:alpha", "start:alpha"]
+        var playing = try await state(url)
+        for _ in 0..<60 where playing.lifecycle != alphaTuner || (playing.media["alpha"] ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            playing = try await state(url)
+        }
+        XCTAssertEqual(playing.lifecycle, alphaTuner)
+        XCTAssertGreaterThan(playing.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(playing.media["beta"], 0)
+        tapVisibleLivePlaybackButton("playback-close", in: app)
+        var closed = try await state(url)
+        for _ in 0..<50 where closed.lifecycle.last != "close:alpha" {
+            try await Task.sleep(for: .milliseconds(100))
+            closed = try await state(url)
+        }
+        XCTAssertEqual(closed.lifecycle, alphaTuner + ["stop:alpha", "close:alpha"])
+        XCTAssertTrue(closed.favoriteChanges.isEmpty)
+        XCTAssertEqual(closed.recordingWrites, 0)
+        XCTAssertEqual(closed.invalidRequests, 0)
+    }
+
+    @MainActor
     func testStandaloneGuideFavoritesLoadsOnlyTheMissingConfirmedOffPageChannel() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_LIVE_GUIDE_FAVORITES_PAGING_URL"],
@@ -1596,14 +1719,14 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(channel(1).waitForExistence(timeout: 12), app.debugDescription)
         let initial = try await receipt()
         let window = try XCTUnwrap(initial.guideReads.first)
-        var expected: [(ClosedRange<Int>, String?)] = [(1...50, nil)]
+        var expected: [([Int], String?)] = [(Array(1...50), nil)]
         func expect(_ range: ClosedRange<Int>, flag: String? = nil) {
             if emby {
                 for first in stride(from: range.lowerBound, through: range.upperBound, by: 100) {
-                    expected.append((first...min(first + 99, range.upperBound), flag))
+                    expected.append((Array(first...min(first + 99, range.upperBound)), flag))
                 }
             } else {
-                expected.append((range, flag))
+                expected.append((Array(range), flag))
             }
         }
         func confirmReads() async throws -> Int {
@@ -1673,7 +1796,11 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         selectGuideFilter("Premiere", identifier: filter, in: app)
         XCTAssertTrue(channel(207).waitForExistence(timeout: 12), app.debugDescription)
         XCTAssertTrue(grid.buttons["Premiere 207, Guide Channel 207"].exists)
-        expect(1...425)
+        let cachedRaw = Set(expected.filter { $0.1 == nil }.flatMap(\.0))
+        for first in stride(from: 1, through: 425, by: 50) {
+            let missing = (first...min(first + 49, 425)).filter { !cachedRaw.contains($0) }
+            if !missing.isEmpty { expected.append((missing, nil)) }
+        }
         _ = try await confirmReads()
     }
 
