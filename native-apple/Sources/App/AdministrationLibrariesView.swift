@@ -474,6 +474,7 @@ private struct AdministrationLibraryScanningView: View {
     @State private var saveTrickplayWithMedia = false
     @State private var previewThumbnailInterval = -1
     @State private var savePreviewThumbnailsWithMedia = false
+    @State private var saveSubtitlesWithMedia = false
     @State private var saved = false
     @State private var issue: Issue?
     @State private var revision = 0
@@ -504,6 +505,9 @@ private struct AdministrationLibraryScanningView: View {
         }
         if let old = original.savePreviewThumbnailsWithMedia, savePreviewThumbnailsWithMedia != old {
             changes[.savePreviewThumbnailsWithMedia] = .bool(savePreviewThumbnailsWithMedia)
+        }
+        if let old = original.saveSubtitlesWithMedia, saveSubtitlesWithMedia != old {
+            changes[.saveSubtitlesWithMedia] = .bool(saveSubtitlesWithMedia)
         }
         return changes
     }
@@ -551,6 +555,13 @@ private struct AdministrationLibraryScanningView: View {
                     }
                     if original.hasImageSettings {
                         imagesSection(original)
+                    }
+                    if original.saveSubtitlesWithMedia != nil {
+                        Section("Subtitles") {
+                            Toggle("Save subtitles into media folders", isOn: $saveSubtitlesWithMedia)
+                                .accessibilityIdentifier("admin.library.scanning.subtitleStorage")
+                        }
+                        .disabled(saving != nil || issue != nil)
                     }
                     if !edits.isEmpty {
                         Button("Discard Changes", role: .destructive) { present(original) }
@@ -629,6 +640,7 @@ private struct AdministrationLibraryScanningView: View {
         saveTrickplayWithMedia = settings.saveTrickplayWithMedia ?? false
         previewThumbnailInterval = settings.previewThumbnailInterval ?? -1
         savePreviewThumbnailsWithMedia = settings.savePreviewThumbnailsWithMedia ?? false
+        saveSubtitlesWithMedia = settings.saveSubtitlesWithMedia ?? false
         saved = false
     }
 

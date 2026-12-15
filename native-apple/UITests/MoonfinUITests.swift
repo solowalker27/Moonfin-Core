@@ -5399,6 +5399,121 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testLibrarySubtitleStorageRequiresExplicitSaveAndFreshScope() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let raw = environment["MOONFIN_ADMIN_LIBRARY_SUBTITLE_STORAGE_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable library subtitle storage fixture.")
+        }
+        let emby = environment["MOONFIN_ADMIN_LIBRARY_SUBTITLE_STORAGE_PROVIDER"] == "emby"
+        func request(_ action: String) async throws -> [String: Any] {
+            let route = fixture.appendingPathComponent("library-subtitle-storage-fixture/\(action)")
+            let (data, response) = try await URLSession.shared.data(from: route)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 where !address.exists || !address.isHittable { app.swipeUp(velocity: .fast) }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["Manage Libraries"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
+
+        let storage = app.switches["admin.library.scanning.subtitleStorage"].firstMatch
+        let screen = app.navigationBars["Library Scanning"]
+        let save = app.buttons["admin.library.scanning.save"].firstMatch
+        let discard = app.buttons["admin.library.scanning.discard"].firstMatch
+        let saved = app.staticTexts["Library Scanning Settings Saved"]
+        let changed = app.staticTexts["Library Scanning Settings Changed on the Server"]
+
+        @MainActor func openLibrary(_ name: String) {
+            tap(app.buttons.containing(.staticText, identifier: name).firstMatch, in: app)
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 10))
+            tap(app.buttons["admin.library.scanning"].firstMatch, in: app)
+            XCTAssertTrue(screen.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.switches["admin.library.scanning.monitor"].firstMatch.waitForExistence(timeout: 10))
+        }
+
+        @MainActor func changeStorage(to enabled: Bool) async throws {
+            let value = enabled ? "1" : "0"
+            for _ in 0..<3 where !storage.isHittable { app.swipeUp() }
+            XCTAssertTrue(storage.isEnabled && storage.isHittable)
+            if storage.value as? String != value {
+                let width = storage.frame.width
+                storage.coordinate(withNormalizedOffset: CGVector(dx: width > 100 ? (width - 48) / width : 0.5, dy: 0.5)).tap()
+            }
+            for _ in 0..<20 {
+                if storage.value as? String == value { return }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTAssertEqual(storage.value as? String, value)
+        }
+
+        let initial = try await request("state")
+        let initialLibraries = try XCTUnwrap(initial["libraries"] as? [NSDictionary])
+        for name in ["Fixture Music", "Fixture TV Shows"] {
+            openLibrary(name)
+            app.swipeUp()
+            XCTAssertFalse(storage.exists, "\(name) has no editable subtitle storage control.")
+            tap(screen.buttons["BackButton"].firstMatch, in: app)
+            tap(app.navigationBars[name].buttons["BackButton"].firstMatch, in: app)
+        }
+
+        openLibrary("Fixture Movies")
+        for _ in 0..<3 where !storage.exists || !storage.isHittable { app.swipeUp() }
+        guard storage.waitForExistence(timeout: 5) else {
+            return XCTFail("A movie library with an explicit disabled subtitle storage setting should expose its switch.")
+        }
+        XCTAssertEqual(storage.value as? String, "0")
+        XCTAssertFalse(save.isEnabled)
+        try await changeStorage(to: true)
+        tap(discard, in: app)
+        XCTAssertEqual(storage.value as? String, "0")
+        XCTAssertFalse(save.isEnabled)
+        let discarded = try await request("state")
+        XCTAssertEqual((discarded["posts"] as? [NSDictionary])?.count, 0)
+        XCTAssertEqual(discarded["libraries"] as? [NSDictionary], initialLibraries)
+
+        try await changeStorage(to: true)
+        _ = try await request("concurrent")
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(storage.value as? String, "1")
+        let confirmed = try await request("state")
+        let posts = try XCTUnwrap(confirmed["posts"] as? [NSDictionary])
+        XCTAssertEqual(posts.count, 1)
+        let first = try XCTUnwrap(posts.first)
+        XCTAssertEqual(first["Id"] as? String, initialLibraries.first?["ItemId"] as? String)
+        let options = try XCTUnwrap(first["LibraryOptions"] as? NSDictionary)
+        XCTAssertEqual(options["SaveSubtitlesWithMedia"] as? Bool, true)
+        XCTAssertEqual(options["SubtitleDownloadLanguages"] as? [String], ["eng", "opaque", "deu"])
+        let stored = try XCTUnwrap(confirmed["libraries"] as? [NSDictionary])
+        XCTAssertEqual(Array(stored.dropFirst()), Array(initialLibraries.dropFirst()))
+
+        try await changeStorage(to: false)
+        _ = try await request("stale")
+        tap(save, in: app)
+        XCTAssertTrue(changed.waitForExistence(timeout: 10))
+        _ = try await request("restore")
+        tap(app.buttons["Reload Settings"].firstMatch, in: app)
+        XCTAssertTrue(storage.waitForExistence(timeout: 10))
+        try await changeStorage(to: false)
+        _ = try await request("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let final = try await request("state")
+        XCTAssertEqual((final["posts"] as? [NSDictionary])?.count, 1)
+        XCTAssertEqual(final["rejected"] as? [String], [])
+        XCTAssertEqual((final["otherWrites"] as? [NSDictionary])?.count, 0)
+    }
+
+    @MainActor
     func testLibraryChapterImagesSaveIndependentlyAndRequireFreshOptions() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let raw = environment["MOONFIN_ADMIN_LIBRARY_CHAPTER_IMAGES_FIXTURE_URL"],

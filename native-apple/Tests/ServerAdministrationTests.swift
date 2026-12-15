@@ -4474,6 +4474,109 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testLibrarySubtitleStorageOffersExactTypesAndExplicitBooleans() async throws {
+        let scenarios: [(type: String?, storage: Any?, offered: Bool)] = [
+            ("movies", false, true), ("tvshows", true, true), ("musicvideos", false, true), ("mixed", true, true),
+            ("movies", nil, false), ("tvshows", NSNull(), false), ("musicvideos", "false", false), ("mixed", 1, false),
+            ("music", false, false), ("homevideos", true, false), (nil, true, false), ("", false, false),
+        ]
+        let rows = scenarios.enumerated().map { index, scenario -> [String: Any] in
+            var options: [String: Any] = ["PathInfos": [["Path": "/srv/subtitles"]]]
+            options["SaveSubtitlesWithMedia"] = scenario.storage
+            var row: [String: Any] = ["ItemId": "library-\(index)", "Name": "Library \(index)",
+                                      "Locations": ["/srv/subtitles"], "LibraryOptions": options]
+            row["CollectionType"] = scenario.type
+            return row
+        }
+        for provider in [ServerKind.jellyfin, .emby] {
+            let emby = provider == .emby
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let admin = emby ? "/media/Users/current" : "/media/Users/Me"
+            let body = try JSONSerialization.data(withJSONObject: emby ? ["Items": rows, "TotalRecordCount": rows.count] as Any : rows)
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: provider) { request in
+                await trace.record(request)
+                XCTAssertEqual(request.httpMethod, "GET")
+                switch request.url?.path {
+                case admin: return Self.adminPolicy
+                case inventory: return body
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.managedLibraries()
+            XCTAssertEqual(libraries.count, scenarios.count)
+            for (library, scenario) in zip(libraries, scenarios) {
+                let original = try await client.libraryScanningSettings(for: library, isCurrent: { true })
+                XCTAssertEqual(original.hasEditableSettings, scenario.offered, library.name)
+                if !scenario.offered, let field = AdministrationLibraryScanningField(rawValue: "SaveSubtitlesWithMedia") {
+                    do {
+                        _ = try await client.saveLibraryScanningSettings([field: .bool(true)], from: original, isCurrent: { true })
+                        XCTFail("Subtitle storage is unavailable for \(library.name).")
+                    } catch AdministrationConfigurationError.unsupported {}
+                }
+            }
+            let paths = await trace.paths
+            XCTAssertFalse(paths.contains { $0.hasPrefix("POST ") })
+        }
+    }
+
+    func testLibrarySubtitleStorageMergesOneExactFieldAndConfirmsWithoutReplay() async throws {
+        let field = try XCTUnwrap(AdministrationLibraryScanningField(rawValue: "SaveSubtitlesWithMedia"))
+        for provider in [ServerKind.jellyfin, .emby] {
+            let emby = provider == .emby
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let admin = emby ? "/media/Users/current" : "/media/Users/Me"
+            let write = "/media/Library/VirtualFolders/LibraryOptions"
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: provider) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                let posted = calls.contains("POST \(write)")
+                var options: [String: Any] = [
+                    "PathInfos": [["Path": "/srv/subtitles", "NetworkPath": reads > 2 ? "/fresh" : "/old"]],
+                    "SaveSubtitlesWithMedia": posted,
+                    "SubtitleDownloadLanguages": reads > 2 ? ["eng", "deu", "legacy"] : ["eng", "legacy"],
+                    "SubtitleFetcherOrder": ["legacy", "Open Subtitles"],
+                    "DisabledSubtitleFetchers": ["legacy"],
+                    "RequirePerfectSubtitleMatch": true,
+                    "EnableChapterImageExtraction": false,
+                    "FutureOptions": ["values": [NSNull(), "unchanged", true]],
+                ]
+                if emby { options["ForcedSubtitlesOnly"] = true }
+                else { options["AllowEmbeddedSubtitles"] = "AllowImage" }
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", admin): return Self.adminPolicy
+                case ("GET", inventory):
+                    let rows: [[String: Any]] = [
+                        ["ItemId": "exact-movies", "Name": "Movies", "CollectionType": "movies",
+                         "Locations": ["/srv/subtitles"], "LibraryOptions": options],
+                        ["ItemId": "competing-peer", "Name": "Peer Movies", "CollectionType": "movies",
+                         "Locations": ["/srv/other"], "LibraryOptions": ["PathInfos": [["Path": "/srv/other"]]]],
+                    ]
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": rows, "TotalRecordCount": 2] as Any : rows)
+                case ("POST", write):
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    XCTAssertNil(request.url?.query)
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary)
+                    XCTAssertEqual(body, ["Id": "exact-movies", "LibraryOptions": options] as NSDictionary)
+                    throw URLError(.timedOut)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            do {
+                let libraries = try await client.managedLibraries()
+                let original = try await client.libraryScanningSettings(for: XCTUnwrap(libraries.first), isCurrent: { true })
+                let confirmed = try await client.saveLibraryScanningSettings([field: .bool(true)], from: original, isCurrent: { true })
+                XCTAssertEqual(confirmed.library.serverID, "exact-movies")
+            } catch {
+                let calls = await trace.paths
+                return XCTFail("Subtitle storage roundtrip failed for \(provider) after \(calls): \(error)")
+            }
+            let calls = await trace.paths.filter { !$0.hasSuffix(admin) }
+            XCTAssertEqual(calls, ["GET \(inventory)", "GET \(inventory)", "GET \(inventory)", "POST \(write)", "GET \(inventory)"])
+        }
+    }
+
     func testLibraryChapterImagesUseIndependentOfferedFieldsAndPreserveOtherOptions() async throws {
         for kind in [ServerKind.emby, .jellyfin] {
             let emby = kind == .emby
