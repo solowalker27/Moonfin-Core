@@ -12,6 +12,22 @@ final class LiveTVChannelPickerTests: XCTestCase {
               endpoint.host == "127.0.0.1" else {
             throw XCTSkip("Seed only the disposable Apple TV channel carousel fixture.")
         }
+        try seedCarouselAccount(endpoint)
+    }
+
+    @MainActor
+    func testSeedAppleTVPlayerChannelOrderAccount() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_LIVE_TV_PLAYER_ORDER_SEED"] == "1",
+              let endpoint = environment["MOONFIN_LIVE_TV_PLAYER_ORDER_TV_URL"].flatMap(URL.init(string:)),
+              endpoint.host == "127.0.0.1" else {
+            throw XCTSkip("Seed only the disposable Apple TV player order fixture.")
+        }
+        try seedCarouselAccount(endpoint, sort: .favoritesFirst)
+    }
+
+    @MainActor
+    private func seedCarouselAccount(_ endpoint: URL, sort: LiveTVChannelSort? = nil) throws {
         let server = ServerSession(baseURL: endpoint, serverName: "Native DVR Fixture", kind: .jellyfin,
                                    userID: "viewer", userName: "Viewer", token: "native-dvr-fixture-token",
                                    deviceID: "fixture-carousel")
@@ -20,6 +36,11 @@ final class LiveTVChannelPickerTests: XCTestCase {
         defaults.set(server.accountID, forKey: "preferredStartupAccount")
         defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
         defaults.set(true, forKey: "finishedWelcome")
+        if let sort {
+            var preferences = LiveTVChannelSortPreferences(data: defaults.data(forKey: LiveTVChannelSortPreferences.storageKey) ?? Data())
+            preferences.set(sort, for: server.accountID)
+            defaults.set(preferences.data, forKey: LiveTVChannelSortPreferences.storageKey)
+        }
         let accounts = Accounts(demo: false, defaults: defaults)
         try accounts.add(server)
         XCTAssertEqual(accounts.active, server)
@@ -101,6 +122,73 @@ final class LiveTVChannelPickerTests: XCTestCase {
         XCTAssertEqual(LiveTVChannelLineup.visible(channels, query: " news ", favoritesOnly: true).map(\.id), ["first", "third"])
         XCTAssertEqual(LiveTVChannelLineup.visible(channels, query: "101.2", favoritesOnly: false).map(\.id), ["first"])
         XCTAssertEqual(LiveTVChannelLineup.visible(channels, query: "Film", favoritesOnly: true).map(\.id), [])
+    }
+
+    // Flutter test/viewmodels/live_tv_guide_view_model_test.dart, with player-owned channel identity.
+    func testPlayerLineupAppliesTheCurrentProfileSortAndConfirmedFavoriteChange() throws {
+        let profile = session(.jellyfin)
+        let scope = LiveTVChannelLineup.Scope(session: profile, generation: UUID())
+        let alpha = try channel("alpha", name: "Later Alpha", number: "10.10", favorite: true)
+        let beta = try channel("beta", name: "Earlier Beta", number: "10.2")
+        var lineup = LiveTVChannelLineup.Snapshot(scope: scope, channels: [alpha, beta, beta])
+
+        var preferences = LiveTVChannelSortPreferences()
+        XCTAssertEqual(lineup.ordered(in: scope, preferences: preferences)?.map(\.id), ["beta", "alpha"])
+        preferences.set(.favoritesFirst, for: profile.accountID)
+        XCTAssertEqual(lineup.ordered(in: scope, preferences: preferences)?.map(\.id), ["alpha", "beta"])
+        lineup.confirmFavorite(channelID: "beta", enabled: true, in: scope)
+        let favored = try XCTUnwrap(lineup.ordered(in: scope, preferences: preferences))
+        XCTAssertEqual(favored.map(\.id), ["beta", "alpha"])
+        XCTAssertEqual(LiveTVChannelLineup.visible(favored, query: "", favoritesOnly: true).map(\.id), ["beta", "alpha"])
+        XCTAssertEqual(LiveTVChannelLineup.initialFocusID(favored, currentChannelID: "alpha"), "alpha")
+        XCTAssertEqual(LiveTVChannelLineup.carouselScheduleIDs(favored, focusedChannelID: "alpha"), ["beta", "alpha"])
+
+        lineup.confirmFavorite(channelID: "beta", enabled: false, in: scope)
+        XCTAssertEqual(lineup.ordered(in: scope, preferences: preferences)?.map(\.id), ["alpha", "beta"])
+        preferences.set(.name, for: profile.accountID)
+        XCTAssertEqual(lineup.ordered(in: scope, preferences: preferences)?.map(\.id), ["beta", "alpha"])
+    }
+
+    func testRetiredLineupAndFavoriteCompletionCannotCrossSessionOrReloadScope() throws {
+        let active = session(.jellyfin)
+        let anotherAccount = ServerSession(baseURL: active.baseURL, serverName: active.serverName, kind: active.kind,
+                                           userID: "another", userName: "Another", token: "other-token", deviceID: active.deviceID)
+        let replacementToken = ServerSession(baseURL: active.baseURL, serverName: active.serverName, kind: active.kind,
+                                             userID: active.userID, userName: active.userName, token: "new-token", deviceID: active.deviceID)
+        let generation = UUID()
+        let first = LiveTVChannelLineup.Scope(session: active, generation: generation)
+        let resumed = LiveTVChannelLineup.Scope(session: active, generation: UUID())
+        let target = try channel("reused", name: "Scoped channel", number: "12")
+        let empty = try channel("", name: "Invalid", number: "0")
+        var retired = LiveTVChannelLineup.Snapshot(scope: first, channels: [target, empty])
+        var preferences = LiveTVChannelSortPreferences()
+        preferences.set(.favoritesFirst, for: active.accountID)
+        preferences.set(.name, for: anotherAccount.accountID)
+        XCTAssertEqual(active.accountID, replacementToken.accountID)
+
+        for scope in [resumed, .init(session: replacementToken, generation: generation),
+                      .init(session: anotherAccount, generation: generation)] {
+            XCTAssertNil(retired.ordered(in: scope, preferences: preferences))
+            XCTAssertNil(retired.channel("reused", in: scope))
+            retired.confirmFavorite(channelID: "reused", enabled: true, in: scope)
+        }
+        XCTAssertEqual(retired.channel("reused", in: first)?.isFavorite, false)
+        XCTAssertEqual(retired.ordered(in: first, preferences: preferences)?.map(\.id), ["reused"])
+
+        let alpha = try channel("alpha", name: "Later", number: "2", favorite: true)
+        let beta = try channel("beta", name: "Earlier", number: "3")
+        let second = LiveTVChannelLineup.Scope(session: anotherAccount, generation: UUID())
+        let secondSnapshot = LiveTVChannelLineup.Snapshot(scope: second, channels: [alpha, beta])
+        XCTAssertEqual(secondSnapshot.ordered(in: second, preferences: preferences)?.map(\.id), ["beta", "alpha"])
+        XCTAssertNil(secondSnapshot.ordered(in: first, preferences: preferences))
+    }
+
+    func testPlayerFocusFallsBackToTheFirstVisibleChannelWhenTheCurrentChannelIsAbsent() throws {
+        let first = try channel("first", name: "First", number: "1")
+        let second = try channel("second", name: "Second", number: "2")
+        XCTAssertEqual(LiveTVChannelLineup.initialFocusID([first, second], currentChannelID: "second"), "second")
+        XCTAssertEqual(LiveTVChannelLineup.initialFocusID([first, second], currentChannelID: "missing"), "first")
+        XCTAssertNil(LiveTVChannelLineup.initialFocusID([], currentChannelID: "missing"))
     }
 
     func testRetuningPreservesAccountAndStreamPreferencesButDropsOldTunerSelection() throws {

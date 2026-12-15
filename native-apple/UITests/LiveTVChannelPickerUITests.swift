@@ -69,6 +69,63 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
+    func testPlayerPickerReordersConfirmedFavoritesAndKeepsTheCurrentChannel() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_TV_PLAYER_ORDER_IPHONE_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated player order HLS fixture.")
+        }
+        continueAfterFailure = false
+        let app = launchHome(provider: "Jellyfin", address: address)
+        openLiveTV(in: app)
+        tap(app.buttons["Program Guide"])
+        XCTAssertTrue(app.navigationBars["Program Guide"].waitForExistence(timeout: 12), app.debugDescription)
+        tap(app.buttons["liveGuide.sort"])
+        tap(app.buttons["Favorites First"])
+        tap(app.navigationBars["Program Guide"].buttons["BackButton"])
+        watchAlpha(in: app)
+
+        tapVisibleLivePlaybackButton("playback.liveChannels", in: app)
+        let alpha = app.buttons["playback.channel.alpha"]
+        let beta = app.buttons["playback.channel.beta"]
+        let favorite = app.buttons["playback.channel.favorite.beta"]
+        XCTAssertTrue(alpha.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(beta.exists)
+        XCTAssertTrue(alpha.isSelected)
+        XCTAssertFalse(beta.isSelected)
+        XCTAssertLessThan(alpha.frame.minY, beta.frame.minY)
+        waitForFavorite(favorite, expected: "Not a favorite")
+
+        tap(favorite)
+        waitForFavorite(favorite, expected: "Favorite")
+        XCTAssertLessThan(beta.frame.minY, alpha.frame.minY,
+                          "The newly favored lower channel number moves ahead of the playing channel.")
+        XCTAssertTrue(alpha.isSelected)
+        XCTAssertFalse(beta.isSelected)
+        let reordered = try await state(url)
+        XCTAssertEqual(reordered.lifecycle, ["prepare:alpha", "start:alpha"])
+        XCTAssertEqual(reordered.favoriteChanges, ["+beta"])
+        XCTAssertEqual(reordered.media["beta"], 0)
+
+        tap(favorite)
+        waitForFavorite(favorite, expected: "Not a favorite")
+        XCTAssertLessThan(alpha.frame.minY, beta.frame.minY)
+        XCTAssertTrue(alpha.isSelected)
+        tap(app.buttons["playback.channels.close"])
+        tapVisibleLivePlaybackButton("playback-close", in: app)
+
+        var final = try await state(url)
+        for _ in 0..<50 where final.lifecycle.last != "close:alpha" {
+            try await Task.sleep(for: .milliseconds(100))
+            final = try await state(url)
+        }
+        XCTAssertEqual(final.favoriteChanges, ["+beta", "-beta"])
+        XCTAssertEqual(final.lifecycle, ["prepare:alpha", "start:alpha", "stop:alpha", "close:alpha"])
+        XCTAssertGreaterThan(final.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(final.media["beta"], 0)
+        XCTAssertEqual(final.invalidRequests, 0)
+    }
+
+    @MainActor
     func testRefusedTunerCloseDoesNotOpenTheNextChannel() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_FAILED_CHANNEL_CLOSE_URL"],
               let url = URL(string: address), url.host() == "127.0.0.1" else {
@@ -531,13 +588,22 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     @MainActor
     private func launchChannel(provider: String, address: String) -> XCUIApplication {
         let app = launchHome(provider: provider, address: address)
+        openLiveTV(in: app)
+        watchAlpha(in: app)
+        return app
+    }
+
+    @MainActor
+    private func openLiveTV(in app: XCUIApplication) {
         let libraryTab = app.tabBars.buttons["Libraries"].firstMatch
         tap(libraryTab.exists ? libraryTab : app.buttons["rectangle.stack"].firstMatch)
         tap(app.buttons["Live TV"])
+    }
+
+    @MainActor
+    private func watchAlpha(in app: XCUIApplication) {
         tap(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Alpha Channel")).firstMatch)
         tap(app.buttons["Watch Live"])
-
-        return app
     }
 
     private struct FixtureState: Decodable {
@@ -566,6 +632,27 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     private func waitForFavorite(_ element: XCUIElement, expected: String) {
         let matched = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: element)
         XCTAssertEqual(XCTWaiter.wait(for: [matched], timeout: 10), .completed)
+    }
+
+    @MainActor
+    private func tapVisibleLivePlaybackButton(_ identifier: String, in app: XCUIApplication) {
+        let control = app.buttons[identifier]
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let reveal = app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.41))
+        for _ in 0..<4 {
+            if control.exists && control.isEnabled {
+                // A hidden player button may have an accessibility element but no valid hit point.
+                let viewport = app.frame
+                let frame = control.frame
+                let center = CGPoint(x: frame.midX, y: frame.midY)
+                if !frame.isEmpty, center.x.isFinite, center.y.isFinite, viewport.contains(center) {
+                    origin.withOffset(CGVector(dx: center.x - viewport.minX, dy: center.y - viewport.minY)).tap()
+                    return
+                }
+            }
+            reveal.tap()
+        }
+        XCTFail("Playback control \(identifier) did not reveal in the visible viewport. " + app.debugDescription)
     }
 
     @MainActor
@@ -672,6 +759,63 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             final = try await state(url)
         }
         XCTAssertEqual(final.lifecycle, tuned.lifecycle + ["stop:beta", "close:beta"])
+        XCTAssertEqual(final.invalidRequests, 0)
+    }
+
+    func testSiriRemoteUsesGuideOrderAndFocusesTheCurrentChannelAcrossThePicker() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_TV_PLAYER_ORDER_TV_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the seeded Apple TV player order HLS fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openAlpha(in: app, with: remote)
+        openCarousel(in: app, with: remote)
+
+        let alpha = app.buttons["playback.channel.carousel.alpha"]
+        let beta = app.buttons["playback.channel.carousel.beta"]
+        XCTAssertTrue(alpha.wait(for: \.hasFocus, toEqual: true, timeout: 10), app.debugDescription)
+        XCTAssertTrue(alpha.isSelected)
+        XCTAssertTrue(alpha.label.contains("10.10"))
+        remote.press(.left)
+        XCTAssertTrue(beta.wait(for: \.hasFocus, toEqual: true, timeout: 6), app.debugDescription)
+        XCTAssertTrue(beta.label.contains("10.2"))
+        XCTAssertFalse(beta.isSelected)
+        remote.press(.right)
+        XCTAssertTrue(alpha.wait(for: \.hasFocus, toEqual: true, timeout: 6), app.debugDescription)
+
+        let allChannels = app.buttons["playback.channels.all"]
+        for _ in 0..<3 where !hasFocus(allChannels) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(allChannels), app.debugDescription)
+        remote.press(.select)
+        let alphaRow = app.buttons["playback.channel.alpha"]
+        let betaRow = app.buttons["playback.channel.beta"]
+        XCTAssertTrue(alphaRow.wait(for: \.hasFocus, toEqual: true, timeout: 10), app.debugDescription)
+        XCTAssertTrue(alphaRow.isSelected)
+        XCTAssertLessThan(betaRow.frame.minY, alphaRow.frame.minY)
+        remote.press(.menu)
+        XCTAssertTrue(allChannels.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.up)
+        XCTAssertTrue(alpha.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+
+        let beforeClose = try await state(url)
+        XCTAssertEqual(beforeClose.lifecycle, ["prepare:alpha", "start:alpha"])
+        remote.press(.select)
+        XCTAssertTrue(alpha.waitForNonExistence(timeout: 10), app.debugDescription)
+        let afterCurrent = try await state(url)
+        XCTAssertEqual(afterCurrent.lifecycle, beforeClose.lifecycle)
+        remote.press(.menu)
+
+        var final = try await state(url)
+        for _ in 0..<50 where final.lifecycle.last != "close:alpha" {
+            try await Task.sleep(for: .milliseconds(100))
+            final = try await state(url)
+        }
+        XCTAssertEqual(final.lifecycle, ["prepare:alpha", "start:alpha", "stop:alpha", "close:alpha"])
+        XCTAssertGreaterThan(final.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(final.media["beta"], 0)
         XCTAssertEqual(final.invalidRequests, 0)
     }
 

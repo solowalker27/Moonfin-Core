@@ -97,7 +97,7 @@ class Fixture(DVR["Fixture"]):
                     rows = [
                         dict(channel, UserData={"IsFavorite": channel["Id"] in self.server.favorites},
                              CurrentProgram=self.program(channel["Id"]))
-                        for channel in CHANNELS
+                        for channel in self.server.channels
                     ]
                 return self.reply(200, {"Items": rows})
             if route.path == "/LiveTv/Programs":
@@ -236,6 +236,7 @@ def main():
     parser.add_argument("provider", choices=["jellyfin", "emby"])
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--reject-close", action="store_true")
+    parser.add_argument("--player-order", choices=["iphone", "tvos"])
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-channel-picker-") as temp:
         folder = Path(temp)
@@ -246,7 +247,13 @@ def main():
             server.segments = segments
             server.media = {segment: (folder / segment).read_bytes() for _, segment in segments}
             server.lock = Lock()
-            server.favorites = {"alpha"}
+            server.channels = CHANNELS
+            if args.player_order:
+                server.channels = (
+                    dict(CHANNELS[0], Name="Later Alpha Channel", ChannelNumber="10.10"),
+                    dict(CHANNELS[1], Name="Earlier Beta Channel", ChannelNumber="10.2"),
+                )
+            server.favorites = {"alpha", "beta"} if args.player_order == "tvos" else {"alpha"}
             server.active = None
             server.clock = time.monotonic()
             now = datetime.now(timezone.utc)

@@ -1,6 +1,43 @@
 import SwiftUI
 
 enum LiveTVChannelLineup {
+    struct Scope: Equatable {
+        let session: ServerSession
+        let generation: UUID
+    }
+
+    struct Snapshot {
+        let scope: Scope
+        private var channels: [LiveTVItem]
+
+        init(scope: Scope, channels: [LiveTVItem]) {
+            self.scope = scope
+            var seen = Set<String>()
+            self.channels = channels.filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
+        }
+
+        func ordered(in scope: Scope, preferences: LiveTVChannelSortPreferences) -> [LiveTVItem]? {
+            guard scope == self.scope else { return nil }
+            return preferences.order(for: scope.session.accountID).ordered(channels)
+        }
+
+        func channel(_ id: String, in scope: Scope) -> LiveTVItem? {
+            guard scope == self.scope else { return nil }
+            return channels.first { $0.id == id }
+        }
+
+        mutating func confirmFavorite(channelID: String, enabled: Bool, in scope: Scope) {
+            guard scope == self.scope, let index = channels.firstIndex(where: { $0.id == channelID }) else { return }
+            var userData = channels[index].userData ?? MediaItem.UserData()
+            userData.isFavorite = enabled
+            channels[index].userData = userData
+        }
+    }
+
+    static func initialFocusID(_ channels: [LiveTVItem], currentChannelID: String) -> String? {
+        channels.first { $0.id == currentChannelID }?.id ?? channels.first?.id
+    }
+
     static func visible(_ channels: [LiveTVItem], query: String, favoritesOnly: Bool) -> [LiveTVItem] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return channels.filter { channel in
@@ -35,7 +72,7 @@ private struct TVLiveChannelCarousel<Lineup: View>: View {
     private let cardWidth: CGFloat = 440
 
     private var initialChannelID: String? {
-        channels.first { $0.id == currentChannelID }?.id ?? channels.first?.id
+        LiveTVChannelLineup.initialFocusID(channels, currentChannelID: currentChannelID)
     }
 
     var body: some View {
@@ -163,32 +200,40 @@ struct LiveTVChannelPicker: View {
     #if os(tvOS)
     @FocusState private var focusedChannel: String?
     #endif
-    @State private var channels: [LiveTVItem]?
+    @AppStorage(LiveTVChannelSortPreferences.storageKey) private var channelSortData = Data()
+    @State private var snapshot: LiveTVChannelLineup.Snapshot?
     @State private var favoritesOnly = false
     @State private var query = ""
     @State private var reloadID = UUID()
-    @State private var loadError: String?
+    @State private var loadFailure: (LiveTVChannelLineup.Scope, String)?
     @State private var favoriteError: String?
     @State private var favoriteTask: Task<Void, Never>?
+
+    private var lineupScope: LiveTVChannelLineup.Scope {
+        .init(session: client.session, generation: reloadID)
+    }
+
+    private var orderedChannels: [LiveTVItem]? {
+        snapshot?.ordered(in: lineupScope, preferences: LiveTVChannelSortPreferences(data: channelSortData))
+    }
 
     var body: some View {
         NavigationStack {
             Group {
-                if let channels {
+                if let channels = orderedChannels {
                     #if os(tvOS)
                     if channels.count > 1 {
                         TVLiveChannelCarousel(client: client, channels: channels,
                                               currentChannelID: currentChannelID, select: select) {
-                            lineup(LiveTVChannelLineup.visible(channels, query: query, favoritesOnly: favoritesOnly))
-                                .navigationTitle("All Channels")
+                            lineup.navigationTitle("All Channels")
                         }
                     } else {
-                        lineup(LiveTVChannelLineup.visible(channels, query: query, favoritesOnly: favoritesOnly))
+                        lineup
                     }
                     #else
-                    lineup(LiveTVChannelLineup.visible(channels, query: query, favoritesOnly: favoritesOnly))
+                    lineup
                     #endif
-                } else if let loadError {
+                } else if let (scope, loadError) = loadFailure, scope == lineupScope {
                     ContentUnavailableView {
                         Label("Channels Unavailable", systemImage: "tv")
                     } description: {
@@ -207,7 +252,11 @@ struct LiveTVChannelPicker: View {
                         .accessibilityIdentifier("playback.channels.close")
                 }
             }
-            .task(id: reloadID) { await load() }
+            .task(id: lineupScope) { await load(lineupScope) }
+            .onChange(of: lineupScope) { _, _ in
+                favoriteTask?.cancel()
+                favoriteError = nil
+            }
             .onDisappear { favoriteTask?.cancel() }
             .alert("Channel Favorites", isPresented: Binding(
                 get: { favoriteError != nil }, set: { if !$0 { favoriteError = nil } }
@@ -217,8 +266,9 @@ struct LiveTVChannelPicker: View {
         }
     }
 
-    private func lineup(_ visible: [LiveTVItem]) -> some View {
-        VStack(spacing: 0) {
+    private var lineup: some View {
+        let visible = LiveTVChannelLineup.visible(orderedChannels ?? [], query: query, favoritesOnly: favoritesOnly)
+        return VStack(spacing: 0) {
             HStack {
                 Button("Favorites Only", systemImage: favoritesOnly ? "heart.fill" : "heart") {
                     favoritesOnly.toggle()
@@ -241,7 +291,7 @@ struct LiveTVChannelPicker: View {
         }
         .searchable(text: $query, prompt: "Channel name or number")
         #if os(tvOS)
-        .defaultFocus($focusedChannel, currentChannelID)
+        .defaultFocus($focusedChannel, LiveTVChannelLineup.initialFocusID(visible, currentChannelID: currentChannelID))
         #endif
     }
 
@@ -292,43 +342,47 @@ struct LiveTVChannelPicker: View {
     }
 
     private func select(_ channel: LiveTVItem) {
-        if channel.id == currentChannelID {
+        guard let current = snapshot?.channel(channel.id, in: lineupScope) else { return }
+        if current.id == currentChannelID {
             close()
         } else {
-            onSelected(channel)
+            onSelected(current)
         }
     }
 
-    private func load() async {
-        loadError = nil
+    private func load(_ scope: LiveTVChannelLineup.Scope) async {
+        guard !Task.isCancelled, scope == lineupScope else { return }
+        loadFailure = nil
         do {
             let entries = try await client.channels()
             try Task.checkCancellation()
-            var seen = Set<String>()
-            channels = entries.filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
+            guard scope == lineupScope else { return }
+            snapshot = .init(scope: scope, channels: entries)
         } catch where Task.isCancelled {
             return
         } catch {
-            loadError = error.localizedDescription
+            guard scope == lineupScope else { return }
+            loadFailure = (scope, error.localizedDescription)
         }
     }
 
     private func changeFavorite(_ channel: LiveTVItem) {
-        guard favoriteTask == nil else { return }
-        let enabled = !channel.isFavorite
+        let scope = lineupScope
+        guard favoriteTask == nil, let current = snapshot?.channel(channel.id, in: scope) else { return }
+        let enabled = !current.isFavorite
         favoriteTask = Task {
             defer { favoriteTask = nil }
             do {
-                try await client.setChannelFavorite(channel.id, enabled: enabled)
                 try Task.checkCancellation()
-                if let index = channels?.firstIndex(where: { $0.id == channel.id }) {
-                    var userData = channels?[index].userData ?? MediaItem.UserData()
-                    userData.isFavorite = enabled
-                    channels?[index].userData = userData
-                }
+                guard scope == lineupScope else { return }
+                try await client.setChannelFavorite(current.id, enabled: enabled)
+                try Task.checkCancellation()
+                guard scope == lineupScope else { return }
+                snapshot?.confirmFavorite(channelID: current.id, enabled: enabled, in: scope)
             } catch where Task.isCancelled {
                 return
             } catch {
+                guard scope == lineupScope else { return }
                 favoriteError = error.localizedDescription
             }
         }

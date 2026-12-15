@@ -178,9 +178,9 @@ struct QueuePlayerView: View {
         }, onActivity: {
             if queue.playbackID == playbackID { stillWatching.noteActivity() }
         }, onClose: close, remoteSignal: transportPlayerID == playbackID ? transportSignal : nil,
-           liveTVSession: request.isLive && kidsModePolicy.allows(.liveTV) ? liveTVSession : nil,
+           liveTVSession: request.isLive && kidsModePolicy.allows(.liveTV) && authorizesAutomation() ? liveTVSession : nil,
            onLiveChannelSelected: { next in
-               guard queue.playbackID == playbackID, kidsModePolicy.allows(.liveTV) else { return }
+               guard queue.playbackID == playbackID, kidsModePolicy.allows(.liveTV), authorizesAutomation() else { return }
                queue = PlaybackQueue(request: next)
            },
            allowsKeyboardInput: !showsQueue && !showsEpisodes && episodeTransition == nil && stillWatching.pending == nil,
