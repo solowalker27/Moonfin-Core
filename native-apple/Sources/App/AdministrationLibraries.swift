@@ -5,10 +5,40 @@ func administrationIsAbsoluteServerPath(_ path: String) -> Bool {
         || path.range(of: #"^[A-Za-z]:[\\/]"#, options: .regularExpression) != nil
 }
 
+enum AdministrationLibraryScanningField: String, CaseIterable, Sendable {
+    case monitor = "EnableRealtimeMonitor"
+    case refreshDays = "AutomaticRefreshIntervalDays"
+}
+
+struct AdministrationLibraryScanningSettings: Sendable {
+    static let refreshPresets = [0, 30, 60, 90]
+
+    let library: AdministrationLibrary
+    fileprivate let accountID: String
+    fileprivate let fields: [AdministrationLibraryScanningField: Data]
+
+    var monitor: Bool? { value(.monitor) }
+    var refreshDays: Int? { value(.refreshDays) }
+
+    fileprivate init(_ library: AdministrationLibrary, accountID: String, options: [String: Any]) throws {
+        self.library = library
+        self.accountID = accountID
+        fields = try AdministrationConfigurationDocument.fragments(AdministrationLibraryScanningField.allCases, in: options)
+    }
+
+    private func value<T: Decodable>(_ field: AdministrationLibraryScanningField) -> T? {
+        guard let fragment = fields[field] else { return nil }
+        return try? JSONDecoder().decode(T.self, from: fragment)
+    }
+}
+
 extension ServerAdministrationClient {
+    private var managedLibraryRoute: [String] {
+        isEmby ? ["Library", "VirtualFolders", "Query"] : ["Library", "VirtualFolders"]
+    }
+
     func managedLibraries(isCurrent: CurrentScope? = nil, cacheControl: String? = nil) async throws -> [AdministrationLibrary] {
-        let path = isEmby ? ["Library", "VirtualFolders", "Query"] : ["Library", "VirtualFolders"]
-        let data = try await administrationRequest(path: path, isCurrent: isCurrent, cacheControl: cacheControl)
+        let data = try await administrationRequest(path: managedLibraryRoute, isCurrent: isCurrent, cacheControl: cacheControl)
         return try JSONDecoder().decode(AdministrationRecords<AdministrationLibrary>.self, from: data).items
     }
 
@@ -118,14 +148,104 @@ extension ServerAdministrationClient {
             throw AdministrationLibraryError.missingIdentity
         }
         let inventory = try await managedLibraries(isCurrent: isCurrent, cacheControl: "no-store")
-        let identified = inventory.filter { $0.serverID?.caseInsensitiveCompare(id) == .orderedSame }
-        let named = inventory.filter { $0.name.caseInsensitiveCompare(library.name) == .orderedSame }
-        guard identified.count == 1, named.count == 1, let current = identified.first, let serverID = current.serverID,
-              serverID.utf8.elementsEqual(id.utf8), current.name.utf8.elementsEqual(library.name.utf8),
-              current.collectionType == library.collectionType, current.locations != nil else {
+        return inventory[try selectedLibraryIndex(id, matching: library, in: inventory)]
+    }
+
+    func libraryScanningSettings(for library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
+        -> AdministrationLibraryScanningSettings {
+        let document = try await readLibraryScanningDocument(for: library, isCurrent: isCurrent)
+        return try AdministrationLibraryScanningSettings(document.library, accountID: currentAccountID, options: document.options)
+    }
+
+    func saveLibraryScanningSettings(_ edits: [AdministrationLibraryScanningField: AdministrationConfigurationEdit],
+                                    from previous: AdministrationLibraryScanningSettings,
+                                    isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryScanningSettings {
+        guard isEmby || providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
+        guard previous.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
+        guard edits.allSatisfy({ field, edit in
+            switch (field, edit) {
+            case (.monitor, .bool):
+                return previous.monitor != nil
+            case (.refreshDays, .integer(let days)):
+                return previous.refreshDays != nil && (AdministrationLibraryScanningSettings.refreshPresets.contains(days)
+                    || previous.refreshDays == days)
+            default:
+                return false
+            }
+        }) else { throw AdministrationConfigurationError.unsupported }
+        guard !edits.isEmpty else { return previous }
+
+        let current = try await readLibraryScanningDocument(for: previous.library, isCurrent: isCurrent)
+        guard let id = current.library.serverID else { throw AdministrationLibraryError.libraryChanged }
+        var merged = current.options
+        guard try AdministrationConfigurationDocument.merge(edits, baseline: previous.fields, into: &merged) else {
+            return try AdministrationLibraryScanningSettings(current.library, accountID: currentAccountID, options: current.options)
+        }
+        let requested = try AdministrationConfigurationDocument.fragments(Array(edits.keys), in: merged)
+        let body = try JSONSerialization.data(withJSONObject: ["Id": id, "LibraryOptions": merged])
+        do {
+            _ = try await administrationRequest(path: ["Library", "VirtualFolders", "LibraryOptions"], method: "POST", body: body,
+                                                 contentType: "application/json", isCurrent: isCurrent, cacheControl: "no-store")
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if administrationLiveTVAccessDenied(error) { throw error }
+            // The server may have saved the options before losing its response.
+        }
+        do {
+            let confirmed = try await libraryScanningSettings(for: current.library, isCurrent: isCurrent)
+            guard requested.allSatisfy({ confirmed.fields[$0.key] == $0.value }) else {
+                throw AdministrationLibraryError.scanningOptionsUnconfirmed
+            }
+            return confirmed
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if administrationLiveTVAccessDenied(error) { throw error }
+            throw AdministrationLibraryError.scanningOptionsUnconfirmed
+        }
+    }
+
+    private func readLibraryScanningDocument(for library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
+        -> (library: AdministrationLibrary, options: [String: Any]) {
+        guard isEmby || providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
+        guard let id = library.serverID, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw AdministrationLibraryError.missingIdentity
+        }
+        let data = try await administrationRequest(path: managedLibraryRoute, isCurrent: isCurrent, cacheControl: "no-store")
+        let inventory = try JSONDecoder().decode(AdministrationRecords<AdministrationLibrary>.self, from: data)
+        let raw = try JSONSerialization.jsonObject(with: data)
+        let rows = (raw as? [[String: Any]]) ?? ((raw as? [String: Any])?["Items"] as? [[String: Any]])
+        guard let rows, rows.count == inventory.items.count,
+              inventory.totalCount == nil || inventory.totalCount == rows.count else {
             throw AdministrationLibraryError.libraryChanged
         }
-        return current
+        let selected = try selectedLibraryIndex(id, matching: library, in: inventory.items)
+        let current = inventory.items[selected]
+        guard let options = rows[selected]["LibraryOptions"] as? [String: Any] else {
+            throw AdministrationConfigurationError.unsupported
+        }
+        guard let locations = current.locations, let pathInfos = options["PathInfos"] as? [[String: Any]] else {
+            throw AdministrationConfigurationError.changed
+        }
+        let paths = pathInfos.compactMap { $0["Path"] as? String }
+        let advertised = Dictionary(grouping: paths, by: libraryFolderIdentity).mapValues(\.count)
+        let registered = Dictionary(grouping: locations, by: libraryFolderIdentity).mapValues(\.count)
+        guard paths.count == pathInfos.count, advertised == registered else { throw AdministrationConfigurationError.changed }
+        return (current, options)
+    }
+
+    private func selectedLibraryIndex(_ id: String, matching library: AdministrationLibrary, in inventory: [AdministrationLibrary]) throws -> Int {
+        let identified = inventory.indices.filter { inventory[$0].serverID?.caseInsensitiveCompare(id) == .orderedSame }
+        let named = inventory.filter { $0.name.caseInsensitiveCompare(library.name) == .orderedSame }
+        guard identified.count == 1, named.count == 1, let index = identified.first else {
+            throw AdministrationLibraryError.libraryChanged
+        }
+        let current = inventory[index]
+        guard let serverID = current.serverID, serverID.utf8.elementsEqual(id.utf8),
+              current.name.utf8.elementsEqual(library.name.utf8), current.collectionType == library.collectionType,
+              current.locations != nil else { throw AdministrationLibraryError.libraryChanged }
+        return index
     }
 
     func libraryScanTask() async throws -> AdministrationTask? {
@@ -347,6 +467,7 @@ enum AdministrationLibraryError: LocalizedError {
     case folderAlreadyPresent
     case folderAddUnconfirmed
     case folderRemovalUnconfirmed
+    case scanningOptionsUnconfirmed
     case scanUnavailable
 
     var errorDescription: String? {
@@ -358,6 +479,7 @@ enum AdministrationLibraryError: LocalizedError {
         case .folderAlreadyPresent: "This folder is already in the library."
         case .folderAddUnconfirmed: "The server did not confirm the folder addition. Refresh the folders before trying again."
         case .folderRemovalUnconfirmed: "The server did not confirm the folder removal. Refresh the folders before trying again."
+        case .scanningOptionsUnconfirmed: "The server did not confirm the library scanning settings."
         case .scanUnavailable: "The server did not provide a library scan task."
         }
     }

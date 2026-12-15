@@ -187,6 +187,18 @@ private struct AdministrationLibraryDetail: View {
                 }
             }
             Section("Actions") {
+                if client.isEmby || client.providerKind == .jellyfin {
+                    NavigationLink {
+                        AdministrationLibraryScanningView(client: client, library: library, isCurrent: isCurrent) { updated in
+                            library = updated
+                            foldersChanged(updated)
+                        }
+                    } label: {
+                        Label("Library Scanning", systemImage: "gearshape")
+                    }
+                    .disabled(library.serverID == nil || busy || !isCurrent())
+                    .accessibilityIdentifier("admin.library.scanning")
+                }
                 Button("Scan Library", systemImage: "arrow.clockwise") { scanning = true }
                     .disabled(library.serverID == nil || busy)
                 Button("Rename Library", systemImage: "pencil") {
@@ -381,6 +393,164 @@ private struct AdministrationLibraryDetail: View {
         } catch {
             removing = false
             notice = error.localizedDescription
+        }
+    }
+}
+
+private struct AdministrationLibraryScanningView: View {
+    private enum Issue: Equatable {
+        case permission, changed, unconfirmed, unavailable, failed
+
+        init(_ error: any Error) {
+            if administrationLiveTVAccessDenied(error) { self = .permission }
+            else if case AdministrationConfigurationError.changed = error { self = .changed }
+            else if case AdministrationLibraryError.libraryChanged = error { self = .changed }
+            else if case AdministrationLibraryError.scanningOptionsUnconfirmed = error { self = .unconfirmed }
+            else if case AdministrationConfigurationError.unsupported = error { self = .unavailable }
+            else { self = .failed }
+        }
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .permission: "Administrator Access Required"
+            case .changed: "Library Scanning Settings Changed on the Server"
+            case .unconfirmed: "The server did not confirm the library scanning settings."
+            case .unavailable: "Library Scanning Settings Are Unavailable"
+            case .failed: "Couldn’t Load Library Scanning Settings"
+            }
+        }
+    }
+
+    let client: ServerAdministrationClient
+    let library: AdministrationLibrary
+    let isCurrent: ServerAdministrationClient.CurrentScope
+    let updated: (AdministrationLibrary) -> Void
+
+    @State private var original: AdministrationLibraryScanningSettings?
+    @State private var monitor = false
+    @State private var refreshDays = 0
+    @State private var saved = false
+    @State private var issue: Issue?
+    @State private var revision = 0
+    @State private var saving: Task<Void, Never>?
+
+    private var edits: [AdministrationLibraryScanningField: AdministrationConfigurationEdit] {
+        guard let original else { return [:] }
+        var changes: [AdministrationLibraryScanningField: AdministrationConfigurationEdit] = [:]
+        if let old = original.monitor, monitor != old { changes[.monitor] = .bool(monitor) }
+        if let old = original.refreshDays, refreshDays != old { changes[.refreshDays] = .integer(refreshDays) }
+        return changes
+    }
+
+    var body: some View {
+        Form {
+            if !isCurrent() {
+                Label("Administrator Access Required", systemImage: "lock")
+            } else {
+                if let issue {
+                    Section {
+                        Label(issue.title, systemImage: issue == .permission ? "lock" : "exclamationmark.triangle")
+                        if issue != .permission {
+                            Button("Reload Settings") { revision += 1 }
+                        }
+                    }
+                }
+                if saved && edits.isEmpty { Label("Library Scanning Settings Saved", systemImage: "checkmark.circle") }
+                if let original, issue != .permission {
+                    if original.monitor != nil {
+                        Section {
+                            Toggle("Enable real-time monitoring", isOn: $monitor)
+                                .accessibilityIdentifier("admin.library.scanning.monitor")
+                        } footer: {
+                            Text("Detect file changes and process them automatically.")
+                        }
+                        .disabled(saving != nil || issue != nil)
+                    }
+                    if let storedDays = original.refreshDays {
+                        let presets = AdministrationLibraryScanningSettings.refreshPresets
+                        let choices = presets.contains(storedDays) ? presets : presets + [storedDays]
+                        Section {
+                            Picker("Automatic metadata refresh", selection: $refreshDays) {
+                                ForEach(choices, id: \.self) { days in
+                                    if days == 0 { Text("Never").tag(days) }
+                                    else { Text("\(days.formatted()) days").tag(days) }
+                                }
+                            }
+                            #if os(iOS)
+                            .pickerStyle(.menu)
+                            #endif
+                            .accessibilityIdentifier("admin.library.scanning.interval")
+                        }
+                        .disabled(saving != nil || issue != nil)
+                    }
+                    if !edits.isEmpty {
+                        Button("Discard Changes", role: .destructive) { present(original) }
+                            .accessibilityIdentifier("admin.library.scanning.discard")
+                            .disabled(saving != nil || issue != nil)
+                    }
+                } else if issue == nil {
+                    ProgressView("Loading Settings…")
+                }
+            }
+        }
+        .navigationTitle("Library Scanning")
+        .toolbar {
+            if original != nil, isCurrent() {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: save)
+                        .accessibilityIdentifier("admin.library.scanning.save")
+                        .disabled(saving != nil || issue != nil || edits.isEmpty)
+                }
+            }
+        }
+        .task(id: revision) { await load() }
+        .onDisappear { saving?.cancel() }
+    }
+
+    private func present(_ settings: AdministrationLibraryScanningSettings) {
+        original = settings
+        monitor = settings.monitor ?? false
+        refreshDays = settings.refreshDays ?? 0
+        saved = false
+    }
+
+    private func load() async {
+        guard isCurrent() else { return }
+        issue = nil
+        original = nil
+        saved = false
+        do {
+            let loaded = try await client.libraryScanningSettings(for: library, isCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent() else { return }
+            guard loaded.monitor != nil || loaded.refreshDays != nil else { throw AdministrationConfigurationError.unsupported }
+            present(loaded)
+            updated(loaded.library)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, isCurrent() else { return }
+            issue = Issue(error)
+        }
+    }
+
+    private func save() {
+        guard let original, isCurrent(), saving == nil, issue == nil, !edits.isEmpty else { return }
+        let changes = edits
+        saved = false
+        saving = Task {
+            defer { saving = nil }
+            do {
+                let confirmed = try await client.saveLibraryScanningSettings(changes, from: original, isCurrent: isCurrent)
+                guard !Task.isCancelled, isCurrent() else { return }
+                present(confirmed)
+                updated(confirmed.library)
+                saved = true
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                issue = Issue(error)
+            }
         }
     }
 }

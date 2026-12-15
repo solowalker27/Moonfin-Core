@@ -2150,6 +2150,186 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testLibraryScanningOptionsSaveExplicitlyAndPreserveTheFreshLibraryOptions() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let raw = environment["MOONFIN_ADMIN_LIBRARY_SCANNING_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable library scanning settings fixture.")
+        }
+        let emby = environment["MOONFIN_ADMIN_LIBRARY_SCANNING_PROVIDER"] == "emby"
+        struct Options: Decodable {
+            struct Folder: Decodable {
+                let path: String
+                let network: String?
+                let future: [String: [Int]]?
+                enum CodingKeys: String, CodingKey { case path = "Path", network = "NetworkPath", future = "FutureFolderData" }
+            }
+            struct Future: Decodable, Equatable {
+                let revision: Int
+            }
+            let monitor: Bool
+            let days: Int
+            let paths: [Folder]
+            let language: String?
+            let future: Future
+            enum CodingKeys: String, CodingKey {
+                case monitor = "EnableRealtimeMonitor", days = "AutomaticRefreshIntervalDays", paths = "PathInfos"
+                case language = "PreferredMetadataLanguage", future = "FutureOptions"
+            }
+        }
+        struct Change: Decodable {
+            let id: String
+            let options: Options
+            enum CodingKeys: String, CodingKey { case id = "Id", options = "LibraryOptions" }
+        }
+        struct Library: Decodable {
+            let id: String
+            let locations: [String]
+            let options: Options
+            enum CodingKeys: String, CodingKey { case id = "ItemId", locations = "Locations", options = "LibraryOptions" }
+        }
+        struct ScanningReceipt: Decodable {
+            let events: [String]
+            let posts: [Change]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+            let libraries: [Library]
+        }
+        func request(_ action: String) async throws -> Data {
+            let route = fixture.appendingPathComponent("library-scanning-options-fixture/\(action)")
+            let (data, response) = try await URLSession.shared.data(from: route)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> ScanningReceipt {
+            try JSONDecoder().decode(ScanningReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["Manage Libraries"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
+        tap(app.buttons.containing(.staticText, identifier: "Fixture Movies").firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Fixture Movies"].waitForExistence(timeout: 10))
+        let entry = app.buttons["admin.library.scanning"].firstMatch
+        guard entry.waitForExistence(timeout: 10) else { return XCTFail("An existing library should expose its scanning settings.") }
+        tap(entry, in: app)
+        XCTAssertTrue(app.navigationBars["Library Scanning"].waitForExistence(timeout: 10))
+        let monitor = app.switches["admin.library.scanning.monitor"].firstMatch
+        let interval = app.buttons["admin.library.scanning.interval"].firstMatch
+        let save = app.buttons["admin.library.scanning.save"].firstMatch
+        let discard = app.buttons["admin.library.scanning.discard"].firstMatch
+        let saved = app.staticTexts["Library Scanning Settings Saved"]
+        XCTAssertTrue(monitor.waitForExistence(timeout: 10))
+        XCTAssertTrue(interval.exists && save.exists)
+        XCTAssertEqual(monitor.value as? String, emby ? "1" : "0")
+        XCTAssertFalse(save.isEnabled)
+
+        @MainActor
+        func showsInterval(_ string: String) -> Bool {
+            interval.label.contains(string) || (interval.value as? String)?.contains(string) == true
+                || interval.staticTexts[string].exists
+        }
+
+        @MainActor
+        func setMonitoring(_ enabled: Bool) async throws {
+            let value = enabled ? "1" : "0"
+            guard monitor.value as? String != value else { return }
+            XCTAssertTrue(monitor.isHittable && monitor.isEnabled)
+            // iOS exposes the whole row. Aim inside the trailing switch track.
+            let width = monitor.frame.width
+            let horizontal = width > 100 ? (width - 48) / width : 0.5
+            monitor.coordinate(withNormalizedOffset: CGVector(dx: horizontal, dy: 0.5)).tap()
+            for _ in 0..<20 {
+                if monitor.value as? String == value { return }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTAssertEqual(monitor.value as? String, value)
+        }
+
+        XCTAssertTrue(showsInterval("17 days"))
+        try await setMonitoring(!emby)
+        XCTAssertTrue(save.isEnabled)
+        tap(discard, in: app)
+        XCTAssertEqual(monitor.value as? String, emby ? "1" : "0")
+        XCTAssertFalse(save.isEnabled)
+        let canceled = try await state()
+        XCTAssertTrue(canceled.posts.isEmpty)
+
+        try await setMonitoring(!emby)
+        _ = try await request("concurrent")
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertEqual(monitor.value as? String, emby ? "0" : "1")
+        XCTAssertTrue(showsInterval("17 days"))
+        let first = try await state()
+        let monitored = try XCTUnwrap(first.posts.first)
+        XCTAssertEqual(first.events, canceled.events + ["read", "post", "read"])
+        XCTAssertEqual(first.posts.count, 1)
+        XCTAssertEqual(monitored.id, "fixture+movies")
+        XCTAssertEqual(monitored.options.monitor, !emby)
+        XCTAssertEqual(monitored.options.days, 17)
+        XCTAssertEqual(monitored.options.language, "fr")
+        XCTAssertEqual(monitored.options.future.revision, 2)
+        XCTAssertEqual(monitored.options.paths.first?.network, "/fixtures/fresh")
+        XCTAssertEqual(monitored.options.paths.last?.future, ["ordered": [1, 2]])
+        XCTAssertEqual(first.libraries.first?.locations, ["/fixture-media/Original", "/new/nested"])
+        XCTAssertEqual(first.libraries.last?.id, "fixture-peer")
+        XCTAssertEqual(first.libraries.last?.options.days, 90)
+        XCTAssertEqual(first.libraries.last?.options.future.revision, 40)
+
+        @MainActor
+        func choose(_ period: String) {
+            tap(interval, in: app)
+            tap(app.buttons[period].firstMatch, in: app)
+        }
+
+        choose("60 days")
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertTrue(showsInterval("60 days"))
+        let second = try await state()
+        XCTAssertEqual(second.events, first.events + ["read", "post", "read"])
+        XCTAssertEqual(second.posts.count, 2)
+        XCTAssertEqual(second.posts.last?.options.days, 60)
+        XCTAssertEqual(second.posts.last?.options.monitor, !emby)
+        XCTAssertEqual(second.posts.last?.options.future.revision, 2)
+
+        choose("90 days")
+        _ = try await request("stale")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Library Scanning Settings Changed on the Server"].waitForExistence(timeout: 10))
+        let stale = try await state()
+        XCTAssertEqual(stale.events, second.events + ["read"])
+        XCTAssertEqual(stale.posts.count, 2)
+        XCTAssertEqual(stale.libraries.first?.options.days, 30)
+
+        tap(app.buttons["Reload Settings"].firstMatch, in: app)
+        XCTAssertTrue(interval.waitForExistence(timeout: 10))
+        XCTAssertTrue(showsInterval("30 days"))
+        try await setMonitoring(emby)
+        let beforeDenial = try await state()
+        _ = try await request("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.events, beforeDenial.events)
+        XCTAssertEqual(denied.posts.count, 2)
+        XCTAssertEqual(denied.libraries.last?.locations, ["/fixture-media/Peer"])
+        XCTAssertTrue(denied.rejected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testExistingLibraryRemovesOnlyTheConfirmedFolderAndKeepsTheLibrary() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let raw = environment["MOONFIN_ADMIN_REMOVE_LIBRARY_FOLDER_FIXTURE_URL"],

@@ -1713,6 +1713,189 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testLibraryScanningSettingsKeepFreshNestedPathsAndLegacyIntervalAfterUncertainMonitoringSave() async throws {
+        for kind in [ServerKind.emby, .jellyfin] {
+            let emby = kind == .emby
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let user = emby ? "/media/Users/current" : "/media/Users/Me"
+            let write = "/media/Library/VirtualFolders/LibraryOptions"
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: kind) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                let writes = calls.filter { $0 == "POST \(write)" }.count
+                let locations = reads > 2 ? ["/srv/first", "/srv/new, nested"] : ["/srv/first"]
+                let paths: [[String: Any]] = reads > 2
+                    ? [["Path": "/srv/first", "NetworkPath": "/fresh/share"], ["Path": "/srv/new, nested", "Opaque": ["values": [1, 2]]]]
+                    : [["Path": "/srv/first", "NetworkPath": "/old/share"]]
+                let peer: [String: Any] = ["ItemId": "peer", "Name": "Films Archive", "CollectionType": "movies", "Locations": ["/srv/peer"],
+                                           "LibraryOptions": ["PathInfos": [["Path": "/srv/peer"]], "EnableRealtimeMonitor": false,
+                                                              "AutomaticRefreshIntervalDays": 90]]
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", user): return Self.adminPolicy
+                case ("GET", inventory):
+                    if reads > 1 { XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store") }
+                    let options: [String: Any] = ["PathInfos": paths, "EnableRealtimeMonitor": writes > 0 ? !emby : emby,
+                        "AutomaticRefreshIntervalDays": writes > 1 ? 60 : 17,
+                        "PreferredMetadataLanguage": reads > 2 ? "fr" : "en",
+                        "Future": ["mixed": [NSNull(), true, "preserve"]]]
+                    let library: [String: Any] = ["ItemId": "library+exact", "Name": "Films", "CollectionType": "movies",
+                                                 "Locations": locations, "LibraryOptions": options]
+                    let rows = [library, peer]
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": rows, "TotalRecordCount": 2] as Any : rows)
+                case ("POST", write):
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                    XCTAssertNil(request.url?.query)
+                    let data = try XCTUnwrap(request.httpBody)
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+                    let expected: [String: Any] = ["Id": "library+exact", "LibraryOptions": [
+                        "PathInfos": paths, "EnableRealtimeMonitor": !emby, "AutomaticRefreshIntervalDays": writes == 1 ? 17 : 60,
+                        "PreferredMetadataLanguage": "fr", "Future": ["mixed": [NSNull(), true, "preserve"]],
+                    ]]
+                    XCTAssertEqual(body, expected as NSDictionary)
+                    if writes == 1 { throw MediaServerError.http(503) }
+                    return Data()
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let listed = try await client.managedLibraries()
+            let original = try await client.libraryScanningSettings(for: XCTUnwrap(listed.first), isCurrent: { true })
+            XCTAssertEqual(original.monitor, emby)
+            XCTAssertEqual(original.refreshDays, 17)
+            let monitored = try await client.saveLibraryScanningSettings([.monitor: .bool(!emby)], from: original, isCurrent: { true })
+            XCTAssertEqual(monitored.monitor, !emby)
+            XCTAssertEqual(monitored.refreshDays, 17)
+            XCTAssertEqual(monitored.library.locations, ["/srv/first", "/srv/new, nested"])
+            let final = try await client.saveLibraryScanningSettings([.refreshDays: .integer(60)], from: monitored, isCurrent: { true })
+            XCTAssertEqual(final.refreshDays, 60)
+            XCTAssertEqual(final.monitor, !emby)
+            let requests = await trace.paths
+            XCTAssertEqual(requests.filter { !$0.hasSuffix(user) }, [
+                "GET \(inventory)", "GET \(inventory)", "GET \(inventory)", "POST \(write)", "GET \(inventory)",
+                "GET \(inventory)", "POST \(write)", "GET \(inventory)",
+            ])
+        }
+    }
+
+    func testLibraryScanningSettingsRejectUnadvertisedAndStaleFieldsAndScopesWithoutWriting() async throws {
+        let inventory = "/media/Library/VirtualFolders/Query"
+        let originalPaths = [["Path": "/srv/movies"]]
+        for scenario in ["stale interval", "removed field", "invalid preset", "malformed field", "malformed paths", "changed ID", "duplicate name",
+                         "incomplete list", "wrong account", "revoked", "retired", "unchanged", "already desired"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                XCTAssertEqual(request.httpMethod, "GET", scenario)
+                switch request.url?.path {
+                case "/media/Users/current":
+                    if scenario == "revoked" && reads > 1 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case inventory:
+                    var current: [String: Any] = ["ItemId": "exact", "Name": "Films", "CollectionType": "movies", "Locations": ["/srv/movies"]]
+                    var options: [String: Any] = ["EnableRealtimeMonitor": false, "AutomaticRefreshIntervalDays": 17, "PathInfos": originalPaths]
+                    var peer: [String: Any]?
+                    if scenario == "malformed field" { options["AutomaticRefreshIntervalDays"] = true }
+                    if reads > 2 {
+                        switch scenario {
+                        case "stale interval": options["AutomaticRefreshIntervalDays"] = 30
+                        case "already desired": options["AutomaticRefreshIntervalDays"] = 60
+                        case "removed field": options.removeValue(forKey: "AutomaticRefreshIntervalDays")
+                        case "malformed paths": options["PathInfos"] = [["Path": "/srv/not-current"]]
+                        case "changed ID": current["ItemId"] = "EXACT"
+                        case "duplicate name": peer = ["ItemId": "competition", "Name": "FILMS", "Locations": []]
+                        default: break
+                        }
+                    }
+                    current["LibraryOptions"] = options
+                    let rows = [current] + (peer.map { [$0] } ?? [])
+                    let total = scenario == "incomplete list" && reads > 2 ? 9 : rows.count
+                    return try JSONSerialization.data(withJSONObject: ["Items": rows, "TotalRecordCount": total])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.managedLibraries()
+            let original = try await client.libraryScanningSettings(for: XCTUnwrap(libraries.first), isCurrent: { true })
+            let edits: [AdministrationLibraryScanningField: AdministrationConfigurationEdit] = switch scenario {
+            case "invalid preset": [.refreshDays: .integer(99)]
+            case "unchanged": [:]
+            default: [.refreshDays: .integer(60)]
+            }
+            if scenario == "wrong account" {
+                let secondTrace = EncodingConfigurationTrace()
+                let second = ServerAdministrationClient(session: ServerSession(
+                    baseURL: URL(string: "https://example.test/media")!, serverName: "Other", kind: .emby,
+                    userID: "other", userName: "Other", token: "other-token", deviceID: "test-device"
+                )) { request in
+                    await secondTrace.record(request)
+                    throw MediaServerError.invalidResponse
+                }
+                do {
+                    _ = try await second.saveLibraryScanningSettings(edits, from: original, isCurrent: { true })
+                    XCTFail("A different account cannot apply a selected library draft.")
+                } catch is CancellationError {}
+                let calls = await secondTrace.paths
+                XCTAssertTrue(calls.isEmpty)
+                continue
+            }
+            do {
+                let verified = try await client.saveLibraryScanningSettings(edits, from: original, isCurrent: { scenario != "retired" })
+                XCTAssertTrue(["unchanged", "already desired"].contains(scenario), scenario)
+                XCTAssertEqual(verified.refreshDays, scenario == "unchanged" ? 17 : 60)
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertTrue(["malformed field", "invalid preset"].contains(scenario), scenario)
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["stale interval", "removed field", "malformed paths"].contains(scenario), scenario)
+            } catch AdministrationLibraryError.libraryChanged {
+                XCTAssertTrue(["changed ID", "duplicate name", "incomplete list"].contains(scenario), scenario)
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            }
+            let requests = await trace.paths
+            XCTAssertFalse(requests.contains { $0.hasPrefix("POST ") }, scenario)
+        }
+    }
+
+    func testLibraryScanningSettingsRequireReadbackBeforeConfirmingAndNeverReplay() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let write = inventory + "/LibraryOptions"
+        for scenario in ["retained", "readback permission revoked", "readback malformed"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let posted = calls.contains("POST \(write)")
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if posted && scenario == "readback permission revoked" {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", inventory):
+                    if posted && scenario == "readback malformed" { return Data(#"[{"ItemId":"exact","Name":"Films"}]"#.utf8) }
+                    return Data(#"[{"ItemId":"exact","Name":"Films","CollectionType":"movies","Locations":["/srv/main"],"LibraryOptions":{"PathInfos":[{"Path":"/srv/main"}],"EnableRealtimeMonitor":false,"AutomaticRefreshIntervalDays":17}}]"#.utf8)
+                case ("POST", write): throw URLError(.timedOut)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let list = try await client.managedLibraries()
+            let original = try await client.libraryScanningSettings(for: XCTUnwrap(list.first), isCurrent: { true })
+            do {
+                _ = try await client.saveLibraryScanningSettings([.monitor: .bool(true)], from: original, isCurrent: { true })
+                XCTFail("Expected readback uncertainty or lost authorization: \(scenario).")
+            } catch AdministrationLibraryError.scanningOptionsUnconfirmed {
+                XCTAssertNotEqual(scenario, "readback permission revoked")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "readback permission revoked")
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "POST \(write)" }.count, 1, scenario)
+            XCTAssertEqual(calls.filter { $0 == "GET \(inventory)" }.count, scenario == "readback permission revoked" ? 3 : 4, scenario)
+        }
+    }
+
     func testExistingLibraryRemovesTheExactProviderPathAndReconcilesOneUncertainResponse() async throws {
         let remove = "/media/Library/VirtualFolders/Paths"
         let selected = "/srv/Archive, Caf\u{00E9} & Shared"

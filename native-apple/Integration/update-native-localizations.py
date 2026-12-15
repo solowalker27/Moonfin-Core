@@ -38,6 +38,7 @@ TRANSLATION_KEYS = {
     "Clear Conversation": "chatClear",
 }
 INTERPOLATED_TRANSLATION_KEYS = {
+    "%@ days": ("adminLibRefreshDays", "{days}"),
     "Ends at %@": ("endsAt", "{time}"),
     "Watching %@": ("friendsWatching", "{title}"),
     "Last watched %@": ("friendsLastWatched", "{title}"),
