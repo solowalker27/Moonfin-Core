@@ -156,9 +156,11 @@ class Fixture(DVR["Fixture"]):
         if movies_only and self.server.movie_filter_status and (
                 self.server.provider == "jellyfin" or "movie-channel-101" in ids):
             return self.reply(self.server.movie_filter_status)
-        if flag and flag == self.server.denied_filter and (
-                self.server.provider == "jellyfin" or "movie-channel-101" in ids):
-            return self.reply(403)
+        if flag and (self.server.provider == "jellyfin" or "movie-channel-101" in ids):
+            if flag == self.server.denied_filter:
+                return self.reply(403)
+            if flag == self.server.unsupported_filter:
+                return self.reply(400)
         rows = []
         for channel in ids:
             if flag is None or (movies_only and channel == EXCLUDED_ID):
@@ -207,10 +209,12 @@ def main():
     parser.add_argument("--observe-legacy-post", action="store_true")
     parser.add_argument("--hold-first-movie-fragment", action="store_true")
     parser.add_argument("--category-matrix", action="store_true")
-    parser.add_argument("--denied-filter", choices=MATRIX_IDS)
+    filter_failures = parser.add_mutually_exclusive_group()
+    filter_failures.add_argument("--denied-filter", choices=MATRIX_IDS)
+    filter_failures.add_argument("--unsupported-filter", choices=MATRIX_IDS)
     args = parser.parse_args()
-    if args.denied_filter and not args.category_matrix:
-        parser.error("--denied-filter requires --category-matrix")
+    if (args.denied_filter or args.unsupported_filter) and not args.category_matrix:
+        parser.error("--denied-filter and --unsupported-filter require --category-matrix")
     if args.hold_first_movie_fragment and (args.provider != "emby" or args.movie_filter_status):
         parser.error("holding the first fragment requires a successful Emby fixture")
     with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
@@ -221,6 +225,7 @@ def main():
         server.movie_filter_status = args.movie_filter_status
         server.category_matrix = args.category_matrix
         server.denied_filter = args.denied_filter
+        server.unsupported_filter = args.unsupported_filter
         server.state = {"guideReads": [], "invalidRequests": 0, "tuneAttempts": [], "deleted": False}
         server.lock = Lock()
         print(f"http://127.0.0.1:{server.server_port}", flush=True)
