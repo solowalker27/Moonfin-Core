@@ -1876,6 +1876,163 @@ final class ServerAdministrationTests: XCTestCase {
         XCTAssertTrue(embyCalls.isEmpty)
     }
 
+    func testEmbyTunerInventoryReadsOnlyTheNamedConfigurationAndSanitizesDisplaySources() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .emby) { request in
+            try Self.assertReadRequest(request)
+            await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/current":
+                return Self.adminPolicy
+            case config:
+                XCTAssertNil(request.url?.query)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                return Data(#"""
+                    {"TunerHosts":[
+                        {"Id":"playlist","Type":"m3u","FriendlyName":" Existing Emby playlist ",
+                         "Url":"https://private-user:private-password@device.invalid/guide.m3u?token=private-query#private-fragment"},
+                        {"Id":"network","Type":"hdhomerun","Url":"http://tuner.invalid/"},
+                        {"Id":"future","Type":"new-type","Url":"/var/media/guide.m3u"},
+                        {"FriendlyName":"Incomplete row"},null
+                    ],"ListingProviders":[{"Id":"unrelated","Type":"m3u","FriendlyName":"Unrelated guide"}]}
+                    """#.utf8)
+            default:
+                throw MediaServerError.http(404)
+            }
+        }
+        let inventory = try await client.embyTunerInventory()
+        XCTAssertEqual(inventory.map(\.id), ["playlist", "network", "future"])
+        XCTAssertEqual(inventory.map(\.type), ["m3u", "hdhomerun", "new-type"])
+        XCTAssertEqual(inventory.first?.friendlyName, "Existing Emby playlist")
+        XCTAssertEqual(inventory.map(\.displaySource), ["https://device.invalid/guide.m3u", "http://tuner.invalid/", "/var/media/guide.m3u"])
+        let paths = await trace.paths
+        XCTAssertEqual(paths, ["GET /media/Users/current", "GET \(config)"])
+    }
+
+    func testEmbyAdvertisedTunerTypesPreserveProviderLabelsAndExactSeparateScope() async throws {
+        let types = "/media/LiveTv/TunerHosts/Types"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .emby) { request in
+            try Self.assertReadRequest(request)
+            await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/current":
+                return Self.adminPolicy
+            case types:
+                XCTAssertNil(request.url?.query)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                return Data(#"""
+                    [{"Id":"hdhomerun","Name":"HD Homerun"},{"Id":"m3u","Name":"M3U"},
+                     {"Id":"m3u","Name":"Duplicate ignored"},{"Id":"provider","Name":" "},{"Name":"Missing ID"},null]
+                    """#.utf8)
+            default:
+                throw MediaServerError.http(404)
+            }
+        }
+        let options = try await client.embyAdvertisedTunerTypes()
+        XCTAssertEqual(options.map(\.id), ["hdhomerun", "m3u", "provider"])
+        XCTAssertEqual(options.map(\.name), ["HD Homerun", "M3U", "provider"])
+        let paths = await trace.paths
+        XCTAssertEqual(paths, ["GET /media/Users/current", "GET \(types)"])
+    }
+
+    func testEmbyTunerReadsKeepEmptyInventoryAndUnsupportedOrMalformedTypesDistinct() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let types = "/media/LiveTv/TunerHosts/Types"
+        let empty = makeClient(kind: .emby) { request in
+            switch request.url?.path {
+            case "/media/Users/current": return Self.adminPolicy
+            case config: return Data(#"{"TunerHosts":[]}"#.utf8)
+            case types: return Data("[]".utf8)
+            default: throw MediaServerError.http(404)
+            }
+        }
+        let noTuners = try await empty.embyTunerInventory()
+        let noTypes = try await empty.embyAdvertisedTunerTypes()
+        XCTAssertTrue(noTuners.isEmpty && noTypes.isEmpty)
+
+        let malformed = makeClient(kind: .emby) { request in
+            switch request.url?.path {
+            case "/media/Users/current": return Self.adminPolicy
+            case config: return Data(#"{"TunerHosts":{"Id":"wrong shape"}}"#.utf8)
+            case types: throw MediaServerError.http(404)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        do {
+            _ = try await malformed.embyTunerInventory()
+            XCTFail("A malformed tuner configuration should surface a read error.")
+        } catch MediaServerError.invalidResponse {}
+        do {
+            _ = try await malformed.embyAdvertisedTunerTypes()
+            XCTFail("The client must preserve the server's unavailable type catalogue.")
+        } catch MediaServerError.http(404) {}
+
+        let malformedTypeCatalogue = makeClient(kind: .emby) { request in
+            switch request.url?.path {
+            case "/media/Users/current": return Self.adminPolicy
+            case types: return Data(#"{"Items":[]}"#.utf8)
+            default: throw MediaServerError.http(404)
+            }
+        }
+        do {
+            _ = try await malformedTypeCatalogue.embyAdvertisedTunerTypes()
+            XCTFail("A malformed type catalogue must surface a read error.")
+        } catch MediaServerError.invalidResponse {}
+    }
+
+    func testEmbyTunerReadsRefuseAnotherProviderRetiredProfileAndRevokedAdministrator() async throws {
+        let retiredTrace = EncodingConfigurationTrace()
+        let retired = makeClient(kind: .emby) { request in
+            await retiredTrace.record(request)
+            throw MediaServerError.invalidResponse
+        }
+        do {
+            _ = try await retired.embyTunerInventory(isCurrent: { false })
+            XCTFail("The retired profile must not send a tuner inventory request.")
+        } catch is CancellationError {}
+        do {
+            _ = try await retired.embyAdvertisedTunerTypes(isCurrent: { false })
+            XCTFail("The retired profile must not send a tuner type request.")
+        } catch is CancellationError {}
+        let retiredPaths = await retiredTrace.paths
+        XCTAssertTrue(retiredPaths.isEmpty)
+
+        let deniedTrace = EncodingConfigurationTrace()
+        let denied = makeClient(kind: .emby) { request in
+            await deniedTrace.record(request)
+            XCTAssertEqual(request.url?.path, "/media/Users/current")
+            return Data(#"{"Policy":{"IsAdministrator":true,"IsDisabled":true}}"#.utf8)
+        }
+        do {
+            _ = try await denied.embyTunerInventory()
+            XCTFail("A disabled administrator must not read the tuner inventory.")
+        } catch MediaServerError.http(403) {}
+        do {
+            _ = try await denied.embyAdvertisedTunerTypes()
+            XCTFail("A disabled administrator must not read the tuner types.")
+        } catch MediaServerError.http(403) {}
+        let deniedPaths = await deniedTrace.paths
+        XCTAssertEqual(deniedPaths, ["GET /media/Users/current", "GET /media/Users/current"])
+
+        let otherTrace = EncodingConfigurationTrace()
+        let other = makeClient(kind: .jellyfin) { request in
+            await otherTrace.record(request)
+            throw MediaServerError.invalidResponse
+        }
+        do {
+            _ = try await other.embyTunerInventory()
+            XCTFail("The Emby inventory must only be opened on an Emby server.")
+        } catch AdministrationConfigurationError.unsupported {}
+        do {
+            _ = try await other.embyAdvertisedTunerTypes()
+            XCTFail("The Emby type catalogue must only be opened on an Emby server.")
+        } catch AdministrationConfigurationError.unsupported {}
+        let otherPaths = await otherTrace.paths
+        XCTAssertTrue(otherPaths.isEmpty)
+    }
+
     func testJellyfinSchedulesDirectCountriesUseTheExactScopedRegionalCatalogue() async throws {
         let countries = "/media/LiveTv/ListingProviders/SchedulesDirect/Countries"
         let trace = EncodingConfigurationTrace()

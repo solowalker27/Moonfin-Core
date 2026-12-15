@@ -788,6 +788,13 @@ struct ServerAdministrationView: View {
                             Label("Recording Settings", systemImage: "record.circle")
                         }
                         .accessibilityIdentifier("admin.livetv.recordingDefaults.open")
+                    } else if session.kind == .emby, isCurrent() {
+                        NavigationLink { [isCurrent] in
+                            AdministrationEmbyTunerInventoryView(client: client, isCurrent: { @MainActor @Sendable in isCurrent() })
+                        } label: {
+                            Label("Live TV", systemImage: "tv")
+                        }
+                        .accessibilityIdentifier("admin.emby.livetv.tuners")
                     }
                     if client.supportsBranding, isCurrent() {
                         NavigationLink { [isCurrent] in

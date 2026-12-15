@@ -3540,6 +3540,95 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyTunerInventoryShowsConfiguredRowsAndOnlyReadsAdvertisedTypesOnRequest() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_EMBY_TUNER_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Emby tuner inventory fixture.")
+        }
+        struct TunerReceipt: Decodable {
+            let configReads: Int
+            let typeReads: Int
+            let unexpected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("emby-tuners-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> TunerReceipt {
+            try JSONDecoder().decode(TunerReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(app.buttons["login.type"], in: app)
+        tap(app.buttons["Emby"].firstMatch, in: app)
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let inventory = app.buttons["admin.emby.livetv.tuners"].firstMatch
+        for _ in 0..<6 where !inventory.exists || !inventory.isHittable { app.swipeUp() }
+        guard inventory.waitForExistence(timeout: 10) else {
+            return XCTFail("Emby Server Administration should open its read-only tuner inventory.")
+        }
+        XCTAssertFalse(app.buttons["admin.livetv.tuners"].exists)
+        let beforeOpening = try await state()
+        XCTAssertEqual(beforeOpening.configReads, 0)
+        XCTAssertEqual(beforeOpening.typeReads, 0)
+        tap(inventory, in: app)
+        let tunerScreen = app.navigationBars["Tuner Devices"].firstMatch
+        XCTAssertTrue(tunerScreen.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Existing Emby playlist"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["HDHomeRun"].exists)
+        XCTAssertTrue(app.staticTexts["Other configured tuner"].exists)
+        XCTAssertTrue(app.staticTexts["https://device.invalid/guide.m3u"].exists)
+        XCTAssertFalse(app.staticTexts["Unidentified configuration row"].exists)
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "private-query")).firstMatch.exists)
+        XCTAssertFalse(app.buttons["admin.livetv.tuner.add"].exists)
+        XCTAssertFalse(app.buttons["admin.livetv.tuner.discover"].exists)
+        let displayed = try await state()
+        XCTAssertEqual(displayed.configReads, 1)
+        XCTAssertEqual(displayed.typeReads, 0)
+
+        _ = try await request("empty")
+        tap(app.buttons["admin.emby.livetv.tuners.refresh"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["No tuner hosts configured"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Existing Emby playlist"].exists)
+        let cleared = try await state()
+        XCTAssertEqual(cleared.configReads, 2)
+        XCTAssertEqual(cleared.typeReads, 0)
+
+        tap(app.buttons["admin.emby.livetv.tuners.types"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Available Tuner Types"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["HD Homerun"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["M3U"].exists)
+        XCTAssertTrue(app.staticTexts["Provider-supplied type"].exists)
+        XCTAssertFalse(app.staticTexts["Unidentified type"].exists)
+        let listed = try await state()
+        XCTAssertEqual(listed.configReads, cleared.configReads)
+        XCTAssertEqual(listed.typeReads, 1)
+        XCTAssertTrue(listed.unexpected.isEmpty && listed.otherWrites.isEmpty)
+
+        _ = try await request("revoke")
+        tap(app.buttons["admin.emby.livetv.tuners.types.refresh"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Provider-supplied type"].exists)
+        let denied = try await state()
+        XCTAssertEqual(denied.configReads, listed.configReads)
+        XCTAssertEqual(denied.typeReads, listed.typeReads)
+        XCTAssertTrue(denied.unexpected.isEmpty && denied.otherWrites.isEmpty)
+        let typesScreen = app.navigationBars["Available Tuner Types"].firstMatch
+        tap(typesScreen.buttons["BackButton"].firstMatch, in: app)
+        XCTAssertTrue(tunerScreen.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].exists)
+        XCTAssertFalse(app.buttons["admin.emby.livetv.tuners.types"].exists)
+    }
+
+    @MainActor
     func testJellyfinTunerAdministrationCreatesAndEditsOnlyAdvertisedM3U() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_TUNER_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
