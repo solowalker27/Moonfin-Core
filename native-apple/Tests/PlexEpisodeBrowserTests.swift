@@ -164,7 +164,9 @@ final class PlexEpisodeBrowserTests: XCTestCase {
     }
 
     func testSeedStockPlexEpisodeAudioProfile() throws {
-        let address = try fixture("MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL")
+        let fixtureName = ProcessInfo.processInfo.environment["MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_OFF_URL"] != nil
+            ? "MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_OFF_URL" : "MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL"
+        let address = try fixture(fixtureName)
         let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")
         let defaults = UserDefaults.standard
         var styles = NativeDetailStylePreferences(data: defaults.data(forKey: NativeDetailStylePreferences.storageKey) ?? Data())
@@ -185,8 +187,39 @@ final class PlexEpisodeBrowserTests: XCTestCase {
                                              destinationLanguage: "en", destinationTracks: 4)
     }
 
+    func testStockPlexDirectEpisodeRendersItsSavedDefaultAtTheOriginalBookmark() async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_OFF_URL")
+        let fixture = try await stockAudioReceipt(at: address)
+        let destination = try XCTUnwrap(fixture.episodes.dropFirst().first)
+        let cue = try XCTUnwrap(destination.cue)
+        let caption = try XCTUnwrap(destination.caption)
+        let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")
+        let result = try await MediaServer(session: viewer).page(.detail(destination.id))
+        let item = try XCTUnwrap(result.items.first)
+        let bookmark = try XCTUnwrap(item.userData?.positionTicks)
+        XCTAssertEqual(Double(bookmark) / 10_000_000, 65, accuracy: 0.1)
+        let session = NativePlayerSession(request: try playback(item, account: viewer, resumeTicks: bookmark))
+        defer { session.stop() }
+        await session.start()
+        try await wait("The fresh destination did not render its real stock default SRT.") {
+            session.navigationPosition > 65.1 && session.subtitleText == cue
+        }
+        XCTAssertNotNil(session.selectedExternalSubtitle)
+        XCTAssertEqual(audioLanguage(in: session), "en")
+        let events = try await stockAudioReceipt(at: address).events
+        XCTAssertTrue(events.contains { $0.event == "caption" && $0.item == caption })
+        XCTAssertFalse(events.contains { $0.event == "preference-write" })
+        await session.stopAndWaitForReporting()
+    }
+
+    func testStockPlexDirectEpisodesCarryExplicitPrimaryOffWithTheChosenAudio() async throws {
+        try await verifyStockPlexEpisodeAudio(fixture: "MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_OFF_URL",
+                                             destinationLanguage: "ja", destinationTracks: 3,
+                                             carriesPrimaryOff: true)
+    }
+
     private func verifyStockPlexEpisodeAudio(fixture name: String, destinationLanguage: String,
-                                            destinationTracks: Int) async throws {
+                                            destinationTracks: Int, carriesPrimaryOff: Bool = false) async throws {
         let address = try fixture(name)
         let initial = try await stockAudioReceipt(at: address)
         XCTAssertEqual(initial.episodes.count, 2)
@@ -205,6 +238,19 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         }
         let japanese = try XCTUnwrap(original.audioTracks.first { $0.episodeIdentity?.language == "ja" })
         let originalIndex = try XCTUnwrap(original.audioTracks.firstIndex { $0.id == japanese.id })
+        if carriesPrimaryOff {
+            let cue = try XCTUnwrap(from.cue)
+            try await wait("The original file never rendered its active stock SRT before Off.") { original.subtitleText == cue }
+            let primary = try XCTUnwrap(original.selectedExternalSubtitle)
+            original.selectEmbeddedSubtitle(nil)
+            XCTAssertEqual(original.episodeTrackSelection, PlaybackEpisodeTrackSelection(subtitle: .off))
+            original.selectExternalSubtitle(primary, explicitly: true)
+            try await wait("The original file did not re-enable the selected stock SRT.") { original.subtitleText == cue }
+            XCTAssertNil(original.episodeTrackSelection.subtitle)
+            original.selectEmbeddedSubtitle(nil)
+            XCTAssertNil(original.selectedExternalSubtitle)
+            XCTAssertNil(original.subtitleText)
+        }
         original.selectAudioTrack(japanese.id)
         XCTAssertEqual(audioLanguage(in: original), "ja")
 
@@ -224,6 +270,7 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         let newRequest = try playback(incoming, account: viewer, resumeTicks: incoming.userData?.positionTicks ?? 0)
         let carried = scope.permitsTrackCarry(to: newRequest) ? original.episodeTrackSelection : nil
         XCTAssertEqual(carried?.audio, japanese.episodeIdentity)
+        if carriesPrimaryOff { XCTAssertEqual(carried?.subtitle, .off) }
         let stoppedID = try XCTUnwrap(original.resolvedPlaySessionID)
         await original.stopAndWaitForReporting()
 
@@ -268,6 +315,12 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         XCTAssertEqual(events[stop].session, stoppedID)
         XCTAssertEqual(events.filter { $0.event == "stopped" && $0.item == from.id }.count, 1)
         XCTAssertFalse(events.contains { $0.event == "preference-write" })
+        if carriesPrimaryOff {
+            XCTAssertNil(next.selectedExternalSubtitle)
+            XCTAssertNil(next.selectedEmbeddedSubtitle)
+            XCTAssertNil(next.subtitleText)
+            XCTAssertEqual(Set(events.filter { $0.event == "caption" }.map(\.item)), [try XCTUnwrap(from.caption)])
+        }
         await next.stopAndWaitForReporting()
     }
 
@@ -339,6 +392,8 @@ final class PlexEpisodeBrowserTests: XCTestCase {
             let id: String
             let season: String
             let part: String
+            let caption: String?
+            let cue: String?
         }
 
         struct Event: Decodable {

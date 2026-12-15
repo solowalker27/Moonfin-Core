@@ -288,7 +288,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var previousKeyboardSubtitle: Int?
     @ObservationIgnored private var recordedEpisodeTracks = PlaybackEpisodeTrackSelection()
     @ObservationIgnored private var pendingEpisodeTracks: PlaybackEpisodeTrackSelection?
-    @ObservationIgnored private var pendingPlexEpisodeAudio: PlaybackEpisodeTrackIdentity?
+    @ObservationIgnored private var pendingPlexEpisodeTracks: PlaybackEpisodeTrackSelection?
 
     private var permitsEpisodeTrackScope: Bool {
         !startsPaused && request.isEpisode && !request.isAudio && !request.isLive && request.localURL == nil
@@ -300,18 +300,24 @@ final class NativePlayerSession {
         permitsEpisodeTrackScope && (request.serverKind == .jellyfin || request.serverKind == .emby)
     }
 
-    private func permitsPlexEpisodeAudio(for stream: PlaybackServer.Stream?) -> Bool {
+    private func permitsPlexEpisodeTracks(for stream: PlaybackServer.Stream?) -> Bool {
         permitsEpisodeTrackScope && request.serverKind == .plex && request.deviceID?.isEmpty == false
             && stream?.method == "DirectPlay" && stream?.plexMedia?.parts.count == 1 && (stream?.plexPart?.id ?? 0) > 0
     }
 
     var episodeTrackSelection: PlaybackEpisodeTrackSelection {
         guard request.serverKind == .plex else { return recordedEpisodeTracks }
-        guard permitsPlexEpisodeAudio(for: stream), let recorded = recordedEpisodeTracks.audio,
-              audioTracks.first(where: { $0.id == selectedAudioTrack })?.episodeIdentity == recorded else {
-            return PlaybackEpisodeTrackSelection()
+        guard permitsPlexEpisodeTracks(for: stream) else { return PlaybackEpisodeTrackSelection() }
+        var carried = PlaybackEpisodeTrackSelection()
+        if let recorded = recordedEpisodeTracks.audio,
+           audioTracks.first(where: { $0.id == selectedAudioTrack })?.episodeIdentity == recorded {
+            carried.audio = recorded
         }
-        return PlaybackEpisodeTrackSelection(audio: recorded)
+        if recordedEpisodeTracks.subtitle == .off,
+           selectedExternalSubtitle == nil, selectedEmbeddedSubtitle == nil, selectedBurnedSubtitleID == nil {
+            carried.subtitle = .off
+        }
+        return carried
     }
     @ObservationIgnored private var segments: [PlaybackServer.Segment] = []
     @ObservationIgnored private var forceTranscoding = false
@@ -348,7 +354,7 @@ final class NativePlayerSession {
             recordedEpisodeTracks = episodeTrackSelection
             pendingEpisodeTracks = episodeTrackSelection
         } else if permitsEpisodeTrackScope, request.serverKind == .plex, request.trackSelection?.isExplicit != true {
-            pendingPlexEpisodeAudio = episodeTrackSelection?.audio
+            pendingPlexEpisodeTracks = episodeTrackSelection
         }
     }
 
@@ -901,7 +907,7 @@ final class NativePlayerSession {
             recordedEpisodeTracks.audio = track.episodeIdentity
         }
         mediaTracks.selectAudioTrack(id)
-        if permitsPlexEpisodeAudio(for: stream), selectedAudioTrack == id {
+        if permitsPlexEpisodeTracks(for: stream), selectedAudioTrack == id {
             recordedEpisodeTracks.audio = audioTracks.first(where: { $0.id == id })?.episodeIdentity
         }
         onActivity?()
@@ -1068,9 +1074,12 @@ final class NativePlayerSession {
     }
 
     private func rememberEpisodeSubtitle(_ selection: PlaybackEpisodeTrackSelection.Subtitle?) {
-        guard permitsEpisodeTracks else { return }
-        pendingEpisodeTracks?.subtitle = nil
-        recordedEpisodeTracks.subtitle = selection
+        if permitsEpisodeTracks {
+            pendingEpisodeTracks?.subtitle = nil
+            recordedEpisodeTracks.subtitle = selection
+        } else if permitsPlexEpisodeTracks(for: stream) {
+            recordedEpisodeTracks.subtitle = selection == .off ? .off : nil
+        }
     }
 
     private func applyEpisodeTracks(to item: AVPlayerItem) {
@@ -1443,16 +1452,20 @@ final class NativePlayerSession {
         let preplaySubtitle: PlexSubtitleSelection?
         let preplayAudio: PlexAudioSelection?
         let carriedAudio: NativeMediaTracks.EpisodeAudioMatch?
+        let carriedSubtitleOff: PlexEpisodeSubtitleOff?
+        let plexEpisodeTracks = permitsPlexEpisodeTracks(for: stream) ? pendingPlexEpisodeTracks : nil
         do {
             if let preparedItem { prepared = preparedItem }
             else { prepared = try await prepareItem(for: stream) }
             preplaySubtitle = try await preferredPlexSubtitle(for: stream, in: prepared.playerItem.asset)
             preplayAudio = try await preferredPlexAudio(stream.preferredPlexAudio, in: prepared.playerItem.asset)
-            if permitsPlexEpisodeAudio(for: stream), let pendingPlexEpisodeAudio {
-                carriedAudio = await NativeMediaTracks.matchingEpisodeAudio(pendingPlexEpisodeAudio, in: prepared.playerItem.asset)
+            if let audio = plexEpisodeTracks?.audio {
+                carriedAudio = await NativeMediaTracks.matchingEpisodeAudio(audio, in: prepared.playerItem.asset)
             } else {
                 carriedAudio = nil
             }
+            carriedSubtitleOff = plexEpisodeTracks?.subtitle == .off
+                ? await PlexEpisodeSubtitleOff(asset: prepared.playerItem.asset) : nil
         } catch {
             guard attempt == generation, !Task.isCancelled else { return }
             isLoading = false
@@ -1460,7 +1473,7 @@ final class NativePlayerSession {
             return
         }
         guard attempt == generation, !Task.isCancelled else { return }
-        pendingPlexEpisodeAudio = nil
+        pendingPlexEpisodeTracks = nil
         let item = prepared.playerItem
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: request.isAudio ? .default : .moviePlayback)
         replaceNativeItem(with: prepared)
@@ -1470,13 +1483,15 @@ final class NativePlayerSession {
         }
         externalSubtitleTracks = stream.externalSubtitles
         updateBurnedSubtitleControls(for: stream)
-        if !stream.usesPlexPreplaySubtitle, let preferred = stream.preferredExternalSubtitle { selectExternalSubtitle(preferred) }
+        if carriedSubtitleOff == nil, !stream.usesPlexPreplaySubtitle, let preferred = stream.preferredExternalSubtitle {
+            selectExternalSubtitle(preferred)
+        }
         loadPlaybackInformation(from: item, stream: stream, attempt: attempt)
         observe(item: item)
         watchLiveStream(stream, autoplay: shouldPlay)
 
         let hasPreplayTracks = stream.usesPlexPreplaySubtitle || preplayAudio != nil
-        let appliesStartupTracks = hasPreplayTracks || carriedAudio != nil
+        let appliesStartupTracks = hasPreplayTracks || carriedAudio != nil || carriedSubtitleOff != nil
         if position.playerTime > 0 || appliesStartupTracks {
             await seek(to: position, autoplay: shouldPlay && !appliesStartupTracks)
             guard attempt == generation, !Task.isCancelled else { return }
@@ -1495,6 +1510,14 @@ final class NativePlayerSession {
                 return
             }
             if stream.usesPlexPreplaySubtitle, let preferred = stream.preferredExternalSubtitle { selectExternalSubtitle(preferred) }
+        }
+        if let carriedSubtitleOff {
+            if carriedSubtitleOff.apply(to: item) {
+                recordedEpisodeTracks.subtitle = .off
+                mediaTracks.synchronizeSelection(for: item)
+            } else if let preferred = stream.preferredExternalSubtitle {
+                selectExternalSubtitle(preferred)
+            }
         }
         if let carriedAudio {
             item.select(carriedAudio.option, in: carriedAudio.group)
@@ -1515,6 +1538,32 @@ final class NativePlayerSession {
         guard automaticMediaSelectionBeforePlexPreplay == nil else { return }
         automaticMediaSelectionBeforePlexPreplay = player.appliesMediaSelectionCriteriaAutomatically
         player.appliesMediaSelectionCriteriaAutomatically = false
+    }
+
+    private enum PlexEpisodeSubtitleOff {
+        case externalOnly
+        case legible(AVMediaSelectionGroup)
+
+        init?(asset: AVAsset) async {
+            do {
+                if let group = try await asset.loadMediaSelectionGroup(for: .legible) {
+                    guard group.allowsEmptySelection else { return nil }
+                    self = .legible(group)
+                } else {
+                    self = .externalOnly
+                }
+            } catch {
+                return nil
+            }
+        }
+
+        func apply(to item: AVPlayerItem) -> Bool {
+            if case let .legible(group) = self {
+                item.select(nil, in: group)
+                return item.currentMediaSelection.selectedMediaOption(in: group) == nil
+            }
+            return true
+        }
     }
 
     private typealias PlexAudioSelection = (group: AVMediaSelectionGroup, option: AVMediaSelectionOption)

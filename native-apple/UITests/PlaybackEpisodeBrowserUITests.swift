@@ -286,7 +286,15 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
     }
 
     func testStockPlexEpisodePickerCarriesTheExplicitAudioToTheReorderedDirectFile() async throws {
-        let address = try fixture("MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL")
+        try await verifyStockPlexEpisodePicker(fixture: "MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL")
+    }
+
+    func testStockPlexEpisodePickerKeepsExplicitPrimarySubtitlesOff() async throws {
+        try await verifyStockPlexEpisodePicker(fixture: "MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_OFF_URL", selectsPrimaryOff: true)
+    }
+
+    private func verifyStockPlexEpisodePicker(fixture name: String, selectsPrimaryOff: Bool = false) async throws {
+        let address = try fixture(name)
         func stockState() async throws -> StockPlexEpisodeAudio {
             let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
@@ -317,16 +325,27 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
 
         let audio = app.buttons["playback.audioTracks"]
         expectValue("English", on: audio)
-        tap(audio)
-        tap(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Japanese")).firstMatch)
+        let japanese = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Japanese")).firstMatch
+        openPlayerControl(audio, revealing: japanese, in: app)
+        tap(japanese)
         expectValue("Japanese", on: audio)
+        let subtitles = app.buttons["playback.externalSubtitles"]
+        if selectsPrimaryOff {
+            let visibleCue = app.staticTexts["playback.subtitleText"]
+            XCTAssertTrue(visibleCue.waitForExistence(timeout: 8), "The original Plex episode must render its saved SRT first.")
+            XCTAssertEqual(visibleCue.label, try XCTUnwrap(first.cue))
+            let off = app.buttons["Off"].firstMatch
+            openPlayerControl(subtitles, revealing: off, in: app)
+            tap(off)
+            expectValue("Off", on: subtitles)
+            XCTAssertTrue(visibleCue.waitForNonExistence(timeout: 5))
+        }
 
         openEpisodesSheet(in: app)
         tap(app.buttons["playback.episodes.season.\(second.season)"])
         let destination = app.buttons["playback.episodes.item.\(second.id)"]
         tap(destination)
         XCTAssertTrue(destination.waitForNonExistence(timeout: 8))
-        expectValue("Japanese", on: audio)
 
         let limit = ContinuousClock.now + .seconds(8)
         var current = try await stockState()
@@ -343,6 +362,13 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let resumed = try XCTUnwrap(current.events.first { $0.event == "playing" && $0.item == second.id })
         XCTAssertNotEqual(resumed.session, originalSession)
         XCTAssertEqual(Double(resumed.time ?? "") ?? 0, 65_000, accuracy: 750)
+        expectValue("Japanese", on: audio)
+        if selectsPrimaryOff {
+            expectValue("Off", on: subtitles)
+            XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists)
+            let firstCaption = try XCTUnwrap(first.caption)
+            XCTAssertEqual(Set(current.events.filter { $0.event == "caption" }.map(\.item)), [firstCaption])
+        }
         XCTAssertFalse(current.events.contains { $0.event == "preference-write" })
         tap(app.buttons["playback-close"])
     }
@@ -352,6 +378,8 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             let id: String
             let season: String
             let part: String
+            let caption: String?
+            let cue: String?
         }
 
         struct Event: Decodable {
