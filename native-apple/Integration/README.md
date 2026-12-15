@@ -915,7 +915,7 @@ Run `python3 native-apple/Integration/update-native-localizations.py` after chan
 
 Run `python3 native-apple/Integration/run-dvr-saved-shelves-fixture.py jellyfin` or `python3 native-apple/Integration/run-dvr-saved-shelves-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_DVR_SAVED_SHELVES_URL` to the printed loopback URL and `TEST_RUNNER_MOONFIN_DVR_SAVED_SHELVES_PROVIDER` to `Jellyfin` or `Emby`. Run `LiveTVSeriesRecordingUITests/testSavedRecordingsLoadsRecentAndMoviesAndPlaysOnlyTheExactAuthorizedItem` on an iPhone simulator.
 
-The fixture verifies separate bounded Recent Recordings and Movies reads, explicit All Recordings access, the incomplete badge, and Playback Info and range reads for one selected MP4. It also verifies playback progress and stop reporting, plus refusal of a revoked record and a response for the wrong record.
+The fixture verifies separate bounded Recent Recordings and Movies reads, explicit All Recordings access, and the incomplete badge in the list and details. A row opens its authenticated details without preparing media. Explicit Play rereads the exact recording, refuses a revoked or replacement response, and plays only the authorized MP4. The fixture verifies progress, Stop, and return from playback to the same details and back to the originating recordings list.
 
 Run the same fixture with `--categories` and set `TEST_RUNNER_MOONFIN_DVR_SAVED_CATEGORIES=YES` to run `LiveTVSeriesRecordingUITests/testSavedRecordingsShowsTypedSeriesSportsAndKidsAndPlaysTheirOwnItems`. The additional fixtures require explicit 60-item Series, Sports and Kids queries and exercise the incomplete Series action, exact media range reads and playback stop for each selected recording.
 

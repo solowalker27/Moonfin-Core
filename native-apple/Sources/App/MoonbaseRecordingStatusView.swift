@@ -24,7 +24,7 @@ struct LiveTVSavedRecordingsView: View {
         }
     }
 
-    private struct PlaybackSelection: Hashable {
+    private struct RecordingSelection: Hashable {
         let requestID = UUID()
         let scope: HomeLiveTV.Scope
         let recordingID: String
@@ -36,10 +36,15 @@ struct LiveTVSavedRecordingsView: View {
         let timer: ScheduledLiveTVRecording
     }
 
-    private struct UpcomingDetails {
-        let scope: HomeLiveTV.Scope
-        let channel: LiveTVItem
-        let program: LiveTVProgram
+    private enum Destination {
+        case recording(HomeLiveTV.Scope, LiveTVRecordingDetails)
+        case upcoming(HomeLiveTV.Scope, LiveTVItem, LiveTVProgram)
+
+        var scope: HomeLiveTV.Scope {
+            switch self {
+            case let .recording(scope, _), let .upcoming(scope, _, _): scope
+            }
+        }
     }
 
     let client: LiveTVClient
@@ -52,9 +57,9 @@ struct LiveTVSavedRecordingsView: View {
     @State private var loadedError: String?
     @State private var statusRevision = UUID()
     @State private var status: MoonbaseIncompleteRecordingSnapshot?
-    @State private var selection: PlaybackSelection?
+    @State private var selection: RecordingSelection?
     @State private var upcomingSelection: UpcomingSelection?
-    @State private var upcomingDetails: UpcomingDetails?
+    @State private var destination: Destination?
     @State private var selectionError: String?
 
     private var moonbase: MoonbaseIncompleteRecordingsClient { .init(session: client.session) }
@@ -98,17 +103,25 @@ struct LiveTVSavedRecordingsView: View {
             if let upcomingSelection { await openUpcoming(upcomingSelection) }
         }
         .navigationDestination(isPresented: Binding(
-            get: { upcomingDetails != nil && upcomingDetails?.scope == scope },
-            set: { if !$0 { upcomingDetails = nil } }
+            get: { destination != nil && destination?.scope == scope },
+            set: { if !$0 { destination = nil } }
         )) {
-            if let upcomingDetails, upcomingDetails.scope == scope {
-                LiveTVScheduledProgramDetail(program: upcomingDetails.program, channel: upcomingDetails.channel)
+            if let destination, destination.scope == scope {
+                switch destination {
+                case let .recording(expected, recording):
+                    LiveTVSavedRecordingDetail(client: client, scope: expected, recording: recording, play: play) {
+                        guard scope == expected else { return }
+                        recordingStatusDismissed(recording.item.id)
+                    }
+                case let .upcoming(_, channel, program):
+                    LiveTVScheduledProgramDetail(program: program, channel: channel)
+                }
             }
         }
         .onChange(of: scope) { _, _ in
             selection = nil
             upcomingSelection = nil
-            upcomingDetails = nil
+            destination = nil
             selectionError = nil
         }
         .onDisappear {
@@ -159,7 +172,7 @@ struct LiveTVSavedRecordingsView: View {
         ForEach(section.recordings) { recording in
             VStack(alignment: .leading, spacing: 6) {
                 Button {
-                    selection = PlaybackSelection(scope: snapshot.scope, recordingID: recording.id)
+                    selection = RecordingSelection(scope: snapshot.scope, recordingID: recording.id)
                 } label: {
                     if let artwork = recording.recordingArtwork {
                         // A server can replace backdrop index zero without changing its tag.
@@ -172,15 +185,14 @@ struct LiveTVSavedRecordingsView: View {
                                 .multilineTextAlignment(.leading)
                         }
                     } else {
-                        Label(recording.name, systemImage: "play.circle")
+                        Label(recording.name, systemImage: "record.circle")
                     }
                 }
                 .buttonStyle(.borderless)
                 .disabled(selection != nil || upcomingSelection != nil)
                 if let status {
                     MoonbaseRecordingStatusView(client: moonbase, snapshot: status, recordingID: recording.id) {
-                        self.status?.remove(recording.id)
-                        statusRevision = UUID()
+                        recordingStatusDismissed(recording.id)
                     }
                 }
             }
@@ -236,7 +248,12 @@ struct LiveTVSavedRecordingsView: View {
         status = confirmed
     }
 
-    private func open(_ target: PlaybackSelection) async {
+    private func recordingStatusDismissed(_ id: String) {
+        status?.remove(id)
+        statusRevision = UUID()
+    }
+
+    private func open(_ target: RecordingSelection) async {
         defer {
             if selection == target { selection = nil }
         }
@@ -247,7 +264,7 @@ struct LiveTVSavedRecordingsView: View {
         do {
             let recording = try await client.recordedItem(id: target.recordingID)
             guard !Task.isCancelled, isCurrent() else { return }
-            play(recording)
+            destination = .recording(target.scope, recording)
         } catch {
             guard !Task.isCancelled, isCurrent() else { return }
             selectionError = error.localizedDescription
@@ -265,10 +282,98 @@ struct LiveTVSavedRecordingsView: View {
         do {
             let detail = try await client.upcomingRecordingDetails(target.timer, isCurrent: isCurrent)
             guard !Task.isCancelled, isCurrent() else { return }
-            upcomingDetails = UpcomingDetails(scope: target.scope, channel: detail.channel, program: detail.program)
+            destination = .upcoming(target.scope, detail.channel, detail.program)
         } catch {
             guard !Task.isCancelled, isCurrent() else { return }
             selectionError = error.localizedDescription
+        }
+    }
+}
+
+private struct LiveTVSavedRecordingDetail: View {
+    let client: LiveTVClient
+    let scope: HomeLiveTV.Scope
+    let recording: LiveTVRecordingDetails
+    let play: (LiveTVItem) -> Void
+    let onStatusDismissed: () -> Void
+
+    @Environment(Accounts.self) private var accounts
+    @State private var status: MoonbaseIncompleteRecordingSnapshot?
+    @State private var playbackRequest: UUID?
+    @State private var playbackError: String?
+
+    private var isCurrent: Bool { HomeLiveTV.scope(session: client.session, accounts: accounts) == scope }
+    private var moonbase: MoonbaseIncompleteRecordingsClient { .init(session: client.session) }
+
+    var body: some View {
+        List {
+            if isCurrent {
+                Button("Play", systemImage: "play.fill") { playbackRequest = UUID() }
+                    .accessibilityIdentifier("dvr.recording.play")
+                    .disabled(playbackRequest != nil)
+                if let status {
+                    MoonbaseRecordingStatusView(client: moonbase, snapshot: status, recordingID: recording.item.id) {
+                        self.status?.remove(recording.item.id)
+                        onStatusDismissed()
+                    }
+                }
+                metadata
+            }
+        }
+        .navigationTitle(recording.item.name)
+        .task {
+            guard isCurrent else { return }
+            let confirmed = try? await moonbase.load(recordingIDs: [recording.item.id])
+            guard !Task.isCancelled, isCurrent else { return }
+            status = confirmed
+        }
+        .task(id: playbackRequest) {
+            if let playbackRequest { await preparePlayback(playbackRequest) }
+        }
+        .onDisappear { playbackRequest = nil }
+        .alert("Recordings", isPresented: Binding(
+            get: { playbackError != nil }, set: { if !$0 { playbackError = nil } }
+        )) {
+            Button("OK", role: .cancel) { playbackError = nil }
+        } message: {
+            Text(playbackError ?? "")
+        }
+    }
+
+    @ViewBuilder private var metadata: some View {
+        if let title = recording.episodeTitle, !title.isEmpty, title != recording.item.name {
+            Text(title).font(.headline)
+        }
+        if let channel = recording.channelName, !channel.isEmpty {
+            Text(channel).foregroundStyle(.secondary)
+        }
+        if let start = recording.start {
+            if let end = recording.end, start < end {
+                Text(start..<end, format: .interval.day().month().hour().minute())
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(start, format: .dateTime.day().month().hour().minute())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        if let ticks = recording.item.runtimeTicks, ticks > 0 {
+            let runtime = Duration.seconds(Double(ticks) / 10_000_000)
+            LabeledContent("Duration", value: runtime.formatted(.units(allowed: [.hours, .minutes, .seconds],
+                                                                       width: .abbreviated, maximumUnitCount: 2)))
+        }
+        if let overview = recording.overview, !overview.isEmpty { Text(overview) }
+    }
+
+    private func preparePlayback(_ request: UUID) async {
+        defer { if playbackRequest == request { playbackRequest = nil } }
+        guard !Task.isCancelled, isCurrent, playbackRequest == request else { return }
+        do {
+            let authorized = try await client.recordedItem(id: recording.item.id)
+            guard !Task.isCancelled, isCurrent, playbackRequest == request else { return }
+            play(authorized.item)
+        } catch {
+            guard !Task.isCancelled, isCurrent, playbackRequest == request else { return }
+            playbackError = error.localizedDescription
         }
     }
 }
@@ -302,7 +407,7 @@ private struct SavedRecordingArtworkView: View {
                     .resizable()
                     .scaledToFill()
             } else {
-                Image(systemName: "play.circle")
+                Image(systemName: "record.circle")
             }
         }
         .frame(width: 64, height: 40)

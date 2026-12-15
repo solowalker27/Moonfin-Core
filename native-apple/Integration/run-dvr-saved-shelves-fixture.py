@@ -218,7 +218,16 @@ class Fixture(CINEMA["Fixture"]):
                 return self.reply(403)
             if identifier == self.server.replaced_id:
                 return self.data(self.server.recordings[self.server.movie_id])
-            return self.data(self.server.recordings[identifier])
+            if identifier == self.server.movie_id:
+                self.record("movieDetailPhases", self.server.detail_phase)
+                if self.server.detail_phase == "revoked":
+                    return self.reply(403)
+                if self.server.detail_phase == "replaced":
+                    return self.data(self.server.recordings[self.server.older_id])
+            item = self.server.recordings[identifier]
+            return self.data({**item, "Overview": "Exact saved synopsis for " + item["Name"],
+                              "EpisodeTitle": "Fixture broadcast edition", "ChannelName": "Fixture DVR Channel",
+                              "StartDate": "2026-01-08T13:00:00Z", "EndDate": "2026-01-08T13:45:00Z"})
         if path.startswith("/Videos/") and path.endswith("/stream"):
             identifier = path.split("/")[2]
             source = self.server.playable_sources.get(identifier)
@@ -277,6 +286,12 @@ class Fixture(CINEMA["Fixture"]):
     def do_POST(self):
         route = urlsplit(self.path)
         path = route.path
+        if path.startswith("/fixture/recorded-detail/"):
+            phase = path.removeprefix("/fixture/recorded-detail/")
+            if phase not in ("valid", "revoked", "replaced"):
+                return self.reply(404)
+            self.server.detail_phase = phase
+            return self.reply(204)
         if self.server.artwork and path == "/fixture/recording-image-replace":
             with self.server.lock:
                 item = self.server.recordings[self.server.recent_id]
@@ -340,6 +355,7 @@ def main():
             server.artwork = args.artwork or args.backdrop
             server.backdrop = args.backdrop
             server.phase = "valid"
+            server.detail_phase = "valid"
             if args.next_24:
                 server.upcoming_channel, server.upcoming_timers, server.upcoming_programmes = upcoming_recordings(args.provider)
             ids, server.recordings, server.playable_sources, server.category_ids = saved_recordings(args.provider, args.categories)
@@ -377,6 +393,7 @@ def main():
                 "invalidReads", "invalidWrites", "incompleteReads",
                 "timerLists", "timerDetails", "programDetails",
                 "artworkReads", "artworkRedirectHits",
+                "movieDetailPhases",
             )}
             print(f"http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()

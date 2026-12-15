@@ -104,6 +104,35 @@ struct LiveTVRecordingArtwork: Hashable {
     let tag: String
 }
 
+struct LiveTVRecordingDetails: Decodable {
+    let item: LiveTVItem
+    let overview: String?
+    let episodeTitle: String?
+    let channelName: String?
+    let endDate: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case overview = "Overview", episodeTitle = "EpisodeTitle", channelName = "ChannelName", endDate = "EndDate"
+    }
+
+    init(from decoder: Decoder) throws {
+        item = try LiveTVItem(from: decoder)
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        overview = try fields.decodeIfPresent(String.self, forKey: .overview)
+        episodeTitle = try fields.decodeIfPresent(String.self, forKey: .episodeTitle)
+        channelName = try fields.decodeIfPresent(String.self, forKey: .channelName)
+        endDate = try fields.decodeIfPresent(String.self, forKey: .endDate)
+    }
+
+    var start: Date? { date(item.startDate) }
+    var end: Date? { date(endDate) }
+
+    private func date(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        return try? Date.ISO8601FormatStyle(includingFractionalSeconds: value.contains(".")).parse(value)
+    }
+}
+
 enum LiveTVRecordingShelf: Hashable {
     case all, recent, series, movies, sports, kids
 
@@ -518,7 +547,7 @@ struct LiveTVClient {
         return page.filter { !$0.id.isEmpty && seen.insert($0.id.lowercased()).inserted }
     }
 
-    func recordedItem(id: String) async throws -> LiveTVItem {
+    func recordedItem(id: String) async throws -> LiveTVRecordingDetails {
         var request = try server.request(path: ["LiveTv", "Recordings", id], query: [
             URLQueryItem(name: "UserId", value: session.userID)
         ])
@@ -537,8 +566,8 @@ struct LiveTVClient {
         } onCancel: {
             bytes.task.cancel()
         }
-        let recording = try JSONDecoder().decode(LiveTVItem.self, from: data)
-        guard recording.id.caseInsensitiveCompare(id) == .orderedSame else {
+        let recording = try JSONDecoder().decode(LiveTVRecordingDetails.self, from: data)
+        guard recording.item.id.caseInsensitiveCompare(id) == .orderedSame else {
             throw MediaServerError.invalidResponse
         }
         return recording
