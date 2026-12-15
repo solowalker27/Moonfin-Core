@@ -1309,11 +1309,14 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertNotEqual(filtered.value as? String, "No Program")
         let filteredFrame = filtered.frame
         let featureFrame = feature.frame
-        XCTAssertTrue(schedule.staticTexts.matching(identifier: "No Program").allElementsBoundByIndex.contains { label in
-            let frame = label.frame
-            return featureFrame.minY <= frame.midY && frame.midY <= featureFrame.maxY
-                && filteredFrame.maxX <= frame.minX && frame.minX < featureFrame.minX
-        }, "The actual gap between Alpha's excluded airing and Premiere must show No Program.")
+        let alphaGap = schedule.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "liveGuide.gap.alpha."))
+            .allElementsBoundByIndex.first { gap in
+                let frame = gap.frame
+                return featureFrame.minY <= frame.midY && frame.midY <= featureFrame.maxY
+                    && filteredFrame.maxX < frame.midX && frame.midX < featureFrame.minX
+            }
+        XCTAssertEqual(alphaGap?.value as? String, "No Program",
+                       "The actual gap between Alpha's excluded airing and Premiere must show No Program.")
         let firstPage = XCTAttachment(screenshot: app.screenshot())
         firstPage.name = "Locally filtered Premiere rows with the original schedule gap"
         firstPage.lifetime = .keepAlways
@@ -1519,11 +1522,15 @@ final class LiveTVChannelPickerUITests: XCTestCase {
                           "The verified excluded non-movie airing must remain a blank schedule cell.")
         let filteredFrame = filtered.frame
         let featureFrame = feature.frame
-        XCTAssertTrue(grid.staticTexts.matching(identifier: "No Program").allElementsBoundByIndex.contains { label in
-            let frame = label.frame
-            return featureFrame.minY <= frame.midY && frame.midY <= featureFrame.maxY
-                && filteredFrame.maxX <= frame.minX && frame.minX < featureFrame.minX
-        }, "The empty time range between the excluded airing and the movie must show No Program.")
+        let movieGap = grid.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@",
+                                                         "liveGuide.gap.movie-channel-075."))
+            .allElementsBoundByIndex.first { gap in
+                let frame = gap.frame
+                return featureFrame.minY <= frame.midY && frame.midY <= featureFrame.maxY
+                    && filteredFrame.maxX < frame.midX && frame.midX < featureFrame.minX
+            }
+        XCTAssertEqual(movieGap?.value as? String, "No Program",
+                       "The empty time range between the excluded airing and the movie must show No Program.")
         let calendar = XCTAttachment(screenshot: app.screenshot())
         calendar.name = "Sparse filtered Movies in the actual programme grid"
         calendar.lifetime = .keepAlways
@@ -1802,6 +1809,107 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             if !missing.isEmpty { expected.append((missing, nil)) }
         }
         _ = try await confirmReads()
+    }
+
+    @MainActor
+    func testStandaloneGenuineGuideGapWatchesOnlyItsConfirmedChannel() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_LIVE_GUIDE_STANDALONE_GAP_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authorized empty guide and rolling HLS fixture.")
+        }
+        continueAfterFailure = false
+        let provider = environment["MOONFIN_LIVE_GUIDE_STANDALONE_GAP_PROVIDER"] == "emby" ? "Emby" : "Jellyfin"
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchHome(provider: provider, address: address)
+        openLiveTV(in: app)
+        func openGuide() {
+            tap(app.buttons["Program Guide"])
+            chooseStandaloneGuideGrid(in: app)
+        }
+        func reopenGuide() {
+            tap(app.navigationBars["Program Guide"].buttons["BackButton"])
+            openGuide()
+        }
+        func changeFixture(_ action: String) async throws {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+        func assertUntuned() async throws {
+            let receipt = try await state(url)
+            XCTAssertTrue(receipt.lifecycle.isEmpty)
+            XCTAssertTrue(receipt.media.values.allSatisfy { $0 == 0 })
+            XCTAssertEqual(receipt.invalidRequests, 0)
+        }
+
+        openGuide()
+        let schedule = app.scrollViews["liveGuide.standalone.schedule"]
+        let beta = schedule.buttons["liveGuide.channel.beta"]
+        let betaGap = schedule.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "liveGuide.gap.beta.")).firstMatch
+        XCTAssertTrue(beta.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(schedule.staticTexts["No Program"].firstMatch.exists || betaGap.value as? String == "No Program")
+        XCTAssertTrue(betaGap.waitForExistence(timeout: 8),
+                      "The authorized standalone Beta row must expose a real No Program slot as an action.")
+        XCTAssertEqual(betaGap.value as? String, "No Program")
+        XCTAssertTrue(betaGap.label.contains("Beta Channel"))
+        try await assertUntuned()
+        let initial = try await state(url)
+        XCTAssertEqual(initial.guideWindows?.map(\.channels), [["alpha", "beta"]])
+
+        let error = app.alerts["Live TV Channel"]
+        try await changeFixture("revoke-beta")
+        tap(betaGap)
+        XCTAssertTrue(error.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(error.staticTexts["This channel is no longer available."].exists)
+        try await assertUntuned()
+        let revoked = try await state(url)
+        XCTAssertEqual(revoked.guideWindows?.last?.channels, ["alpha"])
+        tap(error.buttons["OK"])
+
+        try await changeFixture("restore-beta")
+        reopenGuide()
+        XCTAssertTrue(betaGap.waitForExistence(timeout: 12), app.debugDescription)
+        try await changeFixture("replace-gap-channel")
+        tap(betaGap)
+        XCTAssertTrue(error.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(error.staticTexts["This channel is no longer available."].exists)
+        try await assertUntuned()
+        let replaced = try await state(url)
+        XCTAssertEqual(replaced.guideWindows?.last?.channels, ["alpha", "beta-replacement"])
+        tap(error.buttons["OK"])
+
+        try await changeFixture("restore-gap-channel")
+        reopenGuide()
+        XCTAssertTrue(betaGap.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertEqual(betaGap.value as? String, "No Program")
+        let actionableGap = XCTAttachment(screenshot: app.screenshot())
+        actionableGap.name = "Standalone guide's genuine Beta gap"
+        actionableGap.lifetime = .keepAlways
+        add(actionableGap)
+        tap(betaGap)
+        let betaTuner = ["prepare:beta", "start:beta"]
+        var playing = try await state(url)
+        for _ in 0..<60 where playing.lifecycle != betaTuner || (playing.media["beta"] ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            playing = try await state(url)
+        }
+        XCTAssertEqual(playing.lifecycle, betaTuner)
+        XCTAssertGreaterThan(playing.media["beta"] ?? 0, 0)
+        XCTAssertEqual(playing.media["alpha"], 0)
+
+        tapVisibleLivePlaybackButton("playback-close", in: app)
+        var closed = try await state(url)
+        for _ in 0..<50 where closed.lifecycle.last != "close:beta" {
+            try await Task.sleep(for: .milliseconds(100))
+            closed = try await state(url)
+        }
+        XCTAssertEqual(closed.lifecycle, betaTuner + ["stop:beta", "close:beta"])
+        XCTAssertEqual(closed.media["alpha"], 0)
+        XCTAssertTrue(closed.favoriteChanges.isEmpty)
+        XCTAssertEqual(closed.recordingWrites, 0)
+        XCTAssertEqual(closed.invalidRequests, 0)
     }
 
     @MainActor

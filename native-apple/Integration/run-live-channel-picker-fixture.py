@@ -354,6 +354,9 @@ class Fixture(DVR["Fixture"]):
                     return self.reply(422)
                 ordered = state["lifecycle"] in ([], ["prepare:alpha", "start:alpha", "stop:alpha", "close:alpha"])
                 expected = "alpha" if not state["lifecycle"] else "beta"
+                if self.server.standalone_guide_gap:
+                    ordered = not state["lifecycle"]
+                    expected = "beta"
                 allowed = requested != "beta" or (self.server.beta_in_lineup and not self.server.gap_beta_replaced)
                 if channel is None and ordered and expected == requested and allowed and payload.get("AutoOpenLiveStream") is True:
                     self.server.active = requested
@@ -433,6 +436,7 @@ def main():
     parser.add_argument("--guide-categories", action="store_true")
     parser.add_argument("--guide-extra-categories", action="store_true")
     parser.add_argument("--guide-gaps", action="store_true")
+    parser.add_argument("--standalone-guide-gap", action="store_true")
     parser.add_argument("--guide-focus", action="store_true")
     parser.add_argument("--guide-now-next-profile", choices=["first", "second"])
     parser.add_argument("--guide-date", action="store_true")
@@ -452,7 +456,8 @@ def main():
             server.guide_filter = args.guide_filter
             server.guide_categories = args.guide_categories
             server.guide_extra_categories = args.guide_extra_categories
-            server.guide_gaps = args.guide_gaps
+            server.guide_gaps = args.guide_gaps or args.standalone_guide_gap
+            server.standalone_guide_gap = args.standalone_guide_gap
             server.guide_focus = args.guide_focus
             server.guide_now_next_profile = args.guide_now_next_profile
             server.guide_date = args.guide_date
@@ -509,6 +514,8 @@ def main():
                 server.state["favoriteReadbackFailures"] = 0
             if (server.guide_filter or server.guide_categories or server.guide_extra_categories
                     or server.guide_now_next_profile or server.guide_date or server.guide_paging or server.guide_premiere_paging):
+                server.state["guideWindows"] = []
+            if server.standalone_guide_gap:
                 server.state["guideWindows"] = []
             if args.guide_cancel:
                 server.state["guideCancellation"] = dict(

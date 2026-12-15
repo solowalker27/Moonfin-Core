@@ -949,6 +949,8 @@ For the same Emby category matrix, add `--provider emby`, set `TEST_RUNNER_MOONF
 
 For guide gaps, use a fresh Jellyfin fixture with `TEST_RUNNER_MOONFIN_LIVE_GUIDE_GAP_URL` for `LiveTVChannelPickerUITests/testEmptyGuideCellWatchesOnlyItsExactAuthorizedChannel`. The signed test checks empty schedule cells, an unauthorized or replaced channel, and one ordered switch to the restored channel.
 
+For a standalone guide's genuine No Program cell, use `--standalone-guide-gap` and `TEST_RUNNER_MOONFIN_LIVE_GUIDE_STANDALONE_GAP_URL` with `LiveTVChannelPickerUITests/testStandaloneGenuineGuideGapWatchesOnlyItsConfirmedChannel`. It checks the labeled action, revocation, a replacement with a different channel ID, and the exact restored Beta tune and shutdown over rolling HLS. For the Emby fixture, add `TEST_RUNNER_MOONFIN_LIVE_GUIDE_STANDALONE_GAP_PROVIDER=emby`.
+
 For Apple TV, run the same fixture and use `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUIDE_TV_URL` with `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUIDE_TV_SEED=1`. Run the hosted `testSeedAppleTVPlayerGuideAccount` followed by the signed UI `testSiriRemoteGuideShowsMovingVideoAndKeepsOneTunerUntilRetune` in the same simulator run. The UI test captures moving pixels before and after the Siri Remote retune and verifies that using Select and Back keeps the original tuner active.
 
 For the Apple TV focus header, run the same Jellyfin fixture with `--guide-focus` and the guide TV URL and seed variables above. Run `testSiriRemoteGuideShowsTheFocusedChannelAndAiringWithoutTuning` to check the visible title, local time, episode and overview separately from the still-playing miniature and tuner lifecycle.

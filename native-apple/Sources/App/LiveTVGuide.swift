@@ -1174,10 +1174,12 @@ struct LiveTVGuideView: View {
                 Text("No Program").font(.caption).foregroundStyle(.secondary).padding(5)
             }
         }
-        let authorized = filteredProgram == nil ? authorizesChannelWatch : filteredChannelAuthorization
-        if authorized != nil, !channel.id.isEmpty {
+        if filteredChannelAuthorization != nil, !channel.id.isEmpty {
             Button {
-                channelWatch = ChannelWatch(channelID: channel.id, refreshIfUnavailable: filteredProgram != nil)
+                channelWatch = ChannelWatch(
+                    channelID: channel.id,
+                    refreshIfUnavailable: filteredProgram != nil || authorizesChannelWatch == nil
+                )
             } label: {
                 label.contentShape(Rectangle())
             }
