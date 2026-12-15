@@ -813,6 +813,7 @@ struct LiveTVGuideView: View {
     private let rowHeight: CGFloat = 80
     #endif
 
+    private let timeHeaderHeight: CGFloat = 42
     private var scheduleWidth: CGFloat { columnWidth * CGFloat(LiveTVGuideWindow.duration / LiveTVGuideWindow.interval) }
 
     var body: some View {
@@ -1016,33 +1017,50 @@ struct LiveTVGuideView: View {
     private func guideGrid(_ page: LiveTVGuideProgramPage, channels: [LiveTVItem]) -> some View {
         let prefetchIDs = prefetchChannelIDs(page, channels: channels)
         #if os(iOS)
-        let railInset = currentChannelID == nil ? LiveTVGuideChannelRail.horizontalInset : nil
-        let railOffset = currentChannelID == nil ? standaloneGridOffset.x : 0
+        let pinsTimeHeader = currentChannelID == nil
+        let railOffset = pinsTimeHeader ? standaloneGridOffset.x : 0
+        let nowLineTopInset = pinsTimeHeader ? timeHeaderHeight + standaloneGridOffset.y : 0
         #else
-        let railInset: CGFloat? = nil
+        let pinsTimeHeader = false
         let railOffset: CGFloat = 0
+        let nowLineTopInset: CGFloat = 0
         #endif
+        let railInset = pinsTimeHeader ? LiveTVGuideChannelRail.horizontalInset : nil
         let rail = LiveTVGuideChannelRail(offset: railOffset)
-        let grid = ScrollView([.horizontal, .vertical]) {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                timelineHeader(window: page.window, rail: rail)
-                ForEach(channels) { channel in
-                    channelRow(channel, cells: page.cells[channel.id] ?? [], rail: rail)
-                    #if os(iOS)
-                        .onScrollVisibilityChange(threshold: 0.25) { visible in
-                            if visible && prefetchIDs.contains(channel.id) { requestNextBatch(page, near: channel.id) }
-                        }
-                    #endif
-                }
-                if !prefetchIDs.isEmpty { continuationFooter(page) }
+        let header = timelineHeader(window: page.window, rail: rail)
+        let rows = Group {
+            ForEach(channels) { channel in
+                channelRow(channel, cells: page.cells[channel.id] ?? [], rail: rail)
+                #if os(iOS)
+                    .onScrollVisibilityChange(threshold: 0.25) { visible in
+                        if visible && prefetchIDs.contains(channel.id) { requestNextBatch(page, near: channel.id) }
+                    }
+                #endif
             }
-            .overlay(alignment: .topLeading) { nowLine(in: page.window, railOffset: railOffset) }
+            if !prefetchIDs.isEmpty { continuationFooter(page) }
+        }
+        let grid = ScrollView([.horizontal, .vertical]) {
+            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: pinsTimeHeader ? .sectionHeaders : []) {
+                if pinsTimeHeader {
+                    Section {
+                        rows
+                    } header: {
+                        header.background(.background)
+                    }
+                } else {
+                    header
+                    rows
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                nowLine(in: page.window, railOffset: railOffset).padding(.top, nowLineTopInset)
+            }
             .padding(.horizontal, railInset)
             .padding(.bottom)
         }
         .accessibilityIdentifier(currentChannelID == nil ? "liveGuide.standalone.schedule" : "liveGuide.schedule")
         #if os(iOS)
-        if currentChannelID == nil {
+        if pinsTimeHeader {
             grid.scrollPosition($standaloneGridPosition)
                 .onScrollGeometryChange(for: CGPoint.self) { geometry in
                     CGPoint(x: max(0, geometry.contentOffset.x + geometry.contentInsets.leading),
@@ -1119,7 +1137,7 @@ struct LiveTVGuideView: View {
             Text("Channel")
                 .font(.headline)
                 .frame(width: labelWidth, alignment: .leading)
-                .frame(height: 42)
+                .frame(height: timeHeaderHeight)
                 .modifier(rail)
             ForEach(0..<6) { offset in
                 Text(window.start.addingTimeInterval(Double(offset) * LiveTVGuideWindow.interval),
@@ -1129,7 +1147,7 @@ struct LiveTVGuideView: View {
                     .frame(width: columnWidth, alignment: .leading)
             }
         }
-        .frame(height: 42)
+        .frame(height: timeHeaderHeight)
     }
 
     private func channelRow(_ channel: LiveTVItem, cells: [LiveTVGuideCell], rail: LiveTVGuideChannelRail) -> some View {

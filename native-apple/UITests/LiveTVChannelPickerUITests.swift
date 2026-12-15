@@ -1199,14 +1199,19 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         }
         continueAfterFailure = false
         let provider = environment["MOONFIN_LIVE_GUIDE_NOW_PROVIDER"] == "emby" ? "Emby" : "Jellyfin"
+        let rightToLeft = environment["MOONFIN_LIVE_GUIDE_NOW_RTL"] == "1"
+        let panDirection: CGFloat = rightToLeft ? -1 : 1
+        let language = rightToLeft ? ["-AppleLanguages", "(ar)", "-AppleLocale", "ar_SA"] : []
         XCUIDevice.shared.orientation = .portrait
-        let app = launchHome(provider: provider, address: address)
-        openLiveTV(in: app)
+        let app = launchHome(provider: provider, address: address, extraArguments: language,
+                             homeTitle: rightToLeft ? "الرئيسية" : "Home")
+        openLiveTV(in: app, librariesTitle: rightToLeft ? "المكتبات" : "Libraries",
+                   liveTVTitle: rightToLeft ? "البث التلفزيوني المباشر" : "Live TV")
         tap(app.buttons["Program Guide"])
-        chooseStandaloneGuideGrid(in: app)
+        chooseStandaloneGuideGrid(in: app, timelineTitle: rightToLeft ? "دليل الجدول الزمني" : "Guide Timeline")
 
         let grid = app.scrollViews["liveGuide.standalone.schedule"]
-        let now = app.buttons["Now"]
+        let now = app.buttons[rightToLeft ? "الآن" : "Now"]
         let channel = grid.buttons["liveGuide.channel.guide-018"]
         let program = grid.buttons["Programme 018, Guide Channel 018"]
         let first = grid.buttons["liveGuide.channel.guide-001"]
@@ -1219,28 +1224,68 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let liveStart = try XCTUnwrap(formatter.date(from: original.start))
         let liveEnd = try XCTUnwrap(formatter.date(from: original.end))
         XCTAssertEqual(liveEnd.timeIntervalSince(liveStart), 3 * 60 * 60)
+        let timeStyle = Date.FormatStyle().hour().minute().locale(Locale(identifier: rightToLeft ? "ar_SA" : "en_US"))
+        let liveHeader = grid.staticTexts[liveStart.formatted(timeStyle)]
+        let channelHeader = grid.staticTexts["Channel"]
+        XCTAssertTrue(liveHeader.waitForExistence(timeout: 8), grid.debugDescription)
+        let startingHeader = liveHeader.frame
+        XCTAssertEqual(startingHeader.midY, channelHeader.frame.midY, accuracy: 4)
+        XCTAssertLessThan(startingHeader.midY, first.frame.midY)
 
         for _ in 0..<6 where !channel.isHittable { grid.swipeUp(velocity: .slow) }
         XCTAssertTrue(channel.isHittable, app.debugDescription)
         XCTAssertFalse(first.isHittable, "Start from a genuinely scrolled vertical position.")
+        XCTAssertTrue(liveHeader.exists, "The current time header must remain above later channel rows.")
+        XCTAssertEqual(liveHeader.frame.midY, startingHeader.midY, accuracy: 8,
+                       "The genuine timeline header must stay fixed while channel rows move vertically.")
+        XCTAssertEqual(channelHeader.frame.midY, startingHeader.midY, accuracy: 8)
         XCTAssertTrue(program.isHittable, app.debugDescription)
         let startingFrame = program.frame
-        let channelEdge = channel.frame.maxX
-        var scrolledFrame = program.frame
-        for _ in 0..<3 where startingFrame.midX - scrolledFrame.midX <= 60 {
-            grid.swipeLeft(velocity: .slow)
-            scrolledFrame = program.frame
+        let appOrigin = app.coordinate(withNormalizedOffset: .zero)
+        let viewport = grid.frame
+        let rowY = min(startingFrame.midY, viewport.maxY - 16) - app.frame.minY
+        let edge: CGFloat = rightToLeft ? 0.19 : 0.81
+        let center: CGFloat = rightToLeft ? 0.45 : 0.55
+        let dragStart = appOrigin.withOffset(CGVector(dx: viewport.minX + viewport.width * edge - app.frame.minX, dy: rowY))
+        let dragEnd = appOrigin.withOffset(CGVector(dx: viewport.minX + viewport.width * center - app.frame.minX, dy: rowY))
+        func panProgramme() -> CGRect {
+            var frame = program.frame
+            for _ in 0..<3 where (startingFrame.midX - frame.midX) * panDirection <= 60 {
+                dragStart.press(forDuration: 0.1, thenDragTo: dragEnd, withVelocity: .slow, thenHoldForDuration: 0.3)
+                frame = program.frame
+            }
+            return frame
         }
+        let scrolledFrame = panProgramme()
         XCTAssertGreaterThan(scrolledFrame.width, 0)
-        XCTAssertLessThan(scrolledFrame.minX, channelEdge - 32,
-                          "The programme must move past the leading edge of the schedule.")
-        XCTAssertGreaterThan(startingFrame.midX - scrolledFrame.midX, 60)
+        let displacement = (startingFrame.midX - scrolledFrame.midX) * panDirection
+        XCTAssertGreaterThan(displacement, 60)
+        XCTAssertEqual((startingHeader.midX - liveHeader.frame.midX) * panDirection, displacement, accuracy: 8,
+                       "The time header must pan horizontally alongside its programme.")
+        XCTAssertEqual(liveHeader.frame.midY, startingHeader.midY, accuracy: 8)
         let scrolled = XCTAttachment(screenshot: app.screenshot())
-        scrolled.name = "Guide Grid scrolled away from the live edge"
+        scrolled.name = "Pinned time header above later rows and panned programmes"
         scrolled.lifetime = .keepAlways
         add(scrolled)
 
-        guard Date().addingTimeInterval(30) < liveStart.addingTimeInterval(30 * 60) else {
+        let programLeft = max(scrolledFrame.minX, (rightToLeft ? viewport.minX : channel.frame.maxX) + 6)
+        let programRight = min(scrolledFrame.maxX, (rightToLeft ? channel.frame.minX : viewport.maxX) - 6)
+        let programTop = max(scrolledFrame.minY, liveHeader.frame.maxY + 8)
+        let programBottom = min(scrolledFrame.maxY, viewport.maxY - 8)
+        XCTAssertGreaterThan(programRight - programLeft, 24)
+        XCTAssertGreaterThan(programBottom - programTop, 16)
+        appOrigin.withOffset(CGVector(dx: (programLeft + programRight) / 2 - app.frame.minX,
+                                      dy: (programTop + programBottom) / 2 - app.frame.minY)).tap()
+        let details = app.navigationBars["Programme 018"]
+        XCTAssertTrue(details.waitForExistence(timeout: 12), app.debugDescription)
+        let viewingDetails = try await state(url)
+        XCTAssertTrue(viewingDetails.lifecycle.isEmpty)
+        XCTAssertTrue(viewingDetails.media.values.allSatisfy { $0 == 0 })
+        tap(details.buttons["BackButton"])
+        XCTAssertTrue(program.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertGreaterThan((startingFrame.midX - panProgramme().midX) * panDirection, 60)
+
+        guard Date().addingTimeInterval(35) < liveStart.addingTimeInterval(30 * 60) else {
             throw XCTSkip("The device clock is crossing a half hour. Rerun for the unchanged live window.")
         }
         tap(now)
@@ -1253,6 +1298,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
                        "Now must bring the live leading edge back on screen even when the window is unchanged.")
         XCTAssertEqual(returnedFrame.midY, startingFrame.midY, accuracy: 8,
                        "The horizontal jump must preserve the current vertical channel position.")
+        XCTAssertEqual(liveHeader.frame.midX, startingHeader.midX, accuracy: 8)
+        XCTAssertEqual(liveHeader.frame.midY, startingHeader.midY, accuracy: 8)
         XCTAssertTrue(program.isHittable)
         XCTAssertTrue(channel.isHittable)
         XCTAssertFalse(first.isHittable)
@@ -1266,6 +1313,9 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         tap(app.buttons["Later"])
         let future = grid.buttons["Later Programme 001, Guide Channel 001"]
         XCTAssertTrue(future.waitForExistence(timeout: 12), app.debugDescription)
+        let laterHeader = grid.staticTexts[liveEnd.formatted(timeStyle)]
+        XCTAssertTrue(laterHeader.waitForExistence(timeout: 6))
+        XCTAssertEqual(laterHeader.frame.midY, startingHeader.midY, accuracy: 8)
         let moved = try await state(url)
         let futureWindow = try XCTUnwrap(moved.guideWindows?.last)
         XCTAssertEqual(moved.guideWindows?.map(\.channels), [firstBatch, firstBatch])
@@ -1274,6 +1324,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
 
         tap(now)
         XCTAssertTrue(grid.buttons["Programme 001, Guide Channel 001"].waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(liveHeader.waitForExistence(timeout: 6))
+        XCTAssertEqual(liveHeader.frame.midY, startingHeader.midY, accuracy: 8)
         XCTAssertFalse(future.exists)
         let restored = try await state(url)
         XCTAssertEqual(restored.guideWindows, [original, futureWindow, original])
