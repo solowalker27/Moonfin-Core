@@ -3659,6 +3659,125 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyXMLTVRemovalUsesTheSelectedSourceAndNeverRepeatsAnUncertainWrite() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_EMBY_XMLTV_REMOVAL_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Emby XMLTV removal fixture.")
+        }
+        struct RemovalReceipt: Decodable {
+            let reads: [String]
+            let posts: [String]
+            let providerIds: [String]
+            let unexpected: [String]
+            let otherGuideWrites: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("emby-xmltv-removal-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> RemovalReceipt {
+            try JSONDecoder().decode(RemovalReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(app.buttons["login.type"], in: app)
+        tap(app.buttons["Emby"].firstMatch, in: app)
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["admin.emby.livetv.guide"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Guide Data Providers"].waitForExistence(timeout: 10))
+
+        let selectedID = "remove+guide &live"
+        let selected = app.buttons["admin.emby.livetv.guide.xmltv.edit.\(selectedID)"].firstMatch
+        let peer = app.buttons["admin.emby.livetv.guide.xmltv.edit.xmltv-peer"].firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 10))
+        XCTAssertTrue(peer.exists)
+        XCTAssertFalse(app.buttons["admin.emby.livetv.guide.xmltv.edit.emby-guide-peer"].exists)
+        let fallback = app.buttons["admin.emby.livetv.guide.xmltv.edit.xmltv-fallback"].firstMatch
+        XCTAssertTrue(fallback.exists)
+        XCTAssertTrue(fallback.staticTexts["Unverified XMLTV listing"].exists)
+        let dragStart = fallback.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+        let dragEnd = fallback.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5))
+        dragStart.press(forDuration: 0.05, thenDragTo: dragEnd)
+        XCTAssertFalse(app.buttons["admin.emby.livetv.guide.xmltv.delete.xmltv-fallback"].exists)
+        XCTAssertFalse(app.buttons["Delete guide provider"].exists)
+        let editorBar = app.navigationBars["XMLTV"]
+        if editorBar.exists { tap(editorBar.buttons.firstMatch, in: app) }
+        XCTAssertTrue(app.navigationBars["Guide Data Providers"].waitForExistence(timeout: 10))
+        XCTAssertTrue(selected.exists)
+        let initial = try await state()
+        XCTAssertTrue(initial.posts.isEmpty)
+
+        let dialog = app.alerts["Delete guide provider"].firstMatch
+        @MainActor
+        func stage(_ row: XCUIElement, id: String, source: String) -> Bool {
+            row.swipeLeft()
+            let action = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                "admin.emby.livetv.guide.xmltv.delete.\(id)", "Delete guide provider")).firstMatch
+            guard action.waitForExistence(timeout: 10) else {
+                XCTFail("A configured Emby XMLTV guide should offer explicit removal.")
+                return false
+            }
+            action.tap()
+            XCTAssertTrue(dialog.waitForExistence(timeout: 10))
+            XCTAssertTrue(dialog.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "XMLTV")).firstMatch.exists)
+            XCTAssertTrue(dialog.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", source)).firstMatch.exists)
+            return dialog.exists
+        }
+
+        guard stage(selected, id: selectedID, source: "https://guide.invalid/selected.xml") else { return }
+        XCTAssertFalse(dialog.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "selected-secret")).firstMatch.exists)
+        let staged = try await state()
+        XCTAssertEqual(staged.reads, initial.reads)
+        XCTAssertTrue(staged.posts.isEmpty)
+        dialog.buttons["Cancel"].tap()
+        let canceled = try await state()
+        XCTAssertEqual(canceled.reads, initial.reads)
+        XCTAssertTrue(canceled.posts.isEmpty)
+        XCTAssertEqual(canceled.providerIds, initial.providerIds)
+
+        guard stage(selected, id: selectedID, source: "https://guide.invalid/selected.xml") else { return }
+        dialog.buttons["Delete"].tap()
+        for _ in 0..<48 where selected.exists { try await Task.sleep(for: .milliseconds(250)) }
+        XCTAssertFalse(selected.exists)
+        XCTAssertTrue(peer.exists)
+        XCTAssertTrue(app.staticTexts["Independent Emby lineup"].exists)
+        let removed = try await state()
+        let configuration = "/System/Configuration/livetv"
+        XCTAssertEqual(removed.reads, initial.reads + [configuration, configuration])
+        XCTAssertEqual(removed.posts, [selectedID])
+        XCTAssertEqual(removed.providerIds, ["xmltv-peer", "xmltv-fallback", "emby-guide-peer"])
+
+        guard stage(peer, id: "xmltv-peer", source: "https://guide.invalid/peer.xml") else { return }
+        _ = try await request("stale")
+        dialog.buttons["Delete"].tap()
+        XCTAssertTrue(app.staticTexts["Guide provider changed on the server"].waitForExistence(timeout: 10))
+        let stale = try await state()
+        XCTAssertEqual(stale.reads, removed.reads + [configuration])
+        XCTAssertEqual(stale.posts, removed.posts)
+
+        tap(app.buttons["admin.emby.livetv.guide.refresh"].firstMatch, in: app)
+        XCTAssertTrue(peer.waitForExistence(timeout: 10))
+        guard stage(peer, id: "xmltv-peer", source: "https://guide.invalid/peer.xml") else { return }
+        let beforeDenial = try await state()
+        _ = try await request("revoke")
+        dialog.buttons["Delete"].tap()
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.reads, beforeDenial.reads)
+        XCTAssertEqual(denied.posts, removed.posts)
+        XCTAssertEqual(denied.providerIds, removed.providerIds)
+        XCTAssertTrue(denied.unexpected.isEmpty && denied.otherGuideWrites.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testEmbyXMLTVExplicitlyCreatesAndEditsOnlyTheConfirmedGuideProvider() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_EMBY_XMLTV_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

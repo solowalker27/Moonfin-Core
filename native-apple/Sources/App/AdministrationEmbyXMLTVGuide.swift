@@ -120,6 +120,41 @@ extension ServerAdministrationClient {
         }
     }
 
+    func removeEmbyXMLTVGuide(_ provider: AdministrationEmbyGuideProvider,
+                            isCurrent: @escaping CurrentScope = { true }) async throws -> [AdministrationEmbyGuideProvider] {
+        guard providerKind == .emby, provider.isXMLTV else { throw AdministrationConfigurationError.unsupported }
+        guard provider.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
+        guard provider.hasStoredXMLTVPath else { throw AdministrationConfigurationError.changed }
+        let rows = try await embyGuideProviderRows(requiringCompleteInventory: true, isCurrent: isCurrent)
+        guard let stored = embyXMLTVRecord(provider.id, in: rows),
+              let current = AdministrationEmbyGuideProvider(row: stored, accountID: currentAccountID),
+              current.hasStoredXMLTVPath, current.matchesXMLTVSource(provider) else { throw AdministrationConfigurationError.changed }
+
+        do {
+            _ = try await administrationRequest(path: Self.embyXMLTVRoute + ["Delete"],
+                query: [URLQueryItem(name: "Id", value: current.id)], method: "POST",
+                isCurrent: isCurrent, cacheControl: "no-store")
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch MediaServerError.http(let status) where (400..<500).contains(status) && status != 404 && status != 408 {
+            throw MediaServerError.http(status)
+        } catch {
+            // A lost acknowledgement may follow an applied removal.
+        }
+
+        do {
+            let remaining = try await embyGuideProviderRows(requiringCompleteInventory: true, isCurrent: isCurrent)
+            guard !remaining.contains(where: { ($0["Id"] as? String)?.caseInsensitiveCompare(current.id) == .orderedSame })
+            else { throw AdministrationJellyfinGuideError.removalUnconfirmed }
+            return remaining.compactMap { AdministrationEmbyGuideProvider(row: $0, accountID: currentAccountID) }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if administrationLiveTVAccessDenied(error) { throw error }
+            throw AdministrationJellyfinGuideError.removalUnconfirmed
+        }
+    }
+
     private func confirmEmbyXMLTVType(isCurrent: @escaping CurrentScope) async throws {
         guard try await embyAdvertisedGuideTypes(isCurrent: isCurrent).contains(.xmltv)
         else { throw AdministrationConfigurationError.changed }

@@ -3038,6 +3038,160 @@ final class ServerAdministrationTests: XCTestCase {
         XCTAssertTrue(embyCalls.isEmpty)
     }
 
+    func testEmbyXMLTVRemovalPostsExactIDAndReconcilesWithOneAuthorizedReadback() async throws {
+        let configuration = "/media/System/Configuration/livetv"
+        let available = "/media/LiveTv/ListingProviders/Available"
+        let delete = "/media/LiveTv/ListingProviders/Delete"
+        let id = "remove+guide &live"
+        let selected = #"{"Id":"remove+guide &live","Type":"xmltv","Path":"https://guide.invalid/selected.xml?key=private"}"#
+        let peer = #"{"Id":"xmltv-peer","Type":"xmltv","Path":"/feeds/peer.xml"}"#
+        let independent = #"{"Id":"emby-guide","Type":"embygn","ListingsId":"Independent lineup"}"#
+        for scenario in ["acknowledged", "lost applied", "lost retained", "invalid readback", "case alias remains",
+                         "write denied", "readback revoked"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                let attempted = calls.contains("POST \(delete)")
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/current"):
+                    if scenario == "readback revoked", attempted {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", available):
+                    return Data(#"[{"Id":"xmltv"}]"#.utf8)
+                case ("GET", configuration):
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    if scenario == "invalid readback", attempted { return Data(#"{"ListingProviders":null}"#.utf8) }
+                    var rows = [peer, independent]
+                    if !attempted || scenario == "lost retained" { rows.insert(selected, at: 0) }
+                    if attempted && scenario == "case alias remains" {
+                        rows.append(selected.replacingOccurrences(of: id, with: id.uppercased()))
+                    }
+                    return Data("{\"ListingProviders\":[\(rows.joined(separator: ","))]}".utf8)
+                case ("POST", delete):
+                    let parts = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+                    XCTAssertEqual(parts?.queryItems, [URLQueryItem(name: "Id", value: id)])
+                    XCTAssertNil(request.httpBody)
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    if ["lost applied", "lost retained"].contains(scenario) { throw MediaServerError.http(503) }
+                    if scenario == "write denied" { throw MediaServerError.http(403) }
+                    return Data()
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let inventory = try await client.embyGuideInventory()
+            let target = try XCTUnwrap(inventory.configured.first)
+            do {
+                let remaining = try await client.removeEmbyXMLTVGuide(target)
+                XCTAssertTrue(["acknowledged", "lost applied"].contains(scenario), scenario)
+                XCTAssertEqual(remaining.map(\.id), ["xmltv-peer", "emby-guide"])
+                XCTAssertEqual(remaining.first?.displaySource, "/feeds/peer.xml")
+            } catch AdministrationJellyfinGuideError.removalUnconfirmed {
+                XCTAssertTrue(["lost retained", "invalid readback", "case alias remains"].contains(scenario), scenario)
+            } catch MediaServerError.http(403) {
+                XCTAssertTrue(["write denied", "readback revoked"].contains(scenario), scenario)
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "POST \(delete)" }, ["POST \(delete)"])
+            XCTAssertEqual(calls.filter { $0 == "GET \(configuration)" }.count,
+                           ["write denied", "readback revoked"].contains(scenario) ? 2 : 3, scenario)
+            XCTAssertEqual(calls.filter { $0 == "GET \(available)" }.count, 1)
+        }
+    }
+
+    func testEmbyXMLTVRemovalRequiresAnIdentifiableConfiguredPath() async throws {
+        let configuration = "/media/System/Configuration/livetv"
+        let available = "/media/LiveTv/ListingProviders/Available"
+        for path in ["null", "42", #""   ""#] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                XCTAssertEqual(request.httpMethod, "GET")
+                switch request.url?.path {
+                case "/media/Users/current": return Self.adminPolicy
+                case available: return Data(#"[{"Id":"xmltv"}]"#.utf8)
+                case configuration:
+                    let reads = calls.filter { $0 == "GET \(configuration)" }.count
+                    let listingsID = reads == 1 ? "display-only-before" : "display-only-after"
+                    let row = #"{"Id":"unverified-xmltv","Type":"xmltv","Path":\#(path),"ListingsId":"\#(listingsID)"}"#
+                    return Data(#"{"ListingProviders":[\#(row)]}"#.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let inventory = try await client.embyGuideInventory()
+            let original = try XCTUnwrap(inventory.configured.first)
+            XCTAssertEqual(original.displaySource, "display-only-before")
+            do {
+                _ = try await client.removeEmbyXMLTVGuide(original)
+                XCTFail("A display fallback does not verify the configured XMLTV source.")
+            } catch AdministrationConfigurationError.changed {
+                // No removal request may be sent for an unverifiable XMLTV path.
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "GET \(configuration)" }.count, 1)
+            XCTAssertTrue(calls.allSatisfy { $0.hasPrefix("GET ") })
+        }
+    }
+
+    func testEmbyXMLTVRemovalRefusesChangedOrUnscopedProvidersBeforeWriting() async throws {
+        let configuration = "/media/System/Configuration/livetv"
+        let available = "/media/LiveTv/ListingProviders/Available"
+        let selected = #"{"Id":"selected","Type":"xmltv","Path":"https://guide.invalid/source.xml?key=old"}"#
+        for scenario in ["retired", "revoked", "changed source", "changed type", "wrong type", "case replacement", "collision", "malformed"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                XCTAssertEqual(request.httpMethod, "GET")
+                switch request.url?.path {
+                case "/media/Users/current":
+                    if scenario == "revoked", calls.contains("GET \(available)") {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case available:
+                    return Data(#"[{"Id":"xmltv"}]"#.utf8)
+                case configuration:
+                    let reads = calls.filter { $0 == "GET \(configuration)" }.count
+                    var row = selected
+                    if scenario == "wrong type" || (scenario == "changed type" && reads > 1) {
+                        row = row.replacingOccurrences(of: #""Type":"xmltv""#, with: #""Type":"embygn""#)
+                    } else if reads > 1 {
+                        switch scenario {
+                        case "changed source": row = row.replacingOccurrences(of: "key=old", with: "key=new")
+                        case "case replacement": row = row.replacingOccurrences(of: "selected", with: "SELECTED")
+                        case "collision": row += "," + row.replacingOccurrences(of: "selected", with: "SELECTED")
+                        case "malformed": return Data(#"{"ListingProviders":[{"Type":"xmltv"}]}"#.utf8)
+                        default: break
+                        }
+                    }
+                    return Data("{\"ListingProviders\":[\(row)]}".utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let inventory = try await client.embyGuideInventory()
+            let target = try XCTUnwrap(inventory.configured.first)
+            do {
+                _ = try await client.removeEmbyXMLTVGuide(target, isCurrent: { scenario != "retired" })
+                XCTFail("A changed, retired or unauthorized target must remain configured.")
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertEqual(scenario, "wrong type")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["changed source", "changed type", "case replacement", "collision"].contains(scenario), scenario)
+            } catch MediaServerError.invalidResponse {
+                XCTAssertEqual(scenario, "malformed")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            }
+            let calls = await trace.paths
+            XCTAssertTrue(calls.allSatisfy { $0.hasPrefix("GET ") })
+            XCTAssertEqual(calls.filter { $0 == "GET \(configuration)" }.count,
+                           ["retired", "revoked", "wrong type"].contains(scenario) ? 1 : 2, scenario)
+        }
+    }
+
     func testEmbyXMLTVCreateUsesAdvertisedDefaultsAndExactAuthorizedReadback() async throws {
         let configured = "/media/System/Configuration/livetv"
         let available = "/media/LiveTv/ListingProviders/Available"

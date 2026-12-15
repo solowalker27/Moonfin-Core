@@ -21,6 +21,7 @@ struct AdministrationEmbyGuideProvider: Sendable {
     let displaySource: String
     let accountID: String
     let isXMLTV: Bool
+    let hasStoredXMLTVPath: Bool
     private let sourceIdentity: SHA256.Digest
 
     init?(row: [String: Any], accountID: String) {
@@ -40,6 +41,7 @@ struct AdministrationEmbyGuideProvider: Sendable {
         } else {
             displaySource = administrationLiveTVDisplayLocation(source)
         }
+        hasStoredXMLTVPath = isXMLTV && !path.isEmpty && !displaySource.isEmpty
     }
 
     func matchesXMLTVSource(_ other: Self) -> Bool {
@@ -112,6 +114,10 @@ struct AdministrationEmbyGuideInventoryView: View {
 
     @State private var state: LoadState = .loading
     @State private var revision = 0
+    @State private var removalCandidate: AdministrationEmbyGuideProvider?
+    @State private var confirmingRemoval = false
+    @State private var removal: Task<Void, Never>?
+    @State private var removalFailure: LocalizedStringResource?
 
     var body: some View {
         List {
@@ -122,6 +128,10 @@ struct AdministrationEmbyGuideInventoryView: View {
                 case .loading:
                     ProgressView("Loading Guide Data Providers…")
                 case .loaded(let inventory):
+                    if let removalFailure {
+                        Section { Label(removalFailure, systemImage: "exclamationmark.triangle") }
+                    }
+                    if removal != nil { ProgressView("Removing guide provider…") }
                     configuredProviders(inventory.configured, canEditXMLTV: inventory.advertised.contains(.xmltv))
                     advertisedTypes(inventory.advertised)
                 case .denied:
@@ -131,15 +141,28 @@ struct AdministrationEmbyGuideInventoryView: View {
                 }
             }
         }
+        .disabled(removal != nil)
         .navigationTitle("Guide Data Providers")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Refresh", systemImage: "arrow.clockwise") { revision += 1 }
-                    .disabled(!isCurrent())
+                    .disabled(!isCurrent() || removal != nil)
                     .accessibilityIdentifier("admin.emby.livetv.guide.refresh")
             }
         }
+        .alert("Delete guide provider", isPresented: $confirmingRemoval, presenting: removalCandidate) { provider in
+            Button("Cancel", role: .cancel) { removalCandidate = nil }
+            Button("Delete", role: .destructive) { remove(provider) }
+        } message: { provider in
+            let name = "XMLTV"
+            if provider.displaySource.isEmpty {
+                Text("Delete \(name) from this server?")
+            } else {
+                Text("Delete \(name) from this server?\n\(provider.displaySource)")
+            }
+        }
         .task(id: revision) { await load() }
+        .onDisappear { removal?.cancel() }
     }
 
     private var accessDenied: some View {
@@ -152,24 +175,76 @@ struct AdministrationEmbyGuideInventoryView: View {
                 Text("No listing providers configured").foregroundStyle(.secondary)
             }
             ForEach(Array(providers.enumerated()), id: \.offset) { _, provider in
-                if canEditXMLTV, provider.isXMLTV,
-                   providers.filter({ $0.id.caseInsensitiveCompare(provider.id) == .orderedSame }).count == 1 {
-                    NavigationLink { [isCurrent] in
-                        AdministrationEmbyXMLTVGuideEditor(
-                            client: client, original: provider, isCurrent: { @MainActor @Sendable in isCurrent() }
-                        ) {
-                            revision += 1
+                let unique = providers.filter { $0.id.caseInsensitiveCompare(provider.id) == .orderedSame }.count == 1
+                let eligible = provider.isXMLTV && unique && removalFailure == nil
+                let canRemove = eligible && provider.hasStoredXMLTVPath
+                Group {
+                    if canEditXMLTV && eligible {
+                        NavigationLink { [isCurrent] in
+                            AdministrationEmbyXMLTVGuideEditor(
+                                client: client, original: provider, isCurrent: { @MainActor @Sendable in isCurrent() }
+                            ) {
+                                revision += 1
+                            }
+                        } label: {
+                            providerLabel(provider)
                         }
-                    } label: {
+                        .accessibilityIdentifier("admin.emby.livetv.guide.xmltv.edit.\(provider.id)")
+                    } else {
                         providerLabel(provider)
                     }
-                    .accessibilityIdentifier("admin.emby.livetv.guide.xmltv.edit.\(provider.id)")
+                }
+                #if os(iOS)
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    if canRemove { removalAction(provider).tint(.red) }
+                }
+                #else
+                .contextMenu {
+                    if canRemove { removalAction(provider, role: .destructive) }
+                }
+                #endif
+            }
+        }
+    }
+
+    private func removalAction(_ provider: AdministrationEmbyGuideProvider, role: ButtonRole? = nil) -> some View {
+        Button(role: role) {
+            guard isCurrent(), removal == nil, removalFailure == nil else { return }
+            removalCandidate = provider
+            confirmingRemoval = true
+        } label: {
+            Label("Delete guide provider", systemImage: "trash")
+        }
+        .accessibilityIdentifier("admin.emby.livetv.guide.xmltv.delete.\(provider.id)")
+    }
+
+    private func remove(_ provider: AdministrationEmbyGuideProvider) {
+        removalCandidate = nil
+        guard isCurrent(), removal == nil, removalFailure == nil, case .loaded(let inventory) = state,
+              inventory.configured.contains(where: { $0.matchesXMLTVSource(provider) }) else { return }
+        removal = Task {
+            defer { removal = nil }
+            do {
+                let remaining = try await client.removeEmbyXMLTVGuide(provider, isCurrent: isCurrent)
+                guard !Task.isCancelled, isCurrent() else { return }
+                state = .loaded(AdministrationEmbyGuideInventory(configured: remaining, advertised: inventory.advertised))
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                if administrationLiveTVAccessDenied(error) {
+                    state = .denied
+                } else if case AdministrationConfigurationError.changed = error {
+                    removalFailure = "Guide provider changed on the server"
+                } else if case AdministrationJellyfinGuideError.removalUnconfirmed = error {
+                    removalFailure = AdministrationJellyfinGuideError.removalUnconfirmed.description
                 } else {
-                    providerLabel(provider)
+                    removalFailure = "Could not remove guide provider"
                 }
             }
         }
     }
+
 
     private func providerLabel(_ provider: AdministrationEmbyGuideProvider) -> some View {
         Label {
@@ -212,17 +287,19 @@ struct AdministrationEmbyGuideInventoryView: View {
                 } label: {
                     Label("Add XMLTV provider", systemImage: "plus")
                 }
+                .disabled(removalFailure != nil)
                 .accessibilityIdentifier("admin.emby.livetv.guide.xmltv.add")
             }
         }
     }
 
     private func load() async {
-        guard isCurrent() else { return }
+        guard isCurrent(), removal == nil else { return }
         state = .loading
         do {
             let inventory = try await client.embyGuideInventory(isCurrent: isCurrent)
-            guard !Task.isCancelled, isCurrent() else { return }
+            guard !Task.isCancelled, isCurrent(), removal == nil else { return }
+            removalFailure = nil
             state = .loaded(inventory)
         } catch is CancellationError {
             return
