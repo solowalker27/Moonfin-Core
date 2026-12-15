@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify exact Movie Backdrop Limit/MinWidth writes and server defaults."""
+"""Verify exact Movie or Series Backdrop Limit/MinWidth writes and server defaults."""
 
 import argparse
 from copy import deepcopy
@@ -17,7 +17,8 @@ PRIMARY = {"Type": "Primary", "Limit": 4, "MinWidth": 200, "Opaque": {"keep": Tr
 LOGO = {"Type": "Logo", "Limit": 1, "MinWidth": 0}
 
 
-class MovieBackdrops:
+class LibraryBackdrops:
+    scope = "Movie"
     libraries = deepcopy(BASE["MovieArtworkProviders"].libraries)
     events = []
     options_writes = []
@@ -26,29 +27,29 @@ class MovieBackdrops:
     def do_GET(self):
         target = urlsplit(self.path)
         path = target.path.removeprefix(self.prefix)
-        if path.startswith("/library-movie-backdrops-fixture/"):
+        if path.startswith(f"/library-{self.scope.lower()}-backdrops-fixture/"):
             with self.lock:
                 action = path.rsplit("/", 1)[-1]
                 options = self.libraries[0]["LibraryOptions"]
-                movie = next(row for row in options["TypeOptions"] if row["Type"] == "Movie")
-                backdrop = next((row for row in movie["ImageOptions"] if row["Type"] == "Backdrop"), None)
+                type_row = next(row for row in options["TypeOptions"] if row["Type"] == self.scope)
+                backdrop = next((row for row in type_row["ImageOptions"] if row["Type"] == "Backdrop"), None)
                 if action == "state":
                     return self.reply({"events": self.events, "posts": self.options_writes, "libraries": self.libraries,
                                        "rejected": self.options_rejected + self.rejected_paths, "otherWrites": self.writes + self.writes_to_paths})
                 if action == "configure" and not self.prefix and backdrop is None:
-                    movie["ImageOptions"].insert(1, deepcopy(BACKDROP))
+                    type_row["ImageOptions"].insert(1, deepcopy(BACKDROP))
                     return self.reply({})
                 if action == "concurrent" and backdrop is not None:
                     backdrop["MinWidth"] = 840
                     backdrop["Opaque"]["fresh"] = [True, None]
-                    movie["ImageOptions"][0]["Limit"] = 6
-                    movie["ImageFetchers"].append("Fresh artwork provider")
-                    movie["ImageFetcherOrder"].insert(0, "Fresh artwork priority")
-                    movie["MetadataFetchers"].append("Fresh metadata provider")
-                    movie["MetadataFetcherOrder"].insert(0, "Fresh metadata priority")
+                    type_row["ImageOptions"][0]["Limit"] = 6
+                    type_row["ImageFetchers"].append("Fresh artwork provider")
+                    type_row["ImageFetcherOrder"].insert(0, "Fresh artwork priority")
+                    type_row["MetadataFetchers"].append("Fresh metadata provider")
+                    type_row["MetadataFetcherOrder"].insert(0, "Fresh metadata priority")
                     options["PathInfos"][0]["NetworkPath"] = "/fixtures/fresh"
-                    options["PathInfos"].append({"Path": "/new/movie-backdrops", "FutureFolderData": [7, 1]})
-                    self.libraries[0]["Locations"].append("/new/movie-backdrops")
+                    options["PathInfos"].append({"Path": f"/new/{self.scope.lower()}-backdrops", "FutureFolderData": [7, 1]})
+                    self.libraries[0]["Locations"].append(f"/new/{self.scope.lower()}-backdrops")
                     return self.reply({})
                 if action == "stale" and backdrop is not None:
                     backdrop["MinWidth"] = 640
@@ -59,14 +60,37 @@ class MovieBackdrops:
                 return self.reply({}, 404)
         if path == MOVIE_API["AVAILABLE"]:
             with self.lock:
-                query = {"IsNewLibrary": ["false"], "LibraryContentType": ["movies"]} if self.prefix else {
-                    "isNewLibrary": ["false"], "libraryContentType": ["movies"]
+                collection = self.libraries[0]["CollectionType"]
+                query = {"IsNewLibrary": ["false"], "LibraryContentType": [collection]} if self.prefix else {
+                    "isNewLibrary": ["false"], "libraryContentType": [collection]
                 }
                 if (target.path != self.prefix + path or parse_qs(target.query) != query
                         or not self.is_admin() or self.revoked or self.headers.get("Cache-Control") != "no-store"):
-                    self.options_rejected.append("Unexpected scoped Movie backdrop catalog read")
+                    self.options_rejected.append("Unexpected scoped backdrop catalog read")
                     return self.reply({}, 403)
                 self.events.append("catalog")
+                if self.scope == "Series":
+                    def providers(names):
+                        return [{"Name": name, "DefaultEnabled": True} for name in names]
+                    series = [BASE["TMDB"]]
+                    season = [BASE["TMDB"]]
+                    if self.prefix:
+                        series = [BASE["TVDB"], "FanArt", BASE["TMDB"], BASE["OMDB"]]
+                        season = [BASE["TVDB"], "FanArt", BASE["TMDB"]]
+                    episode = [BASE["TVDB"], BASE["TMDB"], BASE["OMDB"], "Image Capture"] if self.prefix else [
+                        BASE["TMDB"], BASE["OMDB"], "Embedded Image Extractor", "Screen Grabber"
+                    ]
+                    return self.reply({"TypeOptions": [
+                        {"Type": "Season", "ImageFetchers": providers(season),
+                         "SupportedImageTypes": ["Primary", "Banner", "Backdrop", "Thumb"] if self.prefix else ["Primary"],
+                         "DefaultImageOptions": [{"Type": "Backdrop", "Limit": 9, "MinWidth": 640}]},
+                        {"Type": "Series", "ImageFetchers": providers(series),
+                         "SupportedImageTypes": ["Primary", "Banner", "Backdrop", "Logo", "Art", "Thumb"] if self.prefix
+                         else ["Primary", "Backdrop", "Logo", "Thumb"],
+                         "DefaultImageOptions": [{"Type": "Backdrop", "Limit": 1, "MinWidth": 1280}]},
+                        {"Type": "Episode", "ImageFetchers": providers(episode), "SupportedImageTypes": ["Primary"],
+                         "DefaultImageOptions": [{"Type": "Backdrop", "Limit": 7, "MinWidth": 960}]},
+                    ]})
                 return self.reply({"TypeOptions": [
                     {"Type": "Movie", "SupportedImageTypes": ["Primary", "Backdrop", "Logo", "Thumb"],
                      "DefaultImageOptions": [{"Type": "Primary", "Limit": 1, "MinWidth": 0},
@@ -92,8 +116,8 @@ class MovieBackdrops:
                 return self.reply({}, 403)
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
             options = deepcopy(self.libraries[0]["LibraryOptions"])
-            movie = next(row for row in options["TypeOptions"] if row["Type"] == "Movie")
-            backdrop = next((row for row in movie["ImageOptions"] if row["Type"] == "Backdrop"), None)
+            type_row = next(row for row in options["TypeOptions"] if row["Type"] == self.scope)
+            backdrop = next((row for row in type_row["ImageOptions"] if row["Type"] == "Backdrop"), None)
             if backdrop is None:
                 self.options_rejected.append("Attempted to create an inherited Backdrop row")
                 return self.reply({}, 403)
@@ -101,7 +125,7 @@ class MovieBackdrops:
                 backdrop["Limit"] = -2147483648
             else:
                 backdrop["MinWidth"] = 0
-            if body != {"Id": MOVIE_API["BASE"]["SELECTED"], "LibraryOptions": options}:
+            if body != {"Id": self.libraries[0]["ItemId"], "LibraryOptions": options}:
                 self.options_rejected.append("Incorrect backdrop values, target or unrelated options")
                 return self.reply({}, 422)
             self.options_writes.append(deepcopy(body))
@@ -110,18 +134,20 @@ class MovieBackdrops:
             return self.reply({}, 503 if len(self.options_writes) == 1 else 204)
 
 
-class Emby(MovieBackdrops, BASE["Emby"]):
+class Emby(LibraryBackdrops, BASE["Emby"]):
     pass
 
 
-class Jellyfin(MovieBackdrops, BASE["Jellyfin"]):
+class Jellyfin(LibraryBackdrops, BASE["Jellyfin"]):
     pass
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=["emby", "jellyfin"], required=True)
-    is_emby = parser.parse_args().provider == "emby"
+    parser.add_argument("--scope", choices=["movie", "series"], default="movie")
+    args = parser.parse_args()
+    is_emby = args.provider == "emby"
     handler = Emby if is_emby else Jellyfin
     handler.libraries[1].update({"Name": "Fixture Music", "CollectionType": "music"})
     images = [PRIMARY, BACKDROP, LOGO] if is_emby else [PRIMARY, LOGO]
@@ -132,6 +158,19 @@ if __name__ == "__main__":
         {**deepcopy(BASE["MOVIE"]), "ImageFetcherOrder": [BASE["TMDB"], None, BASE["RETIRED"]],
          "ImageOptions": deepcopy(images)},
     ]
+    if args.scope == "series":
+        handler.scope = "Series"
+        handler.libraries[0].update({"ItemId": "fixture+series", "Name": "Fixture Series", "CollectionType": "tvshows"})
+        season, series = handler.libraries[0]["LibraryOptions"]["TypeOptions"]
+        season["Type"] = "Season"
+        season["ImageFetchers"] = [BASE["TMDB"]]
+        series["Type"] = "Series"
+        handler.libraries[0]["LibraryOptions"]["TypeOptions"].append(
+            {"Type": "Episode", "ImageFetchers": [BASE["OMDB"]], "ImageFetcherOrder": ["Episode artwork priority"],
+             "MetadataFetchers": ["Episode metadata"], "MetadataFetcherOrder": [None, "Episode priority"],
+             "ImageOptions": [{"Type": "Backdrop", "Limit": 7, "MinWidth": 960}],
+             "OpaqueEpisode": {"marker": [None, True]}},
+        )
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
-        print(f"MOONFIN_ADMIN_LIBRARY_MOVIE_BACKDROPS_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}{handler.prefix}", flush=True)
+        print(f"MOONFIN_ADMIN_LIBRARY_{args.scope.upper()}_BACKDROPS_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}{handler.prefix}", flush=True)
         server.serve_forever()

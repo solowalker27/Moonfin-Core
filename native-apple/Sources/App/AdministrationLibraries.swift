@@ -111,14 +111,16 @@ enum AdministrationLibraryImageOptionField: String, CaseIterable, Sendable {
 struct AdministrationLibraryBackdropSettings: Sendable {
     let library: AdministrationLibrary
     let canEdit: Bool
+    fileprivate let scope: AdministrationLibraryDownloaderScope
     fileprivate let accountID: String
     fileprivate let fields: [AdministrationLibraryImageOptionField: Data]
     private let limit: Int32
     private let minWidth: Int32
 
-    fileprivate init(_ library: AdministrationLibrary, accountID: String, backdrop: AdministrationLibraryTypeOptions,
-                     defaults: [AdministrationLibraryImageOptionField: Data]) throws {
+    fileprivate init(_ library: AdministrationLibrary, scope: AdministrationLibraryDownloaderScope, accountID: String,
+                     backdrop: AdministrationLibraryTypeOptions, defaults: [AdministrationLibraryImageOptionField: Data]) throws {
         self.library = library
+        self.scope = scope
         self.accountID = accountID
         canEdit = backdrop.hasStoredRow
         fields = try AdministrationConfigurationDocument.fragments(AdministrationLibraryImageOptionField.allCases, in: backdrop.options)
@@ -624,20 +626,21 @@ extension ServerAdministrationClient {
         }
     }
 
-    func movieBackdropSettings(for library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
-        -> AdministrationLibraryBackdropSettings {
-        guard downloaderScope(for: library) == .movie else { throw AdministrationConfigurationError.unsupported }
+    func libraryBackdropSettings(for library: AdministrationLibrary, scope: AdministrationLibraryDownloaderScope,
+                                 isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryBackdropSettings {
+        guard downloaderScope(for: library) == scope else { throw AdministrationConfigurationError.unsupported }
         let document = try await readLibraryOptionsDocument(for: library, isCurrent: isCurrent)
-        let movie = try AdministrationLibraryTypeOptions(.movie, in: document.options)
-        let backdrop = try AdministrationLibraryTypeOptions(type: "Backdrop", arrayKey: "ImageOptions", in: movie.options)
-        let defaults = try await movieBackdropDefaults(isCurrent: isCurrent)
-        return try AdministrationLibraryBackdropSettings(document.library, accountID: currentAccountID, backdrop: backdrop,
+        let type = try AdministrationLibraryTypeOptions(scope, in: document.options)
+        let backdrop = try AdministrationLibraryTypeOptions(type: "Backdrop", arrayKey: "ImageOptions", in: type.options)
+        let defaults = try await libraryBackdropDefaults(scope, isCurrent: isCurrent)
+        return try AdministrationLibraryBackdropSettings(document.library, scope: scope, accountID: currentAccountID, backdrop: backdrop,
                                                          defaults: defaults)
     }
 
-    func saveMovieBackdropSettings(_ selections: [AdministrationLibraryImageOptionField: Int32], from previous: AdministrationLibraryBackdropSettings,
+    func saveLibraryBackdropSettings(_ selections: [AdministrationLibraryImageOptionField: Int32], from previous: AdministrationLibraryBackdropSettings,
                                    isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryBackdropSettings {
-        guard downloaderScope(for: previous.library) == .movie, previous.canEdit else {
+        let scope = previous.scope
+        guard downloaderScope(for: previous.library) == scope, previous.canEdit else {
             throw AdministrationConfigurationError.unsupported
         }
         guard previous.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
@@ -646,14 +649,14 @@ extension ServerAdministrationClient {
 
         let defaults: [AdministrationLibraryImageOptionField: Data]
         do {
-            defaults = try await movieBackdropDefaults(isCurrent: isCurrent)
+            defaults = try await libraryBackdropDefaults(scope, isCurrent: isCurrent)
         } catch AdministrationConfigurationError.unsupported {
             throw AdministrationConfigurationError.changed
         }
         let current = try await readLibraryOptionsDocument(for: previous.library, isCurrent: isCurrent)
-        var movie = try AdministrationLibraryTypeOptions(.movie, in: current.options)
-        var backdrop = try AdministrationLibraryTypeOptions(type: "Backdrop", arrayKey: "ImageOptions", in: movie.options)
-        guard let settings = try? AdministrationLibraryBackdropSettings(current.library, accountID: currentAccountID,
+        var type = try AdministrationLibraryTypeOptions(scope, in: current.options)
+        var backdrop = try AdministrationLibraryTypeOptions(type: "Backdrop", arrayKey: "ImageOptions", in: type.options)
+        guard let settings = try? AdministrationLibraryBackdropSettings(current.library, scope: scope, accountID: currentAccountID,
                                                                         backdrop: backdrop, defaults: defaults), settings.canEdit else {
             throw AdministrationConfigurationError.changed
         }
@@ -661,15 +664,15 @@ extension ServerAdministrationClient {
             return settings
         }
         let requested = try AdministrationConfigurationDocument.fragments(Array(edits.keys), in: backdrop.options)
-        movie.options["ImageOptions"] = try backdrop.replacingStoredRow()
+        type.options["ImageOptions"] = try backdrop.replacingStoredRow()
         var options = current.options
-        options["TypeOptions"] = try movie.replacingStoredRow()
+        options["TypeOptions"] = try type.replacingStoredRow()
         try await submitLibraryOptions(options, for: current.library, isCurrent: isCurrent)
         do {
             let document = try await readLibraryOptionsDocument(for: current.library, isCurrent: isCurrent)
-            let movie = try AdministrationLibraryTypeOptions(.movie, in: document.options)
-            let backdrop = try AdministrationLibraryTypeOptions(type: "Backdrop", arrayKey: "ImageOptions", in: movie.options)
-            let confirmed = try AdministrationLibraryBackdropSettings(document.library, accountID: currentAccountID,
+            let type = try AdministrationLibraryTypeOptions(scope, in: document.options)
+            let backdrop = try AdministrationLibraryTypeOptions(type: "Backdrop", arrayKey: "ImageOptions", in: type.options)
+            let confirmed = try AdministrationLibraryBackdropSettings(document.library, scope: scope, accountID: currentAccountID,
                                                                         backdrop: backdrop, defaults: defaults)
             guard confirmed.canEdit, requested.allSatisfy({ confirmed.fields[$0.key] == $0.value }) else {
                 throw AdministrationLibraryError.backdropSettingsUnconfirmed
@@ -688,7 +691,7 @@ extension ServerAdministrationClient {
         guard downloaderScope(for: library) == .movie else { throw AdministrationConfigurationError.unsupported }
         let document = try await readLibraryOptionsDocument(for: library, isCurrent: isCurrent)
         let movie = try AdministrationLibraryTypeOptions(.movie, in: document.options)
-        let catalog = try await movieImageOptionsCatalog(isCurrent: isCurrent)
+        let catalog = try await libraryImageOptionsCatalog(.movie, isCurrent: isCurrent)
         let advertised = Self.advertisedMovieImageTypes(catalog.types)
         guard !advertised.isEmpty else { throw AdministrationConfigurationError.unsupported }
         return AdministrationMovieImageTypeSettings(document.library, accountID: currentAccountID, movie: movie,
@@ -707,7 +710,7 @@ extension ServerAdministrationClient {
 
         let catalog: (row: [String: Any], types: [String])
         do {
-            catalog = try await movieImageOptionsCatalog(isCurrent: isCurrent)
+            catalog = try await libraryImageOptionsCatalog(.movie, isCurrent: isCurrent)
         } catch AdministrationConfigurationError.unsupported {
             throw AdministrationConfigurationError.changed
         }
@@ -755,18 +758,20 @@ extension ServerAdministrationClient {
         }
     }
 
-    private func movieImageOptionsCatalog(isCurrent: @escaping CurrentScope) async throws -> (row: [String: Any], types: [String]) {
-        let available = try await availableLibraryOptions(type: .movies, isCurrent: isCurrent, cacheControl: "no-store")
-        let movie = try AdministrationLibraryTypeOptions(.movie, in: available)
-        guard let types = movie.options["SupportedImageTypes"] as? [String],
-              let providers = movie.options["ImageFetchers"] as? [[String: Any]], !providers.isEmpty else {
+    private func libraryImageOptionsCatalog(_ scope: AdministrationLibraryDownloaderScope,
+                                            isCurrent: @escaping CurrentScope) async throws -> (row: [String: Any], types: [String]) {
+        let available = try await availableLibraryOptions(type: scope.libraryKind, isCurrent: isCurrent, cacheControl: "no-store")
+        let type = try AdministrationLibraryTypeOptions(scope, in: available)
+        guard let types = type.options["SupportedImageTypes"] as? [String],
+              let providers = type.options["ImageFetchers"] as? [[String: Any]], !providers.isEmpty else {
             throw AdministrationConfigurationError.unsupported
         }
-        return (movie.options, types)
+        return (type.options, types)
     }
 
-    private func movieBackdropDefaults(isCurrent: @escaping CurrentScope) async throws -> [AdministrationLibraryImageOptionField: Data] {
-        let catalog = try await movieImageOptionsCatalog(isCurrent: isCurrent)
+    private func libraryBackdropDefaults(_ scope: AdministrationLibraryDownloaderScope,
+                                         isCurrent: @escaping CurrentScope) async throws -> [AdministrationLibraryImageOptionField: Data] {
+        let catalog = try await libraryImageOptionsCatalog(scope, isCurrent: isCurrent)
         guard catalog.types.contains(where: { $0.utf8.elementsEqual("Backdrop".utf8) }) else {
             throw AdministrationConfigurationError.unsupported
         }

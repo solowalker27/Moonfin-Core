@@ -2055,6 +2055,17 @@ final class ServerAdministrationTests: XCTestCase {
     }
 
     func testMovieBackdropLimitSavesOnlyTheEditedSignedIntegerAndPreservesFreshOptions() async throws {
+        try await verifyLibraryBackdropSave(scope: .movie, collection: "movies")
+    }
+
+    func testSeriesBackdropSaveUsesOnlyTheAuthorizedSeriesRow() async throws {
+        try await verifyLibraryBackdropSave(scope: .series, collection: "tvshows")
+    }
+
+    private func verifyLibraryBackdropSave(scope: AdministrationLibraryDownloaderScope, collection: String) async throws {
+        let type = scope.rawValue
+        let isSeries = scope == .series
+        let id = isSeries ? "series+exact" : "movie+exact"
         for kind in [ServerKind.jellyfin, .emby] {
             let emby = kind == .emby
             let user = emby ? "/media/Users/current" : "/media/Users/Me"
@@ -2070,44 +2081,53 @@ final class ServerAdministrationTests: XCTestCase {
                 let paths = [["Path": "/srv/movie", "NetworkPath": current ? "/fresh" : "/previous"]]
                 let backdrop: [String: Any] = ["Type": "Backdrop", "Limit": posted ? Int(Int32.min) : 3, "MinWidth": current ? 840 : 720,
                     "Future": [NSNull(), current ? 9 : 3]]
-                let movie: [String: Any] = ["Type": "Movie", "ImageOptions": [
+                let configured: [String: Any] = ["Type": type, "ImageOptions": [
                     ["Type": "Primary", "Limit": current ? 6 : 4, "MinWidth": 200], backdrop,
                     ["Type": "Logo", "Limit": 1, "MinWidth": 0, "Future": true],
                 ], "ImageFetchers": ["Movie Art"], "ImageFetcherOrder": ["", NSNull(), "Movie Art"],
                     "MetadataFetchers": ["Movie Metadata"], "MetadataFetcherOrder": [NSNull(), "Movie Metadata"]]
-                let trailer: [String: Any] = ["Type": "Trailer", "ImageOptions": [["Type": "Backdrop", "Limit": 2, "MinWidth": 1280]],
+                let sibling: [String: Any] = ["Type": isSeries ? "Season" : "Trailer", "ImageOptions": [["Type": "Backdrop", "Limit": 2, "MinWidth": 1280]],
                     "ImageFetchers": ["Trailer Art"], "Future": [true, NSNull()]]
-                let options: [String: Any] = ["PathInfos": paths, "TypeOptions": [trailer, movie], "Future": ["retain": [2, 1]]]
+                let episode: [String: Any] = ["Type": "Episode", "ImageOptions": [[
+                    "Type": "Backdrop", "Limit": 8, "MinWidth": current ? 590 : 480,
+                ]], "ImageFetchers": ["Episode Art"], "ImageFetcherOrder": [NSNull(), true], "Future": [false, 3]]
+                let storedRows = isSeries ? [sibling, configured, episode] : [sibling, configured]
+                let options: [String: Any] = ["PathInfos": paths, "TypeOptions": storedRows, "Future": ["retain": [2, 1]]]
                 switch (request.httpMethod, request.url?.path) {
                 case ("GET", user): return Self.adminPolicy
                 case ("GET", catalog):
                     let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
                     XCTAssertEqual(query, [
                         URLQueryItem(name: emby ? "IsNewLibrary" : "isNewLibrary", value: "false"),
-                        URLQueryItem(name: emby ? "LibraryContentType" : "libraryContentType", value: "movies"),
+                        URLQueryItem(name: emby ? "LibraryContentType" : "libraryContentType", value: collection),
                     ])
                     XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
-                    return Data(#"{"TypeOptions":[{"Type":"Movie","ImageFetchers":[{"Name":"Movie Art"}],"SupportedImageTypes":["Primary","Backdrop"],"DefaultImageOptions":[{"Type":"Backdrop","Limit":1,"MinWidth":1280}]}]}"#.utf8)
+                    return Data("""
+                        {"TypeOptions":[{"Type":"Season","SupportedImageTypes":["Backdrop"],
+                        "ImageFetchers":[{"Name":"Season Art"}],"DefaultImageOptions":[{"Type":"Backdrop","Limit":9,"MinWidth":640}]},
+                        {"Type":"\(type)","ImageFetchers":[{"Name":"Artwork"}],"SupportedImageTypes":["Primary","Backdrop"],
+                        "DefaultImageOptions":[{"Type":"Backdrop","Limit":1,"MinWidth":1280}]}]}
+                        """.utf8)
                 case ("GET", inventory):
-                    let row: [String: Any] = ["ItemId": "movie+exact", "Name": "Films", "CollectionType": "movies",
+                    let row: [String: Any] = ["ItemId": id, "Name": "Media", "CollectionType": collection,
                         "Locations": ["/srv/movie"], "LibraryOptions": options]
                     return try JSONSerialization.data(withJSONObject: emby ? ["Items": [row], "TotalRecordCount": 1] as Any : [row])
                 case ("POST", write):
                     let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary)
-                    XCTAssertEqual(body, ["Id": "movie+exact", "LibraryOptions": options] as NSDictionary)
+                    XCTAssertEqual(body, ["Id": id, "LibraryOptions": options] as NSDictionary)
                     XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
                     throw URLError(.timedOut)
                 default: throw MediaServerError.invalidResponse
                 }
             }
             let rows = try await client.managedLibraries()
-            let initial = try await client.movieBackdropSettings(for: XCTUnwrap(rows.first), isCurrent: { true })
+            let initial = try await client.libraryBackdropSettings(for: XCTUnwrap(rows.first), scope: scope, isCurrent: { true })
             XCTAssertTrue(initial.canEdit)
             XCTAssertEqual(initial.value(.limit), 3)
             XCTAssertEqual(initial.value(.minWidth), 720)
-            let unchanged = try await client.saveMovieBackdropSettings([.limit: 3], from: initial, isCurrent: { true })
+            let unchanged = try await client.saveLibraryBackdropSettings([.limit: 3], from: initial, isCurrent: { true })
             XCTAssertEqual(unchanged.value(.limit), 3)
-            let confirmed = try await client.saveMovieBackdropSettings([.limit: .min], from: initial, isCurrent: { true })
+            let confirmed = try await client.saveLibraryBackdropSettings([.limit: .min], from: initial, isCurrent: { true })
             XCTAssertEqual(confirmed.value(.limit), Int32.min)
             XCTAssertEqual(confirmed.value(.minWidth), 840)
             let calls = await trace.paths.filter { !$0.hasSuffix(user) }
@@ -2150,7 +2170,7 @@ final class ServerAdministrationTests: XCTestCase {
             }
             let rows = try await client.managedLibraries()
             do {
-                let settings = try await client.movieBackdropSettings(for: XCTUnwrap(rows.first), isCurrent: { true })
+                let settings = try await client.libraryBackdropSettings(for: XCTUnwrap(rows.first), scope: .movie, isCurrent: { true })
                 if scenario == "stored zero" {
                     XCTAssertTrue(settings.canEdit)
                     XCTAssertEqual(settings.value(.limit), 0)
@@ -2160,7 +2180,7 @@ final class ServerAdministrationTests: XCTestCase {
                     XCTAssertFalse(settings.canEdit)
                     XCTAssertEqual(settings.value(.limit), 1)
                     XCTAssertEqual(settings.value(.minWidth), 1280)
-                    _ = try await client.saveMovieBackdropSettings([.limit: 2], from: settings, isCurrent: { true })
+                    _ = try await client.saveLibraryBackdropSettings([.limit: 2], from: settings, isCurrent: { true })
                     XCTFail("The inherited Backdrop row must remain read-only.")
                 }
             } catch AdministrationConfigurationError.unsupported {
@@ -2205,9 +2225,9 @@ final class ServerAdministrationTests: XCTestCase {
                 }
             }
             let rows = try await client.managedLibraries()
-            let initial = try await client.movieBackdropSettings(for: XCTUnwrap(rows.first), isCurrent: { true })
+            let initial = try await client.libraryBackdropSettings(for: XCTUnwrap(rows.first), scope: .movie, isCurrent: { true })
             do {
-                _ = try await client.saveMovieBackdropSettings([.limit: -1], from: initial, isCurrent: { scenario != "scope" })
+                _ = try await client.saveLibraryBackdropSettings([.limit: -1], from: initial, isCurrent: { scenario != "scope" })
                 XCTFail("A stale or unauthorized backdrop edit should have been rejected.")
             } catch AdministrationConfigurationError.changed {
                 XCTAssertTrue(["capability", "selected value", "missing row"].contains(scenario))
@@ -2218,6 +2238,70 @@ final class ServerAdministrationTests: XCTestCase {
             }
             let calls = await trace.paths
             XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") }, scenario)
+        }
+    }
+
+    func testSeriesBackdropDoesNotBorrowChildOffersOrReplaceInheritedRows() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let catalog = "/media/Libraries/AvailableOptions"
+        for scenario in ["child", "other collection", "inherited", "malformed", "Series alias", "no Series offer", "retired offer", "role"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let catalogs = calls.filter { $0 == "GET \(catalog)" }.count
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if scenario == "role" && catalogs > 0 {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", catalog):
+                    let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
+                    XCTAssertEqual(query?.first { $0.name == "libraryContentType" }?.value, "tvshows")
+                    let types = scenario == "no Series offer" || (scenario == "retired offer" && catalogs > 1)
+                        ? ["Primary"] : ["Primary", "Backdrop"]
+                    let primary: [String: Any] = ["Type": "Series", "ImageFetchers": [["Name": "Series Art"]], "SupportedImageTypes": types,
+                        "DefaultImageOptions": [["Type": "Backdrop", "Limit": 1, "MinWidth": 1280]]]
+                    let child: [String: Any] = ["Type": "Season", "ImageFetchers": [["Name": "Season Art"]], "SupportedImageTypes": ["Backdrop"],
+                        "DefaultImageOptions": [["Type": "Backdrop", "Limit": 9, "MinWidth": 640]]]
+                    return try JSONSerialization.data(withJSONObject: ["TypeOptions": [child, primary]])
+                case ("GET", inventory):
+                    let edition = scenario == "Series alias" ? "series" : "Series"
+                    let collection = scenario == "other collection" ? "movies" : "tvshows"
+                    let series: [String: Any] = ["Type": edition, "ImageOptions": [
+                        ["Type": "Backdrop", "Limit": 4, "MinWidth": scenario == "malformed" ? NSNull() as Any : 720],
+                    ]]
+                    let season: [String: Any] = ["Type": "Season", "ImageOptions": [["Type": "Backdrop", "Limit": 9, "MinWidth": 640]]]
+                    let options: [String: Any] = ["PathInfos": [["Path": "/srv/show"]],
+                        "TypeOptions": scenario == "inherited" ? [season] : [season, series]]
+                    return try JSONSerialization.data(withJSONObject: [["ItemId": "exact+series", "Name": "Shows",
+                        "Locations": ["/srv/show"], "CollectionType": collection, "LibraryOptions": options]])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let rows = try await client.managedLibraries()
+            do {
+                let settings = try await client.libraryBackdropSettings(for: XCTUnwrap(rows.first),
+                    scope: scenario == "child" ? .season : .series, isCurrent: { true })
+                if scenario == "inherited" {
+                    XCTAssertFalse(settings.canEdit)
+                    XCTAssertEqual(settings.value(.limit), 1)
+                    XCTAssertEqual(settings.value(.minWidth), 1280)
+                }
+                _ = try await client.saveLibraryBackdropSettings([.limit: -1], from: settings, isCurrent: { true })
+                XCTFail("A child, inherited, stale or denied backdrop edit must never write.")
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertTrue(["child", "other collection", "inherited", "malformed", "no Series offer"].contains(scenario))
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["Series alias", "retired offer"].contains(scenario))
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role")
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains(where: { $0.hasPrefix("POST ") }), scenario)
+            if scenario == "child" || scenario == "other collection" {
+                XCTAssertFalse(calls.contains("GET \(catalog)"), scenario)
+            }
         }
     }
 

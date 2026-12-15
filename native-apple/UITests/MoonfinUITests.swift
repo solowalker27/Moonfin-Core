@@ -2639,12 +2639,24 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
 
     @MainActor
     func testMovieBackdropFieldsValidateSignedIntegersAndSaveOnlyTheSelectedValues() async throws {
+        try await verifyLibraryBackdropSettings(scope: "Movie", id: "fixture+movies")
+    }
+
+    @MainActor
+    func testSeriesBackdropFieldsUseOnlyTheSelectedSeriesConfiguration() async throws {
+        try await verifyLibraryBackdropSettings(scope: "Series", id: "fixture+series")
+    }
+
+    @MainActor
+    private func verifyLibraryBackdropSettings(scope: String, id: String) async throws {
         let environment = ProcessInfo.processInfo.environment
-        guard let raw = environment["MOONFIN_ADMIN_LIBRARY_MOVIE_BACKDROPS_FIXTURE_URL"],
+        let series = scope == "Series"
+        let prefix = "MOONFIN_ADMIN_LIBRARY_\(scope.uppercased())_BACKDROPS"
+        guard let raw = environment["\(prefix)_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
-            throw XCTSkip("Run with the disposable Movie backdrop settings fixture.")
+            throw XCTSkip("Run with the disposable \(scope) backdrop settings fixture.")
         }
-        let emby = environment["MOONFIN_ADMIN_LIBRARY_MOVIE_BACKDROPS_PROVIDER"] == "emby"
+        let emby = environment["\(prefix)_PROVIDER"] == "emby"
         let group = "admin.library.backdrops"
 
         struct Options: Decodable, Equatable {
@@ -2697,7 +2709,7 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
             let libraries: [Library]
         }
         func request(_ action: String) async throws -> Data {
-            let route = fixture.appendingPathComponent("library-movie-backdrops-fixture/\(action)")
+            let route = fixture.appendingPathComponent("library-\(scope.lowercased())-backdrops-fixture/\(action)")
             let (data, response) = try await URLSession.shared.data(from: route)
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
             return data
@@ -2720,12 +2732,22 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         openAdmin(in: app)
         tap(app.buttons["Manage Libraries"].firstMatch, in: app)
         XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
-        tap(app.buttons.containing(.staticText, identifier: "Fixture Movies").firstMatch, in: app)
+        tap(app.buttons.containing(.staticText, identifier: series ? "Fixture Series" : "Fixture Movies").firstMatch, in: app)
         tap(app.buttons["admin.library.artworkFetchers"].firstMatch, in: app)
-        XCTAssertTrue(app.navigationBars["Movie Artwork Downloaders"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["\(scope) Artwork Downloaders"].waitForExistence(timeout: 10))
         let entry = app.buttons[group].firstMatch
         guard entry.waitForExistence(timeout: 10) else {
-            return XCTFail("Movie artwork should offer the separate authorized Backdrop Settings editor.")
+            return XCTFail("\(scope) artwork should offer the separate authorized Backdrop Settings editor.")
+        }
+        if series {
+            let picker = app.segmentedControls["admin.library.artworkFetchers.scope"]
+            for child in ["Season", "Episode"] {
+                tap(picker.buttons[child], in: app)
+                XCTAssertTrue(app.navigationBars["\(child) Artwork Downloaders"].waitForExistence(timeout: 10))
+                XCTAssertFalse(entry.exists)
+            }
+            tap(picker.buttons["Series"], in: app)
+            XCTAssertTrue(app.navigationBars["Series Artwork Downloaders"].waitForExistence(timeout: 10))
         }
         tap(entry, in: app)
         XCTAssertTrue(app.navigationBars["Backdrop Settings"].waitForExistence(timeout: 10))
@@ -2746,7 +2768,7 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
             XCTAssertEqual(width.value as? String, "1280")
             XCTAssertFalse(limit.isEnabled || width.isEnabled || save.isEnabled)
             let defaults = try await state()
-            XCTAssertNil(defaults.libraries.first?.options.row("Movie")?.image("Backdrop"))
+            XCTAssertNil(defaults.libraries.first?.options.row(scope)?.image("Backdrop"))
             XCTAssertTrue(defaults.posts.isEmpty)
             _ = try await request("configure")
             tap(reload, in: app)
@@ -2788,17 +2810,20 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         XCTAssertEqual(first.events, initial.events + ["catalog", "read", "post", "read"])
         XCTAssertEqual(first.posts.count, 1)
         let captured = try XCTUnwrap(first.posts.first)
-        let movie = try XCTUnwrap(captured.options.row("Movie"))
-        XCTAssertEqual(captured.id, "fixture+movies")
-        XCTAssertEqual(movie.images.map(\.type), ["Primary", "Backdrop", "Logo"])
-        XCTAssertEqual(movie.image("Backdrop"), Options.Row.Image(type: "Backdrop", limit: -2147483648, width: 840))
-        XCTAssertEqual(movie.image("Primary")?.limit, 6)
-        XCTAssertEqual(movie.image("Logo"), initial.libraries.first?.options.row("Movie")?.image("Logo"))
-        XCTAssertEqual(movie.artwork.last, "Fresh artwork provider")
-        XCTAssertEqual(movie.artworkOrder.first, "Fresh artwork priority")
-        XCTAssertEqual(movie.metadata.last, "Fresh metadata provider")
-        XCTAssertEqual(movie.metadataOrder.first, "Fresh metadata priority")
-        XCTAssertEqual(captured.options.row("Trailer"), initial.libraries.first?.options.row("Trailer"))
+        let configured = try XCTUnwrap(captured.options.row(scope))
+        XCTAssertEqual(captured.id, id)
+        XCTAssertEqual(configured.images.map(\.type), ["Primary", "Backdrop", "Logo"])
+        XCTAssertEqual(configured.image("Backdrop"), Options.Row.Image(type: "Backdrop", limit: -2147483648, width: 840))
+        XCTAssertEqual(configured.image("Primary")?.limit, 6)
+        XCTAssertEqual(configured.image("Logo"), initial.libraries.first?.options.row(scope)?.image("Logo"))
+        XCTAssertEqual(configured.artwork.last, "Fresh artwork provider")
+        XCTAssertEqual(configured.artworkOrder.first, "Fresh artwork priority")
+        XCTAssertEqual(configured.metadata.last, "Fresh metadata provider")
+        XCTAssertEqual(configured.metadataOrder.first, "Fresh metadata priority")
+        for sibling in series ? ["Season", "Episode"] : ["Trailer"] {
+            let original = try XCTUnwrap(initial.libraries.first?.options.row(sibling))
+            XCTAssertEqual(captured.options.row(sibling), original)
+        }
         XCTAssertEqual(captured.options.paths.first?.network, "/fixtures/fresh")
         XCTAssertEqual(captured.options.interval, 17)
         XCTAssertEqual(first.libraries.last, initial.libraries.last)
@@ -2809,11 +2834,11 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         let second = try await state()
         XCTAssertEqual(second.events, first.events + ["catalog", "read", "post", "read"])
         XCTAssertEqual(second.posts.count, 2)
-        let secondMovie = try XCTUnwrap(second.posts.last?.options.row("Movie"))
-        XCTAssertEqual(secondMovie.image("Backdrop"), Options.Row.Image(type: "Backdrop", limit: -2147483648, width: 0))
-        XCTAssertEqual(secondMovie.images.filter { $0.type != "Backdrop" }, movie.images.filter { $0.type != "Backdrop" })
-        XCTAssertEqual(secondMovie.artworkOrder, movie.artworkOrder)
-        XCTAssertEqual(secondMovie.metadataOrder, movie.metadataOrder)
+        let confirmed = try XCTUnwrap(second.posts.last?.options.row(scope))
+        XCTAssertEqual(confirmed.image("Backdrop"), Options.Row.Image(type: "Backdrop", limit: -2147483648, width: 0))
+        XCTAssertEqual(confirmed.images.filter { $0.type != "Backdrop" }, configured.images.filter { $0.type != "Backdrop" })
+        XCTAssertEqual(confirmed.artworkOrder, configured.artworkOrder)
+        XCTAssertEqual(confirmed.metadataOrder, configured.metadataOrder)
 
         enter("960", into: width)
         _ = try await request("stale")

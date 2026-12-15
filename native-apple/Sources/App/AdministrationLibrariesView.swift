@@ -984,7 +984,7 @@ private struct AdministrationMovieImageTypesView: View {
     }
 }
 
-private struct AdministrationMovieBackdropSettingsView: View {
+private struct AdministrationLibraryBackdropSettingsView: View {
     private typealias Field = AdministrationLibraryImageOptionField
 
     private enum Issue {
@@ -1012,6 +1012,7 @@ private struct AdministrationMovieBackdropSettingsView: View {
 
     let client: ServerAdministrationClient
     let library: AdministrationLibrary
+    let scope: AdministrationLibraryDownloaderScope
     let isCurrent: ServerAdministrationClient.CurrentScope
     let updated: (AdministrationLibrary) -> Void
 
@@ -1127,7 +1128,7 @@ private struct AdministrationMovieBackdropSettingsView: View {
         focused = nil
         saved = false
         do {
-            let loaded = try await client.movieBackdropSettings(for: library, isCurrent: isCurrent)
+            let loaded = try await client.libraryBackdropSettings(for: library, scope: scope, isCurrent: isCurrent)
             guard !Task.isCancelled, isCurrent() else { return }
             present(loaded)
             updated(loaded.library)
@@ -1147,7 +1148,7 @@ private struct AdministrationMovieBackdropSettingsView: View {
         saving = Task {
             defer { saving = nil }
             do {
-                let confirmed = try await client.saveMovieBackdropSettings(changes, from: original, isCurrent: isCurrent)
+                let confirmed = try await client.saveLibraryBackdropSettings(changes, from: original, isCurrent: isCurrent)
                 guard !Task.isCancelled, isCurrent() else { return }
                 present(confirmed)
                 updated(confirmed.library)
@@ -1353,15 +1354,17 @@ private struct AdministrationLibraryDownloadersView: View {
                     }
                     .disabled(!original.canEdit || saving != nil || issue != nil)
 
-                    if kind == .artwork && scope == .movie {
+                    if kind == .artwork && (scope == .movie || scope == .series) {
                         NavigationLink {
-                            AdministrationMovieBackdropSettingsView(client: client, library: original.library,
-                                                                     isCurrent: isCurrent, updated: updated)
+                            AdministrationLibraryBackdropSettingsView(client: client, library: original.library, scope: scope,
+                                                                       isCurrent: { [isCurrent] in isCurrent() }, updated: updated)
                         } label: {
                             Label("Backdrop Settings", systemImage: "photo.on.rectangle.angled")
                         }
                         .disabled(hasEdits || saving != nil || issue != nil)
                         .accessibilityIdentifier("admin.library.backdrops")
+                    }
+                    if kind == .artwork && scope == .movie {
                         NavigationLink {
                             AdministrationMovieImageTypesView(client: client, library: original.library,
                                                                isCurrent: { [isCurrent] in isCurrent() }, updated: updated)
