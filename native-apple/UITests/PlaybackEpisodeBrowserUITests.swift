@@ -661,25 +661,48 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
     }
 
     func testStockPlexNextUpKeepsExplicitPrimarySubtitlesOffAndCarriesAudio() async throws {
-        try await verifyStockPlexNextUpSubtitles(turnsOff: true)
+        try await verifyStockPlexNextUpSubtitles(.off)
     }
 
     func testStockPlexNextUpRendersTheSuccessorsSavedDefaultWhenSubtitlesAreUntouched() async throws {
-        try await verifyStockPlexNextUpSubtitles(turnsOff: false)
+        try await verifyStockPlexNextUpSubtitles(.untouched)
     }
 
-    private func verifyStockPlexNextUpSubtitles(turnsOff: Bool) async throws {
-        let address = try fixture("MOONFIN_STOCK_PLEX_NEXT_UP_SUBTITLE_OFF_URL")
+    func testStockPlexNextUpRendersTheChosenSRTAndSkipsTheForcedOption() async throws {
+        try await verifyStockPlexNextUpSubtitles(.named, fixture: "MOONFIN_STOCK_PLEX_NEXT_UP_SRT_URL")
+    }
+
+    func testStockPlexNextUpKeepsTheSavedSRTWhenTheFullChoiceIsAmbiguous() async throws {
+        try await verifyStockPlexNextUpSubtitles(.ambiguous, fixture: "MOONFIN_STOCK_PLEX_NEXT_UP_AMBIGUOUS_SRT_URL")
+    }
+
+    private enum StockNextUpSubtitles: Equatable {
+        case off, untouched, named, ambiguous
+
+        var choosesNamedTrack: Bool { self == .named || self == .ambiguous }
+    }
+
+    private func verifyStockPlexNextUpSubtitles(_ selection: StockNextUpSubtitles,
+                                                fixture name: String = "MOONFIN_STOCK_PLEX_NEXT_UP_SUBTITLE_OFF_URL") async throws {
+        let address = try fixture(name)
         let (app, first, next) = try await startStockPlexNextUp(at: address, choosingJapanese: true) { app, original in
-            let cue = try XCTUnwrap(original.cue)
-            self.expectCaption(cue, in: app)
-            if turnsOff {
-                let subtitles = app.buttons["playback.externalSubtitles"]
+            self.expectCaption(try XCTUnwrap(original.cue), in: app)
+            let subtitles = app.buttons["playback.externalSubtitles"]
+            switch selection {
+            case .off:
                 let off = app.buttons["Off"].firstMatch
                 self.openPlayerControl(subtitles, revealing: off, in: app)
                 self.tap(off)
                 self.expectValue("Off", on: subtitles)
                 XCTAssertTrue(app.staticTexts["playback.subtitleText"].waitForNonExistence(timeout: 5))
+            case .named, .ambiguous:
+                let chosen = try XCTUnwrap(original.alternates?.first { !$0.forced })
+                let choice = app.buttons[chosen.title].firstMatch
+                self.openPlayerControl(subtitles, revealing: choice, in: app)
+                self.tap(choice)
+                self.expectCaption(try XCTUnwrap(chosen.cue), in: app)
+            case .untouched:
+                break
             }
         }
         defer { app.terminate() }
@@ -692,7 +715,12 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let firstCaption = try XCTUnwrap(first.caption)
         let successorCaption = try XCTUnwrap(next.caption)
         XCTAssertNotEqual(firstCaption, successorCaption)
-        XCTAssertEqual(Set(waiting.filter { $0.event == "caption" }.map(\.item)), [firstCaption])
+        var expectedCaptions = Set([firstCaption])
+        if selection.choosesNamedTrack {
+            let chosen = try XCTUnwrap(first.alternates?.first { !$0.forced })
+            expectedCaptions.insert(chosen.route)
+        }
+        XCTAssertEqual(Set(waiting.filter { $0.event == "caption" }.map(\.item)), expectedCaptions)
         XCTAssertFalse(waiting.contains { $0.event == "stopped" && $0.item == first.id })
         XCTAssertFalse(waiting.contains { $0.event == "part" && $0.item == next.part })
         try await markStockNextUp(at: address, path: "fixture/next-up-release-stop")
@@ -702,16 +730,36 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try assertOneStockSuccessor(started, after: first, next: next, originalDuration: 96_000)
         expectValue("Japanese", on: app.buttons["playback.audioTracks"])
         let subtitles = app.buttons["playback.externalSubtitles"]
-        if turnsOff {
+        let fullChoices = next.alternates?.filter { !$0.forced } ?? []
+        switch selection {
+        case .off:
             expectValue("Off", on: subtitles)
             XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists)
-        } else {
+        case .named:
+            XCTAssertEqual(fullChoices.count, 1)
+            XCTAssertEqual(next.alternates?.filter(\.forced).count, 1)
+            let chosen = try XCTUnwrap(fullChoices.first)
+            expectValue(chosen.title, on: subtitles)
+            expectCaption(try XCTUnwrap(chosen.cue), in: app)
+            expectedCaptions.insert(chosen.route)
+        case .ambiguous, .untouched:
+            if selection == .ambiguous {
+                XCTAssertEqual(fullChoices.count, 2)
+                XCTAssertEqual(Set(fullChoices.map(\.title)).count, 1)
+                XCTAssertEqual(next.alternates?.filter(\.forced).count, 1)
+            }
             expectValue("English", on: subtitles)
             expectCaption(try XCTUnwrap(next.cue), in: app)
+            expectedCaptions.insert(successorCaption)
+        }
+        if selection.choosesNamedTrack {
+            let proof = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            proof.name = selection == .named ? "Plex Next Up chosen full SRT" : "Plex Next Up saved SRT fallback"
+            proof.lifetime = .keepAlways
+            add(proof)
         }
         let completed = try await stockNextUpState(at: address)
-        let expectedCaptions = turnsOff ? [firstCaption] : [firstCaption, successorCaption]
-        XCTAssertEqual(Set(completed.filter { $0.event == "caption" }.map(\.item)), Set(expectedCaptions))
+        XCTAssertEqual(Set(completed.filter { $0.event == "caption" }.map(\.item)), expectedCaptions)
         XCTAssertFalse(completed.contains { $0.event == "preference-write" })
     }
 

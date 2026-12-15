@@ -2692,7 +2692,7 @@ final class NativePlayerSession {
         finishedPlexNextUpFile = verifiedPlexNextUpFile
         if finishedPlexNextUpFile != nil {
             var tracks = episodeTrackSelection
-            if tracks.subtitle != .off { tracks.subtitle = nil }
+            if case .plexEmbedded = tracks.subtitle { tracks.subtitle = nil }
             finishedPlexNextUpTracks = tracks.isEmpty ? nil : tracks
         }
         isFinished = true

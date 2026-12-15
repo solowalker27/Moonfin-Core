@@ -282,12 +282,16 @@ def main():
                         help="Allow time for native audio selection before Next Up, optionally with two matching target tracks.")
     parser.add_argument("--next-up-subtitle-default", action="store_true",
                         help="Seed a visible selected English SRT on both Next Up episodes.")
+    parser.add_argument("--next-up-subtitles", choices=("chosen", "ambiguous", "unavailable"),
+                        help="Add named and forced stock SRT choices to Next Up, with optional fallback cases.")
     args = parser.parse_args()
-    if args.next_up_subtitle_default and not args.next_up:
-        parser.error("--next-up-subtitle-default requires --next-up")
+    if (args.next_up_subtitle_default or args.next_up_subtitles) and not args.next_up:
+        parser.error("Next Up subtitle options require --next-up")
     if args.next_up_audio and not args.next_up:
         parser.error("--next-up-audio requires --next-up")
-    opening_duration = 96 if args.next_up_audio else 86
+    opening_duration = 96 if args.next_up_audio or args.next_up_subtitles else 86
+    subtitle_carry = args.carry_subtitles or args.next_up_subtitles
+    selected_srt = args.subtitle_off or args.next_up_subtitle_default or subtitle_carry
     uses_episode_tracks = args.carry_audio or args.ambiguous_audio or args.subtitle_off or args.carry_subtitles or args.carry_embedded or args.next_up
     with tempfile.TemporaryDirectory(prefix="moonfin-plex-episode-stock-") as temp:
         root = Path(temp)
@@ -321,13 +325,13 @@ def main():
                 duration = 180 if args.carry_embedded else opening_duration if args.next_up and season == 1 else 120
                 create_episode_audio(output, color, tracks, embedded, duration=duration)
                 captions = {}
-                if args.subtitle_off or args.carry_subtitles or args.next_up_subtitle_default:
+                if selected_srt:
                     captions["en"] = EPISODE_CUES[season]
-                if args.carry_subtitles:
+                if subtitle_carry:
                     captions["ja"] = CHOSEN_CUES[season]
                     if season == 2:
                         captions["ja.forced"] = "Forced Japanese caption from the picked episode"
-                        if args.carry_subtitles == "ambiguous":
+                        if subtitle_carry == "ambiguous":
                             captions["jpn"] = "Second full Japanese caption from the picked episode"
                 for language, cue in captions.items():
                     output.with_suffix(f".{language}.srt").write_text(f"1\n00:00:00,100 --> 00:01:58,000\n{cue}\n")
@@ -392,9 +396,9 @@ def main():
                     detail = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
                     part = detail["Media"][0]["Part"][0]
                     record = {"id": str(episode), "season": str(season_id), "part": str(part["id"])}
-                    if args.subtitle_off or args.carry_subtitles or args.next_up_subtitle_default:
-                        record.update(fixture_captions(upstream, episode, part, season["index"], args.carry_subtitles))
-                        if season["index"] == 2 and args.carry_subtitles == "unavailable":
+                    if selected_srt:
+                        record.update(fixture_captions(upstream, episode, part, season["index"], subtitle_carry))
+                        if season["index"] == 2 and subtitle_carry == "unavailable":
                             unavailable_caption = next(track["route"] for track in record["alternates"] if not track["forced"])
                     if args.next_up and season["index"] == 1:
                         bookmark = 70_000
