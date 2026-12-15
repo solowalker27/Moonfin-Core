@@ -34,7 +34,8 @@ class Fixture(DVR["Fixture"]):
             query = parse_qs(route.query)
             if not self.authenticated() or query.get("UserId") != ["viewer"]:
                 return self.reply(401)
-            recordings = [] if query.get("IsMovie") == ["true"] else self.server.recordings
+            typed = ("IsSeries", "IsMovie", "IsSports", "IsKids")
+            recordings = [] if any(query.get(flag) == ["true"] for flag in typed) else self.server.recordings
             return self.reply(200, {"Items": recordings})
         if route.path == ROUTE + "/Incomplete":
             if not self.moonbase_auth():

@@ -143,8 +143,13 @@ struct LiveTVSavedRecordingsView: View {
             let first = try await client.recordings(in: firstShelf)
             guard !Task.isCancelled, scope == expected, loadRevision == revision else { return }
             var sections = [RecordingSection(id: firstShelf, recordings: first)]
-            if !showsAllRecordings, let movies = try? await client.recordings(in: .movies) {
-                sections.append(RecordingSection(id: .movies, recordings: movies))
+            if !showsAllRecordings {
+                async let series = recordingSection(in: .series)
+                async let movies = recordingSection(in: .movies)
+                async let sports = recordingSection(in: .sports)
+                async let kids = recordingSection(in: .kids)
+                let categories = await [series, movies, sports, kids]
+                sections.append(contentsOf: categories)
             }
             guard !Task.isCancelled, scope == expected, loadRevision == revision else { return }
             collection = Collection(scope: expected, sections: sections)
@@ -154,6 +159,11 @@ struct LiveTVSavedRecordingsView: View {
             guard !Task.isCancelled, scope == expected, loadRevision == revision else { return }
             loadedError = error.localizedDescription
         }
+    }
+
+    private func recordingSection(in shelf: LiveTVRecordingShelf) async -> RecordingSection {
+        let recordings = (try? await client.recordings(in: shelf)) ?? []
+        return RecordingSection(id: shelf, recordings: recordings)
     }
 
     private func loadIncomplete() async {

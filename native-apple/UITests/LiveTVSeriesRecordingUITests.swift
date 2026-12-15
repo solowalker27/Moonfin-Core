@@ -165,7 +165,7 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
         XCTAssertTrue(badge.waitForExistence(timeout: 8))
 
         let unopened = try await savedRecordingsFixtureState(at: url)
-        XCTAssertEqual(unopened.collections.sorted(), ["movies", "recent"])
+        XCTAssertEqual(unopened.collections.sorted(), ["kids", "movies", "recent", "series", "sports"])
         XCTAssertTrue(unopened.negotiations.isEmpty)
 
         tap(app.buttons["All Recordings"])
@@ -190,14 +190,92 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
         XCTAssertTrue(denied.negotiations.isEmpty)
         XCTAssertTrue(denied.streams.isEmpty)
 
-        tap(movie)
+        try await playSavedRecording(movie, id: movieID, in: app, at: url)
+        XCTAssertTrue(movie.waitForExistence(timeout: 8))
+        XCTAssertTrue(moviesHeading.exists)
+        XCTAssertTrue(badge.exists)
+
+        let final = try await savedRecordingsFixtureState(at: url)
+        XCTAssertEqual(final.collections.sorted(), ["all", "kids", "movies", "recent", "series", "sports"])
+        XCTAssertEqual(final.details, [refusedID, replacementID, movieID])
+        XCTAssertEqual(final.negotiations, [movieID])
+        XCTAssertTrue(final.invalidReads.isEmpty)
+        XCTAssertTrue(final.invalidWrites.isEmpty)
+    }
+
+    @MainActor
+    func testSavedRecordingsShowsTypedSeriesSportsAndKidsAndPlaysTheirOwnItems() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_DVR_SAVED_CATEGORIES"] == "YES",
+              let address = environment["MOONFIN_DVR_SAVED_SHELVES_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let provider = environment["MOONFIN_DVR_SAVED_SHELVES_PROVIDER"] else {
+            throw XCTSkip("Run with the authenticated Series, Sports and Kids recordings fixture.")
+        }
+        continueAfterFailure = false
+        let categories = [
+            (heading: "TV Series", title: "Recorded Series Episode", id: provider == "Emby" ? "56" : "aaaa0000000000000000000000000006"),
+            (heading: "Sports", title: "Recorded Sports Event", id: provider == "Emby" ? "57" : "aaaa0000000000000000000000000007"),
+            (heading: "Kids", title: "Recorded Kids Program", id: provider == "Emby" ? "58" : "aaaa0000000000000000000000000008"),
+        ]
+        let app = signIn(provider: provider, address: address)
+        openLiveTV(in: app)
+        tap(app.buttons["Recordings"])
+        XCTAssertTrue(app.navigationBars["Recordings"].waitForExistence(timeout: 10))
+        let recent = app.staticTexts["Recent Recordings"]
+        let series = app.staticTexts["TV Series"]
+        let movies = app.staticTexts["Movies"]
+        XCTAssertTrue(recent.waitForExistence(timeout: 8))
+        XCTAssertTrue(series.waitForExistence(timeout: 8), "The typed TV Series shelf is missing.")
+        XCTAssertTrue(movies.exists)
+        XCTAssertLessThan(recent.frame.midY, series.frame.midY)
+        XCTAssertLessThan(series.frame.midY, movies.frame.midY)
+
+        let before = try await savedRecordingsFixtureState(at: url)
+        XCTAssertEqual(before.collections.sorted(), ["kids", "movies", "recent", "series", "sports"])
+        XCTAssertTrue(before.details.isEmpty)
+        XCTAssertTrue(before.negotiations.isEmpty)
+        XCTAssertTrue(before.streams.isEmpty)
+
+        for category in categories {
+            let title = app.buttons[category.title]
+            for _ in 0..<6 where !title.isHittable { app.swipeUp() }
+            let heading = app.staticTexts[category.heading]
+            XCTAssertTrue(heading.exists)
+            XCTAssertTrue(title.isHittable, app.debugDescription)
+            XCTAssertLessThan(heading.frame.midY, title.frame.midY)
+            if category.heading == "TV Series" {
+                let badge = app.descendants(matching: .any)["dvr.incomplete.badge." + category.id].firstMatch
+                XCTAssertTrue(badge.waitForExistence(timeout: 8))
+                XCTAssertTrue(app.buttons["dvr.incomplete.options." + category.id].waitForExistence(timeout: 8))
+            }
+            try await playSavedRecording(title, id: category.id, in: app, at: url)
+            XCTAssertTrue(title.waitForExistence(timeout: 8))
+        }
+
+        let final = try await savedRecordingsFixtureState(at: url)
+        let expected = categories.map(\.id)
+        XCTAssertEqual(final.collections.sorted(), ["kids", "movies", "recent", "series", "sports"])
+        XCTAssertEqual(final.details, expected)
+        XCTAssertEqual(final.negotiations, expected)
+        XCTAssertEqual(final.reports.filter { $0.phase == "stop" }.map(\.id), expected)
+        XCTAssertEqual(Set(final.streams), Set(expected))
+        XCTAssertTrue(final.invalidReads.isEmpty)
+        XCTAssertTrue(final.invalidWrites.isEmpty)
+    }
+
+    @MainActor
+    private func playSavedRecording(_ title: XCUIElement, id: String, in app: XCUIApplication, at url: URL) async throws {
+        let before = try await savedRecordingsFixtureState(at: url)
+        let player = app.descendants(matching: .any)["playback-screen"].firstMatch
+        tap(title)
         XCTAssertTrue(player.waitForExistence(timeout: 12), app.debugDescription)
         let playing: (SavedRecordingsFixtureState) -> Bool = { state in
-            state.reports.contains { $0.phase == "progress" && $0.id == movieID && ($0.position ?? 0) > 1_000_000 }
+            state.reports.contains { $0.phase == "progress" && $0.id == id && ($0.position ?? 0) > 1_000_000 }
         }
         let playback = try await waitForSavedRecordingsState(at: url, satisfying: playing)
-        XCTAssertEqual(Set(playback.streams), [movieID])
-        XCTAssertEqual(playback.negotiations, [movieID])
+        XCTAssertEqual(Set(playback.streams.dropFirst(before.streams.count)), [id])
+        XCTAssertEqual(Array(playback.negotiations.dropFirst(before.negotiations.count)), [id])
         XCTAssertTrue(playing(playback))
 
         let screen = app.frame
@@ -240,20 +318,11 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
             CGVector(dx: closeFrame.midX - screen.minX, dy: closeFrame.midY - screen.minY)
         ).tap()
         XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(movie.waitForExistence(timeout: 8))
-        XCTAssertTrue(moviesHeading.exists)
-        XCTAssertTrue(badge.exists)
-
         let stopped: (SavedRecordingsFixtureState) -> Bool = { state in
-            state.reports.contains { $0.phase == "stop" && $0.id == movieID }
+            state.reports.contains { $0.phase == "stop" && $0.id == id }
         }
         let final = try await waitForSavedRecordingsState(at: url, satisfying: stopped)
         XCTAssertTrue(stopped(final))
-        XCTAssertEqual(final.collections.sorted(), ["all", "movies", "recent"])
-        XCTAssertEqual(final.details, [refusedID, replacementID, movieID])
-        XCTAssertEqual(final.negotiations, [movieID])
-        XCTAssertTrue(final.invalidReads.isEmpty)
-        XCTAssertTrue(final.invalidWrites.isEmpty)
     }
 
     private func savedRecordingsFixtureState(at url: URL) async throws -> SavedRecordingsFixtureState {

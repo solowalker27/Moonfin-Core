@@ -90,13 +90,16 @@ struct LiveTVItem: Decodable, Identifiable {
 }
 
 enum LiveTVRecordingShelf: Hashable {
-    case all, recent, movies
+    case all, recent, series, movies, sports, kids
 
     var title: LocalizedStringResource {
         switch self {
         case .all: LocalizedStringResource("All Recordings")
         case .recent: LocalizedStringResource("Recent Recordings")
+        case .series: LocalizedStringResource("TV Series")
         case .movies: LocalizedStringResource("Movies")
+        case .sports: LocalizedStringResource("Sports")
+        case .kids: LocalizedStringResource("Kids")
         }
     }
 
@@ -104,7 +107,17 @@ enum LiveTVRecordingShelf: Hashable {
         switch self {
         case .all: nil
         case .recent: 40
-        case .movies: 60
+        case .series, .movies, .sports, .kids: 60
+        }
+    }
+
+    var categoryQueryParameter: String? {
+        switch self {
+        case .all, .recent: nil
+        case .series: "IsSeries"
+        case .movies: "IsMovie"
+        case .sports: "IsSports"
+        case .kids: "IsKids"
         }
     }
 }
@@ -473,8 +486,8 @@ struct LiveTVClient {
                 URLQueryItem(name: "EnableImages", value: "true"),
             ]
         }
-        if shelf == .movies {
-            query.append(URLQueryItem(name: "IsMovie", value: "true"))
+        if let filter = shelf.categoryQueryParameter {
+            query.append(URLQueryItem(name: filter, value: "true"))
         }
         let received: [LiveTVItem] = try await items("Recordings", query: query)
         let page = received.prefix(shelf.limit ?? received.count)
