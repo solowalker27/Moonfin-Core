@@ -1188,6 +1188,96 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
+    func testStandaloneGridNowReturnsToTheLiveEdgeWithoutReloadingTheSameWindow() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_LIVE_GUIDE_NOW_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authorized guide paging fixture.")
+        }
+        continueAfterFailure = false
+        let provider = environment["MOONFIN_LIVE_GUIDE_NOW_PROVIDER"] == "emby" ? "Emby" : "Jellyfin"
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchHome(provider: provider, address: address)
+        openLiveTV(in: app)
+        tap(app.buttons["Program Guide"])
+        chooseStandaloneGuideGrid(in: app)
+
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        let now = app.buttons["Now"]
+        let channel = grid.buttons["liveGuide.channel.guide-018"]
+        let first = grid.buttons["liveGuide.channel.guide-001"]
+        let firstBatch = (1...50).map { String(format: "guide-%03d", $0) }
+        XCTAssertTrue(first.waitForExistence(timeout: 12), app.debugDescription)
+        let initial = try await state(url)
+        let original = try XCTUnwrap(initial.guideWindows?.first)
+        XCTAssertEqual(initial.guideWindows?.map(\.channels), [firstBatch])
+        let formatter = ISO8601DateFormatter()
+        let liveStart = try XCTUnwrap(formatter.date(from: original.start))
+        let liveEnd = try XCTUnwrap(formatter.date(from: original.end))
+        XCTAssertEqual(liveEnd.timeIntervalSince(liveStart), 3 * 60 * 60)
+
+        for _ in 0..<6 where !channel.isHittable { grid.swipeUp(velocity: .slow) }
+        XCTAssertTrue(channel.isHittable, app.debugDescription)
+        XCTAssertFalse(first.isHittable, "Start from a genuinely scrolled vertical position.")
+        let startingFrame = channel.frame
+        var scrolledFrame = channel.frame
+        for _ in 0..<3 where startingFrame.midX - scrolledFrame.midX <= 60 {
+            grid.swipeLeft(velocity: .slow)
+            scrolledFrame = channel.frame
+        }
+        XCTAssertGreaterThan(scrolledFrame.width, 0)
+        XCTAssertLessThan(scrolledFrame.minX, grid.frame.minX - 32,
+                          "The same channel row must be physically clipped by the horizontal leading edge.")
+        XCTAssertGreaterThan(startingFrame.midX - scrolledFrame.midX, 60)
+        let scrolled = XCTAttachment(screenshot: app.screenshot())
+        scrolled.name = "Guide Grid scrolled away from the live edge"
+        scrolled.lifetime = .keepAlways
+        add(scrolled)
+
+        guard Date().addingTimeInterval(30) < liveStart.addingTimeInterval(30 * 60) else {
+            throw XCTSkip("The device clock is crossing a half hour. Rerun for the unchanged live window.")
+        }
+        tap(now)
+        var returnedFrame = channel.frame
+        for _ in 0..<24 where abs(returnedFrame.midX - startingFrame.midX) > 8 {
+            try await Task.sleep(for: .milliseconds(150))
+            returnedFrame = channel.frame
+        }
+        XCTAssertEqual(returnedFrame.midX, startingFrame.midX, accuracy: 8,
+                       "Now must bring the live leading edge back on screen even when the window is unchanged.")
+        XCTAssertEqual(returnedFrame.midY, startingFrame.midY, accuracy: 8,
+                       "The horizontal jump must preserve the current vertical channel position.")
+        XCTAssertTrue(channel.isHittable)
+        XCTAssertFalse(first.isHittable)
+        let returned = XCTAttachment(screenshot: app.screenshot())
+        returned.name = "Guide Grid returned to the live edge at the same channel"
+        returned.lifetime = .keepAlways
+        add(returned)
+        let same = try await state(url)
+        XCTAssertEqual(same.guideWindows, [original], "A same-window jump is a local scroll without a duplicate guide read.")
+
+        tap(app.buttons["Later"])
+        let future = grid.buttons["Later Programme 001, Guide Channel 001"]
+        XCTAssertTrue(future.waitForExistence(timeout: 12), app.debugDescription)
+        let moved = try await state(url)
+        let futureWindow = try XCTUnwrap(moved.guideWindows?.last)
+        XCTAssertEqual(moved.guideWindows?.map(\.channels), [firstBatch, firstBatch])
+        XCTAssertEqual(formatter.date(from: futureWindow.start), liveEnd)
+        XCTAssertEqual(formatter.date(from: futureWindow.end), liveEnd.addingTimeInterval(3 * 60 * 60))
+
+        tap(now)
+        XCTAssertTrue(grid.buttons["Programme 001, Guide Channel 001"].waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(future.exists)
+        let restored = try await state(url)
+        XCTAssertEqual(restored.guideWindows, [original, futureWindow, original])
+        XCTAssertTrue(restored.lifecycle.isEmpty)
+        XCTAssertTrue(restored.media.values.allSatisfy { $0 == 0 })
+        XCTAssertTrue(restored.favoriteChanges.isEmpty)
+        XCTAssertEqual(restored.recordingWrites, 0)
+        XCTAssertEqual(restored.invalidRequests, 0)
+    }
+
+    @MainActor
     func testStandaloneAllGuideLoadsOnlyTheAuthorizedPrefixAndPagesAsYouScroll() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_LIVE_GUIDE_PAGING_URL"],

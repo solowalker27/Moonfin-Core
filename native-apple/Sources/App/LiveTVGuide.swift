@@ -705,6 +705,8 @@ struct LiveTVGuideView: View {
     @AppStorage(LiveTVGuideLayoutPreferences.storageKey) private var guideLayoutData = Data()
     @Environment(\.calendar) private var calendar
     @State private var dateSelection: LiveTVGuideDateSelection?
+    @State private var standaloneGridPosition = ScrollPosition()
+    @State private var standaloneGridOffsetY: CGFloat = 0
 
     private var guideLayout: LiveTVGuideLayout {
         LiveTVGuideLayoutPreferences(data: guideLayoutData).layout(for: client.session.accountID)
@@ -875,6 +877,10 @@ struct LiveTVGuideView: View {
             Button("OK", role: .cancel) { watchError = nil }
         } message: { Text(watchError ?? "") }
         #if os(iOS)
+        .onChange(of: window) { _, _ in
+            standaloneGridPosition = ScrollPosition()
+            standaloneGridOffsetY = 0
+        }
         .sheet(item: $dateSelection) { selection in
             LiveTVGuideCalendarSheet(selection: selection) { requested in
                 guard filteredChannelAuthorization?() == true else { return }
@@ -900,7 +906,10 @@ struct LiveTVGuideView: View {
     private func guideContents(offersLayout: Bool = false) -> some View {
         VStack(spacing: 0) {
             #if os(iOS)
-            PickerRow(window: $window, openCalendar: openCalendar)
+            PickerRow(window: $window, openCalendar: openCalendar) {
+                guard currentChannelID == nil, allowsGuideRead, !offersLayout || guideLayout == .grid else { return }
+                standaloneGridPosition.scrollTo(x: 0, y: standaloneGridOffsetY)
+            }
             if allowsGuideRead {
                 HStack {
                     LiveTVGuideFilterPicker(selection: $filter, options: LiveTVGuideFilter.available(for: client.session.kind),
@@ -1003,9 +1012,10 @@ struct LiveTVGuideView: View {
         }
     }
 
+    @ViewBuilder
     private func guideGrid(_ page: LiveTVGuideProgramPage, channels: [LiveTVItem]) -> some View {
         let prefetchIDs = prefetchChannelIDs(page, channels: channels)
-        return ScrollView([.horizontal, .vertical]) {
+        let grid = ScrollView([.horizontal, .vertical]) {
             LazyVStack(alignment: .leading, spacing: 0) {
                 timelineHeader(window: page.window)
                 ForEach(channels) { channel in
@@ -1023,6 +1033,20 @@ struct LiveTVGuideView: View {
             .padding(.bottom)
         }
         .accessibilityIdentifier(currentChannelID == nil ? "liveGuide.standalone.schedule" : "liveGuide.schedule")
+        #if os(iOS)
+        if currentChannelID == nil {
+            grid.scrollPosition($standaloneGridPosition)
+                .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.contentOffset.y + geometry.contentInsets.top
+                } action: { _, offset in
+                    standaloneGridOffsetY = max(0, offset)
+                }
+        } else {
+            grid
+        }
+        #else
+        grid
+        #endif
     }
 
     #if os(iOS)
@@ -1420,6 +1444,7 @@ struct LiveTVGuideView: View {
 private struct PickerRow: View {
     @Binding var window: LiveTVGuideWindow
     var openCalendar: (() -> Void)? = nil
+    var resetCurrentWindowScroll: (() -> Void)? = nil
 
     var body: some View {
         HStack {
@@ -1442,7 +1467,14 @@ private struct PickerRow: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            Button("Now") { window = LiveTVGuideWindow(containing: .now) }
+            Button("Now") {
+                let requested = LiveTVGuideWindow(containing: .now)
+                if window == requested {
+                    resetCurrentWindowScroll?()
+                } else {
+                    window = requested
+                }
+            }
             Button("Later", systemImage: "chevron.right") { window = window.shifted(by: 1) }
                 .labelStyle(.iconOnly)
         }
