@@ -491,6 +491,111 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         await session.stopAndWaitForReporting()
     }
 
+    func testStockPlexDirectEmbeddedChangesKeepTheItemAndPlaybackClock() async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_EPISODE_EMBEDDED_CARRY_URL")
+        let stock = try await stockAudioReceipt(at: address)
+        let original = try XCTUnwrap(stock.episodes.first)
+        let media = try XCTUnwrap(original.embedded)
+        let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")
+        let source = try await MediaServer(session: viewer).item(original.id)
+        let rendition = try verifyStockEmbeddedRendition(source, expected: original)
+        let bookmark = try XCTUnwrap(source.userData?.positionTicks)
+        XCTAssertEqual(bookmark, 620_000_000)
+        let request = try playback(source, account: viewer, resumeTicks: bookmark, rendition: rendition)
+        let session = NativePlayerSession(request: request)
+        preferStockEmbeddedEnglish(in: session)
+        let automatic = session.player.appliesMediaSelectionCriteriaAutomatically
+        defer { session.stop() }
+        await session.start()
+        try await wait("Stock Direct Play did not load the exact original audio and legible options.") {
+            session.navigationPosition >= 62 && session.audioTracks.count == 2
+                && session.embeddedSubtitleTracks.contains { $0.episodeIdentity?.language == "fr" }
+        }
+        let item = try XCTUnwrap(session.player.currentItem)
+        let logical = try XCTUnwrap(session.resolvedPlaySessionID)
+        let japanese = try XCTUnwrap(session.audioTracks.first { $0.episodeIdentity?.language == "ja" })
+        session.selectAudioTrack(japanese.id)
+        let meter = try await observeStockEmbeddedCaptions(in: session)
+        let english = try XCTUnwrap(session.embeddedSubtitleTracks.first {
+            $0.episodeIdentity?.language == "en" && $0.episodeIdentity?.isForced == false
+        })
+        let french = try XCTUnwrap(session.embeddedSubtitleTracks.first {
+            $0.episodeIdentity?.language == "fr" && $0.episodeIdentity?.isForced == false
+        })
+        session.selectEmbeddedSubtitle(english.id)
+        session.setVideoPlaybackSpeed(.oneAndAHalf)
+        await session.seekFromNavigation(to: 80.125)
+        try await wait("The original full English caption and 1.5× source clock did not settle after the setup seek.") {
+            meter.contains(media.defaultCue) && session.navigationPosition >= 82 && session.player.rate == 1.5
+        }
+
+        let before = session.navigationPosition
+        print("Selecting full French on the current Direct item at \(before)s, rate \(session.player.rate).")
+        session.selectEmbeddedSubtitle(french.id)
+        XCTAssertEqual(embeddedSelection(in: session), french.episodeIdentity)
+        let selected = try XCTUnwrap(french.episodeIdentity)
+        XCTAssertEqual(session.episodeTrackSelection.subtitle, .plexEmbedded(selected))
+        XCTAssertFalse(session.player.appliesMediaSelectionCriteriaAutomatically)
+        try await wait("AVFoundation did not deliver the selected full French cue on the existing item.") {
+            meter.contains(media.chosenCue)
+        }
+        XCTAssertTrue(session.player.currentItem === item)
+        XCTAssertEqual(session.resolvedPlaySessionID, logical)
+        XCTAssertEqual(session.player.rate, 1.5)
+        XCTAssertEqual(audioLanguage(in: session), "ja")
+        print("The existing Direct item delivered French at source \(session.navigationPosition)s, rate \(session.player.rate).")
+        XCTAssertGreaterThanOrEqual(session.navigationPosition, before - 0.2)
+        XCTAssertLessThan(session.navigationPosition, before + 5)
+
+        session.player.pause()
+        let paused = session.navigationPosition
+        session.selectEmbeddedSubtitle(nil)
+        XCTAssertNil(session.selectedEmbeddedSubtitle)
+        XCTAssertEqual(session.episodeTrackSelection.subtitle, .off)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(session.player.timeControlStatus, .paused)
+        XCTAssertEqual(session.navigationPosition, paused, accuracy: 0.2)
+
+        session.selectEmbeddedSubtitle(french.id)
+        XCTAssertEqual(session.player.timeControlStatus, .paused)
+        XCTAssertEqual(session.navigationPosition, paused, accuracy: 0.2)
+        let earlierCues = meter.count(media.chosenCue)
+        await session.seekFromNavigation(to: 103.250)
+        XCTAssertEqual(session.navigationPosition, 103.250, accuracy: 0.25)
+        XCTAssertEqual(session.player.timeControlStatus, .paused)
+        session.togglePlayback()
+        try await wait("The same selected track did not deliver a fresh cue after the paused seek and resume.") {
+            meter.count(media.chosenCue) > earlierCues && session.navigationPosition > 103.350 && session.player.rate == 1.5
+        }
+        XCTAssertTrue(session.player.currentItem === item)
+        XCTAssertEqual(embeddedSelection(in: session), french.episodeIdentity)
+        XCTAssertEqual(audioLanguage(in: session), "ja")
+        if #available(iOS 27, tvOS 27, *) {
+            let audioMeter = PlexEpisodeAudioMeter()
+            try await audioMeter.observe(item, language: "ja")
+            var live: [Double] = []
+            for _ in 0..<10 {
+                try await Task.sleep(for: .milliseconds(175))
+                if audioMeter.frequency > 0 { live.append(audioMeter.frequency) }
+            }
+            item.audioMix = nil
+            XCTAssertEqual(session.player.rate, 1.5)
+            let decoded = try await PlexEpisodeAudioMeter().decodeSelectedPart(of: item, language: "ja", time: 103.5)
+            print("Same-file Japanese audio sampled at \(live) Hz at 1.5×, original stream decoded \(decoded) Hz.")
+            XCTAssertEqual(decoded, 660, accuracy: 80)
+            XCTAssertGreaterThanOrEqual(live.count, 5, "The active Japanese track must deliver sustained audio output.")
+        }
+
+        await session.stopAndWaitForReporting()
+        XCTAssertEqual(session.player.appliesMediaSelectionCriteriaAutomatically, automatic)
+        let events = try await stockAudioReceipt(at: address).events
+        let opens = events.filter { $0.event == "playing" && $0.item == original.id }
+        XCTAssertEqual(opens.first?.time, "62000")
+        XCTAssertEqual(Set(opens.compactMap(\.session)), [logical])
+        XCTAssertEqual(events.filter { $0.event == "stopped" }.map(\.session), [logical])
+        XCTAssertFalse(events.contains { $0.event == "caption" || $0.event == "preference-write" })
+    }
+
     func testStockPlexDirectEpisodesCarryTheChosenNativeEmbeddedCaption() async throws {
         try await verifyStockPlexEpisodeAudio(fixture: "MOONFIN_STOCK_PLEX_EPISODE_EMBEDDED_CARRY_URL",
                                              destinationLanguage: "ja", destinationTracks: 3, embeddedCarry: .chosen)
@@ -1376,12 +1481,14 @@ final class PlexEpisodeBrowserTests: XCTestCase {
 }
 
 private final class PlexEpisodeLegibleMeter: NSObject, AVPlayerItemLegibleOutputPushDelegate, @unchecked Sendable {
-    private let samples = Mutex<Set<String>>([])
+    private let samples = Mutex<[String: Int]>([:])
     private let output = AVPlayerItemLegibleOutput()
 
-    var cues: Set<String> { samples.withLock { $0 } }
+    var cues: Set<String> { samples.withLock { Set($0.keys) } }
 
-    func contains(_ text: String) -> Bool { samples.withLock { $0.contains(text) } }
+    func contains(_ text: String) -> Bool { count(text) > 0 }
+
+    func count(_ text: String) -> Int { samples.withLock { $0[text, default: 0] } }
 
     func observe(_ item: AVPlayerItem) {
         output.setDelegate(self, queue: .main)
@@ -1393,7 +1500,10 @@ private final class PlexEpisodeLegibleMeter: NSObject, AVPlayerItemLegibleOutput
         samples.withLock { seen in
             for string in strings {
                 let text = string.string.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty, seen.insert(text).inserted { print("Rendered native stock cue at \(itemTime.seconds)s: \(text)") }
+                if !text.isEmpty {
+                    seen[text, default: 0] += 1
+                    if seen[text] == 1 { print("Rendered native stock cue at \(itemTime.seconds)s: \(text)") }
+                }
             }
         }
     }

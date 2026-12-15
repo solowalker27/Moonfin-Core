@@ -1014,15 +1014,29 @@ final class NativePlayerSession {
         if let id, let part = plexEpisodeSubtitlePart(in: stream),
            let identity = embeddedSubtitleTracks.first(where: { $0.id == id })?.episodeIdentity,
            PlexSubtitleStream.matchingEpisodeEmbedded(identity, in: part) != nil {
+            let playingItem = !identity.isForced && player.timeControlStatus == .playing ? player.currentItem : nil
             let applied = applyExplicitPlexEmbeddedSelection {
                 mediaTracks.selectEmbeddedSubtitle(id)
                 return selectedEmbeddedSubtitle == id
             }
-            if applied { recordedEpisodeTracks.subtitle = .plexEmbedded(identity) }
+            if applied {
+                recordedEpisodeTracks.subtitle = .plexEmbedded(identity)
+                refreshPlayingPlexCaption(in: playingItem)
+            }
         } else {
             mediaTracks.selectEmbeddedSubtitle(id)
         }
         onActivity?()
+    }
+
+    private func refreshPlayingPlexCaption(in item: AVPlayerItem?) {
+        guard let item, item === player.currentItem, item.status == .readyToPlay,
+              let scheme = stream?.url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              !isLoading, !isFinished, prompt == nil, !seeking, !hasTemporaryNavigationPause else { return }
+        let position = item.currentTime()
+        guard position.seconds.isFinite, position.seconds >= 0 else { return }
+        // Progressive MOV_TEXT can commit a selection before priming its output at the current time.
+        item.seek(to: position, toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
     }
 
     func selectExternalSubtitle(_ trackID: Int?, explicitly: Bool = false) {

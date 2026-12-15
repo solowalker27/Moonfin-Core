@@ -776,6 +776,61 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try await verifyStockPlexEpisodePicker(fixture: "MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_CARRY_URL", selectsNamedCaption: true)
     }
 
+    func testStockPlexDirectChangesTheRenderedNativeCaptionInTheSamePlayingFile() async throws {
+        try await verifyStockPlexDirectCaptionChange(choosesJapanese: true, minimumSwitchTime: 82_000)
+    }
+
+    func testStockPlexDirectRendersTheFirstInteractiveFullCaptionChoice() async throws {
+        try await verifyStockPlexDirectCaptionChange(choosesJapanese: false, minimumSwitchTime: 62_000)
+    }
+
+    private func verifyStockPlexDirectCaptionChange(choosesJapanese: Bool, minimumSwitchTime: Int) async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_EPISODE_EMBEDDED_CARRY_URL")
+        let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let stock = try JSONDecoder().decode(StockPlexEpisodeAudio.self, from: data)
+        let original = try XCTUnwrap(stock.episodes.first)
+        let embedded = try XCTUnwrap(original.embedded)
+        let app = openStockPlexEpisode(at: address, stock: stock, episode: original,
+                                       playbackArguments: ["-autoplayNextEpisode", "NO", "-playback.nextUpDisplay", "disabled"])
+        defer { app.terminate() }
+
+        let audio = app.buttons["playback.audioTracks"]
+        if choosesJapanese {
+            let japanese = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Japanese")).firstMatch
+            openPlayerControl(audio, revealing: japanese, in: app)
+            tap(japanese)
+            expectValue("Japanese", on: audio)
+        }
+
+        let captions = app.buttons["playback.externalSubtitles"]
+        chooseNativeCaption("English", on: captions, in: app)
+        try await expectNativeCaption(embedded.defaultCue, capture: "Original full English")
+        let before = try await stockNextUpState(at: address, timeout: .seconds(30)) { rows in
+            rows.contains { $0.event == "playing" && $0.item == original.id && (Int($0.time ?? "") ?? 0) >= minimumSwitchTime }
+        }
+        let active = try XCTUnwrap(before.first { $0.event == "playing" && $0.item == original.id })
+        let position = try XCTUnwrap(before.last { $0.event == "playing" && $0.item == original.id }?.time.flatMap(Int.init))
+        XCTAssertEqual(active.time, "62000")
+
+        chooseNativeCaption("French", on: captions, in: app)
+        try await expectNativeCaption(embedded.chosenCue, capture: "Same-file full French")
+        let current = try await stockNextUpState(at: address) { rows in
+            rows.contains { $0.event == "playing" && $0.session == active.session && (Int($0.time ?? "") ?? 0) > position }
+        }
+        XCTAssertEqual(Set(current.filter { $0.event == "playing" }.compactMap(\.session)), [try XCTUnwrap(active.session)])
+        XCTAssertEqual(Set(current.filter { $0.event == "part" }.map(\.item)), [original.part])
+        XCTAssertFalse(current.contains { $0.event == "stopped" || $0.event == "caption" || $0.event == "preference-write" })
+        expectValue("French", on: captions)
+        expectValue(choosesJapanese ? "Japanese" : "English", on: audio)
+
+        tap(app.revealPlayerCloseControl())
+        let stopped = try await stockNextUpState(at: address) { rows in
+            rows.contains { $0.event == "stopped" && $0.session == active.session }
+        }
+        XCTAssertEqual(stopped.filter { $0.event == "stopped" }.map(\.session), [active.session])
+    }
+
     func testStockPlexEpisodePickerRendersTheChosenNativeEmbeddedCaptionOnTheReplacementFile() async throws {
         try await verifyStockPlexEpisodePicker(fixture: "MOONFIN_STOCK_PLEX_EPISODE_EMBEDDED_CARRY_URL", selectsEmbeddedCaption: true)
     }
