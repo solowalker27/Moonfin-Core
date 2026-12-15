@@ -63,6 +63,54 @@ extension ServerAdministrationClient {
         }
     }
 
+    func removeLibraryFolder(_ path: String, from library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
+        -> AdministrationLibrary {
+        guard isEmby || providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
+        guard !Task.isCancelled, await isCurrent() else { throw CancellationError() }
+        guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              path.rangeOfCharacter(from: .controlCharacters) == nil else { throw AdministrationLibraryError.libraryChanged }
+        let candidate = libraryFolderIdentity(path)
+        func exactFolder(in locations: [String]) -> String? {
+            let matches = locations.filter { libraryFolderIdentity($0) == candidate }
+            guard matches.count == 1, let folder = matches.first, folder.utf8.elementsEqual(path.utf8) else { return nil }
+            return folder
+        }
+        guard let selectedLocations = library.locations, exactFolder(in: selectedLocations) != nil else {
+            throw AdministrationLibraryError.libraryChanged
+        }
+        let current = try await refreshLibraryFolders(for: library, isCurrent: isCurrent)
+        guard let id = current.serverID, let locations = current.locations, let folder = exactFolder(in: locations),
+              (selectedLocations.count == 1) == (locations.count == 1) else { throw AdministrationLibraryError.libraryChanged }
+        let retained = locations.filter { libraryFolderIdentity($0) != candidate }
+        let expected = Dictionary(grouping: retained, by: libraryFolderIdentity).mapValues(\.count)
+        var query = [URLQueryItem(name: "name", value: current.name), URLQueryItem(name: "path", value: folder),
+                     URLQueryItem(name: "refreshLibrary", value: "true")]
+        if isEmby { query.append(URLQueryItem(name: "Id", value: id)) }
+        do {
+            _ = try await administrationRequest(path: ["Library", "VirtualFolders", "Paths"],
+                query: query, method: "DELETE", isCurrent: isCurrent, cacheControl: "no-store")
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if administrationLiveTVAccessDenied(error) { throw error }
+            // A failure response can arrive after the server removed the configured path.
+        }
+        do {
+            let confirmed = try await refreshLibraryFolders(for: current, isCurrent: isCurrent)
+            guard let folders = confirmed.locations else { throw AdministrationLibraryError.folderRemovalUnconfirmed }
+            let actual = Dictionary(grouping: folders, by: libraryFolderIdentity).mapValues(\.count)
+            guard actual[candidate] == nil, expected.allSatisfy({ actual[$0.key, default: 0] >= $0.value }) else {
+                throw AdministrationLibraryError.folderRemovalUnconfirmed
+            }
+            return confirmed
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if administrationLiveTVAccessDenied(error) { throw error }
+            throw AdministrationLibraryError.folderRemovalUnconfirmed
+        }
+    }
+
     func refreshLibraryFolders(for library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
         -> AdministrationLibrary {
         guard isEmby || providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
@@ -298,6 +346,7 @@ enum AdministrationLibraryError: LocalizedError {
     case libraryChanged
     case folderAlreadyPresent
     case folderAddUnconfirmed
+    case folderRemovalUnconfirmed
     case scanUnavailable
 
     var errorDescription: String? {
@@ -308,6 +357,7 @@ enum AdministrationLibraryError: LocalizedError {
         case .libraryChanged: "The library changed on the server. Refresh the list and confirm it again."
         case .folderAlreadyPresent: "This folder is already in the library."
         case .folderAddUnconfirmed: "The server did not confirm the folder addition. Refresh the folders before trying again."
+        case .folderRemovalUnconfirmed: "The server did not confirm the folder removal. Refresh the folders before trying again."
         case .scanUnavailable: "The server did not provide a library scan task."
         }
     }

@@ -2150,6 +2150,133 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testExistingLibraryRemovesOnlyTheConfirmedFolderAndKeepsTheLibrary() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let raw = environment["MOONFIN_ADMIN_REMOVE_LIBRARY_FOLDER_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable library-folder removal fixture.")
+        }
+        let emby = environment["MOONFIN_ADMIN_REMOVE_LIBRARY_FOLDER_PROVIDER"] == "emby"
+        let last = environment["MOONFIN_ADMIN_REMOVE_LIBRARY_FOLDER_LAST"] == "1"
+        struct Library: Decodable {
+            let itemID: String
+            let locations: [String]
+            let options: Options
+            struct Options: Decodable {
+                let paths: [[String: String]]
+                let unknown: [String: Int]
+                enum CodingKeys: String, CodingKey { case paths = "PathInfos", unknown = "UnknownSettings" }
+            }
+            enum CodingKeys: String, CodingKey { case itemID = "ItemId", locations = "Locations", options = "LibraryOptions" }
+        }
+        struct FolderReceipt: Decodable {
+            let events: [String]
+            let deletions: [[String: [String]]]
+            let rejected: [String]
+            let writes: [Receipt.Write]
+            let libraries: [Library]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("remove-library-folder-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> FolderReceipt {
+            try JSONDecoder().decode(FolderReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["Manage Libraries"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
+        tap(app.buttons.containing(.staticText, identifier: "Fixture Movies").firstMatch, in: app)
+        let library = app.navigationBars["Fixture Movies"]
+        XCTAssertTrue(library.waitForExistence(timeout: 10))
+        let selected = "/fixture-media/Archive, Second"
+        let remaining = "/fixture-media/Original"
+        XCTAssertTrue(app.staticTexts[selected].exists)
+        let confirmation = app.alerts["Remove Server Folder"].firstMatch
+        let initial = try await state()
+
+        @MainActor
+        func stage(_ path: String, removingLast: Bool) -> Bool {
+            let identified = app.descendants(matching: .any)["admin.library.folder.\(path)"].firstMatch
+            let row = identified.exists ? identified : app.staticTexts[path].firstMatch
+            row.swipeLeft()
+            let remove = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                "admin.library.removeFolder.\(path)", "Remove Folder")).firstMatch
+            guard remove.waitForExistence(timeout: 10) else {
+                XCTFail("An existing library folder should offer its own removal action.")
+                return false
+            }
+            remove.tap()
+            XCTAssertTrue(confirmation.waitForExistence(timeout: 10))
+            XCTAssertTrue(confirmation.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", path)).firstMatch.exists)
+            XCTAssertEqual(confirmation.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "The library will have no server folders.")).firstMatch.exists,
+                           removingLast)
+            return confirmation.exists
+        }
+
+        guard stage(selected, removingLast: last) else { return }
+        confirmation.buttons["Cancel"].tap()
+        let canceled = try await state()
+        XCTAssertEqual(canceled.events, initial.events)
+        XCTAssertTrue(canceled.deletions.isEmpty)
+        XCTAssertEqual(canceled.libraries.first?.locations, last ? [selected] : [selected, remaining])
+
+        guard stage(selected, removingLast: last) else { return }
+        confirmation.buttons["Remove Folder"].tap()
+        XCTAssertTrue(app.staticTexts[selected].waitForNonExistence(timeout: 10))
+        XCTAssertTrue(library.exists)
+        if last {
+            XCTAssertTrue(app.staticTexts["No server folders configured"].exists)
+            XCTAssertTrue(app.buttons["admin.library.addFolder"].exists)
+        } else {
+            XCTAssertTrue(app.staticTexts[remaining].exists)
+        }
+        let saved = try await state()
+        let deletion = try XCTUnwrap(saved.deletions.first)
+        var expected = ["name": ["Fixture Movies"], "path": [selected], "refreshLibrary": ["true"]]
+        if emby { expected["Id"] = ["fixture+movies"] }
+        XCTAssertEqual(deletion, expected)
+        XCTAssertEqual(saved.deletions.count, 1)
+        XCTAssertEqual(saved.events, initial.events + ["inventory", "delete", "inventory"])
+        XCTAssertEqual(saved.libraries.map(\.itemID), ["fixture+movies", "fixture-peer"])
+        XCTAssertEqual(saved.libraries.first?.locations, last ? [] : [remaining])
+        XCTAssertEqual(saved.libraries.first?.options.paths, last ? [] : [["Path": remaining]])
+        XCTAssertEqual(saved.libraries.last?.locations, ["/fixture-media/Peer"])
+        XCTAssertEqual(saved.libraries.map { $0.options.unknown["generation"] }, [1, 2])
+        XCTAssertTrue(saved.rejected.isEmpty && saved.writes.isEmpty)
+        if last { return }
+
+        guard stage(remaining, removingLast: true) else { return }
+        confirmation.buttons["Cancel"].tap()
+        let stillPresent = try await state()
+        XCTAssertEqual(stillPresent.events, saved.events)
+        XCTAssertEqual(stillPresent.libraries.first?.locations, [remaining])
+
+        guard stage(remaining, removingLast: true) else { return }
+        _ = try await request("revoke")
+        confirmation.buttons["Remove Folder"].tap()
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.deletions, [expected])
+        XCTAssertEqual(denied.events, saved.events)
+        XCTAssertEqual(denied.libraries.first?.locations, [remaining])
+        XCTAssertTrue(denied.rejected.isEmpty && denied.writes.isEmpty)
+    }
+
+    @MainActor
     func testExistingLibraryAddsOnlyTheConfirmedServerFolderAndReadsBackOnce() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let raw = environment["MOONFIN_ADMIN_LIBRARY_FOLDER_FIXTURE_URL"],

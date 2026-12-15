@@ -140,6 +140,8 @@ private struct AdministrationLibraryDetail: View {
     @State private var browsingFolders = false
     @State private var confirmingFolder = false
     @State private var pendingFolder: String?
+    @State private var pendingFolderRemoval: String?
+    @State private var confirmingFolderRemoval = false
     @State private var folderWork: Task<Void, Never>?
     @State private var needsFolderRefresh = false
     @State private var folderAccessDenied = false
@@ -164,14 +166,17 @@ private struct AdministrationLibraryDetail: View {
             }
             Section("Server Folders") {
                 ForEach(Array((library.locations ?? []).enumerated()), id: \.offset) { _, path in
-                    Label(path, systemImage: "folder")
+                    libraryFolderRow(path)
+                }
+                if library.locations?.isEmpty == true {
+                    Text("No server folders configured").foregroundStyle(.secondary)
                 }
                 if client.isEmby || client.providerKind == .jellyfin {
                     Button("Add Server Folder", systemImage: "folder.badge.plus") {
                         pendingFolder = nil
                         browsingFolders = true
                     }
-                    .disabled(busy || !isCurrent() || folderAccessDenied || needsFolderRefresh || library.serverID == nil)
+                    .disabled(!canChangeServerFolders)
                     .accessibilityIdentifier("admin.library.addFolder")
                     if needsFolderRefresh, !folderAccessDenied {
                         Button("Refresh Folders", systemImage: "arrow.clockwise") {
@@ -218,10 +223,25 @@ private struct AdministrationLibraryDetail: View {
         } message: { folder in
             Text("Add \(folder) to \(library.name)?")
         }
+        .alert("Remove Server Folder", isPresented: $confirmingFolderRemoval, presenting: pendingFolderRemoval) { path in
+            Button("Cancel", role: .cancel) { pendingFolderRemoval = nil }
+            Button("Remove Folder", role: .destructive) {
+                pendingFolderRemoval = nil
+                updateFolders { try await client.removeLibraryFolder(path, from: library, isCurrent: isCurrent) }
+            }
+        } message: { path in
+            if library.locations?.count == 1 {
+                Text("Remove \(path) from \(library.name)? The library will have no server folders. The files stay on the server.")
+            } else {
+                Text("Remove \(path) from \(library.name)? The files stay on the server.")
+            }
+        }
         .onChange(of: isCurrent()) { _, current in
             if !current {
                 pendingFolder = nil
+                pendingFolderRemoval = nil
                 confirmingFolder = false
+                confirmingFolderRemoval = false
                 browsingFolders = false
                 folderWork?.cancel()
             }
@@ -232,6 +252,37 @@ private struct AdministrationLibraryDetail: View {
         } message: {
             Text(notice ?? "")
         }
+    }
+
+    private var canChangeServerFolders: Bool {
+        (client.isEmby || client.providerKind == .jellyfin) && isCurrent() && !busy && !folderAccessDenied
+            && !needsFolderRefresh && library.serverID != nil
+    }
+
+    private func libraryFolderRow(_ path: String) -> some View {
+        Label(path, systemImage: "folder")
+            .accessibilityIdentifier("admin.library.folder.\(path)")
+        #if os(iOS)
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                if canChangeServerFolders { folderRemovalAction(path).tint(.red) }
+            }
+        #else
+            .focusable()
+            .contextMenu {
+                if canChangeServerFolders { folderRemovalAction(path, role: .destructive) }
+            }
+        #endif
+    }
+
+    private func folderRemovalAction(_ path: String, role: ButtonRole? = nil) -> some View {
+        Button(role: role) {
+            guard canChangeServerFolders else { return }
+            pendingFolderRemoval = path
+            confirmingFolderRemoval = true
+        } label: {
+            Label("Remove Folder", systemImage: "trash")
+        }
+        .accessibilityIdentifier("admin.library.removeFolder.\(path)")
     }
 
     private var renameForm: some View {
@@ -293,7 +344,7 @@ private struct AdministrationLibraryDetail: View {
                 } else {
                     if let error = error as? AdministrationLibraryError {
                         switch error {
-                        case .libraryChanged, .folderAddUnconfirmed: needsFolderRefresh = true
+                        case .libraryChanged, .folderAddUnconfirmed, .folderRemovalUnconfirmed: needsFolderRefresh = true
                         default: break
                         }
                     }

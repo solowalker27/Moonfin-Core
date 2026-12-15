@@ -1713,6 +1713,159 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testExistingLibraryRemovesTheExactProviderPathAndReconcilesOneUncertainResponse() async throws {
+        let remove = "/media/Library/VirtualFolders/Paths"
+        let selected = "/srv/Archive, Caf\u{00E9} & Shared"
+        let peer = "/srv/Archive, Cafe\u{0301} & Shared"
+        XCTAssertNotEqual(Data(selected.utf8), Data(peer.utf8))
+        for kind in [ServerKind.emby, .jellyfin] {
+            let emby = kind == .emby
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let user = emby ? "/media/Users/current" : "/media/Users/Me"
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: kind) { request in
+                let calls = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", user): return Self.adminPolicy
+                case ("GET", inventory):
+                    let locations = calls.contains("DELETE \(remove)") ? [peer] : [selected, peer]
+                    if calls.filter({ $0 == "GET \(inventory)" }).count > 1 {
+                        XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    }
+                    let rows: [[String: Any]] = [
+                        ["ItemId": "movie+id", "Name": "Films & Series", "CollectionType": "movies", "Locations": locations],
+                        ["ItemId": "peer", "Name": "Films Archive", "CollectionType": "movies", "Locations": ["/srv/other"]],
+                    ]
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": rows] as Any : rows)
+                case ("DELETE", remove):
+                    let parts = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)
+                    let query = try XCTUnwrap(parts?.queryItems)
+                    var expected = [URLQueryItem(name: "name", value: "Films & Series"), URLQueryItem(name: "path", value: selected),
+                                    URLQueryItem(name: "refreshLibrary", value: "true")]
+                    if emby { expected.append(URLQueryItem(name: "Id", value: "movie+id")) }
+                    XCTAssertEqual(query.sorted { $0.name < $1.name }, expected.sorted { $0.name < $1.name })
+                    let wirePath = try XCTUnwrap(query.first(where: { $0.name == "path" })?.value)
+                    XCTAssertTrue(wirePath.utf8.elementsEqual(selected.utf8))
+                    XCTAssertNil(request.httpBody)
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    throw MediaServerError.http(503)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let rows = try await client.managedLibraries()
+            let library = try XCTUnwrap(rows.first)
+            let confirmed = try await client.removeLibraryFolder(selected, from: library, isCurrent: { true })
+            XCTAssertEqual(confirmed.serverID, library.serverID)
+            XCTAssertEqual(confirmed.locations?.map { Data($0.utf8) }, [Data(peer.utf8)])
+            let traffic = await trace.paths
+            XCTAssertEqual(traffic.filter { !$0.hasSuffix(user) }, [
+                "GET \(inventory)", "GET \(inventory)", "DELETE \(remove)", "GET \(inventory)",
+            ])
+        }
+    }
+
+    func testExistingLibraryFolderRemovalRejectsStaleByteSpellingAliasesLastFolderChangesAndRevocation() async throws {
+        let inventory = "/media/Library/VirtualFolders/Query"
+        let selected = "C:\\Media\\Original"
+        let peer = "C:\\Media\\Archive"
+        for scenario in ["retired", "revoked", "changed ID", "changed name", "ambiguous name", "ambiguous ID", "absent path",
+                         "Windows alias replaces selected spelling", "normalized collision", "became last", "no longer last"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                XCTAssertEqual(request.httpMethod, "GET", scenario)
+                switch request.url?.path {
+                case "/media/Users/current":
+                    if scenario == "revoked" && reads > 0 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case inventory:
+                    let locations = scenario == "no longer last" ? [selected] : [selected, peer]
+                    var row: [String: Any] = ["ItemId": "primary", "Name": "Films", "CollectionType": "movies", "Locations": locations]
+                    var other: [String: Any]?
+                    if reads > 1 {
+                        switch scenario {
+                        case "changed ID": row["ItemId"] = "PRIMARY"
+                        case "changed name": row["Name"] = "New Name"
+                        case "ambiguous name": other = ["ItemId": "other", "Name": "FILMS", "Locations": ["/srv/other"]]
+                        case "ambiguous ID": other = ["ItemId": "PRIMARY", "Name": "Backup", "Locations": ["/srv/backup"]]
+                        case "absent path": row["Locations"] = [peer]
+                        case "Windows alias replaces selected spelling": row["Locations"] = ["c:/media/Original/", peer]
+                        case "normalized collision": row["Locations"] = ["c:/media/Original/", selected, peer]
+                        case "became last": row["Locations"] = [selected]
+                        case "no longer last": row["Locations"] = [selected, peer]
+                        default: break
+                        }
+                    }
+                    return try JSONSerialization.data(withJSONObject: ["Items": [row] + (other.map { [$0] } ?? [])])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let rows = try await client.managedLibraries()
+            let library = try XCTUnwrap(rows.first)
+            do {
+                _ = try await client.removeLibraryFolder(selected, from: library, isCurrent: { scenario != "retired" })
+                XCTFail("Removing a stale or unauthorized selection should fail: \(scenario).")
+            } catch AdministrationLibraryError.libraryChanged {
+                XCTAssertFalse(["revoked", "retired"].contains(scenario))
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            }
+            let traffic = await trace.paths
+            XCTAssertTrue(traffic.allSatisfy { $0.hasPrefix("GET ") }, scenario)
+            XCTAssertEqual(traffic.filter { $0 == "GET \(inventory)" }.count, ["revoked", "retired"].contains(scenario) ? 1 : 2)
+        }
+    }
+
+    func testExistingLibraryFolderRemovalKeepsExactEmptyLibraryAndNeverRepeatsAnUnconfirmedDelete() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let remove = inventory + "/Paths"
+        for scenario in ["final folder", "retained target", "only a normalized target alias remains", "lost peer", "missing locations", "readback revoked"] {
+            let trace = EncodingConfigurationTrace()
+            let selected = "/srv/selected"
+            let original = scenario == "final folder" ? [selected] : [selected, "/srv/peer"]
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let attempted = calls.contains("DELETE \(remove)")
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if attempted && scenario == "readback revoked" { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case ("GET", inventory):
+                    var row: [String: Any] = ["ItemId": "movie+id", "Name": "Films", "CollectionType": "movies", "Locations": original]
+                    if attempted {
+                        switch scenario {
+                        case "final folder", "lost peer": row["Locations"] = [String]()
+                        case "only a normalized target alias remains": row["Locations"] = ["/srv/selected//./", "/srv/peer"]
+                        case "missing locations": row.removeValue(forKey: "Locations")
+                        default: break
+                        }
+                    }
+                    return try JSONSerialization.data(withJSONObject: [row])
+                case ("DELETE", remove): throw URLError(.timedOut)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let rows = try await client.managedLibraries()
+            let library = try XCTUnwrap(rows.first)
+            do {
+                let confirmed = try await client.removeLibraryFolder(selected, from: library, isCurrent: { true })
+                XCTAssertEqual(scenario, "final folder")
+                XCTAssertEqual(confirmed.serverID, library.serverID)
+                XCTAssertEqual(confirmed.locations, [])
+            } catch AdministrationLibraryError.folderRemovalUnconfirmed {
+                XCTAssertFalse(["final folder", "readback revoked"].contains(scenario))
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "readback revoked")
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "DELETE \(remove)" }.count, 1, scenario)
+            XCTAssertEqual(calls.filter { $0 == "GET \(inventory)" }.count, scenario == "readback revoked" ? 2 : 3, scenario)
+        }
+    }
+
     func testExistingLibraryFolderAdditionReconcilesExactProviderBodyAndAlphabeticalReadback() async throws {
         let writePath = "/media/Library/VirtualFolders/Paths"
         let validation = "/media/Environment/ValidatePath"
