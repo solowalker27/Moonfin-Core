@@ -95957,6 +95957,53 @@
         }
       }
     },
+    "Maximum number of backdrops per item": {
+      "extractionState": "manual",
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nombre màxim de telons de fons per element"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kohteen taustakuvien enimmäismäärä"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nombre maximal de vignettes par élément"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Numero massimo di sfondi per elemento"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "항목당 최대 배경 이미지 수"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quantidade máxima de imagens de fundo"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öğe başına maksimum arka plan görseli sayısı"
+          }
+        }
+      }
+    },
     "Media Bar": {
       "extractionState": "manual",
       "localizations": {
@@ -99169,6 +99216,53 @@
           "stringUnit": {
             "state": "translated",
             "value": "最低投票数"
+          }
+        }
+      }
+    },
+    "Minimum backdrop download width": {
+      "extractionState": "manual",
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Amplada mínima de baixada dels telons de fons"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Taustakuvan vähimmäisleveys latausta varten"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Largeur minimale des vignettes à télécharger"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Larghezza minima degli sfondi da scaricare"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "배경 이미지 최소 다운로드 너비"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Largura mínima das imagens de fundo"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Minimum arka plan görseli indirme genişliği"
           }
         }
       }

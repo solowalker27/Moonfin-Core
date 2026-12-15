@@ -822,6 +822,184 @@ private struct AdministrationLibraryMetadataView: View {
     }
 }
 
+private struct AdministrationMovieBackdropSettingsView: View {
+    private typealias Field = AdministrationLibraryBackdropField
+
+    private enum Issue {
+        case permission, changed, unconfirmed, unavailable, failed
+
+        init(_ error: any Error) {
+            if administrationLiveTVAccessDenied(error) { self = .permission }
+            else if case AdministrationConfigurationError.changed = error { self = .changed }
+            else if case AdministrationLibraryError.libraryChanged = error { self = .changed }
+            else if case AdministrationLibraryError.backdropSettingsUnconfirmed = error { self = .unconfirmed }
+            else if case AdministrationConfigurationError.unsupported = error { self = .unavailable }
+            else { self = .failed }
+        }
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .permission: "Administrator Access Required"
+            case .changed: "Backdrop Settings Changed on the Server"
+            case .unconfirmed: "The server did not confirm the backdrop settings."
+            case .unavailable: "Backdrop Settings Are Unavailable"
+            case .failed: "Couldn’t Load Backdrop Settings"
+            }
+        }
+    }
+
+    let client: ServerAdministrationClient
+    let library: AdministrationLibrary
+    let isCurrent: ServerAdministrationClient.CurrentScope
+    let updated: (AdministrationLibrary) -> Void
+
+    @State private var original: AdministrationLibraryBackdropSettings?
+    @State private var draft: [Field: String] = [:]
+    @State private var saved = false
+    @State private var issue: Issue?
+    @State private var revision = 0
+    @State private var saving: Task<Void, Never>?
+    @FocusState private var focused: Field?
+
+    private func number(_ field: Field) -> Int32? {
+        Int32(draft[field, default: ""].trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private var invalid: Bool {
+        original?.canEdit == true && Field.allCases.contains { number($0) == nil }
+    }
+
+    private var edits: [Field: Int32] {
+        guard let original, original.canEdit else { return [:] }
+        var changes: [Field: Int32] = [:]
+        for field in Field.allCases {
+            if let value = number(field), value != original.value(field) { changes[field] = value }
+        }
+        return changes
+    }
+
+    var body: some View {
+        Form {
+            if !isCurrent() {
+                Label("Administrator Access Required", systemImage: "lock")
+            } else {
+                if let issue {
+                    Section {
+                        Label(issue.title, systemImage: issue == .permission ? "lock" : "exclamationmark.triangle")
+                        if issue != .permission {
+                            Button("Reload Settings") { revision += 1 }
+                        }
+                    }
+                }
+                if saved && edits.isEmpty && !invalid { Label("Backdrop Settings Saved", systemImage: "checkmark.circle") }
+                if let original, issue != .permission {
+                    if !original.canEdit, issue == nil {
+                        Section {
+                            Text("This library uses the server’s default backdrop settings.").foregroundStyle(.secondary)
+                            Button("Reload Settings") { revision += 1 }
+                        }
+                    }
+                    Section {
+                        input(.limit, title: LocalizedStringResource("Maximum number of backdrops per item"), id: "admin.library.backdrops.limit")
+                        input(.minWidth, title: LocalizedStringResource("Minimum backdrop download width"), id: "admin.library.backdrops.minWidth")
+                    }
+                    .disabled(!original.canEdit || saving != nil || issue != nil)
+
+                    if invalid {
+                        Label("Enter a whole number from -2147483648 to 2147483647.", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.secondary)
+                    }
+                    if invalid || !edits.isEmpty {
+                        Button("Discard Changes", role: .destructive) { present(original) }
+                            .accessibilityIdentifier("admin.library.backdrops.discard")
+                            .disabled(saving != nil || issue != nil)
+                    }
+                } else if issue == nil {
+                    ProgressView("Loading Settings…")
+                }
+            }
+        }
+        .navigationTitle("Backdrop Settings")
+        .toolbar {
+            if original != nil, isCurrent(), issue != .permission {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: save)
+                        .accessibilityIdentifier("admin.library.backdrops.save")
+                        .disabled(original?.canEdit != true || saving != nil || issue != nil || invalid || edits.isEmpty)
+                }
+            }
+        }
+        .task(id: revision) { await load() }
+        .onDisappear { saving?.cancel() }
+    }
+
+    private func input(_ field: Field, title: LocalizedStringResource, id: String) -> some View {
+        LabeledContent {
+            TextField(text: Binding(get: { draft[field, default: ""] }, set: { draft[field] = $0 })) {
+                Text(title)
+            }
+            .multilineTextAlignment(.trailing)
+            #if os(iOS)
+            .keyboardType(.numbersAndPunctuation)
+            #endif
+            .focused($focused, equals: field)
+            .submitLabel(.done)
+            .onSubmit { focused = nil }
+            .accessibilityIdentifier(id)
+        } label: {
+            Text(title)
+        }
+    }
+
+    private func present(_ settings: AdministrationLibraryBackdropSettings) {
+        original = settings
+        draft = Dictionary(uniqueKeysWithValues: Field.allCases.map { ($0, String(settings.value($0))) })
+        focused = nil
+        saved = false
+    }
+
+    private func load() async {
+        guard isCurrent() else { return }
+        issue = nil
+        original = nil
+        focused = nil
+        saved = false
+        do {
+            let loaded = try await client.movieBackdropSettings(for: library, isCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent() else { return }
+            present(loaded)
+            updated(loaded.library)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, isCurrent() else { return }
+            issue = Issue(error)
+        }
+    }
+
+    private func save() {
+        let changes = edits
+        guard let original, original.canEdit, isCurrent(), saving == nil, issue == nil, !invalid, !changes.isEmpty else { return }
+        focused = nil
+        saved = false
+        saving = Task {
+            defer { saving = nil }
+            do {
+                let confirmed = try await client.saveMovieBackdropSettings(changes, from: original, isCurrent: isCurrent)
+                guard !Task.isCancelled, isCurrent() else { return }
+                present(confirmed)
+                updated(confirmed.library)
+                saved = true
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                issue = Issue(error)
+            }
+        }
+    }
+}
+
 private extension AdministrationLibraryDownloaderKind {
     var linkTitle: LocalizedStringResource {
         switch self {
@@ -1012,6 +1190,17 @@ private struct AdministrationLibraryDownloadersView: View {
                         }
                     }
                     .disabled(!original.canEdit || saving != nil || issue != nil)
+
+                    if kind == .artwork && scope == .movie {
+                        NavigationLink {
+                            AdministrationMovieBackdropSettingsView(client: client, library: original.library,
+                                                                     isCurrent: isCurrent, updated: updated)
+                        } label: {
+                            Label("Backdrop Settings", systemImage: "photo.on.rectangle.angled")
+                        }
+                        .disabled(hasEdits || saving != nil || issue != nil)
+                        .accessibilityIdentifier("admin.library.backdrops")
+                    }
 
                     if hasEdits {
                         Button("Discard Changes", role: .destructive) { present(original) }

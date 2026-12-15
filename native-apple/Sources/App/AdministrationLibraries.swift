@@ -99,6 +99,42 @@ struct AdministrationLibraryMetadataSettings: Sendable {
     }
 }
 
+enum AdministrationLibraryBackdropField: String, CaseIterable, Sendable {
+    case limit = "Limit"
+    case minWidth = "MinWidth"
+}
+
+struct AdministrationLibraryBackdropSettings: Sendable {
+    let library: AdministrationLibrary
+    let canEdit: Bool
+    fileprivate let accountID: String
+    fileprivate let fields: [AdministrationLibraryBackdropField: Data]
+    private let limit: Int32
+    private let minWidth: Int32
+
+    fileprivate init(_ library: AdministrationLibrary, accountID: String, backdrop: AdministrationLibraryTypeOptions,
+                     defaults: [AdministrationLibraryBackdropField: Data]) throws {
+        self.library = library
+        self.accountID = accountID
+        canEdit = backdrop.hasStoredRow
+        fields = try AdministrationConfigurationDocument.fragments(AdministrationLibraryBackdropField.allCases, in: backdrop.options)
+        let displayed = canEdit ? fields : defaults
+        guard let limit = displayed[.limit].flatMap({ Int32(String(decoding: $0, as: UTF8.self)) }),
+              let minWidth = displayed[.minWidth].flatMap({ Int32(String(decoding: $0, as: UTF8.self)) }) else {
+            throw AdministrationConfigurationError.unsupported
+        }
+        self.limit = limit
+        self.minWidth = minWidth
+    }
+
+    func value(_ field: AdministrationLibraryBackdropField) -> Int32 {
+        switch field {
+        case .limit: limit
+        case .minWidth: minWidth
+        }
+    }
+}
+
 enum AdministrationLibraryDownloaderKind: CaseIterable, Hashable, Sendable {
     case metadata
     case artwork
@@ -172,7 +208,7 @@ struct AdministrationLibraryDownloaderSettings: Sendable {
     private let storedOrder: [String?]?
 
     fileprivate init(_ library: AdministrationLibrary, accountID: String, kind: AdministrationLibraryDownloaderKind,
-                     scope: AdministrationLibraryDownloaderScope, typeOptions: AdministrationLibraryDownloaderTypeOptions,
+                     scope: AdministrationLibraryDownloaderScope, typeOptions: AdministrationLibraryTypeOptions,
                      catalog: Catalog) throws {
         guard let advertised = catalog[scope] else { throw AdministrationConfigurationError.unsupported }
         self.library = library
@@ -240,7 +276,7 @@ struct AdministrationLibraryDownloaderSettings: Sendable {
     }
 }
 
-fileprivate struct AdministrationLibraryDownloaderTypeOptions {
+fileprivate struct AdministrationLibraryTypeOptions {
     var options: [String: Any]
     private let rows: [Any]
     private let index: Int?
@@ -248,8 +284,12 @@ fileprivate struct AdministrationLibraryDownloaderTypeOptions {
     var hasStoredRow: Bool { index != nil }
 
     init(_ scope: AdministrationLibraryDownloaderScope, in options: [String: Any]) throws {
+        try self.init(type: scope.rawValue, arrayKey: "TypeOptions", in: options)
+    }
+
+    init(type expectedType: String, arrayKey: String, in options: [String: Any]) throws {
         let storedRows: [Any]
-        if let stored = options["TypeOptions"], !(stored is NSNull) {
+        if let stored = options[arrayKey], !(stored is NSNull) {
             guard let stored = stored as? [Any] else { throw AdministrationConfigurationError.changed }
             storedRows = stored
         } else {
@@ -257,14 +297,14 @@ fileprivate struct AdministrationLibraryDownloaderTypeOptions {
         }
         let matches = storedRows.indices.filter { index in
             let type = (storedRows[index] as? [String: Any])?["Type"] as? String
-            return type?.caseInsensitiveCompare(scope.rawValue) == .orderedSame
+            return type?.caseInsensitiveCompare(expectedType) == .orderedSame
         }
         guard matches.count <= 1 else { throw AdministrationConfigurationError.changed }
         rows = storedRows
         index = matches.first
         if let index = matches.first {
             guard let row = storedRows[index] as? [String: Any], let type = row["Type"] as? String,
-                  type.utf8.elementsEqual(scope.rawValue.utf8) else { throw AdministrationConfigurationError.changed }
+                  type.utf8.elementsEqual(expectedType.utf8) else { throw AdministrationConfigurationError.changed }
             self.options = row
         } else {
             self.options = [:]
@@ -272,7 +312,7 @@ fileprivate struct AdministrationLibraryDownloaderTypeOptions {
     }
 
     func replacingStoredRow() throws -> [Any] {
-        // Adding the first row can replace inherited provider settings and order.
+        // Creating a row can replace inherited settings.
         guard let index else { throw AdministrationConfigurationError.changed }
         var updated = rows
         updated[index] = options
@@ -518,6 +558,77 @@ extension ServerAdministrationClient {
         }
     }
 
+    func movieBackdropSettings(for library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
+        -> AdministrationLibraryBackdropSettings {
+        guard downloaderScope(for: library) == .movie else { throw AdministrationConfigurationError.unsupported }
+        let document = try await readLibraryOptionsDocument(for: library, isCurrent: isCurrent)
+        let movie = try AdministrationLibraryTypeOptions(.movie, in: document.options)
+        let backdrop = try AdministrationLibraryTypeOptions(type: "Backdrop", arrayKey: "ImageOptions", in: movie.options)
+        let defaults = try await movieBackdropDefaults(isCurrent: isCurrent)
+        return try AdministrationLibraryBackdropSettings(document.library, accountID: currentAccountID, backdrop: backdrop,
+                                                         defaults: defaults)
+    }
+
+    func saveMovieBackdropSettings(_ selections: [AdministrationLibraryBackdropField: Int32], from previous: AdministrationLibraryBackdropSettings,
+                                   isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryBackdropSettings {
+        guard downloaderScope(for: previous.library) == .movie, previous.canEdit else {
+            throw AdministrationConfigurationError.unsupported
+        }
+        guard previous.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
+        let edits = selections.filter { previous.value($0.key) != $0.value }.mapValues { AdministrationConfigurationEdit.integer(Int($0)) }
+        guard !edits.isEmpty else { return previous }
+
+        let defaults: [AdministrationLibraryBackdropField: Data]
+        do {
+            defaults = try await movieBackdropDefaults(isCurrent: isCurrent)
+        } catch AdministrationConfigurationError.unsupported {
+            throw AdministrationConfigurationError.changed
+        }
+        let current = try await readLibraryOptionsDocument(for: previous.library, isCurrent: isCurrent)
+        var movie = try AdministrationLibraryTypeOptions(.movie, in: current.options)
+        var backdrop = try AdministrationLibraryTypeOptions(type: "Backdrop", arrayKey: "ImageOptions", in: movie.options)
+        guard let settings = try? AdministrationLibraryBackdropSettings(current.library, accountID: currentAccountID,
+                                                                        backdrop: backdrop, defaults: defaults), settings.canEdit else {
+            throw AdministrationConfigurationError.changed
+        }
+        guard try AdministrationConfigurationDocument.merge(edits, baseline: previous.fields, into: &backdrop.options) else {
+            return settings
+        }
+        let requested = try AdministrationConfigurationDocument.fragments(Array(edits.keys), in: backdrop.options)
+        movie.options["ImageOptions"] = try backdrop.replacingStoredRow()
+        var options = current.options
+        options["TypeOptions"] = try movie.replacingStoredRow()
+        try await submitLibraryOptions(options, for: current.library, isCurrent: isCurrent)
+        do {
+            let document = try await readLibraryOptionsDocument(for: current.library, isCurrent: isCurrent)
+            let movie = try AdministrationLibraryTypeOptions(.movie, in: document.options)
+            let backdrop = try AdministrationLibraryTypeOptions(type: "Backdrop", arrayKey: "ImageOptions", in: movie.options)
+            let confirmed = try AdministrationLibraryBackdropSettings(document.library, accountID: currentAccountID,
+                                                                        backdrop: backdrop, defaults: defaults)
+            guard confirmed.canEdit, requested.allSatisfy({ confirmed.fields[$0.key] == $0.value }) else {
+                throw AdministrationLibraryError.backdropSettingsUnconfirmed
+            }
+            return confirmed
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if administrationLiveTVAccessDenied(error) { throw error }
+            throw AdministrationLibraryError.backdropSettingsUnconfirmed
+        }
+    }
+
+    private func movieBackdropDefaults(isCurrent: @escaping CurrentScope) async throws -> [AdministrationLibraryBackdropField: Data] {
+        let available = try await availableLibraryOptions(type: .movies, isCurrent: isCurrent, cacheControl: "no-store")
+        let movie = try AdministrationLibraryTypeOptions(.movie, in: available)
+        guard let types = movie.options["SupportedImageTypes"] as? [String],
+              types.contains(where: { $0.utf8.elementsEqual("Backdrop".utf8) }),
+              let providers = movie.options["ImageFetchers"] as? [[String: Any]], !providers.isEmpty else {
+            throw AdministrationConfigurationError.unsupported
+        }
+        let backdrop = try AdministrationLibraryTypeOptions(type: "Backdrop", arrayKey: "DefaultImageOptions", in: movie.options)
+        return try AdministrationConfigurationDocument.fragments(AdministrationLibraryBackdropField.allCases, in: backdrop.options)
+    }
+
     func downloaderScope(for library: AdministrationLibrary) -> AdministrationLibraryDownloaderScope? {
         guard isEmby || providerKind == .jellyfin,
               let collection = library.collectionType.flatMap(AdministrationLibraryKind.init(rawValue:)) else { return nil }
@@ -536,14 +647,14 @@ extension ServerAdministrationClient {
         guard initial.selectableScopes.contains(preferred) else { throw AdministrationConfigurationError.unsupported }
 
         let document = try await readLibraryOptionsDocument(for: library, isCurrent: isCurrent)
-        let preferredOptions = try AdministrationLibraryDownloaderTypeOptions(preferred, in: document.options)
+        let preferredOptions = try AdministrationLibraryTypeOptions(preferred, in: document.options)
         let catalog = try await downloaderCatalog(for: initial, kind: kind, isCurrent: isCurrent)
         let scope = if requested == nil, catalog[preferred] == nil {
             initial.selectableScopes.first { catalog[$0] != nil } ?? preferred
         } else {
             preferred
         }
-        let typeOptions = scope == preferred ? preferredOptions : try AdministrationLibraryDownloaderTypeOptions(scope, in: document.options)
+        let typeOptions = scope == preferred ? preferredOptions : try AdministrationLibraryTypeOptions(scope, in: document.options)
         return try AdministrationLibraryDownloaderSettings(document.library, accountID: currentAccountID, kind: kind, scope: scope,
                                                             typeOptions: typeOptions, catalog: catalog)
     }
@@ -579,7 +690,7 @@ extension ServerAdministrationClient {
         }
 
         let current = try await readLibraryOptionsDocument(for: previous.library, isCurrent: isCurrent)
-        var typeOptions = try AdministrationLibraryDownloaderTypeOptions(scope, in: current.options)
+        var typeOptions = try AdministrationLibraryTypeOptions(scope, in: current.options)
         guard typeOptions.hasStoredRow,
               typeOptions.options[kind.enabledField.rawValue] is [String] else {
             throw AdministrationConfigurationError.changed
@@ -594,7 +705,7 @@ extension ServerAdministrationClient {
         try await submitLibraryOptions(options, for: current.library, isCurrent: isCurrent)
         do {
             let document = try await readLibraryOptionsDocument(for: current.library, isCurrent: isCurrent)
-            let typeOptions = try AdministrationLibraryDownloaderTypeOptions(scope, in: document.options)
+            let typeOptions = try AdministrationLibraryTypeOptions(scope, in: document.options)
             let confirmed = try AdministrationLibraryDownloaderSettings(document.library, accountID: currentAccountID, kind: kind, scope: scope,
                                                                          typeOptions: typeOptions, catalog: catalog)
             guard requested.allSatisfy({ confirmed.fields[$0.key] == $0.value }) else {
@@ -614,7 +725,7 @@ extension ServerAdministrationClient {
         let available = try await availableLibraryOptions(type: scope.libraryKind, isCurrent: isCurrent, cacheControl: "no-store")
         var catalog: AdministrationLibraryDownloaderSettings.Catalog = [:]
         for candidate in scope.selectableScopes {
-            guard let row = try? AdministrationLibraryDownloaderTypeOptions(candidate, in: available),
+            guard let row = try? AdministrationLibraryTypeOptions(candidate, in: available),
                   let raw = row.options[kind.enabledField.rawValue] as? [[String: Any]], !raw.isEmpty,
                   let data = try? JSONSerialization.data(withJSONObject: raw),
                   let providers = try? JSONDecoder().decode([AdministrationLibraryDownloader].self, from: data),
@@ -915,6 +1026,7 @@ enum AdministrationLibraryError: LocalizedError {
     case scanningOptionsUnconfirmed
     case metadataOptionsUnconfirmed
     case libraryDownloadersUnconfirmed
+    case backdropSettingsUnconfirmed
     case scanUnavailable
 
     var errorDescription: String? {
@@ -929,6 +1041,7 @@ enum AdministrationLibraryError: LocalizedError {
         case .scanningOptionsUnconfirmed: "The server did not confirm the library scanning settings."
         case .metadataOptionsUnconfirmed: "The server did not confirm the library metadata settings."
         case .libraryDownloadersUnconfirmed: "The server did not confirm the library downloaders."
+        case .backdropSettingsUnconfirmed: "The server did not confirm the backdrop settings."
         case .scanUnavailable: "The server did not provide a library scan task."
         }
     }

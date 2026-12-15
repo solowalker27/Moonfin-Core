@@ -2417,6 +2417,208 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testMovieBackdropFieldsValidateSignedIntegersAndSaveOnlyTheSelectedValues() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let raw = environment["MOONFIN_ADMIN_LIBRARY_MOVIE_BACKDROPS_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Movie backdrop settings fixture.")
+        }
+        let emby = environment["MOONFIN_ADMIN_LIBRARY_MOVIE_BACKDROPS_PROVIDER"] == "emby"
+        let group = "admin.library.backdrops"
+
+        struct Options: Decodable, Equatable {
+            struct Row: Decodable, Equatable {
+                struct Image: Decodable, Equatable {
+                    let type: String
+                    let limit: Int
+                    let width: Int
+                    enum CodingKeys: String, CodingKey { case type = "Type", limit = "Limit", width = "MinWidth" }
+                }
+                let type: String
+                let artwork: [String]
+                let artworkOrder: [String?]
+                let metadata: [String]
+                let metadataOrder: [String?]
+                let images: [Image]
+                enum CodingKeys: String, CodingKey {
+                    case type = "Type", artwork = "ImageFetchers", artworkOrder = "ImageFetcherOrder"
+                    case metadata = "MetadataFetchers", metadataOrder = "MetadataFetcherOrder", images = "ImageOptions"
+                }
+                func image(_ type: String) -> Image? { images.first { $0.type == type } }
+            }
+            struct Folder: Decodable, Equatable {
+                let path: String
+                let network: String?
+                enum CodingKeys: String, CodingKey { case path = "Path", network = "NetworkPath" }
+            }
+            let rows: [Row]?
+            let paths: [Folder]
+            let interval: Int
+            enum CodingKeys: String, CodingKey { case rows = "TypeOptions", paths = "PathInfos", interval = "AutomaticRefreshIntervalDays" }
+            func row(_ type: String) -> Row? { rows?.first { $0.type == type } }
+        }
+        struct Change: Decodable {
+            let id: String
+            let options: Options
+            enum CodingKeys: String, CodingKey { case id = "Id", options = "LibraryOptions" }
+        }
+        struct Library: Decodable, Equatable {
+            let id: String
+            let locations: [String]
+            let options: Options
+            enum CodingKeys: String, CodingKey { case id = "ItemId", locations = "Locations", options = "LibraryOptions" }
+        }
+        struct State: Decodable {
+            let events: [String]
+            let posts: [Change]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+            let libraries: [Library]
+        }
+        func request(_ action: String) async throws -> Data {
+            let route = fixture.appendingPathComponent("library-movie-backdrops-fixture/\(action)")
+            let (data, response) = try await URLSession.shared.data(from: route)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> State {
+            try JSONDecoder().decode(State.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["Manage Libraries"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
+        tap(app.buttons.containing(.staticText, identifier: "Fixture Movies").firstMatch, in: app)
+        tap(app.buttons["admin.library.artworkFetchers"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Movie Artwork Downloaders"].waitForExistence(timeout: 10))
+        let entry = app.buttons[group].firstMatch
+        guard entry.waitForExistence(timeout: 10) else {
+            return XCTFail("Movie artwork should offer the separate authorized Backdrop Settings editor.")
+        }
+        tap(entry, in: app)
+        XCTAssertTrue(app.navigationBars["Backdrop Settings"].waitForExistence(timeout: 10))
+        let limit = app.textFields["\(group).limit"].firstMatch
+        let width = app.textFields["\(group).minWidth"].firstMatch
+        let save = app.buttons["\(group).save"].firstMatch
+        let discard = app.buttons["\(group).discard"].firstMatch
+        let reload = app.buttons["Reload Settings"].firstMatch
+        let inherited = app.staticTexts["This library uses the server’s default backdrop settings."]
+        let validation = app.staticTexts["Enter a whole number from -2147483648 to 2147483647."]
+        let saved = app.staticTexts["Backdrop Settings Saved"]
+        let changed = app.staticTexts["Backdrop Settings Changed on the Server"]
+        XCTAssertTrue(limit.waitForExistence(timeout: 10))
+        XCTAssertTrue(width.exists)
+        if !emby {
+            XCTAssertTrue(inherited.waitForExistence(timeout: 10))
+            XCTAssertEqual(limit.value as? String, "1")
+            XCTAssertEqual(width.value as? String, "1280")
+            XCTAssertFalse(limit.isEnabled || width.isEnabled || save.isEnabled)
+            let defaults = try await state()
+            XCTAssertNil(defaults.libraries.first?.options.row("Movie")?.image("Backdrop"))
+            XCTAssertTrue(defaults.posts.isEmpty)
+            _ = try await request("configure")
+            tap(reload, in: app)
+            XCTAssertTrue(inherited.waitForNonExistence(timeout: 10))
+            XCTAssertTrue(limit.waitForExistence(timeout: 10))
+        }
+        XCTAssertEqual(limit.value as? String, "3")
+        XCTAssertEqual(width.value as? String, "720")
+        let initial = try await state()
+        XCTAssertTrue(initial.posts.isEmpty)
+
+        @MainActor func enter(_ value: String, into field: XCUIElement) {
+            tap(field, in: app)
+            field.typeKey("a", modifierFlags: .command)
+            field.typeText(value + "\n")
+            XCTAssertEqual(field.value as? String, value)
+        }
+        enter("2147483648", into: limit)
+        enter("-2147483649", into: width)
+        XCTAssertTrue(validation.waitForExistence(timeout: 10))
+        XCTAssertFalse(save.isEnabled)
+        let invalid = try await state()
+        XCTAssertEqual(invalid.events, initial.events)
+        XCTAssertTrue(invalid.posts.isEmpty)
+        tap(discard, in: app)
+        XCTAssertEqual(limit.value as? String, "3")
+        XCTAssertEqual(width.value as? String, "720")
+        XCTAssertFalse(validation.exists)
+
+        enter("-2147483648", into: limit)
+        XCTAssertFalse(validation.exists)
+        XCTAssertTrue(save.isEnabled)
+        _ = try await request("concurrent")
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertEqual(limit.value as? String, "-2147483648")
+        XCTAssertEqual(width.value as? String, "840")
+        let first = try await state()
+        XCTAssertEqual(first.events, initial.events + ["catalog", "read", "post", "read"])
+        XCTAssertEqual(first.posts.count, 1)
+        let captured = try XCTUnwrap(first.posts.first)
+        let movie = try XCTUnwrap(captured.options.row("Movie"))
+        XCTAssertEqual(captured.id, "fixture+movies")
+        XCTAssertEqual(movie.images.map(\.type), ["Primary", "Backdrop", "Logo"])
+        XCTAssertEqual(movie.image("Backdrop"), Options.Row.Image(type: "Backdrop", limit: -2147483648, width: 840))
+        XCTAssertEqual(movie.image("Primary")?.limit, 6)
+        XCTAssertEqual(movie.image("Logo"), initial.libraries.first?.options.row("Movie")?.image("Logo"))
+        XCTAssertEqual(movie.artwork.last, "Fresh artwork provider")
+        XCTAssertEqual(movie.artworkOrder.first, "Fresh artwork priority")
+        XCTAssertEqual(movie.metadata.last, "Fresh metadata provider")
+        XCTAssertEqual(movie.metadataOrder.first, "Fresh metadata priority")
+        XCTAssertEqual(captured.options.row("Trailer"), initial.libraries.first?.options.row("Trailer"))
+        XCTAssertEqual(captured.options.paths.first?.network, "/fixtures/fresh")
+        XCTAssertEqual(captured.options.interval, 17)
+        XCTAssertEqual(first.libraries.last, initial.libraries.last)
+
+        enter("0", into: width)
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        let second = try await state()
+        XCTAssertEqual(second.events, first.events + ["catalog", "read", "post", "read"])
+        XCTAssertEqual(second.posts.count, 2)
+        let secondMovie = try XCTUnwrap(second.posts.last?.options.row("Movie"))
+        XCTAssertEqual(secondMovie.image("Backdrop"), Options.Row.Image(type: "Backdrop", limit: -2147483648, width: 0))
+        XCTAssertEqual(secondMovie.images.filter { $0.type != "Backdrop" }, movie.images.filter { $0.type != "Backdrop" })
+        XCTAssertEqual(secondMovie.artworkOrder, movie.artworkOrder)
+        XCTAssertEqual(secondMovie.metadataOrder, movie.metadataOrder)
+
+        enter("960", into: width)
+        _ = try await request("stale")
+        tap(save, in: app)
+        XCTAssertTrue(changed.waitForExistence(timeout: 10))
+        let stale = try await state()
+        XCTAssertEqual(stale.events, second.events + ["catalog", "read"])
+        XCTAssertEqual(stale.posts.count, 2)
+
+        tap(reload, in: app)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: width)
+        await fulfillment(of: [ready], timeout: 10)
+        XCTAssertEqual(width.value as? String, "640")
+        enter("-1", into: width)
+        let beforeDenial = try await state()
+        _ = try await request("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(width.exists)
+        let denied = try await state()
+        XCTAssertEqual(denied.events, beforeDenial.events)
+        XCTAssertEqual(denied.posts.count, 2)
+        XCTAssertTrue(denied.rejected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testChildArtworkDownloadersKeepMixedEditsInTheirSelectedScope() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let raw = environment["MOONFIN_ADMIN_LIBRARY_CHILD_ARTWORK_FIXTURE_URL"],
