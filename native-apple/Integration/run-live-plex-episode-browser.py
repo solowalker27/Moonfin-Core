@@ -79,21 +79,39 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
         if self.server.episode_tracks and re.fullmatch(r"/library/parts/\d+", route.path):
             query = parse_qs(route.query)
             if self.is_fixture_viewer(query):
-                if self.server.capped_audio_switch:
+                if self.server.capped_audio_switch or self.server.capped_next_up_audio_carry:
                     self.switch_capped_audio(route.path, query)
                     return
                 self.record("preference-write", route.path.rsplit("/", 1)[-1])
         self.send_error(405)
 
     def switch_capped_audio(self, path, query):
-        episode = self.server.episode_tracks["episodes"][-1]
-        expected = {"audioStreamID": [str(episode["alternateAudioID"])], "allParts": ["0"]}
-        if path != f"/library/parts/{episode['part']}" or query != expected:
+        episodes = self.server.episode_tracks["episodes"]
+        eligible = episodes if self.server.capped_next_up_audio_carry else episodes[-1:]
+        episode = next((item for item in eligible if path == f"/library/parts/{item['part']}"), None)
+        alternate = episode.get("alternateAudioID") if episode else None
+        expected = {"audioStreamID": [str(alternate)], "allParts": ["0"]}
+        if alternate is None or query != expected:
             self.record("unexpected-preference-write", path)
             self.send_error(400)
             return
+        if self.server.capped_next_up_audio_carry and episode == episodes[-1]:
+            with self.server.lock:
+                active = next((row for row in reversed(self.server.events)
+                               if row["event"] == "encoder-started" and row["item"] == episodes[0]["id"]), None)
+                ended = active and any(row["event"] == "encoder-scoped-absence" and row["session"] == active["session"]
+                                       for row in self.server.events)
+                stopped = any(row["event"] == "stopped" and row["item"] == episodes[0]["id"]
+                              for row in self.server.events)
+            if not (ended and stopped):
+                self.record("unexpected-preference-write", path)
+                self.send_error(409)
+                return
         self.record("preference-write", episode["part"], position=expected["audioStreamID"][0])
-        if self.server.capped_audio_switch == "rejected":
+        if self.server.capped_audio_switch == "rejected" or (self.server.capped_next_up_audio_carry == "preference-rejected"
+                                                          and episode == episodes[-1]):
+            with self.server.lock:
+                self.server.capped_audio_denials.add(episode["id"])
             self.send_error(503)
             return
         headers = {"X-Plex-Client-Identifier": "plex-episode-browser", "X-Plex-Product": "Moonfin", "Accept": "application/json"}
@@ -102,7 +120,7 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
             with urlopen(request, timeout=15) as response:
                 body = response.read()
                 with self.server.lock:
-                    self.server.capped_audio_selection = episode["alternateAudioID"]
+                    self.server.capped_audio_selection[episode["id"]] = episode["alternateAudioID"]
                 self.send_response(response.code)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -155,6 +173,11 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
         item = episode["id"] if episode else ""
         self.record("encoder-" + action + "-requested", item, session, CAPPED_KBPS if action != "release" else None)
         if action == "release" and item == self.server.episode_tracks["episodes"][0]["id"]:
+            if self.server.capped_next_up_audio_carry:
+                with self.server.lock:
+                    title_stopped = any(row["event"] == "stopped" and row["item"] == item for row in self.server.events)
+                if not title_stopped:
+                    return True
             if self.server.capped == "rejected":
                 self.record("encoder-release-rejected", item, session)
                 self.send_error(503)
@@ -176,7 +199,7 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
             audio = [int(track["id"]) for track in part["Stream"]
                      if track["streamType"] == 2 and track.get("selected")]
             with self.server.lock:
-                requested_audio = self.server.capped_audio_selection if episode.get("alternateAudioID") else None
+                requested_audio = self.server.capped_audio_selection.get(item)
             expected_audio = requested_audio or episode["defaultAudioID"]
             if (str(selected["ratingKey"]) != item or str(media["id"]) != episode["rendition"]
                     or str(part["id"]) != episode["part"] or part["decision"] != "transcode"
@@ -185,7 +208,7 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
             with self.server.lock:
                 self.server.encoder_plans[session] = episode
             self.record("encoder-decision-confirmed", item, session, str(media["bitrate"]))
-            if self.server.capped_audio_switch:
+            if self.server.capped_audio_switch or self.server.capped_next_up_audio_carry:
                 self.record("encoder-audio-confirmed", item, session, str(expected_audio))
         elif action == "release":
             self.record("encoder-release-receipt", item, session, str(status))
@@ -194,7 +217,7 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
         elif action == "playlist" and status == 404:
             self.record("encoder-scoped-absence", item, session, str(status))
         elif action == "segment" and status in (200, 206):
-            if self.server.capped_audio_switch:
+            if self.server.capped_audio_switch or self.server.capped_next_up_audio_carry:
                 if status != 200:
                     return
                 with self.server.lock:
@@ -273,6 +296,21 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
                                 query.get("X-Plex-Session-Identifier", [None])[0], query.get("time", [None])[0])
                 elif match := re.match(r"/library/parts/(\d+)(?:/|$)", route.path):
                     self.record("part", match[1])
+                elif self.server.capped_next_up_audio_carry:
+                    successor = self.server.episode_tracks["episodes"][-1]
+                    with self.server.lock:
+                        expected_audio = self.server.capped_audio_selection.get(successor["id"])
+                        refused = successor["id"] in self.server.capped_audio_denials
+                    if refused:
+                        expected_audio = successor["defaultAudioID"]
+                    if expected_audio and route.path == f"/library/metadata/{successor['id']}":
+                        item = json.loads(body)["MediaContainer"]["Metadata"][0]
+                        part = item["Media"][0]["Part"][0]
+                        audio = [int(row["id"]) for row in part["Stream"] if row["streamType"] == 2 and row.get("selected")]
+                        captions = [row["key"] for row in part["Stream"] if row["streamType"] == 3 and row.get("selected")]
+                        if audio == [expected_audio] and captions == [successor["caption"]]:
+                            kind = "refused-audio-readback" if refused else "carried-audio-readback"
+                            self.record(kind, successor["id"], position=str(expected_audio))
             self.send_response(response.code)
             for field in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
                 if response.headers.get(field):
@@ -431,12 +469,16 @@ def main():
                         help="Use 4 Mbps capped HLS and hold or reject the old encoder release.")
     parser.add_argument("--capped-audio-switch", choices=("applied", "rejected"),
                         help="Accept or reject one exact audio-only stock preference change on the second capped episode.")
+    parser.add_argument("--capped-next-up-audio-carry", choices=("chosen", "ambiguous", "preference-rejected"),
+                        help="Verify a newly selected audio track against the exact capped successor.")
     parser.add_argument("--capped-artifacts", type=Path, help="Save real negotiated test HLS sample segments.")
     args = parser.parse_args()
     if args.next_up_capped and not args.next_up:
         parser.error("--next-up-capped requires --next-up")
     if args.capped_audio_switch and (not args.next_up_capped or not args.next_up_subtitle_default):
         parser.error("--capped-audio-switch requires --next-up-capped and --next-up-subtitle-default")
+    if args.capped_next_up_audio_carry and (not args.next_up_capped or not args.next_up_subtitle_default or args.capped_audio_switch):
+        parser.error("--capped-next-up-audio-carry requires a capped Next Up fixture with saved captions")
     if args.capped_artifacts:
         if not args.next_up_capped:
             parser.error("--capped-artifacts requires --next-up-capped")
@@ -446,7 +488,7 @@ def main():
     if args.next_up_audio and not args.next_up:
         parser.error("--next-up-audio requires --next-up")
     embedded_mode = args.carry_embedded or args.next_up_embedded
-    opening_duration = 180 if args.next_up_embedded else 96 if args.next_up_audio or args.next_up_subtitles else 86
+    opening_duration = 180 if args.next_up_embedded else 120 if args.capped_next_up_audio_carry else 96 if args.next_up_audio or args.next_up_subtitles else 86
     subtitle_carry = args.carry_subtitles or args.next_up_subtitles
     selected_srt = args.subtitle_off or args.next_up_subtitle_default or subtitle_carry
     uses_episode_tracks = args.carry_audio or args.ambiguous_audio or args.subtitle_off or args.carry_subtitles or args.carry_embedded or args.next_up
@@ -466,7 +508,8 @@ def main():
             output = folder / f"{TITLE} - s{season:02d}e01.mp4"
             if uses_episode_tracks:
                 tracks = [("eng", 440), ("jpn", 660)] if season == 1 else [("eng", 490), ("fra", 550), ("jpn", 990)]
-                if season == 2 and (args.ambiguous_audio or args.next_up_audio == "ambiguous"):
+                if season == 2 and (args.ambiguous_audio or args.next_up_audio == "ambiguous"
+                                    or args.capped_next_up_audio_carry == "ambiguous"):
                     tracks.append(("jpn", 1100))
                 embedded = []
                 if embedded_mode:
@@ -556,7 +599,8 @@ def main():
                     part = detail["Media"][0]["Part"][0]
                     record = {"id": str(episode), "season": str(season_id), "part": str(part["id"])}
                     if args.next_up_capped:
-                        languages = {"ja", "jpn"} if season["index"] == 2 else {"en", "eng"}
+                        japanese_default = season["index"] == 2 and not args.capped_next_up_audio_carry
+                        languages = {"ja", "jpn"} if japanese_default else {"en", "eng"}
                         audio = next(row for row in part["Stream"]
                                      if row["streamType"] == 2 and row.get("languageCode") in languages)
                         upstream(f"/library/parts/{part['id']}?audioStreamID={audio['id']}&allParts=0", "PUT")
@@ -571,6 +615,13 @@ def main():
                                              if row["streamType"] == 2 and row.get("languageCode") in {"en", "eng"})
                             record.update(defaultAudioTitle=audio["displayTitle"], alternateAudioID=alternate["id"],
                                           alternateAudioTitle=alternate["displayTitle"])
+                        if args.capped_next_up_audio_carry:
+                            record["defaultAudioTitle"] = audio["displayTitle"]
+                            alternatives = [row for row in part["Stream"]
+                                            if row["streamType"] == 2 and row.get("languageCode") in {"ja", "jpn"}]
+                            if len(alternatives) == 1:
+                                alternate = alternatives[0]
+                                record.update(alternateAudioID=alternate["id"], alternateAudioTitle=alternate["displayTitle"])
                     if selected_srt:
                         record.update(fixture_captions(upstream, episode, part, season["index"], subtitle_carry))
                         if season["index"] == 2 and subtitle_carry == "unavailable":
@@ -605,7 +656,9 @@ def main():
                 proxy.capped = args.next_up_capped
                 proxy.capped_artifacts = args.capped_artifacts
                 proxy.capped_audio_switch = args.capped_audio_switch
-                proxy.capped_audio_selection = None
+                proxy.capped_audio_selection = {}
+                proxy.capped_audio_denials = set()
+                proxy.capped_next_up_audio_carry = args.capped_next_up_audio_carry
                 proxy.capped_audio_samples = set()
                 proxy.releases_encoder = Event()
                 proxy.encoder_plans = {}

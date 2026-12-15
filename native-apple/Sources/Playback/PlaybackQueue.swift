@@ -138,9 +138,13 @@ struct PlaybackQueue {
     var current: PlaybackRequest {
         var request = items[position].request
         request.requiredPlexNextUpFile = plexNextUpPlayback?.file
+        request.requiredPlexNextUpAudio = request.maxStreamingBitrate != nil ? plexNextUpPlayback?.tracks?.audio : nil
         return request
     }
-    var plexNextUpTracks: PlaybackEpisodeTrackSelection? { plexNextUpPlayback?.tracks }
+
+    var plexNextUpTracks: PlaybackEpisodeTrackSelection? {
+        items[position].request.maxStreamingBitrate == nil ? plexNextUpPlayback?.tracks : nil
+    }
 
     var previous: PlaybackRequest? { position > 0 ? items[position - 1].request : nil }
     var upcoming: [PlaybackRequest] { upcomingEntries.map(\.request) }

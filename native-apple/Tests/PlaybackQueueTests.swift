@@ -199,6 +199,18 @@ final class PlaybackQueueTests: XCTestCase {
         var cappedQueue = PlaybackQueue(request: cappedOriginal)
         cappedQueue.append([capped])
         XCTAssertEqual(cappedQueue.matchingPlexNextUpFile(verifiedPlexFile: active), candidate)
+        let audio = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "ja", title: "Japanese"))
+        let cappedOffer = try XCTUnwrap(cappedQueue.nextUpPreview)
+        XCTAssertTrue(cappedQueue.finish(playbackID: cappedQueue.playbackID))
+        var dismissed = cappedQueue
+        dismissed.dismissNextUp()
+        XCTAssertFalse(dismissed.advance(cappedOffer, requiring: candidate, carryingPlexTracks: .init(audio: audio)))
+        XCTAssertNil(dismissed.current.requiredPlexNextUpAudio)
+        XCTAssertTrue(cappedQueue.advance(cappedOffer, requiring: candidate, carryingPlexTracks: .init(audio: audio)))
+        XCTAssertEqual(cappedQueue.current.requiredPlexNextUpAudio, audio)
+        XCTAssertEqual(cappedQueue.current.requiredPlexNextUpFile, candidate)
+        cappedQueue.restartCurrent()
+        XCTAssertNil(cappedQueue.current.requiredPlexNextUpAudio)
         var changedCap = capped
         changedCap.maxStreamingBitrate = 4_000_000
         var changedCapQueue = PlaybackQueue(request: cappedOriginal)

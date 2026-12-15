@@ -325,6 +325,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var recordedEpisodeTracks = PlaybackEpisodeTrackSelection()
     @ObservationIgnored private var pendingEpisodeTracks: PlaybackEpisodeTrackSelection?
     @ObservationIgnored private var pendingPlexEpisodeTracks: PlaybackEpisodeTrackSelection?
+    @ObservationIgnored private var recordedCappedPlexAudio: PlaybackEpisodeTrackIdentity?
 
     private var permitsEpisodeTrackScope: Bool {
         !startsPaused && request.isEpisode && !request.isAudio && !request.isLive && request.localURL == nil
@@ -1388,6 +1389,7 @@ final class NativePlayerSession {
         nextUpWindow = .outside
         finishedPlexNextUpFile = nil
         finishedPlexNextUpTracks = nil
+        recordedCappedPlexAudio = nil
         cancelLiveRecoveryWatch()
         liveRecoveryWork?.cancel()
         liveRecoveryWork = nil
@@ -1967,6 +1969,9 @@ final class NativePlayerSession {
             player.pause()
             await installPlexReplacement(replacement, replacing: previous, from: server, prepared: prepared,
                                         position: position, autoplay: autoplay, rate: rate, attempt: attempt)
+            if generation == attempt, player.currentItem === prepared.playerItem, prompt == nil, !isFinished {
+                recordedCappedPlexAudio = PlaybackEpisodeTrackIdentity(language: choice.language, title: choice.title)
+            }
         } catch is CancellationError {
             return
         } catch {
@@ -2773,9 +2778,13 @@ final class NativePlayerSession {
         }
         cancelAudiobookSleep()
         finishedPlexNextUpFile = verifiedPlexNextUpFile
-        if finishedPlexNextUpFile != nil, request.maxStreamingBitrate == nil {
-            let tracks = episodeTrackSelection
-            finishedPlexNextUpTracks = tracks.isEmpty ? nil : tracks
+        if finishedPlexNextUpFile != nil {
+            if request.maxStreamingBitrate == nil {
+                let tracks = episodeTrackSelection
+                finishedPlexNextUpTracks = tracks.isEmpty ? nil : tracks
+            } else if let audio = recordedCappedPlexAudio ?? request.requiredPlexNextUpAudio {
+                finishedPlexNextUpTracks = PlaybackEpisodeTrackSelection(audio: audio)
+            }
         }
         isFinished = true
         nextUpWindow = .outside

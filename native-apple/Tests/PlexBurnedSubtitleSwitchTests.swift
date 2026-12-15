@@ -268,6 +268,98 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
         }
     }
 
+    func testCappedPlexNextUpPersistsOneUniqueAudioMatchOnlyAfterScopedReadback() async throws {
+        for mode in [HLSAudioFixture.Mode.applied, .lostReceipt, .alreadySelected] {
+            let fixture = HLSAudioFixture(mode, capped: true, nextUp: true)
+            if mode == .alreadySelected { await fixture.selectAudioBeforeSwitch() }
+            let client = makeHLSAudioClient(fixture)
+            let request = try cappedAudioNextUpRequest(language: "ja")
+            let successor = try await client.resolve(request, forceTranscoding: true)
+            XCTAssertEqual(successor.method, "Transcode")
+            XCTAssertEqual(successor.sourceID, "17")
+            XCTAssertEqual(successor.plexPart?.id, 102)
+            XCTAssertEqual(successor.plexPart?.selectedAudioID, 82)
+            XCTAssertEqual(successor.preferredExternalSubtitle, 3)
+            XCTAssertEqual(successor.verifiedPlexNextUpBitrate, 4_000_000)
+            let calls = await fixture.calls
+            let written = calls.filter { $0.method == "PUT" }
+            XCTAssertEqual(written.count, mode == .alreadySelected ? 0 : 1)
+            if let update = written.first {
+                XCTAssertEqual(update.path, "/plex/library/parts/102")
+                XCTAssertEqual(update.query, ["audioStreamID": "82", "allParts": "0"])
+            }
+            XCTAssertEqual(calls.map(\.method), mode == .alreadySelected ? ["GET", "GET"] : ["GET", "PUT", "GET", "GET"])
+            XCTAssertEqual(Self.query(successor.url)["session"], calls.last?.query["session"])
+            XCTAssertTrue(calls.allSatisfy(\.authenticated))
+        }
+    }
+
+    func testCappedPlexNextUpKeepsTheSavedDefaultForAmbiguousAudioOrNoExplicitChoice() async throws {
+        for language in ["es", "fr", nil] {
+            let fixture = HLSAudioFixture(.applied, capped: true, nextUp: true)
+            let client = makeHLSAudioClient(fixture)
+            let successor = try await client.resolve(cappedAudioNextUpRequest(language: language), forceTranscoding: true)
+            XCTAssertEqual(successor.plexPart?.selectedAudioID, 81)
+            XCTAssertEqual(successor.preferredExternalSubtitle, 3)
+            let calls = await fixture.calls
+            XCTAssertEqual(calls.map(\.method), ["GET", "GET"])
+        }
+    }
+
+    func testCappedPlexNextUpRefusesChangedFileScopeAndUnverifiedTrack() async throws {
+        for mode in [HLSAudioFixture.Mode.applied, .refusedPreference, .unconfirmed, .changedCaption, .wrongDecision, .wrongPart] {
+            let fixture = HLSAudioFixture(mode, capped: true, nextUp: true)
+            let client = makeHLSAudioClient(fixture)
+            var request = try cappedAudioNextUpRequest(language: "ja")
+            if mode == .applied {
+                request.requiredPlexNextUpFile = PlexDirectEpisodeFile(sourceID: "17", partID: 102,
+                                                                      key: "/library/parts/102/changed.mp4")
+            }
+            do {
+                _ = try await client.resolve(request, forceTranscoding: true)
+                XCTFail("A changed file, caption or audio encoder must not open the successor.")
+            } catch is PlaybackFailure { }
+            let calls = await fixture.calls
+            let decisions = calls.filter { $0.path.hasSuffix("/decision") }
+            let stops = calls.filter { $0.path.hasSuffix("/stop") }
+            let attemptsEncoder = mode == .wrongDecision || mode == .wrongPart
+            XCTAssertEqual(calls.filter { $0.method == "PUT" }.count, mode == .applied ? 0 : 1)
+            XCTAssertEqual(decisions.count, attemptsEncoder ? 1 : 0)
+            XCTAssertEqual(stops.count, decisions.count)
+            if mode == .refusedPreference { XCTAssertEqual(calls.map(\.method), ["GET", "PUT", "GET"]) }
+            if let stop = stops.first { XCTAssertEqual(stop.query["session"], decisions.first?.query["session"]) }
+        }
+
+        let staleFixture = HLSAudioFixture(.applied, capped: true, nextUp: true)
+        let client = makeHLSAudioClient(staleFixture)
+        var stale = try cappedAudioNextUpRequest(language: "ja")
+        stale.deviceID = "other-device"
+        do {
+            _ = try await client.resolve(stale, forceTranscoding: true)
+            XCTFail("A different device scope must not authorize a carried preference.")
+        } catch is PlaybackFailure { }
+        let staleCalls = await staleFixture.calls
+        XCTAssertTrue(staleCalls.isEmpty)
+
+        let denied = HLSAudioFixture(.scopeDenied, capped: true, nextUp: true)
+        do {
+            _ = try await makeHLSAudioClient(denied).resolve(cappedAudioNextUpRequest(language: "ja"), forceTranscoding: true)
+            XCTFail("Revoked access to the successor cannot be used to save an audio preference.")
+        } catch MediaServerError.http(403) { }
+        let deniedCalls = await denied.calls
+        XCTAssertEqual(deniedCalls.map(\.method), ["GET"])
+    }
+
+    private func cappedAudioNextUpRequest(language: String?) throws -> PlaybackRequest {
+        var request = cappedAudioRequest()
+        request.accountID = "fixture-account"
+        request.episodeContext = PlaybackEpisodeContext(item: MediaItem(id: "42", name: "Episode", type: "Episode", seriesID: "series"))
+        request.requiredPlexNextUpFile = try XCTUnwrap(PlexDirectEpisodeFile(sourceID: "17", partID: 102,
+                                                                          key: "/library/parts/102/file.mp4"))
+        request.requiredPlexNextUpAudio = PlaybackEpisodeTrackIdentity(language: language, title: "Japanese")
+        return request
+    }
+
     private func cappedAudioRequest() -> PlaybackRequest {
         PlaybackRequest(title: "Fixture", itemID: "42", serverURL: baseURL, userID: "viewer", authorization: "",
                         accessToken: "fixture-token", usesJellyfinEDL: false, mediaSourceID: "17", isEpisode: true,
@@ -807,16 +899,18 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
     }
 
     private actor HLSAudioFixture {
-        enum Mode { case applied, alreadySelected, lostReceipt, unconfirmed, changedCaption, wrongDecision, wrongPart }
+        enum Mode { case applied, alreadySelected, lostReceipt, unconfirmed, changedCaption, wrongDecision, wrongPart, scopeDenied, refusedPreference }
         private let mode: Mode
         private let capped: Bool
+        private let nextUp: Bool
         private var selectionApplied: Bool
         private var missesReadback: Bool
         private(set) var calls: [Fixture.Call] = []
 
-        init(_ mode: Mode, capped: Bool = false) {
+        init(_ mode: Mode, capped: Bool = false, nextUp: Bool = false) {
             self.mode = mode
             self.capped = capped
+            self.nextUp = nextUp
             selectionApplied = mode == .alreadySelected && !capped
             missesReadback = mode == .unconfirmed
         }
@@ -833,6 +927,7 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
             XCTAssertNil(request.httpBody)
             if url.path.hasSuffix("/metadata/42") {
                 XCTAssertEqual(method, "GET")
+                if mode == .scopeDenied { throw MediaServerError.http(403) }
                 if selectionApplied && missesReadback {
                     missesReadback = false
                     throw URLError(.networkConnectionLost)
@@ -841,6 +936,10 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
                 if capped {
                     original = original.replacingOccurrences(of: "\"id\":71,\"codec\"",
                                                               with: "\"id\":71,\"key\":\"/library/streams/71\",\"codec\"")
+                }
+                if nextUp {
+                    original = original.replacingOccurrences(of: "\"type\":\"movie\"",
+                                                              with: "\"type\":\"episode\",\"grandparentRatingKey\":\"series\"")
                 }
                 let savedAudio = selectionApplied ? 82 : 81
                 let active = original.replacingOccurrences(of: "\"id\":\(savedAudio),\"languageCode\"",
@@ -855,6 +954,7 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
                 XCTAssertEqual(url.path, "/plex/library/parts/102")
                 XCTAssertEqual(query, ["audioStreamID": "82", "allParts": "0"])
                 XCTAssertFalse(selectionApplied, "A verified or already requested audio setting must never be written again.")
+                if mode == .refusedPreference { throw MediaServerError.http(503) }
                 selectionApplied = true
                 if mode == .lostReceipt || mode == .unconfirmed { throw URLError(.networkConnectionLost) }
                 return Data()

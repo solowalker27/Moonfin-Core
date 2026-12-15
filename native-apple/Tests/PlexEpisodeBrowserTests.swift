@@ -173,7 +173,10 @@ final class PlexEpisodeBrowserTests: XCTestCase {
                           "MOONFIN_STOCK_PLEX_NEXT_UP_EMBEDDED_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_AMBIGUOUS_EMBEDDED_URL",
                           "MOONFIN_STOCK_PLEX_NEXT_UP_FORCED_EMBEDDED_URL",
                           "MOONFIN_STOCK_PLEX_NEXT_UP_CAPPED_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_CAPPED_RELEASE_REJECTED_URL",
-                          "MOONFIN_STOCK_PLEX_CAPPED_AUDIO_SWITCH_URL", "MOONFIN_STOCK_PLEX_CAPPED_AUDIO_SWITCH_REJECTED_URL"]
+                          "MOONFIN_STOCK_PLEX_CAPPED_AUDIO_SWITCH_URL", "MOONFIN_STOCK_PLEX_CAPPED_AUDIO_SWITCH_REJECTED_URL",
+                          "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AUDIO_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AMBIGUOUS_AUDIO_URL",
+                          "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AUDIO_RELEASE_REJECTED_URL",
+                          "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AUDIO_PREFERENCE_REJECTED_URL"]
         let name = candidates.first { ProcessInfo.processInfo.environment[$0] != nil } ?? "MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL"
         let address = try fixture(name)
         let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")

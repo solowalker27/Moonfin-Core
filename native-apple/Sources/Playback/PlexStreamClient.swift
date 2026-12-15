@@ -37,6 +37,18 @@ struct PlexStreamClient {
 
     func resolve(_ playback: PlaybackRequest, forceTranscoding: Bool, initialTime: Double? = nil) async throws -> PlaybackServer.Stream {
         let transcode = forceTranscoding || playback.maxStreamingBitrate != nil
+        if playback.requiredPlexNextUpAudio != nil {
+            guard let file = playback.requiredPlexNextUpFile, (playback.maxStreamingBitrate ?? 0) > 0,
+                  playback.serverKind == .plex, playback.serverURL == baseURL, playback.deviceID == deviceID,
+                  playback.accessToken == token, !token.isEmpty, playback.accountID?.isEmpty == false,
+                  !playback.userID.isEmpty, playback.localURL == nil, playback.isEpisode, !playback.isAudio, !playback.isLive,
+                  playback.trackSelection?.isExplicit != true else {
+                throw PlaybackFailure(String(localized: "Plex couldn’t verify the selected audio for this file."))
+            }
+            return try await withTrackPreference(partID: file.part.partID) {
+                try await resolve(playback, transcode: true, initialTime: initialTime)
+            }
+        }
         if let selection = playback.trackSelection, !selection.plexMultipartFiles.isEmpty,
            (playback.maxStreamingBitrate ?? 0) <= 0 {
             let requiresServerOff = selection.subtitles == .off && (transcode || selection.plexMultipartFiles.contains {
@@ -91,6 +103,15 @@ struct PlexStreamClient {
                                                                preplayItemID: playback.itemID, episodeSeriesID: context.seriesID),
                   PlexDirectEpisodeFile(media: media) == required else {
                 throw PlaybackFailure(String(localized: "The Plex episode file changed. Reopen the episode to play it."))
+            }
+            if let carried = playback.requiredPlexNextUpAudio,
+               let part = media.parts.first, let availableAudio = part.preplayAudio, availableAudio.hasMultipleTracks {
+                let candidates = availableAudio.choices.compactMap { choice in
+                    PlaybackEpisodeTrackIdentity(language: choice.language, title: choice.title).map { (id: choice, track: $0) }
+                }
+                if let choice = carried.match(in: candidates) {
+                    return try await resolveCappedAudio(choice, in: media, playback: playback, logicalSessionID: session)
+                }
             }
             return try await resolvePart(0, of: media, playback: playback, logicalSessionID: session, transcode: transcode)
         }
@@ -528,16 +549,23 @@ struct PlexStreamClient {
                   part.subtitles.filter(\.selected).map(\.serverID) == original.subtitles.filter(\.selected).map(\.serverID) else {
                 throw failure
             }
-            do {
-                return try await resolvePart(0, of: media, playback: playback, logicalSessionID: session,
-                                             transcode: true, replacementEncoderID: UUID().uuidString,
-                                             preferredAudio: choice, requiresVerifiedCappedAudio: true)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                try Task.checkCancellation()
-                throw failure
-            }
+            return try await resolveCappedAudio(choice, in: media, playback: playback, logicalSessionID: session,
+                                                replacementEncoderID: UUID().uuidString)
+        }
+    }
+
+    private func resolveCappedAudio(_ choice: PlexPreplayAudio.Choice, in media: PlexCatalog.Playable,
+                                    playback: PlaybackRequest, logicalSessionID: String,
+                                    replacementEncoderID: String? = nil) async throws -> PlaybackServer.Stream {
+        do {
+            return try await resolvePart(0, of: media, playback: playback, logicalSessionID: logicalSessionID,
+                                         transcode: true, replacementEncoderID: replacementEncoderID,
+                                         preferredAudio: choice, requiresVerifiedCappedAudio: true)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            throw PlaybackFailure(String(localized: "Plex couldn’t verify the selected audio for this file."))
         }
     }
 

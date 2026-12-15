@@ -785,6 +785,121 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(released.map(\.session), rejected ? [original.session] : [original.session, finalEncoder.session])
     }
 
+    func testStockPlexCappedNextUpCarriesExplicitAudioAfterTheExactEncoderEnds() async throws {
+        try await verifyStockCappedNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AUDIO_URL",
+                                             carriesAudio: true)
+    }
+
+    func testStockPlexCappedNextUpAmbiguousAudioKeepsTheSavedAudioAndCaption() async throws {
+        try await verifyStockCappedNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AMBIGUOUS_AUDIO_URL")
+    }
+
+    func testStockPlexCappedNextUpFailedEncoderReleaseNeverWritesSuccessorAudio() async throws {
+        try await verifyStockCappedNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AUDIO_RELEASE_REJECTED_URL",
+                                             rejectsRelease: true)
+    }
+
+    func testStockPlexCappedNextUpRefusedPreferenceShowsAnErrorWithoutStartingTheSuccessor() async throws {
+        try await verifyStockCappedNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AUDIO_PREFERENCE_REJECTED_URL",
+                                             rejectsPreference: true)
+    }
+
+    private func verifyStockCappedNextUpAudio(fixture name: String, carriesAudio: Bool = false,
+                                            rejectsRelease: Bool = false, rejectsPreference: Bool = false) async throws {
+        let address = try fixture(name)
+        let (app, first, next) = try await startStockPlexNextUp(at: address, maximumBitrate: 4_000_000) { [self] app, first in
+            let audio = app.buttons["playback.audioTracks"]
+            expectValue(try XCTUnwrap(first.defaultAudioTitle), on: audio)
+            let selected = try XCTUnwrap(first.alternateAudioTitle)
+            let choice = app.buttons[selected].firstMatch
+            openPlayerControl(audio, revealing: choice, in: app)
+            tap(choice)
+            expectValue(selected, on: audio)
+            chooseStockPlexSpeed("1.5×", in: app)
+        }
+        defer { app.terminate() }
+        let stoppedRequest = try await stockNextUpState(at: address) { events in
+            events.contains { $0.event == "stop-requested" && $0.item == first.id }
+        }
+        let oldEncoder = try XCTUnwrap(stoppedRequest.last { $0.event == "encoder-started" && $0.item == first.id })
+        let oldAudio = try XCTUnwrap(first.alternateAudioID)
+        XCTAssertTrue(stoppedRequest.contains {
+            $0.event == "encoder-audio-confirmed" && $0.session == oldEncoder.session && $0.time == String(oldAudio)
+        })
+        XCTAssertEqual(stoppedRequest.filter { $0.event == "preference-write" }.map(\.item), [first.part])
+        XCTAssertFalse(stoppedRequest.contains { $0.event == "stopped" || $0.item == next.id })
+        try await markStockNextUp(at: address, path: "fixture/next-up-release-stop")
+        if rejectsRelease {
+            _ = try await stockNextUpState(at: address) { events in
+                events.contains { $0.event == "encoder-release-rejected" && $0.session == oldEncoder.session }
+            }
+            try await Task.sleep(for: .milliseconds(1_500))
+            let refused = try await stockNextUpState(at: address)
+            XCTAssertEqual(refused.filter { $0.event == "preference-write" }.map(\.item), [first.part])
+            XCTAssertFalse(refused.contains { $0.item == next.id })
+            XCTAssertFalse(refused.contains { $0.event == "unexpected-preference-write" })
+            return
+        }
+
+        let held = try await stockNextUpState(at: address) { events in
+            events.contains { $0.event == "encoder-release-requested" && $0.session == oldEncoder.session }
+        }
+        let stop = try XCTUnwrap(held.first { $0.event == "stopped" && $0.item == first.id })
+        XCTAssertEqual(stop.time, "120000")
+        XCTAssertNotEqual(stop.session, oldEncoder.session, "The explicit audio switch changed the encoder, while Stop uses the original title session.")
+        try await Task.sleep(for: .milliseconds(1_000))
+        let beforeRelease = try await stockNextUpState(at: address)
+        XCTAssertEqual(beforeRelease.filter { $0.event == "preference-write" }.map(\.item), [first.part])
+        XCTAssertFalse(beforeRelease.contains { $0.item == next.id })
+        try await markStockNextUp(at: address, path: "fixture/next-up-release-encoder")
+        if rejectsPreference {
+            let unavailable = app.alerts["Playback Unavailable"]
+            XCTAssertTrue(unavailable.waitForExistence(timeout: 12), unavailable.debugDescription)
+            XCTAssertTrue(unavailable.staticTexts["Plex couldn’t verify the selected audio for this file."].exists,
+                          unavailable.debugDescription)
+            let rejected = try await stockNextUpState(at: address) { events in
+                events.contains { $0.event == "refused-audio-readback" && $0.item == next.id }
+            }
+            XCTAssertEqual(rejected.filter { $0.event == "preference-write" }.map(\.item), [first.part, next.part])
+            XCTAssertTrue(rejected.contains { $0.event == "encoder-scoped-absence" && $0.session == oldEncoder.session })
+            XCTAssertFalse(rejected.contains {
+                $0.item == next.id && ["encoder-decision-requested", "encoder-started", "playing"].contains($0.event)
+            })
+            return
+        }
+
+        let started = try await stockNextUpState(at: address) { events in
+            events.contains { $0.event == "playing" && $0.item == next.id }
+                && events.contains { $0.event == "encoder-first-segment" && $0.item == next.id }
+        }
+        let absence = try XCTUnwrap(started.firstIndex { $0.event == "encoder-scoped-absence" && $0.session == oldEncoder.session })
+        let decision = try XCTUnwrap(started.firstIndex { $0.event == "encoder-decision-requested" && $0.item == next.id })
+        let plays = started.filter { $0.event == "playing" && $0.item == next.id }
+        XCTAssertEqual(plays.first?.time, "0")
+        XCTAssertEqual(Set(plays.compactMap(\.session)).count, 1)
+        XCTAssertNotEqual(plays.first?.session, stop.session)
+        XCTAssertLessThan(absence, decision)
+        XCTAssertTrue(started.contains { $0.event == "caption" && $0.item == next.caption })
+        let cue = try XCTUnwrap(next.cue)
+        expectCaption(cue, in: app)
+        try await expectNativeCaption(cue)
+        XCTAssertFalse(started.contains { $0.event == "unexpected-preference-write" })
+
+        let expectedAudio = try XCTUnwrap(carriesAudio ? next.alternateAudioID : next.defaultAudioID)
+        XCTAssertEqual(started.first { $0.event == "encoder-audio-confirmed" && $0.item == next.id }?.time,
+                       String(expectedAudio), "The initial successor encoder should deliver the authorized matching track or its saved default.")
+        let writes = started.filter { $0.event == "preference-write" }
+        XCTAssertEqual(writes.map(\.item), carriesAudio ? [first.part, next.part] : [first.part])
+        if carriesAudio {
+            let write = try XCTUnwrap(started.firstIndex { $0.event == "preference-write" && $0.item == next.part })
+            let readback = try XCTUnwrap(started.firstIndex { $0.event == "carried-audio-readback" && $0.item == next.id })
+            XCTAssertEqual(writes.last?.time, String(expectedAudio))
+            XCTAssertLessThan(absence, write)
+            XCTAssertLessThan(write, readback)
+            XCTAssertLessThan(readback, decision)
+        }
+    }
+
     func testStockPlexCappedNextUpWaitsForTimelineStopAndExactEncoderRelease() async throws {
         let address = try fixture("MOONFIN_STOCK_PLEX_NEXT_UP_CAPPED_URL")
         let (app, first, next) = try await startStockPlexNextUp(at: address, maximumBitrate: 4_000_000)
@@ -1322,6 +1437,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             let id: String
             let season: String
             let part: String
+            let defaultAudioID: Int?
             let alternateAudioID: Int?
             let defaultAudioTitle: String?
             let alternateAudioTitle: String?
