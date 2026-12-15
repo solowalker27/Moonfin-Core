@@ -17,6 +17,10 @@ from urllib.parse import parse_qs, urlsplit
 DVR = run_path(Path(__file__).with_name("run-dvr-series-fixture.py"))
 generate_segments = run_path(Path(__file__).with_name("run-live-hls-fixture.py"))["generate_segments"]
 TOKEN = DVR["TOKEN"]
+GUIDE_TIMER = "beta-upcoming-once"
+GUIDE_REPLACEMENT_TIMER = "beta-upcoming-replacement"
+GUIDE_OTHER_TIMER = "unrelated-upcoming-once"
+GUIDE_SERIES = "beta-series-rule"
 CHANNELS = (
     {"Id": "alpha", "Name": "Alpha Channel", "ChannelNumber": "12", "ImageTags": {"Primary": "alpha-logo"}},
     {"Id": "beta", "Name": "Beta Channel", "ChannelNumber": "101.2", "ImageTags": {"Primary": "beta-logo"}},
@@ -111,9 +115,21 @@ class Fixture(DVR["Fixture"]):
                 ):
                     return self.reject()
                 with self.server.lock:
-                    rows = [program for channel in channels for program in self.programs(channel)]
+                    rows = [
+                        program for channel in channels for program in self.programs(channel)
+                        if not self.server.guide_cancel or channel != "beta" or self.server.beta_in_lineup
+                    ]
                 return self.reply(200, {"Items": rows})
-            return self.reply(200, {"Items": []})
+            with self.server.lock:
+                receipt = self.server.state.get("guideCancellation")
+                rows = (
+                    [
+                        {"Id": timer, "ProgramId": "alpha-upcoming" if timer == GUIDE_OTHER_TIMER else "beta-upcoming",
+                         "Status": "New", "StartDate": self.server.end.isoformat()}
+                        for timer in receipt["timerIDs"]
+                    ] if receipt else []
+                )
+            return self.reply(200, {"Items": rows})
         return super().do_GET()
 
     def program(self, channel):
@@ -136,6 +152,15 @@ class Fixture(DVR["Fixture"]):
             "StartDate": self.server.end.isoformat(), "EndDate": (self.server.end + timedelta(hours=1)).isoformat(),
             "Overview": "Description for the next program.",
         }
+        if self.server.guide_cancel and channel == "beta":
+            upcoming["IsSeries"] = True
+            upcoming["SeriesTimerId"] = GUIDE_SERIES
+            current_timer = next(
+                (timer for timer in self.server.state["guideCancellation"]["timerIDs"] if timer != GUIDE_OTHER_TIMER),
+                None,
+            )
+            if current_timer:
+                upcoming["TimerId"] = current_timer
         return [expired, self.program(channel), upcoming]
 
     def favorite(self, path, enabled):
@@ -163,6 +188,13 @@ class Fixture(DVR["Fixture"]):
         if path in ("/fixture/revoke-beta", "/fixture/restore-beta"):
             with self.server.lock:
                 self.server.beta_in_lineup = path.endswith("/restore-beta")
+            return self.reply(204)
+        if path in ("/fixture/replace-guide-timer", "/fixture/restore-guide-timer"):
+            if not self.server.guide_cancel:
+                return self.reply(404)
+            with self.server.lock:
+                target = GUIDE_TIMER if path.endswith("/restore-guide-timer") else GUIDE_REPLACEMENT_TIMER
+                self.server.state["guideCancellation"]["timerIDs"] = [target, GUIDE_OTHER_TIMER]
             return self.reply(204)
         if path == "/Users/AuthenticateByName":
             return super().do_POST()
@@ -234,6 +266,19 @@ class Fixture(DVR["Fixture"]):
         route = urlsplit(self.path)
         if "FavoriteItems" in route.path:
             return self.favorite(route.path, enabled=False)
+        if self.server.guide_cancel and route.path.startswith(("/LiveTv/Timers/", "/LiveTv/SeriesTimers/")):
+            if not self.authenticated():
+                return self.reply(401)
+            _, _, kind, timer = route.path.split("/")
+            with self.server.lock:
+                receipt = self.server.state["guideCancellation"]
+                receipt["deleteAttempts"].append(timer)
+                if kind != "Timers" or timer != GUIDE_TIMER or not self.server.beta_in_lineup or timer not in receipt["timerIDs"]:
+                    self.server.state["invalidRequests"] += 1
+                    return self.reply(422)
+                receipt["timerIDs"].remove(timer)
+                self.server.state["recordingWrites"] += 1
+            return self.reply(204)
         self.reply(404)
 
 
@@ -243,12 +288,14 @@ def main():
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--reject-close", action="store_true")
     parser.add_argument("--player-order", choices=["iphone", "tvos"])
+    parser.add_argument("--guide-cancel", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-channel-picker-") as temp:
         folder = Path(temp)
         segments = generate_segments(folder)
         with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
             server.provider = args.provider
+            server.guide_cancel = args.guide_cancel
             server.reject_close = args.reject_close
             server.segments = segments
             server.media = {segment: (folder / segment).read_bytes() for _, segment in segments}
@@ -269,6 +316,10 @@ def main():
             server.end = now + timedelta(hours=1)
             server.state = dict(lifecycle=[], favoriteChanges=[], invalidRequests=0, recordingWrites=0,
                                 media={"alpha": 0, "beta": 0}, artwork={"alpha": 0, "beta": 0})
+            if args.guide_cancel:
+                server.state["guideCancellation"] = dict(
+                    timerIDs=[GUIDE_TIMER, GUIDE_OTHER_TIMER], seriesIDs=[GUIDE_SERIES], deleteAttempts=[]
+                )
             print(f"http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()
 

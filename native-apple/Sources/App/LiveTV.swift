@@ -228,7 +228,7 @@ struct LiveTVClient {
             URLQueryItem(name: "Fields", value: "Overview")
         ])
         guard programs.contains(where: { $0.isAiring(at: .now) }) else { return nil }
-        let timers: [LiveTVRecordingTimer] = try await items("Timers")
+        let timers = try await recordingTimers()
         return LiveTVRecordingAiring.current(channelID: channelID, programs: programs, timers: timers, at: .now)
     }
 
@@ -263,6 +263,27 @@ struct LiveTVClient {
         _ = seriesEpisodes?.apply(to: &values)
         let data = try JSONSerialization.data(withJSONObject: values)
         return try server.request(path: ["LiveTv", seriesEpisodes == nil ? "Timers" : "SeriesTimers"], method: "POST", body: data)
+    }
+
+    @MainActor
+    func cancelFutureGuideRecording(_ target: LiveTVGuideFutureCancellation, scope: LiveTVGuideProgramWatch) async throws {
+        guard target.channelID == scope.channelID else { throw LiveTVGuideFutureCancellation.Failure.changed }
+        _ = try await scope.confirmedChannel(in: channels)
+        try scope.requireAuthorization()
+        let programs = try await playerGuidePrograms(channelID: target.channelID, at: target.start)
+        try scope.requireAuthorization()
+        let timers = try await recordingTimers()
+        try scope.requireAuthorization()
+        try target.validate(programs: programs, timers: timers, now: .now)
+        try await cancel(target.timerID, series: false)
+        try scope.requireAuthorization()
+        let remaining = try await recordingTimers()
+        try scope.requireAuthorization()
+        try target.confirmCancellation(in: remaining)
+    }
+
+    private func recordingTimers() async throws -> [LiveTVRecordingTimer] {
+        try await items("Timers")
     }
 
     func cancel(_ timerID: String, series: Bool) async throws {
@@ -454,6 +475,7 @@ struct LiveTVProgramView: View {
     let tune: () -> Void
     var requiresFreshSchedule = false
     var guideWatch: LiveTVGuideProgramWatch? = nil
+    var onGuideRecordingChanged: (() -> Void)? = nil
     var allowsRecording = true
     var watchInProgress = false
     var watchAccessibilityIdentifier = ""
@@ -464,6 +486,9 @@ struct LiveTVProgramView: View {
     @State private var message: String?
     @State private var watchingGuideChannel = false
     @State private var guideWatchError: String?
+    @State private var pendingGuideCancellation: LiveTVGuideFutureCancellation?
+    @State private var confirmedGuideCancellation: LiveTVGuideFutureCancellation?
+    @State private var cancelledGuideTimerID: String?
 
     var body: some View {
         List {
@@ -479,7 +504,7 @@ struct LiveTVProgramView: View {
                         Button { watchingGuideChannel = true } label: {
                             Label { Text(action.title) } icon: { Image(systemName: "play.fill") }
                         }
-                        .disabled(watchingGuideChannel)
+                        .disabled(watchingGuideChannel || confirmedGuideCancellation != nil)
                         .accessibilityIdentifier("playback.guide.watchChannel")
                     }
                 }
@@ -519,12 +544,45 @@ struct LiveTVProgramView: View {
                 guideWatchError = error.localizedDescription
             }
         }
+        .task(id: confirmedGuideCancellation) {
+            guard let target = confirmedGuideCancellation, let guideWatch else { return }
+            saving = true
+            defer {
+                saving = false
+                confirmedGuideCancellation = nil
+            }
+            do {
+                try await client.cancelFutureGuideRecording(target, scope: guideWatch)
+                try guideWatch.requireAuthorization()
+                cancelledGuideTimerID = target.timerID
+                onGuideRecordingChanged?()
+            } catch where Task.isCancelled {
+                return
+            } catch {
+                message = error.localizedDescription
+            }
+        }
     }
 
     @ViewBuilder
     private var recordingRows: some View {
-        if scheduled || program.timerID?.isEmpty == false {
+        if scheduled || program.timerID.map({ !$0.isEmpty && $0 != cancelledGuideTimerID }) == true {
             Label("Recording Scheduled", systemImage: "checkmark.circle")
+            if let guideWatch,
+               let target = LiveTVGuideFutureCancellation(program: program, channelID: guideWatch.channelID, now: .now),
+               target.timerID != cancelledGuideTimerID {
+                Button("Cancel Recording", systemImage: "minus.circle", role: .destructive) {
+                    pendingGuideCancellation = target
+                }
+                .disabled(watchingGuideChannel || saving || confirmedGuideCancellation != nil)
+                .accessibilityIdentifier("playback.guide.cancelRecording")
+                .confirmationDialog("Cancel Recording?", isPresented: Binding(
+                    get: { pendingGuideCancellation != nil }, set: { if !$0 { pendingGuideCancellation = nil } }
+                ), titleVisibility: .visible, presenting: pendingGuideCancellation) { selection in
+                    Button("Cancel Recording", role: .destructive) { confirmedGuideCancellation = selection }
+                        .accessibilityIdentifier("playback.guide.confirmCancelRecording")
+                }
+            }
         } else if program.isAiring(at: .now), let channelID = program.channelID, !channelID.isEmpty {
             LiveTVCurrentAiringRecordingButton(client: client, program: program, channelID: channelID,
                                               title: "Record", busy: $saving) { outcome in

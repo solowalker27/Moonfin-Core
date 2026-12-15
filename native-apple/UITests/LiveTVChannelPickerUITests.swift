@@ -280,14 +280,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(receipt.media["beta"], 0)
 
         tapVisibleLivePlaybackButton(liveGuide, in: app)
-        let upcoming = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Beta Upcoming")).firstMatch
-        let grid = app.scrollViews.containing(.button, identifier: "liveGuide.channel.beta").firstMatch
-        XCTAssertTrue(grid.waitForExistence(timeout: 8), app.debugDescription)
-        for _ in 0..<4 where !upcoming.isHittable {
-            grid.swipeLeft()
-        }
-        tap(upcoming)
-        XCTAssertTrue(app.navigationBars["Beta Upcoming"].waitForExistence(timeout: 8))
+        openBetaUpcoming(in: app)
         XCTAssertTrue(watch.exists)
 
         func setBetaLineup(_ action: String) async throws {
@@ -329,6 +322,117 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(receipt.recordingWrites, 0)
         XCTAssertEqual(receipt.favoriteChanges, [])
         XCTAssertEqual(receipt.invalidRequests, 0)
+    }
+
+    @MainActor
+    func testGuideCancelsOnlyTheExactAuthorizedFutureAiringTimer() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_CANCEL_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authorized future guide timer and rolling HLS fixture.")
+        }
+        continueAfterFailure = false
+        let app = launchChannel(provider: "Jellyfin", address: address)
+        tapVisibleLivePlaybackButton("playback.liveGuide", in: app)
+        openBetaUpcoming(in: app)
+
+        let cancel = app.buttons["playback.guide.cancelRecording"]
+        let confirm = app.sheets["Cancel Recording?"].buttons["playback.guide.confirmCancelRecording"].firstMatch
+        let alert = app.alerts["Recording"]
+        let record = app.collectionViews.buttons["Record"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 8), "A scheduled future airing should offer cancellation. \(app.debugDescription)")
+        XCTAssertTrue(app.staticTexts["Series Recording Scheduled"].exists)
+
+        let alphaTuner = ["prepare:alpha", "start:alpha"]
+        let exactTimer = "beta-upcoming-once"
+        let otherTimer = "unrelated-upcoming-once"
+        let expectedSeries = ["beta-series-rule"]
+
+        func changeFixture(_ action: String) async throws {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+
+        func assertNoCancellation(timerIDs: [String]) async throws {
+            let receipt = try await state(url)
+            let recording = try XCTUnwrap(receipt.guideCancellation)
+            XCTAssertEqual(recording.timerIDs, timerIDs)
+            XCTAssertEqual(recording.seriesIDs, expectedSeries)
+            XCTAssertEqual(recording.deleteAttempts, [])
+            XCTAssertEqual(receipt.recordingWrites, 0)
+            XCTAssertEqual(receipt.invalidRequests, 0)
+            XCTAssertEqual(receipt.lifecycle, alphaTuner)
+            XCTAssertEqual(receipt.media["beta"], 0)
+        }
+
+        tap(cancel)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8), app.debugDescription)
+        try await assertNoCancellation(timerIDs: [exactTimer, otherTimer])
+        try await changeFixture("replace-guide-timer")
+        tap(confirm)
+        XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+        try await assertNoCancellation(timerIDs: ["beta-upcoming-replacement", otherTimer])
+        tap(alert.buttons["OK"])
+
+        try await changeFixture("restore-guide-timer")
+        tap(cancel)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8), app.debugDescription)
+        try await changeFixture("revoke-beta")
+        tap(confirm)
+        XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+        try await assertNoCancellation(timerIDs: [exactTimer, otherTimer])
+        tap(alert.buttons["OK"])
+
+        try await changeFixture("restore-beta")
+        tap(cancel)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8), app.debugDescription)
+        tap(confirm)
+        XCTAssertTrue(record.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(cancel.exists)
+        XCTAssertTrue(app.staticTexts["Series Recording Scheduled"].exists)
+        let completed = try await state(url)
+        let recording = try XCTUnwrap(completed.guideCancellation)
+        XCTAssertEqual(recording.deleteAttempts, [exactTimer])
+        XCTAssertEqual(recording.timerIDs, [otherTimer])
+        XCTAssertEqual(recording.seriesIDs, expectedSeries)
+        XCTAssertEqual(completed.recordingWrites, 1)
+        XCTAssertEqual(completed.invalidRequests, 0)
+        XCTAssertEqual(completed.lifecycle, alphaTuner)
+        XCTAssertEqual(completed.media["beta"], 0)
+
+        tap(app.navigationBars["Beta Upcoming"].buttons["BackButton"])
+        openBetaUpcoming(in: app)
+        XCTAssertTrue(record.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(cancel.exists)
+        XCTAssertTrue(app.staticTexts["Series Recording Scheduled"].exists)
+        tap(app.navigationBars["Beta Upcoming"].buttons["BackButton"])
+        XCTAssertTrue(app.buttons["playback.guide.preview"].waitForExistence(timeout: 8), app.debugDescription)
+        tap(app.buttons["playback.guide.close"])
+        tapVisibleLivePlaybackButton("playback-close", in: app)
+
+        var final = try await state(url)
+        for _ in 0..<50 where final.lifecycle.last != "close:alpha" {
+            try await Task.sleep(for: .milliseconds(100))
+            final = try await state(url)
+        }
+        XCTAssertEqual(final.lifecycle, alphaTuner + ["stop:alpha", "close:alpha"])
+        XCTAssertEqual(final.guideCancellation?.deleteAttempts, [exactTimer])
+        XCTAssertGreaterThan(final.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(final.media["beta"], 0)
+    }
+
+
+    @MainActor
+    private func openBetaUpcoming(in app: XCUIApplication) {
+        let upcoming = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Beta Upcoming")).firstMatch
+        let grid = app.scrollViews.containing(.button, identifier: "liveGuide.channel.beta").firstMatch
+        XCTAssertTrue(grid.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<4 where !upcoming.isHittable {
+            grid.swipeLeft()
+        }
+        tap(upcoming)
+        XCTAssertTrue(app.navigationBars["Beta Upcoming"].waitForExistence(timeout: 8))
     }
 
     @MainActor
@@ -692,6 +796,13 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let media: [String: Int]
         let invalidRequests: Int
         let recordingWrites: Int?
+        let guideCancellation: GuideCancellationReceipt?
+    }
+
+    private struct GuideCancellationReceipt: Decodable {
+        let timerIDs: [String]
+        let seriesIDs: [String]
+        let deleteAttempts: [String]
     }
 
     private func state(_ url: URL) async throws -> FixtureState {

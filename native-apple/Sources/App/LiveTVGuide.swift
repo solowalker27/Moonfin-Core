@@ -85,14 +85,26 @@ struct LiveTVGuideProgramWatch {
     }
 
     @MainActor
-    func watch(_ program: LiveTVProgram, channels: () async throws -> [LiveTVItem]) async throws {
+    func requireAuthorization() throws {
         try Task.checkCancellation()
         guard authorized() else { throw Unavailable.profile }
-        guard action(for: program, at: .now) != nil else { throw Unavailable.channel }
+    }
+
+    @MainActor
+    func confirmedChannel(in channels: () async throws -> [LiveTVItem]) async throws -> LiveTVItem {
+        try requireAuthorization()
         let matching = try await channels().filter { $0.id == channelID }
-        try Task.checkCancellation()
-        guard authorized() else { throw Unavailable.profile }
+        try requireAuthorization()
         guard matching.count == 1, let channel = matching.first else { throw Unavailable.channel }
+        return channel
+    }
+
+    @MainActor
+    func watch(_ program: LiveTVProgram, channels: () async throws -> [LiveTVItem]) async throws {
+        try requireAuthorization()
+        guard action(for: program, at: .now) != nil else { throw Unavailable.channel }
+        let channel = try await confirmedChannel(in: channels)
+        try requireAuthorization()
         tune(channel)
     }
 }
@@ -101,6 +113,8 @@ struct LiveTVGuideView: View {
     let client: LiveTVClient
     var currentChannelID: String? = nil
     var authorizesChannelWatch: (() -> Bool)? = nil
+    var recordingRevision = 0
+    var onRecordingChanged: (() -> Void)? = nil
     let tune: (LiveTVItem) -> Void
 
     @State private var window = LiveTVGuideWindow(containing: .now)
@@ -111,6 +125,11 @@ struct LiveTVGuideView: View {
 
     private var channelSort: LiveTVChannelSort {
         LiveTVChannelSortPreferences(data: channelSortData).order(for: client.session.accountID)
+    }
+
+    private struct LoadIdentity: Hashable {
+        let windowStart: Date
+        let recordingRevision: Int
     }
 
     private struct Page {
@@ -185,7 +204,9 @@ struct LiveTVGuideView: View {
                 .accessibilityIdentifier("liveGuide.sort")
             }
         }
-        .task(id: window.start) { await load(window) }
+        .task(id: LoadIdentity(windowStart: window.start, recordingRevision: recordingRevision)) {
+            await load(window)
+        }
     }
 
     private func timelineHeader(window: LiveTVGuideWindow) -> some View {
@@ -229,7 +250,7 @@ struct LiveTVGuideView: View {
                                               requiresFreshSchedule: currentChannelID != nil,
                                               guideWatch: authorizesChannelWatch.map {
                                                   LiveTVGuideProgramWatch(channelID: channel.id, authorized: $0, tune: tune)
-                                              })
+                                              }, onGuideRecordingChanged: onRecordingChanged)
                         } label: {
                             Text(program.title)
                                 .font(.footnote.weight(.medium))

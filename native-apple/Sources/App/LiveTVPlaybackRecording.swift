@@ -114,6 +114,56 @@ enum LiveTVGuideRecording {
     }
 }
 
+struct LiveTVGuideFutureCancellation: Hashable {
+    enum Failure: LocalizedError {
+        case changed, notConfirmed
+
+        var errorDescription: String? {
+            switch self {
+            case .changed: String(localized: "The scheduled program or recording changed. Reopen the guide to see its latest options.")
+            case .notConfirmed: String(localized: "The server didn’t confirm that the recording was cancelled.")
+            }
+        }
+    }
+
+    let channelID: String
+    let programID: String
+    let start: Date
+    let timerID: String
+
+    init?(program: LiveTVProgram, channelID: String, now: Date) {
+        guard !program.id.isEmpty, !channelID.isEmpty, program.channelID == channelID,
+              let start = program.start, let end = program.end, now < start, start < end,
+              let timerID = program.timerID, !timerID.isEmpty else { return nil }
+        self.channelID = channelID
+        programID = program.id
+        self.start = start
+        self.timerID = timerID
+    }
+
+    func validate(programs: [LiveTVProgram], timers: [LiveTVRecordingTimer], now: Date) throws {
+        let airings = programs.filter { $0.id == programID && $0.channelID == channelID && $0.start == start }
+        let bookings = timers.filter { $0.id == timerID }
+        guard airings.count == 1, let airing = airings.first,
+              Self(program: airing, channelID: channelID, now: now) == self,
+              bookings.count == 1, let booking = bookings.first, matches(booking), booking.status == "New" else {
+            throw Failure.changed
+        }
+    }
+
+    func confirmCancellation(in timers: [LiveTVRecordingTimer]) throws {
+        let bookings = timers.filter { $0.id == timerID }
+        if bookings.isEmpty { return }
+        guard bookings.count == 1, let booking = bookings.first, matches(booking), booking.status == "Cancelled" else {
+            throw Failure.notConfirmed
+        }
+    }
+
+    private func matches(_ booking: LiveTVRecordingTimer) -> Bool {
+        booking.id == timerID && booking.programID == programID && booking.start == start
+    }
+}
+
 enum LiveTVPlaybackRecordingError: LocalizedError {
     case airingChanged
 

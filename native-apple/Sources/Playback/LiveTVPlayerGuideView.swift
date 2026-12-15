@@ -34,6 +34,12 @@ struct LiveTVPlayerGuideView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var schedule: LiveTVOnNowSchedule?
+    @State private var recordingRevision = 0
+
+    private struct ScheduleIdentity: Hashable {
+        let channelID: String
+        let recordingRevision: Int
+    }
     #if os(tvOS)
     @FocusState private var previewFocused: Bool
     #endif
@@ -43,7 +49,8 @@ struct LiveTVPlayerGuideView: View {
             VStack(spacing: 0) {
                 guideHeader
                 LiveTVGuideView(client: client, currentChannelID: channelID,
-                                authorizesChannelWatch: authorizesChannelWatch, tune: selectChannel)
+                                authorizesChannelWatch: authorizesChannelWatch, recordingRevision: recordingRevision,
+                                onRecordingChanged: recordingChanged, tune: selectChannel)
             }
             .navigationTitle("Program Guide")
             .toolbar {
@@ -52,7 +59,9 @@ struct LiveTVPlayerGuideView: View {
                         .accessibilityIdentifier("playback.guide.close")
                 }
             }
-            .task(id: channelID) { await loadPrograms() }
+            .task(id: ScheduleIdentity(channelID: channelID, recordingRevision: recordingRevision)) {
+                await loadPrograms()
+            }
             #if os(tvOS)
             .defaultFocus($previewFocused, true)
             #endif
@@ -96,7 +105,8 @@ struct LiveTVPlayerGuideView: View {
         NavigationLink {
             LiveTVProgramView(client: client, program: program, tune: { dismiss() }, requiresFreshSchedule: true,
                               guideWatch: LiveTVGuideProgramWatch(channelID: channelID, authorized: authorizesChannelWatch,
-                                                                 tune: selectChannel))
+                                                                 tune: selectChannel),
+                              onGuideRecordingChanged: recordingChanged)
         } label: {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
@@ -115,6 +125,10 @@ struct LiveTVPlayerGuideView: View {
         }
         .buttonStyle(.borderless)
         .accessibilityIdentifier(identifier)
+    }
+
+    private func recordingChanged() {
+        recordingRevision += 1
     }
 
     private func loadPrograms() async {

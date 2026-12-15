@@ -456,6 +456,59 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         }
     }
 
+    func testFutureGuideCancellationRequiresTheSameUpcomingAiringAndItsExactNewTimer() throws {
+        let upcoming = try program("future", channel: "beta", from: 120, to: 240, timer: "once")
+        let current = try program("current", channel: "beta", from: -30, to: 60, timer: "once")
+        let absent = try program("untimed", channel: "beta", from: 120, to: 240)
+        XCTAssertNil(LiveTVGuideFutureCancellation(program: current, channelID: "beta", now: now))
+        XCTAssertNil(LiveTVGuideFutureCancellation(program: absent, channelID: "beta", now: now))
+        XCTAssertNil(LiveTVGuideFutureCancellation(program: upcoming, channelID: "alpha", now: now))
+
+        let target = try XCTUnwrap(LiveTVGuideFutureCancellation(program: upcoming, channelID: "beta", now: now))
+        let exact = try guideTimer("once", programID: "future")
+        let other = try guideTimer("other", programID: "other")
+        XCTAssertNoThrow(try target.validate(programs: [upcoming], timers: [other, exact], now: now))
+        XCTAssertThrowsError(try target.validate(programs: [upcoming], timers: [exact], now: now.addingTimeInterval(120)))
+        XCTAssertThrowsError(try target.validate(programs: [upcoming, upcoming], timers: [exact], now: now))
+        XCTAssertThrowsError(try target.validate(programs: [upcoming], timers: [exact, exact], now: now))
+        XCTAssertThrowsError(try target.validate(programs: [upcoming], timers: [other], now: now))
+        let replacement = try program("future", channel: "beta", from: 120, to: 240, timer: "new-once")
+        let moved = try program("future", channel: "beta", from: 180, to: 300, timer: "once")
+        let ended = try program("future", channel: "beta", from: 120, to: 60, timer: "once")
+        for changed in [replacement, moved, ended] {
+            XCTAssertThrowsError(try target.validate(programs: [changed], timers: [exact], now: now))
+        }
+        let wrongBooking = try guideTimer("once", programID: "foreign")
+        let wrongStart = try guideTimer("once", programID: "future", startOffset: 180)
+        let started = try guideTimer("once", programID: "future", status: "InProgress")
+        for changed in [wrongBooking, wrongStart, started] {
+            XCTAssertThrowsError(try target.validate(programs: [upcoming], timers: [changed], now: now))
+        }
+    }
+
+    func testFutureGuideCancellationReadbackKeepsAStillScheduledTimerUnconfirmed() throws {
+        let program = try program("future", channel: "beta", from: 120, to: 240, timer: "once")
+        let target = try XCTUnwrap(LiveTVGuideFutureCancellation(program: program, channelID: "beta", now: now))
+        let exact = try guideTimer("once", programID: "future")
+        let other = try guideTimer("other", programID: "untouched")
+        XCTAssertThrowsError(try target.confirmCancellation(in: [exact, other]))
+        let cancelled = try guideTimer("once", programID: "future", status: "Cancelled")
+        let mismatched = try guideTimer("once", programID: "foreign", status: "Cancelled")
+        XCTAssertNoThrow(try target.confirmCancellation(in: [cancelled, other]))
+        XCTAssertThrowsError(try target.confirmCancellation(in: [mismatched, other]))
+        XCTAssertNoThrow(try target.confirmCancellation(in: [other]))
+        XCTAssertThrowsError(try target.validate(programs: [program], timers: [other], now: now))
+    }
+
+    private func guideTimer(_ id: String, programID: String, startOffset: TimeInterval = 120,
+                            status: String = "New") throws -> LiveTVRecordingTimer {
+        let fields = [
+            "Id": id, "ProgramId": programID, "SeriesTimerId": "existing-series",
+            "Status": status, "StartDate": now.addingTimeInterval(startOffset).ISO8601Format(),
+        ]
+        return try JSONDecoder().decode(LiveTVRecordingTimer.self, from: JSONEncoder().encode(fields))
+    }
+
     private func program(_ id: String, channel: String = "alpha", from: TimeInterval, to: TimeInterval,
                          timer: String? = nil) throws -> LiveTVProgram {
         var fields = [
