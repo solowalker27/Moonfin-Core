@@ -111,18 +111,20 @@ struct ServerAdministrationClient: Sendable {
         return data
     }
 
-    func readAdministrationConfiguration(_ path: [String], isCurrent: @escaping CurrentScope) async throws -> [String: Any] {
-        let data = try await administrationRequest(path: path, isCurrent: isCurrent)
+    func readAdministrationConfiguration(_ path: [String], isCurrent: @escaping CurrentScope,
+                                         cacheControl: String? = nil) async throws -> [String: Any] {
+        let data = try await administrationRequest(path: path, isCurrent: isCurrent, cacheControl: cacheControl)
         guard let values = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw MediaServerError.invalidResponse
         }
         return values
     }
 
-    func postAdministrationConfiguration(_ values: [String: Any], to path: [String], isCurrent: @escaping CurrentScope) async throws {
+    func postAdministrationConfiguration(_ values: [String: Any], to path: [String], isCurrent: @escaping CurrentScope,
+                                         cacheControl: String? = nil) async throws {
         let body = try JSONSerialization.data(withJSONObject: values, options: .sortedKeys)
         _ = try await administrationRequest(path: path, method: "POST", body: body,
-                                            contentType: "application/json", isCurrent: isCurrent)
+                                            contentType: "application/json", isCurrent: isCurrent, cacheControl: cacheControl)
     }
 
     func jellyfinSplashRequest(_ operation: JellyfinSplashOperation,
@@ -782,12 +784,6 @@ struct ServerAdministrationView: View {
                             Label("Guide Data Providers", systemImage: "calendar")
                         }
                         .accessibilityIdentifier("admin.livetv.guide")
-                        NavigationLink { [isCurrent] in
-                            AdministrationJellyfinRecordingDefaultsView(client: client, isCurrent: isCurrent)
-                        } label: {
-                            Label("Recording Settings", systemImage: "record.circle")
-                        }
-                        .accessibilityIdentifier("admin.livetv.recordingDefaults.open")
                     } else if session.kind == .emby, isCurrent() {
                         NavigationLink { [isCurrent] in
                             AdministrationEmbyTunerInventoryView(client: client, isCurrent: { @MainActor @Sendable in isCurrent() })
@@ -795,6 +791,14 @@ struct ServerAdministrationView: View {
                             Label("Live TV", systemImage: "tv")
                         }
                         .accessibilityIdentifier("admin.emby.livetv.tuners")
+                    }
+                    if (session.kind == .jellyfin || session.kind == .emby), isCurrent() {
+                        NavigationLink { [isCurrent] in
+                            AdministrationRecordingDefaultsView(client: client, isCurrent: isCurrent)
+                        } label: {
+                            Label("Recording Settings", systemImage: "record.circle")
+                        }
+                        .accessibilityIdentifier(client.isEmby ? "admin.emby.livetv.recordingDefaults.open" : "admin.livetv.recordingDefaults.open")
                     }
                     if client.supportsBranding, isCurrent() {
                         NavigationLink { [isCurrent] in

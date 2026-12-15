@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 
-enum AdministrationJellyfinRecordingField: String, CaseIterable, Identifiable, Sendable {
+enum AdministrationRecordingField: String, CaseIterable, Identifiable, Sendable {
     case guideDays = "GuideDays"
     case wakeServer = "WakeServer"
     case prePadding = "PrePaddingSeconds"
@@ -38,13 +38,15 @@ enum AdministrationJellyfinRecordingField: String, CaseIterable, Identifiable, S
     }
 }
 
-struct AdministrationJellyfinRecordingConfiguration: Sendable {
+struct AdministrationRecordingConfiguration: Sendable {
+    fileprivate let provider: ServerKind
     fileprivate let accountID: String
-    fileprivate let baseline: [AdministrationJellyfinRecordingField: Data]
+    fileprivate let baseline: [AdministrationRecordingField: Data]
 
-    fileprivate init(accountID: String, values: [String: Any]) throws {
+    fileprivate init(provider: ServerKind, accountID: String, values: [String: Any]) throws {
+        self.provider = provider
         self.accountID = accountID
-        baseline = try AdministrationConfigurationDocument.fragments(AdministrationJellyfinRecordingField.allCases, in: values)
+        baseline = try AdministrationConfigurationDocument.fragments(AdministrationRecordingField.allCases, in: values)
     }
 
     var guideDays: Int? { value(.guideDays) }
@@ -53,34 +55,34 @@ struct AdministrationJellyfinRecordingConfiguration: Sendable {
         return value(.wakeServer)
     }
 
-    func paddingSeconds(_ field: AdministrationJellyfinRecordingField) -> Int {
+    func paddingSeconds(_ field: AdministrationRecordingField) -> Int {
         value(field) ?? 0
     }
 
-    func directory(_ field: AdministrationJellyfinRecordingField) -> String {
+    func directory(_ field: AdministrationRecordingField) -> String {
         value(field) ?? ""
     }
 
-    private func value<T: Decodable>(_ field: AdministrationJellyfinRecordingField) -> T? {
+    private func value<T: Decodable>(_ field: AdministrationRecordingField) -> T? {
         guard let fragment = baseline[field] else { return nil }
         return try? JSONDecoder().decode(T.self, from: fragment)
     }
 }
 
-private enum AdministrationJellyfinRecordingInputError: Error {
+private enum AdministrationRecordingInputError: Error {
     case invalidMinutes
 }
 
-struct AdministrationJellyfinRecordingDraft {
-    private typealias Field = AdministrationJellyfinRecordingField
+struct AdministrationRecordingDraft {
+    private typealias Field = AdministrationRecordingField
 
     var guideDays: Int?
     var wakeServer: Bool
     var prePaddingMinutes: String
     var postPaddingMinutes: String
-    var directories: [AdministrationJellyfinRecordingField: String]
+    var directories: [AdministrationRecordingField: String]
 
-    init(configuration: AdministrationJellyfinRecordingConfiguration? = nil, locale: Locale = .current) {
+    init(configuration: AdministrationRecordingConfiguration? = nil, locale: Locale = .current) {
         guideDays = configuration?.guideDays
         wakeServer = configuration?.wakeServer ?? false
         prePaddingMinutes = Self.displayMinutes(configuration?.paddingSeconds(.prePadding) ?? 0, locale: locale)
@@ -88,8 +90,8 @@ struct AdministrationJellyfinRecordingDraft {
         directories = Dictionary(uniqueKeysWithValues: Field.directoryFields.map { ($0, configuration?.directory($0) ?? "") })
     }
 
-    func edits(from configuration: AdministrationJellyfinRecordingConfiguration, locale: Locale = .current)
-        throws -> [AdministrationJellyfinRecordingField: AdministrationConfigurationEdit] {
+    func edits(from configuration: AdministrationRecordingConfiguration, locale: Locale = .current)
+        throws -> [AdministrationRecordingField: AdministrationConfigurationEdit] {
         var changes: [Field: AdministrationConfigurationEdit] = [:]
         if guideDays != configuration.guideDays {
             changes[.guideDays] = guideDays.map(AdministrationConfigurationEdit.integer) ?? .null
@@ -101,7 +103,7 @@ struct AdministrationJellyfinRecordingDraft {
             let previous = configuration.paddingSeconds(field)
             guard minutes != Self.displayMinutes(previous, locale: locale) else { continue }
             guard let seconds = Self.parseMinutes(minutes, locale: locale) else {
-                throw AdministrationJellyfinRecordingInputError.invalidMinutes
+                throw AdministrationRecordingInputError.invalidMinutes
             }
             if seconds != previous { changes[field] = .integer(seconds) }
         }
@@ -137,43 +139,77 @@ struct AdministrationJellyfinRecordingDraft {
 }
 
 extension ServerAdministrationClient {
-    private static let jellyfinRecordingDefaultsPath = ["System", "Configuration", "livetv"]
+    private static let recordingDefaultsPath = ["System", "Configuration", "livetv"]
 
     func jellyfinRecordingDefaults(isCurrent: @escaping CurrentScope = { true }) async throws
-        -> AdministrationJellyfinRecordingConfiguration {
+        -> AdministrationRecordingConfiguration {
         guard providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
-        let values = try await readAdministrationConfiguration(Self.jellyfinRecordingDefaultsPath, isCurrent: isCurrent)
-        return try AdministrationJellyfinRecordingConfiguration(accountID: currentAccountID, values: values)
+        let values = try await readAdministrationConfiguration(Self.recordingDefaultsPath, isCurrent: isCurrent)
+        return try AdministrationRecordingConfiguration(provider: .jellyfin, accountID: currentAccountID, values: values)
     }
 
-    func saveJellyfinRecordingDefaults(_ edits: [AdministrationJellyfinRecordingField: AdministrationConfigurationEdit],
-                                       from previous: AdministrationJellyfinRecordingConfiguration,
+    func saveJellyfinRecordingDefaults(_ edits: [AdministrationRecordingField: AdministrationConfigurationEdit],
+                                       from previous: AdministrationRecordingConfiguration,
                                        isCurrent: @escaping CurrentScope = { true }) async throws
-        -> AdministrationJellyfinRecordingConfiguration {
+        -> AdministrationRecordingConfiguration {
         guard providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
-        guard previous.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
+        guard previous.provider == .jellyfin, previous.accountID == currentAccountID, !Task.isCancelled, await isCurrent()
+        else { throw CancellationError() }
         guard edits.allSatisfy({ $0.key.accepts($0.value) }),
               edits[.wakeServer] == nil || previous.wakeServer != nil else { throw AdministrationConfigurationError.unsupported }
         guard !edits.isEmpty else { return previous }
-        for field in AdministrationJellyfinRecordingField.directoryFields {
+        for field in AdministrationRecordingField.directoryFields {
             if case .string(let path)? = edits[field], !path.isEmpty {
                 try await validateJellyfinWritableFolder(path, isCurrent: isCurrent)
             }
         }
-        var values = try await readAdministrationConfiguration(Self.jellyfinRecordingDefaultsPath, isCurrent: isCurrent)
+        var values = try await readAdministrationConfiguration(Self.recordingDefaultsPath, isCurrent: isCurrent)
         if edits[.wakeServer] != nil {
-            let current = try AdministrationJellyfinRecordingConfiguration(accountID: currentAccountID, values: values)
+            let current = try AdministrationRecordingConfiguration(provider: .jellyfin, accountID: currentAccountID, values: values)
             guard current.wakeServer != nil else { throw AdministrationConfigurationError.changed }
         }
         if try AdministrationConfigurationDocument.merge(edits, baseline: previous.baseline, into: &values) {
-            try await postAdministrationConfiguration(values, to: Self.jellyfinRecordingDefaultsPath, isCurrent: isCurrent)
+            try await postAdministrationConfiguration(values, to: Self.recordingDefaultsPath, isCurrent: isCurrent)
         }
-        return try AdministrationJellyfinRecordingConfiguration(accountID: currentAccountID, values: values)
+        return try AdministrationRecordingConfiguration(provider: .jellyfin, accountID: currentAccountID, values: values)
+    }
+
+    func embyRecordingDefaults(isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationRecordingConfiguration {
+        guard providerKind == .emby else { throw AdministrationConfigurationError.unsupported }
+        let values = try await readAdministrationConfiguration(Self.recordingDefaultsPath, isCurrent: isCurrent, cacheControl: "no-store")
+        return try AdministrationRecordingConfiguration(provider: .emby, accountID: currentAccountID, values: values)
+    }
+
+    func saveEmbyRecordingDefaults(_ edits: [AdministrationRecordingField: AdministrationConfigurationEdit],
+                                    from previous: AdministrationRecordingConfiguration,
+                                    isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationRecordingConfiguration {
+        guard providerKind == .emby else { throw AdministrationConfigurationError.unsupported }
+        guard previous.provider == .emby, previous.accountID == currentAccountID, !Task.isCancelled, await isCurrent()
+        else { throw CancellationError() }
+        guard edits.allSatisfy({ !AdministrationRecordingField.directoryFields.contains($0.key) && $0.key.accepts($0.value) }),
+              edits[.wakeServer] == nil || previous.wakeServer != nil else { throw AdministrationConfigurationError.unsupported }
+        guard !edits.isEmpty else { return previous }
+
+        var values = try await readAdministrationConfiguration(Self.recordingDefaultsPath, isCurrent: isCurrent, cacheControl: "no-store")
+        let current = try AdministrationRecordingConfiguration(provider: .emby, accountID: currentAccountID, values: values)
+        if edits[.wakeServer] != nil, current.wakeServer == nil { throw AdministrationConfigurationError.changed }
+        guard try AdministrationConfigurationDocument.merge(edits, baseline: previous.baseline, into: &values) else { return current }
+
+        try await postAdministrationConfiguration(values, to: Self.recordingDefaultsPath, isCurrent: isCurrent, cacheControl: "no-store")
+        let confirmed = try await embyRecordingDefaults(isCurrent: isCurrent)
+        let updatedFields = Array(edits.keys)
+        var expected = try AdministrationConfigurationDocument.fragments(updatedFields, in: values)
+        // Stock Emby omits GuideDays when Automatic is selected.
+        if case .null? = edits[.guideDays], confirmed.baseline[.guideDays] == nil {
+            expected[.guideDays] = nil
+        }
+        guard updatedFields.allSatisfy({ expected[$0] == confirmed.baseline[$0] }) else { throw AdministrationConfigurationError.changed }
+        return confirmed
     }
 }
 
-struct AdministrationJellyfinRecordingDefaultsView: View {
-    private typealias Field = AdministrationJellyfinRecordingField
+struct AdministrationRecordingDefaultsView: View {
+    private typealias Field = AdministrationRecordingField
 
     private enum Issue: Equatable {
         case permission
@@ -194,13 +230,17 @@ struct AdministrationJellyfinRecordingDefaultsView: View {
     let client: ServerAdministrationClient
     let isCurrent: ServerAdministrationClient.CurrentScope
     @Environment(\.locale) private var locale
-    @State private var original: AdministrationJellyfinRecordingConfiguration?
-    @State private var draft = AdministrationJellyfinRecordingDraft()
+    @State private var original: AdministrationRecordingConfiguration?
+    @State private var draft = AdministrationRecordingDraft()
     @State private var issue: Issue?
     @State private var revision = 0
     @State private var saving: Task<Void, Never>?
     @State private var saved = false
     @State private var browsingFolder: Field?
+
+    private var accessibilityPrefix: String {
+        client.isEmby ? "admin.emby.livetv.recordingDefaults" : "admin.livetv.recordingDefaults"
+    }
 
     private var edits: [Field: AdministrationConfigurationEdit]? {
         guard let original else { return nil }
@@ -230,8 +270,9 @@ struct AdministrationJellyfinRecordingDefaultsView: View {
                     if saved && edits?.isEmpty == true {
                         Label("Recording Settings Saved", systemImage: "checkmark.circle")
                     }
-                    directories
-                        .disabled(saving != nil || issue == .changed)
+                    if !client.isEmby {
+                        directories.disabled(saving != nil || issue == .changed)
+                    }
                 } else if issue == nil {
                     ProgressView("Loading Settings…")
                 }
@@ -246,12 +287,12 @@ struct AdministrationJellyfinRecordingDefaultsView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save", action: save)
                         .disabled(!canSave)
-                        .accessibilityIdentifier("admin.livetv.recordingDefaults.save")
+                        .accessibilityIdentifier("\(accessibilityPrefix).save")
                 }
             }
         }
         .sheet(item: $browsingFolder) { field in
-            if isCurrent() {
+            if !client.isEmby, isCurrent() {
                 let path = draft.directories[field, default: ""]
                 AdministrationServerPathPicker(client: client, path: path.isEmpty ? nil : path,
                                                selection: .jellyfinWritableFolder, isCurrent: isCurrent) { selected in
@@ -266,7 +307,7 @@ struct AdministrationJellyfinRecordingDefaultsView: View {
     }
 
     @ViewBuilder
-    private func fields(_ original: AdministrationJellyfinRecordingConfiguration) -> some View {
+    private func fields(_ original: AdministrationRecordingConfiguration) -> some View {
         Section("Guide data") {
             Picker("Number of days of guide data to download", selection: $draft.guideDays) {
                 Text("Automatic").tag(Optional<Int>.none)
@@ -280,11 +321,11 @@ struct AdministrationJellyfinRecordingDefaultsView: View {
             #if os(iOS)
             .pickerStyle(.menu)
             #endif
-            .accessibilityIdentifier("admin.livetv.recordingDefaults.field.GuideDays")
+            .accessibilityIdentifier("\(accessibilityPrefix).field.GuideDays")
             .accessibilityValue(draft.guideDays.map { Text("\($0) days") } ?? Text("Automatic"))
             if original.wakeServer != nil {
                 Toggle("Wake the server for recordings", isOn: $draft.wakeServer)
-                    .accessibilityIdentifier("admin.livetv.recordingDefaults.field.WakeServer")
+                    .accessibilityIdentifier("\(accessibilityPrefix).field.WakeServer")
             }
         }
         Section("Default recording settings") {
@@ -308,7 +349,7 @@ struct AdministrationJellyfinRecordingDefaultsView: View {
                     #if os(iOS)
                     .keyboardType(.decimalPad)
                     #endif
-                    .accessibilityIdentifier("admin.livetv.recordingDefaults.field.\(field.rawValue)")
+                    .accessibilityIdentifier("\(accessibilityPrefix).field.\(field.rawValue)")
                 Text(unit).foregroundStyle(.secondary)
             }
         } label: {
@@ -329,7 +370,7 @@ struct AdministrationJellyfinRecordingDefaultsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityLabel(Text(field.directoryTitle))
-                        .accessibilityIdentifier("admin.livetv.recordingDefaults.field.\(field.rawValue)")
+                        .accessibilityIdentifier("\(accessibilityPrefix).field.\(field.rawValue)")
                     }
                     Button {
                         guard isCurrent() else { return }
@@ -339,7 +380,7 @@ struct AdministrationJellyfinRecordingDefaultsView: View {
                             .labelStyle(.iconOnly)
                     }
                     .buttonStyle(.borderless)
-                    .accessibilityIdentifier("admin.livetv.recordingDefaults.browse.\(field.rawValue)")
+                    .accessibilityIdentifier("\(accessibilityPrefix).browse.\(field.rawValue)")
                 }
             }
         } header: {
@@ -351,7 +392,11 @@ struct AdministrationJellyfinRecordingDefaultsView: View {
 
     private func load() async {
         do {
-            let configuration = try await client.jellyfinRecordingDefaults(isCurrent: isCurrent)
+            let configuration = if client.isEmby {
+                try await client.embyRecordingDefaults(isCurrent: isCurrent)
+            } else {
+                try await client.jellyfinRecordingDefaults(isCurrent: isCurrent)
+            }
             guard !Task.isCancelled, isCurrent() else { return }
             present(configuration)
         } catch {
@@ -367,7 +412,11 @@ struct AdministrationJellyfinRecordingDefaultsView: View {
         saving = Task {
             defer { saving = nil }
             do {
-                let configuration = try await client.saveJellyfinRecordingDefaults(edits, from: original, isCurrent: isCurrent)
+                let configuration = if client.isEmby {
+                    try await client.saveEmbyRecordingDefaults(edits, from: original, isCurrent: isCurrent)
+                } else {
+                    try await client.saveJellyfinRecordingDefaults(edits, from: original, isCurrent: isCurrent)
+                }
                 guard !Task.isCancelled, isCurrent() else { return }
                 present(configuration)
                 saved = true
@@ -377,7 +426,7 @@ struct AdministrationJellyfinRecordingDefaultsView: View {
                 guard !Task.isCancelled, isCurrent() else { return }
                 if administrationLiveTVAccessDenied(error) {
                     self.original = nil
-                    draft = AdministrationJellyfinRecordingDraft()
+                    draft = AdministrationRecordingDraft()
                     issue = .permission
                 } else if case AdministrationConfigurationError.changed = error {
                     issue = .changed
@@ -388,14 +437,14 @@ struct AdministrationJellyfinRecordingDefaultsView: View {
         }
     }
 
-    private func present(_ configuration: AdministrationJellyfinRecordingConfiguration) {
+    private func present(_ configuration: AdministrationRecordingConfiguration) {
         original = configuration
-        draft = AdministrationJellyfinRecordingDraft(configuration: configuration, locale: locale)
+        draft = AdministrationRecordingDraft(configuration: configuration, locale: locale)
     }
 
     private func reload() {
         original = nil
-        draft = AdministrationJellyfinRecordingDraft()
+        draft = AdministrationRecordingDraft()
         issue = nil
         saved = false
         revision += 1

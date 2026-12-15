@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve disposable Jellyfin recording defaults and Emby provider isolation."""
+"""Serve authenticated recording defaults for disposable Jellyfin and Emby workflows."""
 
 from copy import deepcopy
 from http.server import ThreadingHTTPServer
@@ -15,6 +15,8 @@ CONFIGURATION = "/System/Configuration/livetv"
 
 
 class RecordingDefaults:
+    wake_after_first_save = True
+    omit_automatic_guide_days = False
     config_reads = 0
     config_posts = []
     config_rejections = []
@@ -37,6 +39,7 @@ class RecordingDefaults:
                 action = path.rsplit("/", 1)[-1]
                 if action == "state":
                     return self.reply({"reads": self.config_reads, "posts": self.config_posts,
+                                       "readbackKeys": sorted(self.values),
                                        "rejected": self.config_rejections, "otherWrites": self.writes})
                 if action == "concurrent":
                     self.values["Future"]["revision"] = 2
@@ -50,7 +53,8 @@ class RecordingDefaults:
         if path != CONFIGURATION:
             return super().do_GET()
         with self.lock:
-            if self.prefix or target.query or not self.is_admin() or self.revoked:
+            if (target.path != self.prefix + CONFIGURATION or target.query or not self.is_admin() or self.revoked
+                    or (self.prefix and self.headers.get("Cache-Control") != "no-store")):
                 self.config_rejections.append("Unexpected recording defaults read")
                 return self.reply({}, 403)
             type(self).config_reads += 1
@@ -61,16 +65,21 @@ class RecordingDefaults:
         if target.path.removeprefix(self.prefix) != CONFIGURATION:
             return super().do_POST()
         with self.lock:
-            if self.prefix or target.query or not self.is_admin() or self.revoked or self.headers.get_content_type() != "application/json":
+            if (target.path != self.prefix + CONFIGURATION or target.query or not self.is_admin() or self.revoked
+                    or self.headers.get_content_type() != "application/json"
+                    or (self.prefix and self.headers.get("Cache-Control") != "no-store")):
                 self.config_rejections.append("Unexpected recording defaults write")
                 return self.reply({}, 403)
             proposed = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            expected = {**self.values, "GuideDays": None, "WakeServer": True, "PrePaddingSeconds": 75}
-            if proposed != expected or type(proposed.get("PrePaddingSeconds")) is not int or proposed.get("WakeServer") is not True:
+            expected = {**self.values, "GuideDays": None, "WakeServer": self.wake_after_first_save, "PrePaddingSeconds": 75}
+            if (proposed != expected or type(proposed.get("PrePaddingSeconds")) is not int
+                    or proposed.get("WakeServer") is not self.wake_after_first_save):
                 self.config_rejections.append("Expected exact dirty recording settings with concurrent fields preserved")
                 return self.reply({}, 400)
             self.config_posts.append(deepcopy(proposed))
             self.values.update(proposed)
+            if self.omit_automatic_guide_days and proposed["GuideDays"] is None:
+                del self.values["GuideDays"]
             self.send_response(204)
             self.end_headers()
 
@@ -80,7 +89,10 @@ class Jellyfin(RecordingDefaults, BRANDING["JellyfinBrandingFixture"]):
 
 
 class Emby(RecordingDefaults, BRANDING["EmbyBrandingFixture"]):
-    pass
+    values = deepcopy(RecordingDefaults.values)
+    values["WakeServer"] = True
+    wake_after_first_save = False
+    omit_automatic_guide_days = True
 
 
 if __name__ == "__main__":

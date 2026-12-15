@@ -3038,6 +3038,119 @@ final class ServerAdministrationTests: XCTestCase {
         XCTAssertTrue(embyCalls.isEmpty)
     }
 
+    func testEmbyRecordingDefaultsReadBackOmittedAutomaticAndMergeOnlyDirtySettings() async throws {
+        let path = "/media/System/Configuration/livetv"
+        let trace = EncodingConfigurationTrace()
+        let before = #"{"GuideDays":21,"WakeServer":true,"PrePaddingSeconds":90,"PostPaddingSeconds":150,"RecordingPath":"/old","Future":{"revision":1},"TunerHosts":[{"Id":"original"}]}"#
+        let fresh = #"{"GuideDays":21,"WakeServer":true,"PrePaddingSeconds":90,"PostPaddingSeconds":210,"RecordingPath":"/concurrent","Future":{"revision":2},"TunerHosts":[{"Id":"original"},{"Id":"peer"}]}"#
+        let confirmed = #"{"WakeServer":false,"PrePaddingSeconds":75,"PostPaddingSeconds":210,"RecordingPath":"/concurrent","Future":{"revision":2},"TunerHosts":[{"Id":"original"},{"Id":"peer"}]}"#
+        let client = makeClient(kind: .emby) { request in
+            let calls = await trace.record(request)
+            if request.url?.path == path {
+                XCTAssertNil(request.url?.query)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+            }
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/current"): return Self.adminPolicy
+            case ("GET", path):
+                if calls.contains("POST \(path)") { return Data(confirmed.utf8) }
+                return Data((calls.filter { $0 == "GET \(path)" }.count == 1 ? before : fresh).utf8)
+            case ("POST", path):
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
+                XCTAssertTrue(body["GuideDays"] is NSNull)
+                XCTAssertEqual(body["WakeServer"] as? Bool, false)
+                XCTAssertEqual(body["PrePaddingSeconds"] as? Int, 75)
+                XCTAssertEqual(body["PostPaddingSeconds"] as? Int, 210)
+                XCTAssertEqual(body["RecordingPath"] as? String, "/concurrent")
+                XCTAssertEqual((body["Future"] as? [String: Int])?["revision"], 2)
+                XCTAssertEqual((body["TunerHosts"] as? [[String: String]])?.compactMap { $0["Id"] }, ["original", "peer"])
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let original = try await client.embyRecordingDefaults()
+        let locale = Locale(identifier: "fr_FR")
+        var draft = AdministrationRecordingDraft(configuration: original, locale: locale)
+        XCTAssertEqual(draft.prePaddingMinutes, "1,5")
+        draft.prePaddingMinutes = "1,25"
+        draft.guideDays = nil
+        draft.wakeServer = false
+        let edits = try draft.edits(from: original, locale: locale)
+        XCTAssertEqual(Set(edits.keys), [.guideDays, .wakeServer, .prePadding])
+        let saved = try await client.saveEmbyRecordingDefaults(edits, from: original)
+        XCTAssertNil(saved.guideDays)
+        XCTAssertEqual(saved.wakeServer, false)
+        XCTAssertEqual(saved.paddingSeconds(.prePadding), 75)
+        XCTAssertEqual(saved.paddingSeconds(.postPadding), 210)
+        let observed = await trace.paths
+        XCTAssertEqual(observed, ["GET /media/Users/current", "GET \(path)", "GET /media/Users/current", "GET \(path)",
+                                  "GET /media/Users/current", "POST \(path)", "GET /media/Users/current", "GET \(path)"])
+    }
+
+    func testEmbyRecordingDefaultsRejectRetiredAuthorityUnsupportedFieldsAndUnconfirmedReadback() async throws {
+        let path = "/media/System/Configuration/livetv"
+        for scenario in ["revoked", "retired", "invalid padding", "unverified path", "missing wake",
+                         "wake removed", "dirty value changed", "wrong readback", "already applied"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/current"):
+                    if scenario == "revoked", calls.contains("GET \(path)") {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", path):
+                    if scenario == "missing wake" || (scenario == "wake removed" && calls.filter({ $0 == "GET \(path)" }).count > 1) {
+                        return Data(#"{"PrePaddingSeconds":90,"PostPaddingSeconds":150}"#.utf8)
+                    }
+                    if scenario == "dirty value changed", calls.filter({ $0 == "GET \(path)" }).count > 1 {
+                        return Data(#"{"WakeServer":true,"PrePaddingSeconds":120}"#.utf8)
+                    }
+                    if scenario == "already applied", calls.filter({ $0 == "GET \(path)" }).count > 1 {
+                        return Data(#"{"WakeServer":true,"PrePaddingSeconds":75}"#.utf8)
+                    }
+                    return Data(#"{"WakeServer":true,"PrePaddingSeconds":90,"PostPaddingSeconds":150}"#.utf8)
+                case ("POST", path): return Data()
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let original = try await client.embyRecordingDefaults()
+            let edits: [AdministrationRecordingField: AdministrationConfigurationEdit]
+            switch scenario {
+            case "invalid padding": edits = [.prePadding: .integer(-1)]
+            case "unverified path": edits = [.recordingPath: .string("/unexpected/path")]
+            case "missing wake", "wake removed": edits = [.wakeServer: .bool(false)]
+            default: edits = [.prePadding: .integer(75)]
+            }
+            do {
+                let saved = try await client.saveEmbyRecordingDefaults(edits, from: original, isCurrent: { scenario != "retired" })
+                XCTAssertEqual(scenario, "already applied")
+                XCTAssertEqual(saved.paddingSeconds(.prePadding), 75)
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertTrue(["invalid padding", "unverified path", "missing wake"].contains(scenario))
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["wake removed", "dirty value changed", "wrong readback"].contains(scenario))
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "POST \(path)" }.count, scenario == "wrong readback" ? 1 : 0, scenario)
+        }
+
+        let jellyfin = makeClient(kind: .jellyfin) { _ in
+            XCTFail("The Emby recording settings path must reject a different provider before using the client.")
+            throw MediaServerError.invalidResponse
+        }
+        do {
+            _ = try await jellyfin.embyRecordingDefaults()
+            XCTFail("An explicitly Emby settings request must require that provider.")
+        } catch AdministrationConfigurationError.unsupported {}
+    }
+
     func testJellyfinRecordingFoldersMergeAllThreeDestinationsAndValidateOnlyNonemptyEdits() async throws {
         let config = "/media/System/Configuration/livetv"
         let validate = "/media/Environment/ValidatePath"
@@ -3081,7 +3194,7 @@ final class ServerAdministrationTests: XCTestCase {
         XCTAssertEqual(original.directory(.recordingPath), "")
         XCTAssertEqual(original.directory(.movieRecordingPath), "/old/movies")
         XCTAssertEqual(original.directory(.seriesRecordingPath), "/old/series")
-        var draft = AdministrationJellyfinRecordingDraft(configuration: original)
+        var draft = AdministrationRecordingDraft(configuration: original)
         XCTAssertTrue(try draft.edits(from: original).isEmpty)
         draft.directories[.recordingPath] = "/new/all + live"
         draft.directories[.movieRecordingPath] = "/new/movies"
@@ -3190,7 +3303,7 @@ final class ServerAdministrationTests: XCTestCase {
         let original = try await client.jellyfinRecordingDefaults()
         XCTAssertEqual(original.guideDays, 21)
         XCTAssertEqual(original.wakeServer, false)
-        var draft = AdministrationJellyfinRecordingDraft(configuration: original, locale: Locale(identifier: "en_US"))
+        var draft = AdministrationRecordingDraft(configuration: original, locale: Locale(identifier: "en_US"))
         XCTAssertEqual(draft.prePaddingMinutes, "1.5")
         XCTAssertEqual(draft.postPaddingMinutes, "2.5")
         XCTAssertTrue(try draft.edits(from: original).isEmpty)
@@ -3218,7 +3331,7 @@ final class ServerAdministrationTests: XCTestCase {
         }
         let original = try await client.jellyfinRecordingDefaults()
         XCTAssertNil(original.wakeServer)
-        var draft = AdministrationJellyfinRecordingDraft(configuration: original, locale: locale)
+        var draft = AdministrationRecordingDraft(configuration: original, locale: locale)
         XCTAssertEqual(draft.guideDays, 23)
         XCTAssertTrue(try draft.edits(from: original, locale: locale).isEmpty)
         draft.postPaddingMinutes = "1.00"
@@ -3266,7 +3379,7 @@ final class ServerAdministrationTests: XCTestCase {
             }
             let original = try await client.jellyfinRecordingDefaults()
             do {
-                let edits: [AdministrationJellyfinRecordingField: AdministrationConfigurationEdit]
+                let edits: [AdministrationRecordingField: AdministrationConfigurationEdit]
                 switch scenario {
                 case "invalid": edits = [.guideDays: .integer(21)]
                 case "wake removed": edits = [.wakeServer: .bool(false)]

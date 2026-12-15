@@ -2936,6 +2936,125 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyRecordingDefaultsConfirmOmittedAutomaticAndExactFractionalPadding() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_RECORDING_DEFAULTS_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1", fixture.path.hasSuffix("/emby") else {
+            throw XCTSkip("Run with the disposable Emby recording defaults fixture.")
+        }
+        struct RecordingReceipt: Decodable {
+            struct Saved: Decodable {
+                struct Future: Decodable { let revision: Int }
+                struct Tuner: Decodable {
+                    let id: String
+                    enum CodingKeys: String, CodingKey { case id = "Id" }
+                }
+                let guideDays: Int?
+                let wake: Bool
+                let pre: Int
+                let post: Int
+                let path: String
+                let tuners: [Tuner]
+                let future: Future
+
+                enum CodingKeys: String, CodingKey {
+                    case guideDays = "GuideDays", wake = "WakeServer", pre = "PrePaddingSeconds"
+                    case post = "PostPaddingSeconds", path = "RecordingPath", tuners = "TunerHosts", future = "Future"
+                }
+            }
+
+            let reads: Int
+            let posts: [Saved]
+            let readbackKeys: [String]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("recording-defaults-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> RecordingReceipt {
+            try JSONDecoder().decode(RecordingReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(app.buttons["login.type"], in: app)
+        tap(app.buttons["Emby"].firstMatch, in: app)
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let route = app.buttons["admin.emby.livetv.recordingDefaults.open"].firstMatch
+        for _ in 0..<5 where !route.exists || !route.isHittable { app.swipeUp() }
+        guard route.waitForExistence(timeout: 10) else {
+            return XCTFail("Emby should open native guide and recording defaults from its Server Administration.")
+        }
+        tap(route, in: app)
+        XCTAssertTrue(app.navigationBars["Recording Settings"].waitForExistence(timeout: 10))
+        let guide = app.buttons["admin.emby.livetv.recordingDefaults.field.GuideDays"].firstMatch
+        let wake = app.switches["admin.emby.livetv.recordingDefaults.field.WakeServer"].firstMatch
+        let pre = app.textFields["admin.emby.livetv.recordingDefaults.field.PrePaddingSeconds"].firstMatch
+        let post = app.textFields["admin.emby.livetv.recordingDefaults.field.PostPaddingSeconds"].firstMatch
+        let save = app.buttons["admin.emby.livetv.recordingDefaults.save"].firstMatch
+        XCTAssertTrue(guide.waitForExistence(timeout: 10))
+        XCTAssertEqual(guide.value as? String, "21 days")
+        XCTAssertEqual(pre.value as? String, "1.5")
+        XCTAssertEqual(post.value as? String, "2.5")
+        XCTAssertEqual(wake.value as? String, "1")
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertFalse(app.textFields["admin.emby.livetv.recordingDefaults.field.RecordingPath"].exists)
+
+        tap(guide, in: app)
+        let automatic = app.buttons["Automatic"].firstMatch
+        XCTAssertTrue(app.buttons["21 days"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["14 days"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["15 days"].exists)
+        tap(automatic, in: app)
+        wake.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertEqual(wake.value as? String, "0")
+        pre.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+        pre.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3))
+        XCTAssertTrue(app.staticTexts["Enter a nonnegative number of minutes for recording padding."].waitForExistence(timeout: 10))
+        XCTAssertFalse(save.isEnabled, "An empty edited padding value is invalid.")
+        pre.typeText("1.25")
+        XCTAssertEqual(pre.value as? String, "1.25")
+        XCTAssertTrue(save.isEnabled)
+        let staged = try await state()
+        XCTAssertTrue(staged.posts.isEmpty)
+        _ = try await request("concurrent")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Recording Settings Saved"].waitForExistence(timeout: 10))
+        let saved = try await state()
+        let payload = try XCTUnwrap(saved.posts.first)
+        XCTAssertEqual(saved.posts.count, 1)
+        XCTAssertEqual(saved.reads, staged.reads + 2)
+        XCTAssertFalse(saved.readbackKeys.contains("GuideDays"))
+        XCTAssertEqual(guide.value as? String, "Automatic")
+        XCTAssertNil(payload.guideDays)
+        XCTAssertFalse(payload.wake)
+        XCTAssertEqual(payload.pre, 75)
+        XCTAssertEqual(payload.post, 210)
+        XCTAssertEqual(payload.path, "/recordings")
+        XCTAssertEqual(payload.tuners.map(\.id), ["one", "peer"])
+        XCTAssertEqual(payload.future.revision, 2)
+        XCTAssertEqual(post.value as? String, "3.5")
+
+        wake.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertEqual(wake.value as? String, "1")
+        XCTAssertTrue(save.isEnabled)
+        _ = try await request("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.reads, saved.reads)
+        XCTAssertEqual(denied.posts.count, 1)
+        XCTAssertTrue(denied.rejected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinRecordingDefaultsSaveOnlyTheExactGuideAndFractionalPaddingEdits() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_RECORDING_DEFAULTS_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
