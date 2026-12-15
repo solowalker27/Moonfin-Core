@@ -1908,6 +1908,157 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testLibraryMetadataSaversDistinguishDefaultsAndPreserveFreshOrderedLists() async throws {
+        let catalog = "/media/Libraries/AvailableOptions"
+        let write = "/media/Library/VirtualFolders/LibraryOptions"
+        let nfoID = Data("Nfo".utf8)
+        for kind in [ServerKind.jellyfin, .emby] {
+            for collection in ["movies", "tvshows", "music"] {
+                let emby = kind == .emby
+                let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+                let user = emby ? "/media/Users/current" : "/media/Users/Me"
+                let trace = EncodingConfigurationTrace()
+                let enabledInitially = collection == "movies" ? !emby : collection == "tvshows"
+                let legacy = collection == "tvshows" ? ["Older", "Unknown", "Older"] : collection == "music" ? ["Unknown music saver"] : []
+                let fresh = collection == "music" ? legacy + ["Added concurrently"] : legacy
+                let client = makeClient(kind: kind) { request in
+                    let calls = await trace.record(request)
+                    let writes = calls.filter { $0 == "POST \(write)" }.count
+                    let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                    let current = reads > 2
+                    let paths = [["Path": "/srv/content", "NetworkPath": current ? "/fresh" : "/previous"]]
+                    var options: [String: Any] = ["PathInfos": paths, "Future": [NSNull(), current ? 8 : 3],
+                        "TypeOptions": [["Type": "Movie", "MetadataFetcherOrder": [NSNull(), "Metadata provider"]]]]
+                    if collection != "movies" {
+                        options["LocalMetadataReaderOrder"] = ["Nfo", "Legacy reader"]
+                    }
+                    switch writes {
+                    case 0:
+                        if collection != "movies" || emby { options["MetadataSavers"] = (current ? fresh : legacy) + (enabledInitially ? ["Nfo"] : []) }
+                    case 1:
+                        options["MetadataSavers"] = fresh + (enabledInitially ? [] : ["Nfo"])
+                    default:
+                        options["MetadataSavers"] = fresh + (enabledInitially ? ["Nfo"] : [])
+                    }
+                    switch (request.httpMethod, request.url?.path) {
+                    case ("GET", user): return Self.adminPolicy
+                    case ("GET", catalog):
+                        let items = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
+                        XCTAssertEqual(items, [
+                            URLQueryItem(name: emby ? "IsNewLibrary" : "isNewLibrary", value: "false"),
+                            URLQueryItem(name: emby ? "LibraryContentType" : "libraryContentType", value: collection),
+                        ])
+                        XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                        return try JSONSerialization.data(withJSONObject: [
+                            "MetadataSavers": [["Name": "Nfo", "DefaultEnabled": !emby]],
+                            "MetadataReaders": [["Name": "Nfo", "DefaultEnabled": true]],
+                        ])
+                    case ("GET", inventory):
+                        let row: [String: Any] = ["ItemId": "exact+library", "Name": "Content", "CollectionType": collection,
+                                                  "Locations": ["/srv/content"], "LibraryOptions": options]
+                        let peer: [String: Any] = ["ItemId": "peer", "Name": "Peer", "CollectionType": "books",
+                                                   "Locations": ["/srv/peer"], "LibraryOptions": ["MetadataSavers": ["Peer saver"]]]
+                        let rows = [row, peer]
+                        return try JSONSerialization.data(withJSONObject: emby ? ["Items": rows, "TotalRecordCount": 2] as Any : rows)
+                    case ("POST", write):
+                        XCTAssertNil(request.url?.query)
+                        XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary)
+                        XCTAssertEqual(body, ["Id": "exact+library", "LibraryOptions": options] as NSDictionary)
+                        throw URLError(.timedOut)
+                    default: throw MediaServerError.invalidResponse
+                    }
+                }
+                let rows = try await client.managedLibraries()
+                let previous = try await client.libraryMetadataSavers(for: XCTUnwrap(rows.first), isCurrent: { true })
+                XCTAssertEqual(previous.providers.map(\.name), ["Nfo"])
+                XCTAssertEqual(previous.isEnabled(nfoID), enabledInitially)
+                let unchanged = try await client.saveLibraryMetadataSavers([nfoID: enabledInitially], from: previous, isCurrent: { true })
+                XCTAssertEqual(unchanged.isEnabled(nfoID), enabledInitially)
+                let changed = try await client.saveLibraryMetadataSavers([nfoID: !enabledInitially], from: previous, isCurrent: { true })
+                XCTAssertEqual(changed.isEnabled(nfoID), !enabledInitially)
+                let restored = try await client.saveLibraryMetadataSavers([nfoID: enabledInitially], from: changed, isCurrent: { true })
+                XCTAssertEqual(restored.isEnabled(nfoID), enabledInitially)
+                let calls = await trace.paths.filter { !$0.hasSuffix(user) }
+                XCTAssertEqual(calls, ["GET \(inventory)", "GET \(inventory)", "GET \(catalog)",
+                                       "GET \(catalog)", "GET \(inventory)", "POST \(write)", "GET \(inventory)",
+                                       "GET \(catalog)", "GET \(inventory)", "POST \(write)", "GET \(inventory)"])
+            }
+        }
+    }
+
+    func testLibraryMetadataSaversRejectUnavailableAliasesAndRetiredScopes() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let catalog = "/media/Libraries/AvailableOptions"
+        let nfoID = Data("Nfo".utf8)
+        for scenario in ["books", "absent offer", "duplicate offer", "alias", "malformed", "fresh malformed",
+                         "changed default", "retired offer", "role", "profile", "unknown selection", "already applied", "null defaults"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let catalogs = calls.filter { $0 == "GET \(catalog)" }.count
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if scenario == "role" && catalogs > 0 {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", catalog):
+                    let retired = scenario == "retired offer" && catalogs > 1
+                    let available: [[String: Any]] = if retired || scenario == "absent offer" {
+                        []
+                    } else if scenario == "duplicate offer" {
+                        [["Name": "Nfo", "DefaultEnabled": true], ["Name": "NFO", "DefaultEnabled": false]]
+                    } else {
+                        [["Name": "Nfo", "DefaultEnabled": !(scenario == "changed default" && catalogs > 1)]]
+                    }
+                    return try JSONSerialization.data(withJSONObject: ["MetadataSavers": available,
+                                                                       "MetadataReaders": [["Name": "Nfo", "DefaultEnabled": true]]])
+                case ("GET", inventory):
+                    var options: [String: Any] = ["PathInfos": [["Path": "/srv/content"]]]
+                    if scenario == "malformed" || (scenario == "fresh malformed" && reads > 2) {
+                        options["MetadataSavers"] = ["Nfo", NSNull()]
+                    } else if scenario == "alias" {
+                        options["MetadataSavers"] = ["nfo"]
+                    } else if scenario == "already applied" && reads > 2 {
+                        options["MetadataSavers"] = [] as [String]
+                    } else if scenario == "null defaults" {
+                        options["MetadataSavers"] = NSNull()
+                    }
+                    return try JSONSerialization.data(withJSONObject: [
+                        ["ItemId": "id", "Name": "Content", "CollectionType": scenario == "books" ? "books" : "movies",
+                         "Locations": ["/srv/content"], "LibraryOptions": options],
+                    ])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let rows = try await client.managedLibraries()
+            do {
+                let settings = try await client.libraryMetadataSavers(for: XCTUnwrap(rows.first), isCurrent: { true })
+                XCTAssertTrue(settings.isEnabled(nfoID))
+                if scenario == "null defaults" { continue }
+                let selection = scenario == "unknown selection" ? Data("Ghost saver".utf8) : nfoID
+                let saved = try await client.saveLibraryMetadataSavers([selection: false], from: settings, isCurrent: { scenario != "profile" })
+                XCTAssertEqual(scenario, "already applied")
+                XCTAssertFalse(saved.isEnabled(nfoID))
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertTrue(["books", "absent offer", "duplicate offer", "alias", "malformed", "unknown selection"].contains(scenario))
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["fresh malformed", "changed default", "retired offer"].contains(scenario))
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "profile")
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains(where: { $0.hasPrefix("POST ") }), scenario)
+            if scenario == "books" {
+                XCTAssertFalse(calls.contains("GET \(catalog)"))
+            }
+        }
+    }
+
     func testLibraryEmbeddedInfoMergesOnlySupportedExplicitChanges() async throws {
         let cultures = "/media/Localization/Cultures"
         let countries = "/media/Localization/Countries"

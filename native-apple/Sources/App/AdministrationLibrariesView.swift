@@ -210,6 +210,18 @@ private struct AdministrationLibraryDetail: View {
                     .disabled(library.serverID == nil || busy || !isCurrent())
                     .accessibilityIdentifier("admin.library.metadata")
                 }
+                if client.metadataSaversCollection(for: library) != nil {
+                    NavigationLink {
+                        AdministrationLibraryMetadataSaversView(client: client, library: library, isCurrent: isCurrent) { updated in
+                            library = updated
+                            foldersChanged(updated)
+                        }
+                    } label: {
+                        Label("Metadata savers", systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(library.serverID == nil || busy || !isCurrent())
+                    .accessibilityIdentifier("admin.library.metadataSavers")
+                }
                 if let scope = client.downloaderScope(for: library) {
                     ForEach(AdministrationLibraryDownloaderKind.allCases, id: \.self) { kind in
                         NavigationLink {
@@ -848,6 +860,138 @@ private struct AdministrationLibraryMetadataView: View {
             defer { saving = nil }
             do {
                 let confirmed = try await client.saveLibraryMetadataSettings(changes, from: original, isCurrent: isCurrent)
+                guard !Task.isCancelled, isCurrent() else { return }
+                present(confirmed)
+                updated(confirmed.library)
+                saved = true
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                issue = Issue(error)
+            }
+        }
+    }
+}
+
+private struct AdministrationLibraryMetadataSaversView: View {
+    private enum Issue {
+        case permission, changed, unconfirmed, unavailable, failed
+
+        init(_ error: any Error) {
+            if administrationLiveTVAccessDenied(error) { self = .permission }
+            else if case AdministrationConfigurationError.changed = error { self = .changed }
+            else if case AdministrationLibraryError.libraryChanged = error { self = .changed }
+            else if case AdministrationLibraryError.metadataSaversUnconfirmed = error { self = .unconfirmed }
+            else if case AdministrationConfigurationError.unsupported = error { self = .unavailable }
+            else { self = .failed }
+        }
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .permission: "Administrator Access Required"
+            case .changed: "Metadata savers changed on the server"
+            case .unconfirmed: "The server did not confirm the metadata savers."
+            case .unavailable: "Metadata savers are unavailable"
+            case .failed: "Couldn’t load metadata savers"
+            }
+        }
+    }
+
+    let client: ServerAdministrationClient
+    let library: AdministrationLibrary
+    let isCurrent: ServerAdministrationClient.CurrentScope
+    let updated: (AdministrationLibrary) -> Void
+
+    @State private var original: AdministrationLibraryMetadataSaversSettings?
+    @State private var selections: [Data: Bool] = [:]
+    @State private var saved = false
+    @State private var issue: Issue?
+    @State private var revision = 0
+    @State private var saving: Task<Void, Never>?
+
+    var body: some View {
+        Form {
+            if !isCurrent() {
+                Label("Administrator Access Required", systemImage: "lock")
+            } else {
+                if let issue {
+                    Section {
+                        Label(issue.title, systemImage: issue == .permission ? "lock" : "exclamationmark.triangle")
+                        if issue != .permission {
+                            Button("Reload Settings") { revision += 1 }
+                        }
+                    }
+                }
+                if saved && selections.isEmpty { Label("Metadata savers saved", systemImage: "checkmark.circle") }
+                if let original, issue != .permission {
+                    Section {
+                        ForEach(original.providers) { provider in
+                            let enabled = original.isEnabled(provider.id)
+                            Toggle(provider.name, isOn: Binding(get: { selections[provider.id] ?? enabled }, set: {
+                                selections[provider.id] = $0 == enabled ? nil : $0
+                                saved = false
+                            }))
+                            .accessibilityIdentifier("admin.library.metadataSavers.\(provider.name)")
+                        }
+                    }
+                    .disabled(saving != nil || issue != nil)
+
+                    if !selections.isEmpty {
+                        Button("Discard Changes", role: .destructive) { present(original) }
+                            .accessibilityIdentifier("admin.library.metadataSavers.discard")
+                            .disabled(saving != nil || issue != nil)
+                    }
+                } else if issue == nil {
+                    ProgressView("Loading Settings…")
+                }
+            }
+        }
+        .navigationTitle("Metadata savers")
+        .toolbar {
+            if original != nil, isCurrent(), issue != .permission {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: save)
+                        .accessibilityIdentifier("admin.library.metadataSavers.save")
+                        .disabled(saving != nil || issue != nil || selections.isEmpty)
+                }
+            }
+        }
+        .task(id: revision) { await load() }
+        .onDisappear { saving?.cancel() }
+    }
+
+    private func present(_ settings: AdministrationLibraryMetadataSaversSettings) {
+        original = settings
+        selections = [:]
+        saved = false
+    }
+
+    private func load() async {
+        guard isCurrent() else { return }
+        issue = nil
+        original = nil
+        saved = false
+        do {
+            let loaded = try await client.libraryMetadataSavers(for: library, isCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent() else { return }
+            present(loaded)
+            updated(loaded.library)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, isCurrent() else { return }
+            issue = Issue(error)
+        }
+    }
+
+    private func save() {
+        guard let original, isCurrent(), saving == nil, issue == nil, !selections.isEmpty else { return }
+        let changes = selections
+        saving = Task {
+            defer { saving = nil }
+            do {
+                let confirmed = try await client.saveLibraryMetadataSavers(changes, from: original, isCurrent: isCurrent)
                 guard !Task.isCancelled, isCurrent() else { return }
                 present(confirmed)
                 updated(confirmed.library)

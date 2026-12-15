@@ -283,6 +283,35 @@ struct AdministrationLibraryDownloader: Decodable, Identifiable, Sendable {
     }
 }
 
+struct AdministrationLibraryMetadataSaversSettings: Sendable {
+    let library: AdministrationLibrary
+    let providers: [AdministrationLibraryDownloader]
+    fileprivate let accountID: String
+    fileprivate let enabledNames: [String]
+
+    fileprivate init(_ library: AdministrationLibrary, accountID: String, options: [String: Any],
+                     providers: [AdministrationLibraryDownloader]) throws {
+        self.library = library
+        self.accountID = accountID
+        self.providers = providers
+        if let stored = options["MetadataSavers"], !(stored is NSNull) {
+            guard let names = stored as? [String] else { throw AdministrationConfigurationError.unsupported }
+            let canonical = Dictionary(uniqueKeysWithValues: providers.map { ($0.name.lowercased(), $0.id) })
+            guard !names.contains(where: { name in
+                guard let id = canonical[name.lowercased()] else { return false }
+                return id != Data(name.utf8)
+            }) else { throw AdministrationConfigurationError.unsupported }
+            enabledNames = names
+        } else {
+            enabledNames = providers.filter { $0.defaultEnabled == true }.map(\.name)
+        }
+    }
+
+    func isEnabled(_ id: Data) -> Bool {
+        enabledNames.contains { Data($0.utf8) == id }
+    }
+}
+
 struct AdministrationLibraryDownloaderSettings: Sendable {
     fileprivate struct Offer {
         let providers: [AdministrationLibraryDownloader]
@@ -680,6 +709,80 @@ extension ServerAdministrationClient {
         }
     }
 
+    func metadataSaversCollection(for library: AdministrationLibrary) -> AdministrationLibraryKind? {
+        guard isEmby || providerKind == .jellyfin,
+              let kind = library.collectionType.flatMap(AdministrationLibraryKind.init(rawValue:)) else { return nil }
+        switch kind {
+        case .movies, .shows, .music: return kind
+        default: return nil
+        }
+    }
+
+    func libraryMetadataSavers(for library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
+        -> AdministrationLibraryMetadataSaversSettings {
+        guard let collection = metadataSaversCollection(for: library) else { throw AdministrationConfigurationError.unsupported }
+        let document = try await readLibraryOptionsDocument(for: library, isCurrent: isCurrent)
+        let providers = try await metadataSaverProviders(for: collection, isCurrent: isCurrent)
+        return try AdministrationLibraryMetadataSaversSettings(document.library, accountID: currentAccountID,
+                                                               options: document.options, providers: providers)
+    }
+
+    func saveLibraryMetadataSavers(_ selections: [Data: Bool], from previous: AdministrationLibraryMetadataSaversSettings,
+                                   isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryMetadataSaversSettings {
+        guard let collection = metadataSaversCollection(for: previous.library) else { throw AdministrationConfigurationError.unsupported }
+        guard previous.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
+        let advertised = Dictionary(uniqueKeysWithValues: previous.providers.map { ($0.id, $0.defaultEnabled == true) })
+        guard selections.keys.allSatisfy({ advertised[$0] != nil }) else { throw AdministrationConfigurationError.unsupported }
+        let edits = selections.filter { previous.isEnabled($0.key) != $0.value }
+        guard !edits.isEmpty else { return previous }
+
+        let providers: [AdministrationLibraryDownloader]
+        do {
+            providers = try await metadataSaverProviders(for: collection, isCurrent: isCurrent)
+        } catch AdministrationConfigurationError.unsupported {
+            throw AdministrationConfigurationError.changed
+        }
+        guard Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0.defaultEnabled == true) }) == advertised else {
+            throw AdministrationConfigurationError.changed
+        }
+        let current = try await readLibraryOptionsDocument(for: previous.library, isCurrent: isCurrent)
+        guard let refreshed = try? AdministrationLibraryMetadataSaversSettings(current.library, accountID: currentAccountID,
+                                                                               options: current.options, providers: providers) else {
+            throw AdministrationConfigurationError.changed
+        }
+        let pending = edits.filter { refreshed.isEnabled($0.key) != $0.value }
+        guard !pending.isEmpty else { return refreshed }
+        var desired = refreshed.enabledNames.filter { pending[Data($0.utf8)] != false }
+        desired.append(contentsOf: providers.filter { pending[$0.id] == true }.map(\.name))
+        var options = current.options
+        options["MetadataSavers"] = desired
+
+        try await submitLibraryOptions(options, for: current.library, isCurrent: isCurrent)
+        do {
+            let confirmed = try await readLibraryOptionsDocument(for: current.library, isCurrent: isCurrent)
+            guard let stored = confirmed.options["MetadataSavers"] as? [String],
+                  stored.map({ Data($0.utf8) }) == desired.map({ Data($0.utf8) }) else {
+                throw AdministrationLibraryError.metadataSaversUnconfirmed
+            }
+            return try AdministrationLibraryMetadataSaversSettings(confirmed.library, accountID: currentAccountID,
+                                                                   options: confirmed.options, providers: providers)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if administrationLiveTVAccessDenied(error) { throw error }
+            throw AdministrationLibraryError.metadataSaversUnconfirmed
+        }
+    }
+
+    private func metadataSaverProviders(for collection: AdministrationLibraryKind, isCurrent: @escaping CurrentScope) async throws
+        -> [AdministrationLibraryDownloader] {
+        let available = try await availableLibraryOptions(type: collection, isCurrent: isCurrent, cacheControl: "no-store")
+        guard let providers = Self.advertisedLibraryProviders(available["MetadataSavers"]) else {
+            throw AdministrationConfigurationError.unsupported
+        }
+        return providers
+    }
+
     func libraryBackdropSettings(for library: AdministrationLibrary, scope: AdministrationLibraryDownloaderScope,
                                  isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryBackdropSettings {
         guard supportsImageOptionsScope(scope, for: library) else { throw AdministrationConfigurationError.unsupported }
@@ -947,17 +1050,22 @@ extension ServerAdministrationClient {
         var catalog: AdministrationLibraryDownloaderSettings.Catalog = [:]
         for candidate in scope.selectableScopes {
             guard let row = try? AdministrationLibraryTypeOptions(candidate, in: available),
-                  let raw = row.options[kind.enabledField.rawValue] as? [[String: Any]], !raw.isEmpty,
-                  let data = try? JSONSerialization.data(withJSONObject: raw),
-                  let providers = try? JSONDecoder().decode([AdministrationLibraryDownloader].self, from: data),
-                  providers.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                      && $0.name.rangeOfCharacter(from: .controlCharacters) == nil }),
-                  Set(providers.map { $0.name.lowercased() }).count == providers.count else { continue }
+                  let providers = Self.advertisedLibraryProviders(row.options[kind.enabledField.rawValue]) else { continue }
             let imageTypes = row.options["SupportedImageTypes"] as? [String] ?? []
             catalog[candidate] = .init(providers: providers, offersBackdrop: Self.advertisesBackdrop(imageTypes),
                                        offersImageTypes: !Self.advertisedImageTypes(imageTypes, for: candidate).isEmpty)
         }
         return catalog
+    }
+
+    private static func advertisedLibraryProviders(_ value: Any?) -> [AdministrationLibraryDownloader]? {
+        guard let raw = value as? [[String: Any]], !raw.isEmpty,
+              let data = try? JSONSerialization.data(withJSONObject: raw),
+              let providers = try? JSONDecoder().decode([AdministrationLibraryDownloader].self, from: data),
+              providers.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                  && $0.name.rangeOfCharacter(from: .controlCharacters) == nil }),
+              Set(providers.map { $0.name.lowercased() }).count == providers.count else { return nil }
+        return providers
     }
 
     private func libraryMetadataChoices(for field: AdministrationLibraryMetadataField,
@@ -1249,6 +1357,7 @@ enum AdministrationLibraryError: LocalizedError {
     case folderRemovalUnconfirmed
     case scanningOptionsUnconfirmed
     case metadataOptionsUnconfirmed
+    case metadataSaversUnconfirmed
     case libraryDownloadersUnconfirmed
     case backdropSettingsUnconfirmed
     case imageTypesUnconfirmed
@@ -1265,6 +1374,7 @@ enum AdministrationLibraryError: LocalizedError {
         case .folderRemovalUnconfirmed: "The server did not confirm the folder removal. Refresh the folders before trying again."
         case .scanningOptionsUnconfirmed: "The server did not confirm the library scanning settings."
         case .metadataOptionsUnconfirmed: "The server did not confirm the library metadata settings."
+        case .metadataSaversUnconfirmed: "The server did not confirm the metadata savers."
         case .libraryDownloadersUnconfirmed: "The server did not confirm the library downloaders."
         case .backdropSettingsUnconfirmed: "The server did not confirm the backdrop settings."
         case .imageTypesUnconfirmed: "The server did not confirm the image types."

@@ -2197,6 +2197,220 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testLibraryMetadataSaversUseAdvertisedDefaultsAndPreserveExactLibraryOptions() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let raw = environment["MOONFIN_ADMIN_LIBRARY_METADATA_SAVERS_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Metadata savers fixture.")
+        }
+        let emby = environment["MOONFIN_ADMIN_LIBRARY_METADATA_SAVERS_PROVIDER"] == "emby"
+        struct Options: Decodable, Equatable {
+            struct Folder: Decodable, Equatable {
+                let path: String
+                let network: String?
+                enum CodingKeys: String, CodingKey { case path = "Path", network = "NetworkPath" }
+            }
+            struct Provider: Decodable, Equatable {
+                let metadataOrder: [String?]?
+                enum CodingKeys: String, CodingKey { case metadataOrder = "MetadataFetcherOrder" }
+            }
+            struct Future: Decodable, Equatable { let revision: Int }
+            let savers: [String]?
+            let readers: [String]?
+            let days: Int
+            let language: String?
+            let paths: [Folder]
+            let providers: [Provider]?
+            let future: Future
+            enum CodingKeys: String, CodingKey {
+                case savers = "MetadataSavers", readers = "LocalMetadataReaderOrder", days = "AutomaticRefreshIntervalDays"
+                case language = "PreferredMetadataLanguage", paths = "PathInfos", providers = "TypeOptions", future = "FutureOptions"
+            }
+        }
+        struct Change: Decodable {
+            let id: String
+            let options: Options
+            enum CodingKeys: String, CodingKey { case id = "Id", options = "LibraryOptions" }
+        }
+        struct Library: Decodable, Equatable {
+            let id: String
+            let locations: [String]
+            let options: Options
+            enum CodingKeys: String, CodingKey { case id = "ItemId", locations = "Locations", options = "LibraryOptions" }
+        }
+        struct State: Decodable {
+            let events: [String]
+            let posts: [Change]
+            let libraries: [Library]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let path = fixture.appendingPathComponent("library-metadata-savers-fixture/\(action)")
+            let (data, response) = try await URLSession.shared.data(from: path)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> State {
+            try JSONDecoder().decode(State.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["Manage Libraries"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
+        let entry = app.buttons["admin.library.metadataSavers"].firstMatch
+        let screen = app.navigationBars["Metadata savers"]
+        let nfo = app.switches["admin.library.metadataSavers.Nfo"].firstMatch
+        let save = app.buttons["admin.library.metadataSavers.save"].firstMatch
+        let saved = app.staticTexts["Metadata savers saved"]
+        let changed = app.staticTexts["Metadata savers changed on the server"]
+
+        @MainActor func openDetail(_ name: String) {
+            tap(app.buttons.containing(.staticText, identifier: name).firstMatch, in: app)
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 10))
+        }
+
+        @MainActor func openSavers(_ name: String) -> Bool {
+            openDetail(name)
+            guard entry.waitForExistence(timeout: 10) else {
+                XCTFail("Eligible libraries should expose Metadata savers.")
+                return false
+            }
+            tap(entry, in: app)
+            XCTAssertTrue(screen.waitForExistence(timeout: 10))
+            XCTAssertTrue(nfo.waitForExistence(timeout: 10))
+            XCTAssertFalse(app.buttons["Move Up"].exists || app.buttons["Move Down"].exists)
+            return true
+        }
+
+        @MainActor func closeSavers(_ name: String) {
+            tap(screen.buttons["BackButton"].firstMatch, in: app)
+            tap(app.navigationBars[name].buttons["BackButton"].firstMatch, in: app)
+            XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
+        }
+
+        @MainActor func setNfo(_ enabled: Bool) async throws {
+            let target = enabled ? "1" : "0"
+            if nfo.value as? String == target { return }
+            let width = nfo.frame.width
+            nfo.coordinate(withNormalizedOffset: CGVector(dx: width > 100 ? (width - 22) / width : 0.5, dy: 0.5)).tap()
+            for _ in 0..<20 {
+                if nfo.value as? String == target { return }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTAssertEqual(nfo.value as? String, target)
+        }
+
+        guard openSavers("Fixture Movies") else { return }
+        XCTAssertEqual(nfo.value as? String, emby ? "0" : "1")
+        XCTAssertFalse(save.isEnabled)
+        let initial = try await state()
+        XCTAssertEqual(initial.libraries.first?.options.savers, emby ? [] : nil)
+        XCTAssertNil(initial.libraries.first?.options.readers)
+
+        try await setNfo(emby)
+        XCTAssertTrue(save.isEnabled)
+        try await setNfo(!emby)
+        XCTAssertFalse(save.isEnabled)
+        let reverted = try await state()
+        XCTAssertEqual(reverted.events, initial.events)
+        XCTAssertTrue(reverted.posts.isEmpty)
+        XCTAssertEqual(reverted.libraries.first?.options.savers, emby ? [] : nil)
+
+        try await setNfo(emby)
+        _ = try await request("concurrent")
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        let first = try await state()
+        XCTAssertEqual(first.events, initial.events + ["catalog", "read", "post", "read"])
+        let changedMovie = try XCTUnwrap(first.posts.first)
+        XCTAssertEqual(changedMovie.id, "fixture+movies")
+        XCTAssertEqual(changedMovie.options.savers, emby ? ["Fresh legacy saver", "Nfo"] : [])
+        XCTAssertEqual(changedMovie.options.paths.first?.network, "/fixtures/fresh")
+        XCTAssertEqual(changedMovie.options.future.revision, 2)
+        XCTAssertEqual(changedMovie.options.language, "en")
+        XCTAssertEqual(changedMovie.options.days, 17)
+        XCTAssertNil(changedMovie.options.readers)
+        XCTAssertEqual(changedMovie.options.providers?.first?.metadataOrder, [nil, "Remote metadata"])
+        XCTAssertEqual(Array(first.libraries.dropFirst()), Array(initial.libraries.dropFirst()))
+
+        try await setNfo(!emby)
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        let restoredMovie = try await state()
+        XCTAssertEqual(restoredMovie.events, first.events + ["catalog", "read", "post", "read"])
+        XCTAssertEqual(restoredMovie.posts.last?.options.savers, emby ? ["Fresh legacy saver"] : ["Nfo"])
+        XCTAssertNil(restoredMovie.posts.last?.options.readers)
+        closeSavers("Fixture Movies")
+
+        openDetail("Fixture Books")
+        XCTAssertFalse(entry.exists)
+        tap(app.navigationBars["Fixture Books"].buttons["BackButton"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
+        guard openSavers("Fixture Series") else { return }
+        XCTAssertEqual(nfo.value as? String, "1")
+        XCTAssertFalse(app.switches["admin.library.metadataSavers.Retired Saver"].exists)
+        try await setNfo(false)
+        let beforeRetired = try await state()
+        _ = try await request("retire")
+        tap(save, in: app)
+        XCTAssertTrue(changed.waitForExistence(timeout: 10))
+        let retired = try await state()
+        XCTAssertEqual(retired.events, beforeRetired.events + ["catalog"])
+        XCTAssertEqual(retired.posts.count, 2)
+        _ = try await request("restore")
+        tap(app.buttons["Reload Settings"].firstMatch, in: app)
+        XCTAssertTrue(nfo.waitForExistence(timeout: 10))
+        XCTAssertEqual(nfo.value as? String, "1")
+        try await setNfo(false)
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        let disabledTV = try await state()
+        let legacy = ["Retired Saver", "Other old saver", "Retired Saver"]
+        XCTAssertEqual(disabledTV.posts.last?.id, "fixture+series")
+        XCTAssertEqual(disabledTV.posts.last?.options.savers, legacy)
+        XCTAssertEqual(disabledTV.posts.last?.options.readers, ["Nfo", "Old reader"])
+        try await setNfo(true)
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        let enabledTV = try await state()
+        XCTAssertEqual(enabledTV.events, disabledTV.events + ["catalog", "read", "post", "read"])
+        XCTAssertEqual(enabledTV.posts.last?.options.savers, legacy + ["Nfo"])
+        XCTAssertEqual(enabledTV.posts.last?.options.readers, disabledTV.posts.last?.options.readers)
+        closeSavers("Fixture Series")
+
+        guard openSavers("Fixture Music") else { return }
+        XCTAssertEqual(nfo.value as? String, "1")
+        try await setNfo(false)
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        let music = try await state()
+        XCTAssertEqual(music.posts.count, 5)
+        XCTAssertEqual(music.posts.last?.id, "fixture+music")
+        XCTAssertEqual(music.posts.last?.options.savers, [])
+        XCTAssertEqual(music.libraries.last, initial.libraries.last)
+        try await setNfo(true)
+        _ = try await request("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.events, music.events)
+        XCTAssertEqual(denied.posts.count, 5)
+        XCTAssertTrue(denied.rejected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testLibraryEmbeddedInfoSavesAdvertisedPreferencesAndRetainsHiddenValues() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let raw = environment["MOONFIN_ADMIN_LIBRARY_EMBEDDED_METADATA_FIXTURE_URL"],
