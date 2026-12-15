@@ -253,10 +253,11 @@ extension XCUIApplication {
         return showsPlaybackControl(in: frame, screenshot: pixels)
     }
 
-    func showsPlaybackControl(in frame: CGRect, screenshot: CGImage) -> Bool {
+    func showsPlaybackControl(in frame: CGRect, screenshot: CGImage, appBounds: CGRect? = nil) -> Bool {
         // AVKit and Liquid Glass can leave stale hit points in a snapshot.
         // Portrait fixtures keep the playback controls over a black letterbox.
-        let bounds = self.frame
+        let bounds = appBounds ?? self.frame
+        guard !frame.isEmpty, !bounds.isEmpty else { return false }
         let scaleX = CGFloat(screenshot.width) / bounds.width
         let scaleY = CGFloat(screenshot.height) / bounds.height
         let region = CGRect(x: (frame.minX - bounds.minX) * scaleX, y: (frame.minY - bounds.minY) * scaleY,

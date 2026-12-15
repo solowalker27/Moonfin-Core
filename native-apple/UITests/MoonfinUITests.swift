@@ -809,31 +809,78 @@ final class MoonfinUITests: XCTestCase {
         openMovie(in: app)
         let play = element("detail.play", in: app)
         XCTAssertTrue(play.waitForExistence(timeout: timeout))
+        let screen = app.frame
         play.tap()
 
         let close = UIDevice.current.userInterfaceIdiom == .phone ? app.buttons["Close Button"].firstMatch
             : app.playerCloseControl
+        let pause = app.buttons["Pause"].firstMatch
         let information = app.buttons["playback.information.open"]
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.54, dy: 0.42))
         XCTAssertTrue(information.waitForExistence(timeout: timeout))
-        if !close.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.54, dy: 0.42)).tap() }
-        XCTAssertTrue(close.waitForExistence(timeout: timeout))
-        let closePoint = CGPoint(x: close.frame.midX, y: close.frame.midY)
-        XCTAssertTrue(try screenshotColor(in: app, at: closePoint).allSatisfy { $0 > 120 })
-        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == false"), object: close)
+
+        typealias VisibleChrome = (closeFrame: CGRect, informationFrame: CGRect, image: XCUIScreenshot)
+        func visibleChrome(withTransport: Bool = false) -> VisibleChrome? {
+            guard close.exists, information.exists, !withTransport || pause.exists else { return nil }
+            let closeFrame = close.frame
+            let image = XCUIScreen.main.screenshot()
+            let informationFrame = information.frame
+            guard let pixels = image.image.cgImage,
+                  app.showsPlaybackControl(in: closeFrame, screenshot: pixels, appBounds: screen),
+                  app.showsPlaybackControl(in: informationFrame, screenshot: pixels, appBounds: screen)
+            else { return nil }
+            return (closeFrame, informationFrame, image)
+        }
+
+        func attach(_ image: XCUIScreenshot, as name: String) {
+            let attachment = XCTAttachment(screenshot: image)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        var initial = visibleChrome()
+        if initial == nil {
+            picture.tap()
+            let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                initial = visibleChrome()
+                return initial != nil
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 3), .completed)
+        }
+        let shown = try XCTUnwrap(initial, "Playing video should draw Close and the Moonfin actions.")
+        attach(shown.image, as: "Initial visible Close and Moonfin actions")
+
+        let actionRow = CGRect(x: screen.minX, y: shown.informationFrame.minY,
+                               width: screen.width, height: shown.informationFrame.height)
+        var idleImage: XCUIScreenshot?
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard !close.isHittable, !information.isHittable, !pause.exists else { return false }
+            let image = XCUIScreen.main.screenshot()
+            guard let pixels = image.image.cgImage,
+                  !app.showsPlaybackControl(in: shown.closeFrame, screenshot: pixels, appBounds: screen),
+                  !app.showsPlaybackControl(in: actionRow, screenshot: pixels, appBounds: screen)
+            else { return false }
+            idleImage = image
+            return true
+        }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: timeout), .completed,
                        "The player actions should hide during ordinary playback.")
-        XCTAssertTrue(try screenshotColor(in: app, at: closePoint).allSatisfy { $0 < 20 })
+        attach(try XCTUnwrap(idleImage), as: "Close and Moonfin actions hidden during playback")
 
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.54, dy: 0.42)).tap()
-        XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 3))
-        let revealedClose = close.frame
-        XCTAssertFalse(revealedClose.isEmpty)
-        let revealedClosePoint = CGPoint(x: revealedClose.midX, y: revealedClose.midY)
-        XCTAssertTrue(try screenshotColor(in: app, at: revealedClosePoint).allSatisfy { $0 > 120 },
-                      "One picture tap should draw Close alongside the native controls.")
-        let screen = app.frame
-        app.coordinate(withNormalizedOffset: CGVector(dx: (revealedClosePoint.x - screen.minX) / screen.width,
-                                                      dy: (revealedClosePoint.y - screen.minY) / screen.height)).tap()
+        picture.tap()
+        var revealed: VisibleChrome?
+        let oneTap = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            revealed = visibleChrome(withTransport: true)
+            return revealed != nil
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [oneTap], timeout: 3), .completed,
+                       "One picture tap should draw Close, the Moonfin actions and native transport.")
+        let revealedClose = try XCTUnwrap(revealed)
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: revealedClose.closeFrame.midX - screen.minX,
+                                      dy: revealedClose.closeFrame.midY - screen.minY)).tap()
+        attach(revealedClose.image, as: "Close and Moonfin actions revealed by one picture tap")
         let details = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: play)
         XCTAssertEqual(XCTWaiter.wait(for: [details], timeout: 4), .completed)
         XCTAssertTrue(app.staticTexts[movie].exists)
