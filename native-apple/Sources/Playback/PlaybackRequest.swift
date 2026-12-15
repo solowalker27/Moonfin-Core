@@ -29,6 +29,8 @@ struct PlaybackRequest: Identifiable {
     var trackSelection: PlaybackTrackSelection? = nil
     var episodeContext: PlaybackEpisodeContext? = nil
     var nextUpArtworkURL: URL? = nil
+    var plexDirectEpisodeFile: PlexDirectEpisodeFile? = nil
+    var requiredPlexNextUpFile: PlexDirectEpisodeFile? = nil
 
     var id: String { (serverURL?.absoluteString ?? "") + "#" + itemID }
 

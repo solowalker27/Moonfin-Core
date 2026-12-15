@@ -96,6 +96,69 @@ final class PlexMultipartTests: XCTestCase {
         XCTAssertEqual(timeline["duration"], "180046")
     }
 
+    func testPlexReportsRejectedStopAfterReleasingTheActiveHLSEncoder() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example.net"))
+        let fixture = Self.payload(partDuration: 90_023)
+        let log = TimelineLog()
+        let request = Self.playbackRequest(base, resume: 0)
+        let server = PlaybackServer(request: request, baseURL: base, plexTransport: { request in
+            let url = try XCTUnwrap(request.url)
+            if url.path.hasPrefix("/library/metadata/") { return fixture }
+            var event = Self.parameters(url)
+            event["route"] = url.lastPathComponent
+            await log.record(event)
+            if url.path == "/:/timeline" { throw URLError(.badServerResponse) }
+            return Data("{}".utf8)
+        })
+        let stream = try await server.resolve(forceTranscoding: true)
+        let encoderID = try XCTUnwrap(stream.encoderSessionID)
+        let progress = await server.report(.progress, stream: stream, seconds: 41, paused: false, muted: false)
+        let stopped = await server.report(.stop, stream: stream, seconds: 42, paused: false, muted: false)
+        XCTAssertTrue(progress)
+        XCTAssertFalse(stopped)
+        let events = await log.events
+        XCTAssertEqual(events.compactMap { $0["route"] }, ["decision", "timeline", "timeline", "stop"])
+        XCTAssertEqual(events.suffix(3).compactMap { $0["state"] }, ["playing", "stopped"])
+        XCTAssertEqual(events.last?["session"], encoderID)
+    }
+
+    func testPlexNextUpChecksTheSameListedDirectFileBeforeResolvingMedia() async throws {
+        let base = try XCTUnwrap(URL(string: "https://plex.example.net"))
+        let original = "/library/parts/401/original.mp4"
+        let candidates = [original, "/library/parts/401/changed.mp4"]
+        for key in candidates {
+            let fixture = """
+            {"MediaContainer":{"Metadata":[{"type":"episode","ratingKey":"23070","grandparentRatingKey":"series","Media":[
+              {"id":31042,"duration":86000,"Part":[{"id":401,"key":"\(key)","duration":86000}]}
+            ]}]}}
+            """
+            let log = TimelineLog()
+            var request = Self.playbackRequest(base, resume: 0)
+            request.isEpisode = true
+            request.episodeContext = PlaybackEpisodeContext(item: MediaItem(id: "23070", name: "Episode", type: "Episode", seriesID: "series"))
+            request.requiredPlexNextUpFile = try XCTUnwrap(PlexDirectEpisodeFile(sourceID: "31042", partID: 401, key: original))
+            let server = PlaybackServer(request: request, baseURL: base, plexTransport: { request in
+                let route = try XCTUnwrap(request.url?.path)
+                await log.record(["route": route])
+                return Data(fixture.utf8)
+            })
+            if key == original {
+                let stream = try await server.resolve()
+                XCTAssertEqual(stream.method, "DirectPlay")
+                XCTAssertEqual(stream.url.path, original)
+            } else {
+                do {
+                    _ = try await server.resolve()
+                    XCTFail("The changed Plex file should not be substituted for the listed Next Up rendition.")
+                } catch is PlaybackFailure {
+                    // Exactly one authenticated metadata read was sufficient to reject the changed file.
+                }
+            }
+            let events = await log.events
+            XCTAssertEqual(events.compactMap { $0["route"] }, ["/library/metadata/23070"])
+        }
+    }
+
     func testIndexedPlexPreviewResolvesTheExactVersionFileAndSourceTime() throws {
         let metadata = """
         {"MediaContainer":{"Metadata":[{"type":"movie","ratingKey":"23070","Media":[

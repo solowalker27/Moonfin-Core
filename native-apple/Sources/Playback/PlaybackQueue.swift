@@ -74,6 +74,7 @@ enum PlaybackNextUpDisplay: String, CaseIterable, Identifiable {
 struct PlaybackNextUpPreview {
     let window: PlaybackNextUpWindow
     let finish: @MainActor (PlaybackNextUpDisplay) -> Bool
+    var plexDirectFile: PlexDirectEpisodeFile? = nil
 }
 
 struct PlaybackNextUpCountdown: Hashable {
@@ -105,6 +106,7 @@ struct PlaybackQueue {
     private(set) var playbackID = UUID()
     private var isFinished = false
     private var nextUpDismissed = false
+    private var requiredPlexNextUpFile: PlexDirectEpisodeFile?
 
     init(request: PlaybackRequest, prerolls: [PlaybackRequest] = []) {
         items = (prerolls + [request]).map(Entry.init(request:))
@@ -118,10 +120,15 @@ struct PlaybackQueue {
         playbackID = UUID()
         isFinished = false
         nextUpDismissed = false
+        requiredPlexNextUpFile = nil
         return true
     }
 
-    var current: PlaybackRequest { items[position].request }
+    var current: PlaybackRequest {
+        var request = items[position].request
+        request.requiredPlexNextUpFile = requiredPlexNextUpFile
+        return request
+    }
     var previous: PlaybackRequest? { position > 0 ? items[position - 1].request : nil }
     var upcoming: [PlaybackRequest] { upcomingEntries.map(\.request) }
 
@@ -138,16 +145,40 @@ struct PlaybackQueue {
         return nextOffer
     }
 
-    var startsNextUpCountdownInPreview: Bool {
-        guard current.supportsTimedNextUpPreview, let next = upcomingEntries.first?.request,
-              next.supportsTimedNextUpPreview else { return false }
-        return current.serverKind == next.serverKind && current.serverURL == next.serverURL
-            && current.userID == next.userID && current.accountID == next.accountID
+    func startsNextUpCountdownInPreview(verifiedPlexFile: PlexDirectEpisodeFile? = nil) -> Bool {
+        guard let next = upcomingEntries.first?.request else { return false }
+        if current.supportsTimedNextUpPreview, next.supportsTimedNextUpPreview {
+            return current.serverKind == next.serverKind && current.serverURL == next.serverURL
+                && current.userID == next.userID && current.accountID == next.accountID
+        }
+        return matchingPlexNextUpFile(verifiedPlexFile: verifiedPlexFile) != nil
     }
 
-    func timedNextUp(preview: NextUp?, timeout: PlaybackNextUpTimeout, autoplay: Bool) -> PlaybackNextUpCountdown? {
+    func matchingPlexNextUpFile(verifiedPlexFile: PlexDirectEpisodeFile?) -> PlexDirectEpisodeFile? {
+        #if os(iOS)
+        let current = self.current
+        guard let verifiedPlexFile, nextUpPreview != nil, let next = upcomingEntries.first?.request,
+              current.serverKind == .plex, next.serverKind == .plex, current.isEpisode, next.isEpisode,
+              current.localURL == nil, next.localURL == nil, current.serverURL != nil, current.serverURL == next.serverURL,
+              let account = current.accountID, !account.isEmpty, account == next.accountID,
+              let device = current.deviceID, !device.isEmpty, device == next.deviceID,
+              !current.userID.isEmpty, current.userID == next.userID,
+              !current.accessToken.isEmpty, current.accessToken == next.accessToken, current.authorization == next.authorization,
+              let series = current.episodeContext?.seriesID, !series.isEmpty, series == next.episodeContext?.seriesID,
+              current.mediaSourceID == nil || current.mediaSourceID == verifiedPlexFile.sourceID,
+              current.maxStreamingBitrate == nil, next.maxStreamingBitrate == nil, next.trackSelection?.isExplicit != true,
+              let successor = next.plexDirectEpisodeFile,
+              next.mediaSourceID == nil || next.mediaSourceID == successor.sourceID else { return nil }
+        return successor
+        #else
+        return nil
+        #endif
+    }
+
+    func timedNextUp(preview: NextUp?, timeout: PlaybackNextUpTimeout, autoplay: Bool,
+                     verifiedPlexFile: PlexDirectEpisodeFile? = nil) -> PlaybackNextUpCountdown? {
         guard timeout != .off, let offer = nextUpPreview,
-              nextUp == offer || (startsNextUpCountdownInPreview && preview == offer) else { return nil }
+              nextUp == offer || (startsNextUpCountdownInPreview(verifiedPlexFile: verifiedPlexFile) && preview == offer) else { return nil }
         return PlaybackNextUpCountdown(offer: offer, timeout: timeout, autoplay: autoplay)
     }
 
@@ -184,9 +215,11 @@ struct PlaybackQueue {
     }
 
     @discardableResult
-    mutating func advance(_ prompt: NextUp) -> Bool {
-        guard nextUp == prompt else { return false }
-        return playUpcoming(at: 0)
+    mutating func advance(_ prompt: NextUp, requiring file: PlexDirectEpisodeFile? = nil) -> Bool {
+        guard nextUp == prompt, file == nil || upcomingEntries.first?.request.plexDirectEpisodeFile == file,
+              playUpcoming(at: 0) else { return false }
+        requiredPlexNextUpFile = file
+        return true
     }
 
     @discardableResult
@@ -210,6 +243,7 @@ struct PlaybackQueue {
         playbackID = UUID()
         isFinished = false
         nextUpDismissed = false
+        requiredPlexNextUpFile = nil
     }
 
     mutating func removeUpcoming(at offsets: IndexSet) {

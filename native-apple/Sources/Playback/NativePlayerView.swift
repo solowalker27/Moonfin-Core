@@ -190,8 +190,9 @@ struct NativePlayerView: View {
             .onChange(of: session.nextUpWindow) { _, window in
                 guard !synchronized else { return }
                 // Completion takes over the same timed offer without hiding its preview first.
-                if window == .outside, session.isFinished, session.request.supportsTimedNextUpPreview { return }
-                onNextUpPreview?(PlaybackNextUpPreview(window: window, finish: session.finishFromNextUp))
+                let plexFile = session.verifiedPlexNextUpFile
+                if window == .outside, session.isFinished, session.request.supportsTimedNextUpPreview || plexFile != nil { return }
+                onNextUpPreview?(PlaybackNextUpPreview(window: window, finish: session.finishFromNextUp, plexDirectFile: plexFile))
             }
             .onChange(of: session.isFinished) { _, finished in
                 guard finished else { return }

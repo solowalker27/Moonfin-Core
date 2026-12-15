@@ -75,6 +75,21 @@ final class NativePlayerSession {
 
     private(set) var isFinished = false
     private(set) var nextUpWindow = PlaybackNextUpWindow.outside
+    private var finishedPlexNextUpFile: PlexDirectEpisodeFile?
+    var verifiedPlexNextUpFile: PlexDirectEpisodeFile? {
+        #if os(iOS)
+        if isFinished { return finishedPlexNextUpFile }
+        guard startedReporting, !isLoading, prompt == nil, permitsPlexEpisodeTracks(for: stream),
+              let stream, let media = stream.plexMedia, stream.sourceID == media.sourceID else { return nil }
+        #if MOONFIN_AETHER_COMPATIBILITY
+        guard compatibilityPlayback == nil else { return nil }
+        #endif
+        return PlexDirectEpisodeFile(media: media)
+        #else
+        return nil
+        #endif
+    }
+
     var finishedStopReport: Task<Bool, Never>? { isFinished ? reportTask : nil }
     private(set) var isCinemaPrerollPlaying = false
     private(set) var prompt: Prompt?
@@ -783,7 +798,9 @@ final class NativePlayerSession {
         guard !request.isLive, !seeking, !isFinished, prompt == nil,
               position.isFinite, position >= 0 else { return }
         unpauseRewindPosition = nil
-        if reportsActivity, request.supportsTimedNextUpPreview { nextUpWindow = .outside }
+        if reportsActivity, request.supportsTimedNextUpPreview || verifiedPlexNextUpFile != nil {
+            nextUpWindow = .outside
+        }
         #if MOONFIN_AETHER_COMPATIBILITY
         if let playback = compatibilityPlayback {
             let attempt = generation
@@ -1348,6 +1365,7 @@ final class NativePlayerSession {
     func stop() {
         generation += 1
         nextUpWindow = .outside
+        finishedPlexNextUpFile = nil
         cancelLiveRecoveryWatch()
         liveRecoveryWork?.cancel()
         liveRecoveryWork = nil
@@ -1441,7 +1459,8 @@ final class NativePlayerSession {
     }
 
     private var canTranscode: Bool {
-        !forceTranscoding && !hasExplicitMultipartPlexTracks && !(hasExplicitPlexTracks && request.maxStreamingBitrate != nil)
+        !forceTranscoding && request.requiredPlexNextUpFile == nil && !hasExplicitMultipartPlexTracks
+            && !(hasExplicitPlexTracks && request.maxStreamingBitrate != nil)
             && request.serverURL != nil && request.localURL == nil
             && (stream?.method != "Transcode" || stream?.allowsLegacyVideoFallback == true)
     }
@@ -2665,6 +2684,7 @@ final class NativePlayerSession {
             return
         }
         cancelAudiobookSleep()
+        finishedPlexNextUpFile = verifiedPlexNextUpFile
         isFinished = true
         nextUpWindow = .outside
         liveTVTimeShift = nil

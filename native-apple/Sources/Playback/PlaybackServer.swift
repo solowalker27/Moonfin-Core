@@ -360,8 +360,7 @@ struct PlaybackServer {
     func report(_ event: PlaybackEvent, stream: Stream, seconds: Double, paused: Bool, muted: Bool,
                 volume: Int? = nil, canSeek: Bool? = nil) async -> Bool {
         if let plex {
-            await plex.report(event, playback: request, stream: stream, seconds: seconds, paused: paused)
-            return true
+            return await plex.report(event, playback: request, stream: stream, seconds: seconds, paused: paused)
         }
         let ticks = Int64(exactly: (seconds * 10_000_000).rounded()) ?? 0
         var payload: [String: Any] = [

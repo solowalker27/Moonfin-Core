@@ -11,7 +11,7 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
@@ -50,6 +50,22 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
             return
         self.forward()
 
+    def do_POST(self):
+        route = urlsplit(self.path)
+        query = parse_qs(route.query)
+        if not self.server.next_up or not self.is_fixture_viewer(query):
+            self.send_error(404)
+            return
+        if route.path == "/fixture/next-up-preview-observed":
+            self.record("preview-observed", self.server.episode_tracks["episodes"][0]["id"])
+        elif route.path == "/fixture/next-up-release-stop" and self.server.holds_stop:
+            self.server.releases_stop.set()
+        else:
+            self.send_error(404)
+            return
+        self.send_response(204)
+        self.end_headers()
+
     def do_HEAD(self):
         self.forward()
 
@@ -66,9 +82,12 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
         device = self.headers.get("X-Plex-Client-Identifier") or query.get("X-Plex-Client-Identifier", [None])[0]
         return token == TEST_TOKEN and device == "plex-episode-browser"
 
-    def record(self, event, item, session=None, time=None):
+    def record(self, event, item, session=None, position=None):
         with self.server.lock:
-            self.server.events.append({"event": event, "item": item, "session": session, "time": time})
+            record = {"event": event, "item": item, "session": session, "time": position}
+            if self.server.next_up:
+                record["recordedAt"] = time.monotonic()
+            self.server.events.append(record)
 
     def forward(self):
         route = urlsplit(self.path)
@@ -89,6 +108,19 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
             if route.path == self.server.unavailable_caption:
                 self.send_error(404)
                 return
+        if self.server.next_up and route.path == "/:/timeline" and query.get("state") == ["stopped"]:
+            item = query.get("ratingKey", [""])[0]
+            first = self.server.episode_tracks["episodes"][0]["id"]
+            if item == first:
+                self.record("stop-requested", item, query.get("X-Plex-Session-Identifier", [None])[0],
+                            query.get("time", [None])[0])
+                if self.server.rejects_stop:
+                    self.record("stop-rejected", item)
+                    self.send_error(503)
+                    return
+                if self.server.holds_stop and not self.server.releases_stop.wait(timeout=18):
+                    self.send_error(504)
+                    return
         query.pop("X-Plex-Token", None)
         forwarded = self.server.upstream + route.path + "?" + urlencode(query, doseq=True)
         media_request = "/parts/" in route.path or is_caption
@@ -244,8 +276,10 @@ def main():
                         help="Generate explicit Japanese SRT choices alongside the saved English defaults.")
     tracks.add_argument("--carry-embedded", choices=("chosen", "ambiguous"),
                         help="Generate native English defaults and exact local French MOV_TEXT tracks.")
+    tracks.add_argument("--next-up", choices=("normal", "held", "rejected"),
+                        help="Generate a short opening episode and trace the stock Next Up Stop boundary.")
     args = parser.parse_args()
-    uses_episode_tracks = args.carry_audio or args.ambiguous_audio or args.subtitle_off or args.carry_subtitles or args.carry_embedded
+    uses_episode_tracks = args.carry_audio or args.ambiguous_audio or args.subtitle_off or args.carry_subtitles or args.carry_embedded or args.next_up
     with tempfile.TemporaryDirectory(prefix="moonfin-plex-episode-stock-") as temp:
         root = Path(temp)
         config = root / "config"
@@ -275,7 +309,8 @@ def main():
                         subtitle = root / f"embedding-{season}-{index}.srt"
                         write_embedded_cue(subtitle, cue)
                         embedded.append((language, subtitle))
-                create_episode_audio(output, color, tracks, embedded, duration=180 if args.carry_embedded else 120)
+                duration = 180 if args.carry_embedded else 86 if args.next_up and season == 1 else 120
+                create_episode_audio(output, color, tracks, embedded, duration=duration)
                 captions = {}
                 if args.subtitle_off or args.carry_subtitles:
                     captions["en"] = EPISODE_CUES[season]
@@ -352,6 +387,13 @@ def main():
                         record.update(fixture_captions(upstream, episode, part, season["index"], args.carry_subtitles))
                         if season["index"] == 2 and args.carry_subtitles == "unavailable":
                             unavailable_caption = next(track["route"] for track in record["alternates"] if not track["forced"])
+                    if args.next_up and season["index"] == 1:
+                        bookmark = 70_000
+                        timeline_seed(upstream, episode, position=bookmark, duration=86_000)
+                        fresh = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
+                        if fresh.get("viewOffset") != bookmark:
+                            raise RuntimeError(f"Plex returned {fresh.get('viewOffset')} for the {bookmark} ms Next Up bookmark.")
+                        record["bookmark"] = bookmark
                     if args.carry_embedded:
                         record.update(embedded_fixture_tracks(upstream, episode, part, season["index"], args.carry_embedded))
                         bookmark = 62_000 if season["index"] == 1 else 65_000
@@ -367,6 +409,10 @@ def main():
                 proxy.lock = Lock()
                 proxy.events = []
                 proxy.episode_tracks = episode_tracks
+                proxy.next_up = args.next_up is not None
+                proxy.holds_stop = args.next_up == "held"
+                proxy.rejects_stop = args.next_up == "rejected"
+                proxy.releases_stop = Event()
                 proxy.unavailable_caption = unavailable_caption
                 proxy.upstream = f"http://{host}"
                 print(f"MOONFIN_STOCK_PLEX_EPISODE_BROWSER_URL=http://127.0.0.1:{proxy.server_port}", flush=True)

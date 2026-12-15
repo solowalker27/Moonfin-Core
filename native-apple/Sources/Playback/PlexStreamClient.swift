@@ -84,6 +84,15 @@ struct PlexStreamClient {
         let data = try await send(PlexCatalog.route(for: .detail(playback.itemID)))
         let requestedPosition = initialTime ?? Double(playback.resumeTicks) / 10_000_000
         let session = UUID().uuidString
+        if let required = playback.requiredPlexNextUpFile {
+            guard !transcode, playback.isEpisode, let context = playback.episodeContext,
+                  let media = try? PlexCatalog.decodePlayback(data, preferredID: required.sourceID,
+                                                               preplayItemID: playback.itemID, episodeSeriesID: context.seriesID),
+                  PlexDirectEpisodeFile(media: media) == required else {
+                throw PlaybackFailure(String(localized: "The Plex episode file changed. Reopen the episode to play it."))
+            }
+            return try await resolvePart(0, of: media, playback: playback, logicalSessionID: session, transcode: false)
+        }
         if let selection = playback.trackSelection, selection.isExplicit {
             guard !playback.isAudio, !playback.isLive, let source = selection.sourceID,
                   source == playback.mediaSourceID, let partID = selection.plexPartID, partID > 0,
@@ -625,13 +634,16 @@ struct PlexStreamClient {
         return try PlaybackProviderMarkers.plex(data, itemID: itemID, runtime: runtime)
     }
 
+    @discardableResult
     func report(_ event: PlaybackServer.PlaybackEvent, playback: PlaybackRequest, stream: PlaybackServer.Stream,
-                seconds: Double, paused: Bool) async {
+                seconds: Double, paused: Bool) async -> Bool {
         let state = event == .stop ? "stopped" : (paused && event == .progress ? "paused" : "playing")
         let query = PlexCatalog.timeline(itemID: playback.itemID, state: state, seconds: seconds,
                                          runtime: stream.runtime, sessionID: stream.sessionID)
-        _ = try? await send(PlexCatalog.Route(path: "/:/timeline", query: query))
-        if event == .stop { await release(stream, isAudio: playback.isAudio) }
+        let reported = (try? await send(PlexCatalog.Route(path: "/:/timeline", query: query))) != nil
+        guard event == .stop else { return true }
+        await release(stream, isAudio: playback.isAudio)
+        return reported
     }
 
     func release(_ stream: PlaybackServer.Stream, isAudio: Bool) async {

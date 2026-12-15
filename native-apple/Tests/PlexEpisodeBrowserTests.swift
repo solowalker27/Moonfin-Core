@@ -165,7 +165,8 @@ final class PlexEpisodeBrowserTests: XCTestCase {
 
     func testSeedStockPlexEpisodeAudioProfile() throws {
         let candidates = ["MOONFIN_STOCK_PLEX_EPISODE_EMBEDDED_CARRY_URL", "MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_CARRY_URL",
-                          "MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_OFF_URL", "MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL"]
+                          "MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_OFF_URL", "MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL",
+                          "MOONFIN_STOCK_PLEX_NEXT_UP_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_HELD_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_REJECTED_URL"]
         let name = candidates.first { ProcessInfo.processInfo.environment[$0] != nil } ?? "MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL"
         let address = try fixture(name)
         let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")

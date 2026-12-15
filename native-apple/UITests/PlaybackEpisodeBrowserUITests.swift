@@ -538,6 +538,164 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertTrue(condition(), message)
     }
 
+    func testStockPlexCountdownStartsBeforeEOFAndKeepsOneDeadline() async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_NEXT_UP_URL")
+        let (app, first, next) = try await startStockPlexNextUp(at: address)
+        let finished = try await stockNextUpState(at: address, until: { events in
+            events.contains { $0.event == "playing" && $0.item == next.id }
+        })
+        let preview = try XCTUnwrap(finished.first { $0.event == "preview-observed" }?.recordedAt)
+        let stopping = try XCTUnwrap(finished.first { $0.event == "stop-requested" && $0.item == first.id }?.recordedAt)
+        let successor = try XCTUnwrap(finished.first { $0.event == "part" && $0.item == next.part }?.recordedAt)
+        XCTAssertGreaterThan(stopping - preview, 0.35, "The actual countdown should appear before Plex receives EOF Stop.")
+        XCTAssertGreaterThan(successor - preview, 5.7)
+        XCTAssertLessThan(successor - preview, 8.0, "Natural EOF must preserve the starting countdown deadline.")
+        XCTAssertLessThan(successor - stopping, 6.8, "EOF must not start a fresh seven-second countdown.")
+        try assertOneStockSuccessor(finished, after: first, next: next)
+        try await revealSystemVideoControls(in: app)
+        app.buttons["Close Button"].firstMatch.tap()
+    }
+
+    func testStockPlexExpiredPreviewWaitsForTheConfirmedOldStop() async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_NEXT_UP_HELD_URL")
+        let (app, first, next) = try await startStockPlexNextUp(at: address)
+        let waiting = try await stockNextUpState(at: address, until: { events in
+            events.contains { $0.event == "stop-requested" && $0.item == first.id }
+        })
+        let preview = try XCTUnwrap(waiting.first { $0.event == "preview-observed" }?.recordedAt)
+        let stopping = try XCTUnwrap(waiting.first { $0.event == "stop-requested" && $0.item == first.id }?.recordedAt)
+        XCTAssertGreaterThan(stopping - preview, 0.35, "The held Stop should follow the already-visible countdown.")
+        try await Task.sleep(for: .milliseconds(7_400))
+        let stillWaiting = try await stockNextUpState(at: address)
+        XCTAssertFalse(stillWaiting.contains { $0.event == "part" && $0.item == next.part })
+        XCTAssertEqual(stillWaiting.filter { $0.event == "stop-requested" && $0.item == first.id }.count, 1)
+        XCTAssertFalse(stillWaiting.contains { $0.event == "stopped" && $0.item == first.id })
+        try await markStockNextUp(at: address, path: "fixture/next-up-release-stop")
+        let finished = try await stockNextUpState(at: address, until: { events in
+            events.contains { $0.event == "playing" && $0.item == next.id }
+        })
+        try assertOneStockSuccessor(finished, after: first, next: next)
+        try await revealSystemVideoControls(in: app)
+        app.buttons["Close Button"].firstMatch.tap()
+    }
+
+    func testStockPlexRejectedPreviewStopLeavesTheSuccessorUnopened() async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_NEXT_UP_REJECTED_URL")
+        let (app, first, next) = try await startStockPlexNextUp(at: address)
+        _ = try await stockNextUpState(at: address, until: { events in
+            events.contains { $0.event == "stop-rejected" && $0.item == first.id }
+        })
+        try await Task.sleep(for: .milliseconds(7_400))
+        let events = try await stockNextUpState(at: address)
+        XCTAssertEqual(events.filter { $0.event == "stop-requested" && $0.item == first.id }.count, 1)
+        XCTAssertFalse(events.contains { $0.event == "stopped" && $0.item == first.id })
+        XCTAssertFalse(events.contains { $0.event == "part" && $0.item == next.part })
+        XCTAssertFalse(events.contains { $0.event == "playing" && $0.item == next.id })
+        tap(app.buttons["playback.next-up.dismiss"])
+    }
+
+    func testStockPlexPlayNextConfirmsStopWithoutWaitingForTheCountdown() async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_NEXT_UP_HELD_URL")
+        let (app, first, next) = try await startStockPlexNextUp(at: address)
+        defer { app.terminate() }
+        app.buttons["playback.next-up.play"].tap()
+        let waiting = try await stockNextUpState(at: address, until: { events in
+            events.contains { $0.event == "stop-requested" && $0.item == first.id }
+        })
+        XCTAssertFalse(waiting.contains { $0.event == "part" && $0.item == next.part })
+        try await markStockNextUp(at: address, path: "fixture/next-up-release-stop")
+        let finished = try await stockNextUpState(at: address, until: { events in
+            events.contains { $0.event == "playing" && $0.item == next.id }
+        })
+        let preview = try XCTUnwrap(finished.first { $0.event == "preview-observed" }?.recordedAt)
+        let successor = try XCTUnwrap(finished.first { $0.event == "part" && $0.item == next.part }?.recordedAt)
+        XCTAssertLessThan(successor - preview, 6, "Play Next should act before the seven-second deadline.")
+        try assertOneStockSuccessor(finished, after: first, next: next)
+    }
+
+    func testStockPlexDismissingNextUpKeepsTheCurrentEpisodeAndCancelsItsClock() async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_NEXT_UP_URL")
+        let (app, first, next) = try await startStockPlexNextUp(at: address, autoplay: false)
+        let card = app.buttons["playback.next-up.dismiss"]
+        card.tap()
+        let finished = try await stockNextUpState(at: address, until: { events in
+            events.contains { $0.event == "stopped" && $0.item == first.id }
+        })
+        let stops = finished.filter { $0.event == "stopped" && $0.item == first.id }
+        XCTAssertEqual(stops.count, 1)
+        let stopTime = try XCTUnwrap(stops.first?.time.flatMap(Int.init))
+        XCTAssertEqual(Double(stopTime), 86_000, accuracy: 150)
+        XCTAssertFalse(finished.contains { $0.event == "part" && $0.item == next.part })
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8))
+    }
+
+    private func startStockPlexNextUp(at address: URL, autoplay: Bool = true) async throws
+        -> (XCUIApplication, StockPlexEpisodeAudio.Episode, StockPlexEpisodeAudio.Episode) {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let stock = try JSONDecoder().decode(StockPlexEpisodeAudio.self, from: data)
+        XCTAssertEqual(stock.episodes.count, 2)
+        let first = try XCTUnwrap(stock.episodes.first)
+        let next = try XCTUnwrap(stock.episodes.last)
+        let app = openStockPlexEpisode(at: address, stock: stock, episode: first,
+                                     playbackArguments: ["-autoplayNextEpisode", autoplay ? "YES" : "NO", "-playback.nextUpTimeout", "7000",
+                                                         "-playback.nextUpDisplay", "extended"])
+        tap(app.buttons["playback.speed"])
+        tap(app.buttons["0.5×"].firstMatch)
+        let countdown = app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch
+        try await expectToolbar("Plex should expose a Next Up countdown on the real closing pictures.", timeout: 38) {
+            countdown.exists
+        }
+        try await markStockNextUp(at: address, path: "fixture/next-up-preview-observed")
+        XCTAssertTrue(app.buttons["playback.next-up.play"].exists)
+        return (app, first, next)
+    }
+
+    private func stockNextUpState(at address: URL,
+                                 until condition: ([StockPlexEpisodeAudio.Event]) -> Bool = { _ in true }) async throws
+        -> [StockPlexEpisodeAudio.Event] {
+        let deadline = ContinuousClock.now + .seconds(20)
+        var events: [StockPlexEpisodeAudio.Event]
+        repeat {
+            let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            events = try JSONDecoder().decode(StockPlexEpisodeAudio.self, from: data).events
+            if condition(events) { return events }
+            try await Task.sleep(for: .milliseconds(70))
+        } while ContinuousClock.now < deadline
+        XCTAssertTrue(condition(events), "The exact stock episode event did not arrive.")
+        return events
+    }
+
+    private func markStockNextUp(at address: URL, path: String) async throws {
+        var request = URLRequest(url: address.appending(path: path))
+        request.httpMethod = "POST"
+        request.setValue("plex-episode-browser", forHTTPHeaderField: "X-Plex-Client-Identifier")
+        request.setValue("stock-plex-synthetic-viewer", forHTTPHeaderField: "X-Plex-Token")
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+    }
+
+    private func assertOneStockSuccessor(_ events: [StockPlexEpisodeAudio.Event],
+                                         after first: StockPlexEpisodeAudio.Episode,
+                                         next: StockPlexEpisodeAudio.Episode) throws {
+        let stops = events.filter { $0.event == "stopped" && $0.item == first.id }
+        XCTAssertEqual(stops.count, 1)
+        let stop = try XCTUnwrap(stops.first)
+        let oldClock = try XCTUnwrap(stop.time.flatMap(Int.init))
+        XCTAssertEqual(Double(oldClock), 86_000, accuracy: 150)
+        let stopIndex = try XCTUnwrap(events.firstIndex { $0.event == "stopped" && $0.item == first.id })
+        let fileIndex = try XCTUnwrap(events.firstIndex { $0.event == "part" && $0.item == next.part })
+        XCTAssertLessThan(stopIndex, fileIndex)
+        let plays = events.filter { $0.event == "playing" && $0.item == next.id }
+        XCTAssertEqual(Set(plays.compactMap(\.session)).count, 1)
+        XCTAssertNotEqual(plays.first?.session, stop.session)
+        XCTAssertEqual(plays.first?.time.flatMap(Int.init), 0)
+        XCTAssertFalse(events.contains { $0.event == "preference-write" })
+    }
+
     private func openStockPlexToolbarEpisode(showsTimeline: Bool = false) async throws -> XCUIApplication {
         if showsTimeline, ProcessInfo.processInfo.environment["MOONFIN_STOCK_PLEX_EPISODE_TOOLBAR_TIMELINE"] != "YES" {
             throw XCTSkip("Seed the disposable stock profile with its application-owned timeline.")
@@ -550,14 +708,14 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
     }
 
     private func openStockPlexEpisode(at address: URL, stock: StockPlexEpisodeAudio,
-                                      episode: StockPlexEpisodeAudio.Episode) -> XCUIApplication {
+                                      episode: StockPlexEpisodeAudio.Episode, playbackArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
             "-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
             "-preferredStartupAccount", "plex|\(address.absoluteString)|viewer",
             "-alwaysAuthenticateSavedProfiles", "NO", "-mergeOpenServerLibraries", "NO",
             "-resumePlayback", "YES", "-maximumBitrate", "0"
-        ]
+        ] + playbackArguments
         app.launch()
         selectAutomationTab("Libraries", in: app)
         tap(app.buttons["catalog.library.plex-section:\(stock.library)"].firstMatch)
@@ -705,6 +863,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             let item: String
             let session: String?
             let time: String?
+            let recordedAt: Double?
         }
 
         let library: String

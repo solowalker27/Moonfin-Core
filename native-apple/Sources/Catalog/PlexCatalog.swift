@@ -377,7 +377,7 @@ enum PlexCatalog {
 
     static func decodePlayback(_ data: Data, preferredID: String?, partDurations: [String: Int64] = [:],
                                castItemID: String? = nil, preplayItemID: String? = nil,
-                               multipartFiles: [PlexPreplayFile] = []) throws -> Playable {
+                               multipartFiles: [PlexPreplayFile] = [], episodeSeriesID: String? = nil) throws -> Playable {
         let entries = try JSONDecoder().decode(Response.self, from: data).container?.metadata
         guard let item = entries?.first,
               let versions = item.media, !versions.isEmpty else { throw MediaServerError.invalidResponse }
@@ -385,6 +385,9 @@ enum PlexCatalog {
             guard entries?.count == 1, item.ratingKey == expected, item.type == "movie" || item.type == "episode" else {
                 throw PlaybackFailure("Plex did not return the selected movie or episode.")
             }
+        }
+        if let episodeSeriesID, item.type != "episode" || item.grandparentRatingKey != episodeSeriesID {
+            throw MediaServerError.invalidResponse
         }
         let index: Int
         if let preferredID {
@@ -662,6 +665,9 @@ enum PlexCatalog {
                     if ["Movie", "Episode"].contains(itemType), media?.filter({ $0.id == id }).count == 1,
                        let parts = source.parts {
                         if parts.count == 1, let part = parts.first, let partID = part.id, partID > 0 {
+                            if itemType == "Episode", media?.count == 1 {
+                                mapped.plexDirectEpisodeFile = PlexDirectEpisodeFile(sourceID: mapped.id, partID: partID, key: part.key)
+                            }
                             mapped.plexPreplayCaptions = PlexSubtitleStream.preplayCaptions(partID: partID, partKey: part.key,
                                                                                          streams: part.subtitles)
                             if part.preplayAudio?.hasMultipleTracks == true { mapped.plexPreplayAudio = part.preplayAudio }
@@ -791,6 +797,23 @@ struct PlexPreplayFile: Hashable, Sendable {
               let address = URLComponents(string: key), address.query == nil, address.fragment == nil else { return nil }
         self.partID = partID
         self.key = key
+    }
+}
+
+struct PlexDirectEpisodeFile: Hashable, Sendable {
+    let sourceID: String
+    let part: PlexPreplayFile
+
+    init?(sourceID: String?, partID: Int?, key: String) {
+        guard let sourceID, let version = Int(sourceID), version > 0, String(version) == sourceID,
+              let part = PlexPreplayFile(partID: partID, key: key), PlexCatalog.supportsNativeTracks(in: key) else { return nil }
+        self.sourceID = sourceID
+        self.part = part
+    }
+
+    init?(media: PlexCatalog.Playable) {
+        guard media.parts.count == 1, let part = media.parts.first else { return nil }
+        self.init(sourceID: media.sourceID, partID: part.id, key: part.key)
     }
 }
 

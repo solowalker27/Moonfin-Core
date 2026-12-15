@@ -432,6 +432,11 @@ struct QueuePlayerView: View {
         return offer
     }
 
+    private var activePlexNextUpFile: PlexDirectEpisodeFile? {
+        guard let preview = nextUpPreview, preview.playbackID == queue.playbackID else { return nil }
+        return preview.presentation.plexDirectFile
+    }
+
     private var countdownPrompt: PlaybackNextUpCountdown? {
         guard authorizesAutomation(), !showsQueue, !showsEpisodes, episodeTransition == nil, nextUpTransition == nil,
               !isClosing, stillWatching.pending == nil else { return nil }
@@ -441,7 +446,8 @@ struct QueuePlayerView: View {
             return PlaybackNextUpCountdown(offer: offer, timeout: .off, autoplay: true)
         }
         guard showsTimedNextUp, scenePhase == .active else { return nil }
-        return queue.timedNextUp(preview: displayedNextUp, timeout: automation.timeout, autoplay: autoplay)
+        return queue.timedNextUp(preview: displayedNextUp, timeout: automation.timeout, autoplay: autoplay,
+                                 verifiedPlexFile: activePlexNextUpFile)
     }
 
     private var queueSheet: some View {
@@ -574,7 +580,7 @@ struct QueuePlayerView: View {
         case .play:
             advanceEpisode(offer)
         case .autoplay:
-            if queue.startsNextUpCountdownInPreview {
+            if queue.startsNextUpCountdownInPreview(verifiedPlexFile: activePlexNextUpFile) {
                 commitNextUp(offer, afterPreviewCountdown: true)
             } else {
                 advanceEpisode(offer)
@@ -608,7 +614,8 @@ struct QueuePlayerView: View {
 
     private func commitNextUp(_ prompt: PlaybackQueue.NextUp, afterPreviewCountdown: Bool = false) {
         guard authorizesAutomation(), queue.nextUp == prompt, nextUpTransition == nil else { return }
-        if afterPreviewCountdown { attemptedTimedNextUp = prompt }
+        let plexFile = queue.matchingPlexNextUpFile(verifiedPlexFile: activePlexNextUpFile)
+        if afterPreviewCountdown || plexFile != nil { attemptedTimedNextUp = prompt }
         let requiresSuccessfulStop = attemptedTimedNextUp == prompt
         guard let stopReport = finishedStopReport, stopReport.playbackID == prompt.playbackID else {
             if !requiresSuccessfulStop { queue.advance(prompt) }
@@ -623,7 +630,7 @@ struct QueuePlayerView: View {
             ),
                   queue.nextUp == prompt else { return }
             if afterPreviewCountdown, holdsNextUpForStillWatching(prompt) { return }
-            queue.advance(prompt)
+            queue.advance(prompt, requiring: plexFile)
         })
     }
 

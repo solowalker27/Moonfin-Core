@@ -780,6 +780,10 @@ struct MoonfinLibraryShell: View {
         if !synchronized {
             request.trackSelection = item.preferredTrackSelection
             request.episodeContext = PlaybackEpisodeContext(item: item)
+            if request.serverKind == .plex, let source = item.mediaSources?.first,
+               request.mediaSourceID == nil || request.mediaSourceID == source.id {
+                request.plexDirectEpisodeFile = source.plexDirectEpisodeFile
+            }
             if item.imageTags?["Primary"] != nil, let session {
                 request.nextUpArtworkURL = MediaServer(session: session).artwork(for: item, wide: false)
             }

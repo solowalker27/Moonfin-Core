@@ -164,6 +164,54 @@ final class PlaybackQueueTests: XCTestCase {
         #endif
     }
 
+    func testPlexPreviewUsesOnlyAnExactSameProfileAndSeriesDirectFile() throws {
+        #if os(iOS)
+        let active = try XCTUnwrap(PlexDirectEpisodeFile(sourceID: "1", partID: 41, key: "/library/parts/41/active.mp4"))
+        let candidate = try XCTUnwrap(PlexDirectEpisodeFile(sourceID: "2", partID: 42, key: "/library/parts/42/next.mp4"))
+        func episode(_ id: String, series: String = "series", token: String = "token") -> PlaybackRequest {
+            var request = serverRequest(id, kind: .plex, token: token)
+            request.deviceID = "player"
+            request.episodeContext = PlaybackEpisodeContext(item: MediaItem(id: id, name: id, type: "Episode", seriesID: series))
+            return request
+        }
+        let first = episode("one")
+        var next = episode("two")
+        next.plexDirectEpisodeFile = candidate
+        var queue = PlaybackQueue(request: first)
+        queue.append([next])
+        let offer = try XCTUnwrap(queue.nextUpPreview)
+        XCTAssertNil(queue.timedNextUp(preview: offer, timeout: .sevenSeconds, autoplay: true))
+        let preview = try XCTUnwrap(queue.timedNextUp(preview: offer, timeout: .sevenSeconds, autoplay: true,
+                                                   verifiedPlexFile: active))
+        XCTAssertTrue(queue.finish(playbackID: queue.playbackID))
+        XCTAssertEqual(queue.timedNextUp(preview: nil, timeout: .sevenSeconds, autoplay: true, verifiedPlexFile: active), preview)
+        XCTAssertTrue(queue.advance(offer, requiring: candidate))
+        XCTAssertEqual(queue.current.requiredPlexNextUpFile, candidate)
+        queue.restartCurrent()
+        XCTAssertNil(queue.current.requiredPlexNextUpFile)
+
+        var noFile = next
+        noFile.plexDirectEpisodeFile = nil
+        var capped = next
+        capped.maxStreamingBitrate = 8_000_000
+        var differentProfile = episode("two", token: "other-profile")
+        differentProfile.plexDirectEpisodeFile = candidate
+        var differentDevice = next
+        differentDevice.deviceID = "another-device"
+        var differentSeries = episode("two", series: "another-series")
+        differentSeries.plexDirectEpisodeFile = candidate
+        for excluded in [noFile, capped, differentProfile, differentDevice, differentSeries] {
+            var unsupported = PlaybackQueue(request: first)
+            unsupported.append([excluded])
+            let offer = try XCTUnwrap(unsupported.nextUpPreview)
+            XCTAssertNil(unsupported.timedNextUp(preview: offer, timeout: .sevenSeconds, autoplay: true,
+                                                 verifiedPlexFile: active))
+            XCTAssertTrue(unsupported.finish(playbackID: unsupported.playbackID))
+            XCTAssertNotNil(unsupported.timedNextUp(preview: nil, timeout: .sevenSeconds, autoplay: true))
+        }
+        #endif
+    }
+
     func testNextUpTimeoutOffersTheFlutterRangeInWholeSeconds() {
         XCTAssertEqual(PlaybackNextUpTimeout.allCases.map(\.rawValue), Array(stride(from: 0, through: 30_000, by: 1_000)))
         XCTAssertEqual(PlaybackNextUpTimeout(rawValue: 7_000), .sevenSeconds)
@@ -255,10 +303,11 @@ final class PlaybackQueueTests: XCTestCase {
     }
 
     private func serverRequest(
-        _ id: String, kind: ServerKind, host: String = "media.test", user: String = "user", account: String = "account"
+        _ id: String, kind: ServerKind, host: String = "media.test", user: String = "user", account: String = "account",
+        token: String = "token"
     ) -> PlaybackRequest {
         PlaybackRequest(title: id, itemID: id, serverURL: URL(string: "https://\(host)"), userID: user,
-                        authorization: "profile", accessToken: "token", usesJellyfinEDL: kind == .jellyfin,
+                        authorization: "profile", accessToken: token, usesJellyfinEDL: kind == .jellyfin,
                         isEpisode: true, serverKind: kind, accountID: account)
     }
 }
