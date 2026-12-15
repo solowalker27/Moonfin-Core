@@ -776,7 +776,8 @@ struct LiveTVGuideView: View {
                 return LoadIdentity(page: identity, read: .category(filter, channelSort))
             }
             #elseif os(tvOS)
-            if offersStandaloneTVMovies, filter == .movies, unsupportedCategoryScopes[.movies] != identity {
+            if tvGuideFilterOptions.contains(filter), let category = filter.serverCategory,
+               unsupportedCategoryScopes[category] != identity {
                 return LoadIdentity(page: identity, read: .category(filter, channelSort))
             }
             #endif
@@ -990,14 +991,14 @@ struct LiveTVGuideView: View {
     }
 
     #if os(tvOS)
-    private var offersStandaloneTVMovies: Bool {
-        currentChannelID == nil && client.session.kind == .jellyfin
+    private var tvGuideFilterOptions: [LiveTVGuideFilter] {
+        guard currentChannelID == nil, client.session.kind == .jellyfin else { return [.all, .favorites] }
+        return [.all, .favorites, .movies, .series]
     }
 
     private func tvFilterRail(authorized: @escaping () -> Bool) -> some View {
-        let options: [LiveTVGuideFilter] = offersStandaloneTVMovies ? [.all, .favorites, .movies] : [.all, .favorites]
-        return HStack(spacing: 8) {
-            ForEach(options, id: \.self) { option in
+        HStack(spacing: 8) {
+            ForEach(tvGuideFilterOptions, id: \.self) { option in
                 Button {
                     guard authorized() else { return }
                     filter = option

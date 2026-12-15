@@ -3216,7 +3216,27 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         add(continuedCapture)
     }
 
+    private enum StandaloneTVCategory: String {
+        case movies, series
+
+        var title: String { rawValue.capitalized }
+        var flag: String { self == .movies ? "IsMovie" : "IsSeries" }
+        var firstMatches: ClosedRange<Int> { self == .movies ? 75...98 : 55...84 }
+        var nextMatches: ClosedRange<Int> { self == .movies ? 275...298 : 255...284 }
+        var falseMatch: String { self == .movies ? "movie-channel-099" : "movie-channel-054" }
+        var programmePrefix: String { self == .movies ? "Feature" : "Series" }
+        var filteredAlphaProgram: String { self == .movies ? "alpha-upcoming" : "alpha-program" }
+    }
+
     func testSiriRemoteStandaloneMoviesLoadsAuthorizedPagesAndKeepsVerifiedGaps() async throws {
+        try await verifyStandaloneCategoryPaging(.movies)
+    }
+
+    func testSiriRemoteStandaloneSeriesLoadsAuthorizedPagesAndKeepsVerifiedGaps() async throws {
+        try await verifyStandaloneCategoryPaging(.series)
+    }
+
+    private func verifyStandaloneCategoryPaging(_ category: StandaloneTVCategory) async throws {
         let url = try seededGuideFixture()
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -3227,10 +3247,13 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let grid = app.scrollViews["liveGuide.standalone.schedule"]
         let all = app.buttons["liveGuide.tvFilter.all"]
         let favorites = app.buttons["liveGuide.tvFilter.favorites"]
-        let movies = app.buttons["liveGuide.tvFilter.movies"]
+        let categoryButton = app.buttons["liveGuide.tvFilter." + category.rawValue]
         let ordinary = grid.buttons["liveGuide.channel.movie-channel-001"]
-        let firstMovie = grid.buttons["liveGuide.channel.movie-channel-075"]
-        let nextMovie = grid.buttons["liveGuide.channel.movie-channel-275"]
+        let firstNumber = String(format: "%03d", category.firstMatches.lowerBound)
+        let firstID = "movie-channel-" + firstNumber
+        let nextID = String(format: "movie-channel-%03d", category.nextMatches.lowerBound)
+        let firstMatch = grid.buttons["liveGuide.channel." + firstID]
+        let nextMatch = grid.buttons["liveGuide.channel." + nextID]
         func ids(_ range: ClosedRange<Int>) -> [String] {
             range.map { String(format: "movie-channel-%03d", $0) }
         }
@@ -3242,87 +3265,100 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(window.method, "GET")
         XCTAssertNil(window.filter)
         XCTAssertTrue(initial.tuneAttempts.isEmpty)
-        XCTAssertTrue(movies.waitForExistence(timeout: 8),
-                      "The authorized Apple TV standalone guide must expose Movies to the Siri Remote.")
+        XCTAssertTrue(categoryButton.waitForExistence(timeout: 8),
+                      "The authorized Apple TV standalone guide must expose \(category.title) to the Siri Remote.")
 
         focusGuideFilters(all: all, favorites: favorites, in: app, with: remote)
-        for _ in 0..<3 where !hasFocus(movies) { remote.press(.right) }
-        XCTAssertTrue(hasFocus(movies), app.debugDescription)
+        for _ in 0..<4 where !hasFocus(categoryButton) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(categoryButton), app.debugDescription)
         XCTAssertTrue(all.isSelected, "Focus should leave All selected until Select.")
         let beforeSelection = try await readMovieGuideReceipt(url)
         XCTAssertEqual(beforeSelection.guideReads, initial.guideReads)
         XCTAssertTrue(beforeSelection.tuneAttempts.isEmpty)
 
         remote.press(.select)
-        XCTAssertTrue(movies.wait(for: \.isSelected, toEqual: true, timeout: 8))
-        XCTAssertTrue(firstMovie.waitForExistence(timeout: 12), app.debugDescription)
-        let feature = grid.buttons["Feature 075, Guide Channel 075"]
+        XCTAssertTrue(categoryButton.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        XCTAssertTrue(firstMatch.waitForExistence(timeout: 12), app.debugDescription)
+        let feature = grid.buttons["\(category.programmePrefix) \(firstNumber), Guide Channel \(firstNumber)"]
         XCTAssertTrue(feature.exists)
         XCTAssertFalse(ordinary.exists)
-        XCTAssertFalse(grid.buttons["liveGuide.channel.movie-channel-099"].exists)
+        XCTAssertFalse(grid.buttons["liveGuide.channel." + category.falseMatch].exists)
         XCTAssertFalse(grid.buttons["liveGuide.channel.movie-channel-401"].exists)
         let firstCategoryPage = try await readMovieGuideReceipt(url)
-        XCTAssertEqual(firstCategoryPage.guideReads.map(\.channels), [ids(1...50), ids(1...200), ids(75...98)])
+        XCTAssertEqual(firstCategoryPage.guideReads.map(\.channels), [ids(1...50), ids(1...200), ids(category.firstMatches)])
         XCTAssertEqual(firstCategoryPage.guideReads.map(\.method), ["GET", "POST", "GET"])
-        XCTAssertEqual(firstCategoryPage.guideReads.map(\.filter), [nil, "IsMovie", nil])
+        XCTAssertEqual(firstCategoryPage.guideReads.map(\.filter), [nil, category.flag, nil])
         XCTAssertTrue(firstCategoryPage.guideReads.allSatisfy { $0.start == window.start && $0.end == window.end })
         XCTAssertTrue(firstCategoryPage.tuneAttempts.isEmpty)
         XCTAssertEqual(firstCategoryPage.invalidRequests, 0)
 
-        let filtered = grid.buttons["liveGuide.filtered.movie-channel-075.movie-channel-075-broadcast"]
+        let filtered = grid.buttons["liveGuide.filtered.\(firstID).\(firstID)-broadcast"]
         XCTAssertTrue(filtered.exists)
         XCTAssertNotEqual(filtered.value as? String, "No Program")
         let filteredFrame = filtered.frame
         let featureFrame = feature.frame
         let genuineGap = grid.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@",
-                                                          "liveGuide.gap.movie-channel-075."))
+                                                          "liveGuide.gap.\(firstID)."))
             .allElementsBoundByIndex.first { gap in
                 let frame = gap.frame
                 return featureFrame.minY <= frame.midY && frame.midY <= featureFrame.maxY
                     && filteredFrame.maxX < frame.midX && frame.midX < featureFrame.minX
             }
         XCTAssertEqual(genuineGap?.value as? String, "No Program")
-        let capture = XCTAttachment(screenshot: app.screenshot())
-        capture.name = "Typed Movies with a blank filtered airing and genuine No Program gap"
+        let screenshot = app.screenshot()
+        let capture = XCTAttachment(screenshot: screenshot)
+        capture.name = "Typed \(category.title) with a blank filtered airing and genuine No Program gap"
         capture.lifetime = .keepAlways
         add(capture)
+        if category == .series {
+            let movies = app.buttons["liveGuide.tvFilter.movies"]
+            for (button, text) in [(all, "All"), (favorites, "Favorites"), (movies, "Movies"), (categoryButton, "Series")] {
+                let caption = button.staticTexts.firstMatch
+                XCTAssertEqual(button.label, text)
+                XCTAssertTrue(app.frame.contains(button.frame), "The \(text) option must fit in the guide rail.")
+                // Vision can read the two vertical lowercase l glyphs in All as capital I.
+                try assertRenderedGuideCaption(text, in: caption.exists ? caption.frame : button.frame,
+                                               screenshot: screenshot, appFrame: app.frame,
+                                               alternateRecognition: text == "All" ? "AII" : nil)
+            }
+        }
 
-        for _ in 0..<3 where !hasFocus(all) { remote.press(.left) }
+        for _ in 0..<4 where !hasFocus(all) { remote.press(.left) }
         XCTAssertTrue(hasFocus(all), app.debugDescription)
-        XCTAssertTrue(movies.isSelected)
+        XCTAssertTrue(categoryButton.isSelected)
         remote.press(.down)
-        XCTAssertTrue(hasFocus(firstMovie), app.debugDescription)
-        for _ in 0..<36 where !hasFocus(nextMovie) { remote.press(.down) }
-        XCTAssertTrue(hasFocus(nextMovie), app.debugDescription)
+        XCTAssertTrue(hasFocus(firstMatch), app.debugDescription)
+        for _ in 0..<42 where !hasFocus(nextMatch) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(nextMatch), app.debugDescription)
         let afterScroll = try await readMovieGuideReceipt(url)
         XCTAssertEqual(afterScroll.guideReads.map(\.channels),
-                       [ids(1...50), ids(1...200), ids(75...98), ids(201...400), ids(275...298)])
+                       [ids(1...50), ids(1...200), ids(category.firstMatches), ids(201...400), ids(category.nextMatches)])
         XCTAssertEqual(afterScroll.guideReads.map(\.method), ["GET", "POST", "GET", "POST", "GET"])
-        XCTAssertEqual(afterScroll.guideReads.map(\.filter), [nil, "IsMovie", nil, "IsMovie", nil])
+        XCTAssertEqual(afterScroll.guideReads.map(\.filter), [nil, category.flag, nil, category.flag, nil])
         XCTAssertTrue(afterScroll.guideReads.allSatisfy { $0.start == window.start && $0.end == window.end })
         XCTAssertTrue(afterScroll.tuneAttempts.isEmpty)
         XCTAssertEqual(afterScroll.invalidRequests, 0)
 
-        for _ in 0..<36 where !hasFocus(all) { remote.press(.up) }
+        for _ in 0..<42 where !hasFocus(all) { remote.press(.up) }
         XCTAssertTrue(hasFocus(all), app.debugDescription)
         remote.press(.select)
         XCTAssertTrue(all.wait(for: \.isSelected, toEqual: true, timeout: 8))
         XCTAssertTrue(ordinary.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertFalse(firstMovie.exists)
+        XCTAssertFalse(firstMatch.exists)
         let returning = try await readMovieGuideReceipt(url)
         XCTAssertEqual(returning.guideReads, afterScroll.guideReads)
         XCTAssertTrue(returning.tuneAttempts.isEmpty)
         XCTAssertEqual(returning.invalidRequests, 0)
 
-        for _ in 0..<3 where !hasFocus(movies) { remote.press(.right) }
-        XCTAssertTrue(hasFocus(movies), app.debugDescription)
+        for _ in 0..<4 where !hasFocus(categoryButton) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(categoryButton), app.debugDescription)
         remote.press(.select)
-        XCTAssertTrue(firstMovie.waitForExistence(timeout: 8), app.debugDescription)
-        for _ in 0..<3 where !hasFocus(all) { remote.press(.left) }
+        XCTAssertTrue(firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<4 where !hasFocus(all) { remote.press(.left) }
         XCTAssertTrue(hasFocus(all), app.debugDescription)
         remote.press(.down)
-        XCTAssertTrue(hasFocus(firstMovie), app.debugDescription)
-        for _ in 0..<3 where !hasFocus(filtered) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(firstMatch), app.debugDescription)
+        for _ in 0..<4 where !hasFocus(filtered) { remote.press(.right) }
         XCTAssertTrue(hasFocus(filtered), app.debugDescription)
         let beforeTune = try await readMovieGuideReceipt(url)
         XCTAssertTrue(beforeTune.tuneAttempts.isEmpty)
@@ -3332,13 +3368,22 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
             afterTune = try await readMovieGuideReceipt(url)
         }
-        XCTAssertEqual(Set(afterTune.tuneAttempts), ["/Items/movie-channel-075/PlaybackInfo"],
+        XCTAssertEqual(Set(afterTune.tuneAttempts), ["/Items/\(firstID)/PlaybackInfo"],
                        "Only explicit selection of the filtered cell may attempt playback of its authorized channel.")
     }
 
     func testSiriRemoteStandaloneMoviesDoesNotBroadenAnAuthorizationFailure() async throws {
-        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_MOVIES_FILTER_STATUS"] == "403" else {
-            throw XCTSkip("Run with the seeded Apple TV Movies guide fixture returning HTTP 403.")
+        try await verifyStandaloneCategoryDenial(.movies)
+    }
+
+    func testSiriRemoteStandaloneSeriesDoesNotBroadenAnAuthorizationFailure() async throws {
+        try await verifyStandaloneCategoryDenial(.series)
+    }
+
+    private func verifyStandaloneCategoryDenial(_ category: StandaloneTVCategory) async throws {
+        let statusKey = category == .movies ? "MOONFIN_LIVE_GUIDE_MOVIES_FILTER_STATUS" : "MOONFIN_LIVE_GUIDE_SERIES_FILTER_STATUS"
+        guard ProcessInfo.processInfo.environment[statusKey] == "403" else {
+            throw XCTSkip("Run with the seeded Apple TV \(category.title) guide fixture returning HTTP 403.")
         }
         let url = try seededGuideFixture()
         continueAfterFailure = false
@@ -3350,14 +3395,14 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let ordinary = app.buttons["liveGuide.channel.movie-channel-001"]
         let all = app.buttons["liveGuide.tvFilter.all"]
         let favorites = app.buttons["liveGuide.tvFilter.favorites"]
-        let movies = app.buttons["liveGuide.tvFilter.movies"]
+        let categoryButton = app.buttons["liveGuide.tvFilter." + category.rawValue]
         XCTAssertTrue(ordinary.waitForExistence(timeout: 12), app.debugDescription)
-        XCTAssertTrue(movies.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(categoryButton.waitForExistence(timeout: 8), app.debugDescription)
         let initial = try await readMovieGuideReceipt(url)
         let window = try XCTUnwrap(initial.guideReads.first)
         focusGuideFilters(all: all, favorites: favorites, in: app, with: remote)
-        for _ in 0..<3 where !hasFocus(movies) { remote.press(.right) }
-        XCTAssertTrue(hasFocus(movies), app.debugDescription)
+        for _ in 0..<4 where !hasFocus(categoryButton) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(categoryButton), app.debugDescription)
         remote.press(.select)
         XCTAssertTrue(app.staticTexts["Guide Unavailable"].waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertFalse(ordinary.exists)
@@ -3366,14 +3411,14 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let deniedRead = try XCTUnwrap(denied.guideReads.last)
         XCTAssertEqual(denied.guideReads.count, 2)
         XCTAssertEqual(deniedRead.channels, deniedChannelIDs)
-        XCTAssertEqual(deniedRead.filter, "IsMovie")
+        XCTAssertEqual(deniedRead.filter, category.flag)
         XCTAssertEqual(deniedRead.method, "POST")
         XCTAssertEqual(denied.guideReads.map(\.start), [window.start, window.start])
         XCTAssertEqual(denied.guideReads.map(\.end), [window.end, window.end])
         XCTAssertTrue(denied.tuneAttempts.isEmpty)
         XCTAssertEqual(denied.invalidRequests, 0)
 
-        for _ in 0..<3 where !hasFocus(all) { remote.press(.left) }
+        for _ in 0..<4 where !hasFocus(all) { remote.press(.left) }
         XCTAssertTrue(hasFocus(all), app.debugDescription)
         remote.press(.select)
         XCTAssertTrue(ordinary.waitForExistence(timeout: 8), app.debugDescription)
@@ -3383,8 +3428,17 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     func testSiriRemoteStandaloneMoviesOnlyTunesTheSelectedFilteredCell() async throws {
-        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_MOVIES_HLS"] == "1" else {
-            throw XCTSkip("Run with the seeded Apple TV Movies rolling HLS fixture.")
+        try await verifyStandaloneCategoryPlayback(.movies)
+    }
+
+    func testSiriRemoteStandaloneSeriesOnlyTunesTheSelectedFilteredCell() async throws {
+        try await verifyStandaloneCategoryPlayback(.series)
+    }
+
+    private func verifyStandaloneCategoryPlayback(_ category: StandaloneTVCategory) async throws {
+        let fixtureFlag = category == .movies ? "MOONFIN_LIVE_GUIDE_MOVIES_HLS" : "MOONFIN_LIVE_GUIDE_SERIES_HLS"
+        guard ProcessInfo.processInfo.environment[fixtureFlag] == "1" else {
+            throw XCTSkip("Run with the seeded Apple TV \(category.title) rolling HLS fixture.")
         }
         let url = try seededGuideFixture()
         continueAfterFailure = false
@@ -3395,20 +3449,20 @@ final class LiveTVChannelPickerUITests: XCTestCase {
 
         let all = app.buttons["liveGuide.tvFilter.all"]
         let favorites = app.buttons["liveGuide.tvFilter.favorites"]
-        let movies = app.buttons["liveGuide.tvFilter.movies"]
+        let categoryButton = app.buttons["liveGuide.tvFilter." + category.rawValue]
         let alpha = app.buttons["liveGuide.channel.alpha"]
         let beta = app.buttons["liveGuide.channel.beta"]
-        let filtered = app.buttons["liveGuide.filtered.alpha.alpha-upcoming"]
+        let filtered = app.buttons["liveGuide.filtered.alpha." + category.filteredAlphaProgram]
         XCTAssertTrue(alpha.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(beta.exists)
-        XCTAssertTrue(movies.waitForExistence(timeout: 8))
+        XCTAssertTrue(categoryButton.waitForExistence(timeout: 8))
         focusGuideFilters(all: all, favorites: favorites, in: app, with: remote)
-        for _ in 0..<3 where !hasFocus(movies) { remote.press(.right) }
-        XCTAssertTrue(hasFocus(movies), app.debugDescription)
+        for _ in 0..<4 where !hasFocus(categoryButton) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(categoryButton), app.debugDescription)
         remote.press(.select)
         XCTAssertTrue(filtered.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertFalse(beta.exists)
-        for _ in 0..<3 where !hasFocus(all) { remote.press(.left) }
+        XCTAssertEqual(beta.exists, category == .series)
+        for _ in 0..<4 where !hasFocus(all) { remote.press(.left) }
         XCTAssertTrue(hasFocus(all), app.debugDescription)
         remote.press(.down)
         XCTAssertTrue(hasFocus(alpha), app.debugDescription)
@@ -3691,8 +3745,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(closed.invalidRequests, 0)
     }
 
-    private func assertRenderedGuideCaption(_ expected: String, in caption: CGRect,
-                                            screenshot: XCUIScreenshot, appFrame: CGRect) throws {
+    private func assertRenderedGuideCaption(_ expected: String, in caption: CGRect, screenshot: XCUIScreenshot,
+                                            appFrame: CGRect, alternateRecognition: String? = nil) throws {
         XCTAssertTrue(appFrame.contains(caption), "The guide caption must fit inside the visible app.")
         let image = try XCTUnwrap(screenshot.image.cgImage)
         let scaleX = CGFloat(image.width) / appFrame.width
@@ -3710,8 +3764,9 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         func normalized(_ text: String) -> String {
             text.lowercased().filter { $0.isLetter || $0.isNumber }
         }
-        XCTAssertEqual(normalized(visible), normalized(expected),
-                       "The complete guide caption \(expected) must be visible. Recognized text: \(visible)")
+        let accepted = [expected, alternateRecognition].compactMap { $0 }.map(normalized)
+        XCTAssertTrue(accepted.contains(normalized(visible)),
+                      "The complete guide caption \(expected) must be visible. Recognized text: \(visible)")
     }
 
     private struct FocusSchedule: Decodable {
