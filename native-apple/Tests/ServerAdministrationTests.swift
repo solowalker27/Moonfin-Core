@@ -1713,6 +1713,214 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testJellyfinXMLTVCreationUsesItsAuthorizedDefaultsAndExactValidation() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let providers = "/media/LiveTv/ListingProviders"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            await trace.record(request)
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"): return Self.adminPolicy
+            case ("GET", config):
+                return Data(#"{"ListingProviders":[{"Id":"unknown","Type":"SchedulesDirect","ListingsId":"synthetic"}],"TunerHosts":[{"Id":"tuner-one","Type":"m3u"}]}"#.utf8)
+            case ("GET", providers + "/Default"):
+                XCTAssertNil(request.url?.query)
+                return Data(#"{"Id":null,"MovieCategories":["movie","movies"],"KidsCategories":["kids","family"],"NewsCategories":["news"],"EnableAllTuners":true,"EnabledTuners":[],"Future":{"revision":3}}"#.utf8)
+            case ("POST", providers):
+                XCTAssertEqual(URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems,
+                               [URLQueryItem(name: "ValidateListings", value: "true")])
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                return Data(#"{"Id":"created","Type":"xmltv","Path":"/guide.xml"}"#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+
+        let inventory = try await client.jellyfinGuideDataInventory()
+        XCTAssertEqual(inventory.providers.map(\.id), ["unknown"])
+        XCTAssertNil(inventory.xmltvSeed(for: try XCTUnwrap(inventory.providers.first)))
+        let initial = await trace.paths
+        XCTAssertFalse(initial.contains("GET \(providers)/Default"))
+        let seed = try await client.newJellyfinXMLTVGuideSeed()
+        XCTAssertEqual(seed.draft.movieCategories, "movie|movies")
+        XCTAssertEqual(seed.draft.kidsCategories, "kids|family")
+        var draft = seed.draft
+        draft.path = " /guide.xml "
+        draft.sportsCategories = " sport | | football | sport "
+        let saved = try await client.saveJellyfinXMLTVGuide(draft, using: seed)
+        XCTAssertEqual(saved.id, "created")
+        let posts = await trace.posts
+        XCTAssertEqual(posts.count, 1)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.first)) as? [String: Any])
+        XCTAssertNil(body["Id"])
+        XCTAssertEqual(body["Type"] as? String, "xmltv")
+        XCTAssertEqual(body["Path"] as? String, "/guide.xml")
+        XCTAssertEqual(body["MovieCategories"] as? [String], ["movie", "movies"])
+        XCTAssertEqual(body["KidsCategories"] as? [String], ["kids", "family"])
+        XCTAssertEqual(body["NewsCategories"] as? [String], ["news"])
+        XCTAssertEqual(body["SportsCategories"] as? [String], ["sport", "football", "sport"])
+        XCTAssertEqual(body["EnableAllTuners"] as? Bool, true)
+        XCTAssertEqual(body["EnabledTuners"] as? [String], [])
+        XCTAssertTrue(body["MoviePrefix"] is NSNull)
+        XCTAssertTrue(body["UserAgent"] is NSNull)
+        XCTAssertEqual((body["Future"] as? [String: Int])?["revision"], 3)
+    }
+
+    func testJellyfinXMLTVEditPreservesFreshRawMappingsAndUntouchedTunerScope() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let providers = "/media/LiveTv/ListingProviders"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            let calls = await trace.record(request)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"): return Self.adminPolicy
+            case ("GET", config):
+                let reads = calls.filter { $0 == "GET \(config)" }.count
+                let provider: [String: Any] = [
+                    "Id": "xmltv-one", "Type": "xmltv", "Path": "/old.xml",
+                    "MoviePrefix": "movie:", "MovieCategories": ["movie"], "EnableAllTuners": false,
+                    "EnabledTuners": ["retired", "tuner-one"],
+                    "ChannelMappings": [["Name": "original", "Value": "fixture.\(reads)"]],
+                    "Future": [NSNull(), reads],
+                ]
+                let configuration: [String: Any] = [
+                    "ListingProviders": [provider], "TunerHosts": [["Id": "tuner-one", "Type": "m3u"]],
+                    "RecordingPath": "/preserve/not-a-provider",
+                ]
+                return try JSONSerialization.data(withJSONObject: configuration)
+            case ("POST", providers):
+                return Data(#"{"Id":"xmltv-one","Type":"xmltv","Path":"/replacement.xml"}"#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let inventory = try await client.jellyfinGuideDataInventory()
+        let saved = try XCTUnwrap(inventory.providers.first)
+        let seed = try XCTUnwrap(inventory.xmltvSeed(for: saved))
+        var draft = seed.draft
+        draft.path = "/replacement.xml"
+        draft.moviePrefix = ""
+        draft.newsCategories = "local| |world"
+        let updated = try await client.saveJellyfinXMLTVGuide(draft, using: seed)
+        XCTAssertEqual(updated.id, saved.id)
+        let posts = await trace.posts
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.first)) as? [String: Any])
+        XCTAssertEqual(body["Id"] as? String, "xmltv-one")
+        XCTAssertEqual(body["Path"] as? String, "/replacement.xml")
+        XCTAssertTrue(body["MoviePrefix"] is NSNull)
+        XCTAssertEqual(body["MovieCategories"] as? [String], ["movie"])
+        XCTAssertEqual(body["NewsCategories"] as? [String], ["local", "world"])
+        XCTAssertEqual(body["EnabledTuners"] as? [String], ["retired", "tuner-one"])
+        XCTAssertEqual((body["ChannelMappings"] as? [[String: String]])?.first?["Value"], "fixture.2")
+        XCTAssertEqual((body["Future"] as? [Any])?.last as? Int, 2)
+        XCTAssertNil(body["RecordingPath"])
+        let calls = await trace.paths
+        XCTAssertEqual(calls, ["GET /media/Users/Me", "GET \(config)", "GET /media/Users/Me", "GET \(config)",
+                               "GET /media/Users/Me", "POST \(providers)"])
+    }
+
+    func testJellyfinXMLTVTunerAssignmentUsesExactFreshDevicesAndRejectsRetiredSelections() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let providers = "/media/LiveTv/ListingProviders"
+        for scenario in ["unchanged", "replaced", "removed", "duplicate"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"): return Self.adminPolicy
+                case ("GET", config):
+                    let reads = calls.filter { $0 == "GET \(config)" }.count
+                    let peer = ["Id": "tuner-two", "Type": "hdhomerun", "DeviceId": "stable-peer"]
+                    let chosen = ["Id": "tuner-one", "Type": "m3u",
+                                  "DeviceId": reads == 2 && scenario == "replaced" ? "reassigned" : "stable"]
+                    var tuners = [chosen, peer]
+                    if reads == 2 && scenario == "removed" { tuners = [peer] }
+                    if reads == 2 && scenario == "duplicate" { tuners.append(chosen) }
+                    let provider: [String: Any] = ["Id": "xmltv-one", "Path": "/old.xml", "Type": "xmltv",
+                                                   "EnableAllTuners": true, "EnabledTuners": [String]()]
+                    let configuration: [String: Any] = ["ListingProviders": [provider], "TunerHosts": tuners]
+                    return try JSONSerialization.data(withJSONObject: configuration)
+                case ("POST", providers): return Data(#"{"Id":"xmltv-one","Type":"xmltv"}"#.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let listing = try await client.jellyfinGuideDataInventory()
+            let seed = try XCTUnwrap(listing.xmltvSeed(for: try XCTUnwrap(listing.providers.first)))
+            XCTAssertEqual(seed.draft.enabledTuners, ["tuner-one", "tuner-two"])
+            var draft = seed.draft
+            draft.enableAllTuners = false
+            draft.enabledTuners = ["tuner-one"]
+            do {
+                _ = try await client.saveJellyfinXMLTVGuide(draft, using: seed)
+                XCTAssertEqual(scenario, "unchanged")
+                let payloads = await trace.posts
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(payloads.first)) as? [String: Any])
+                XCTAssertEqual(body["EnableAllTuners"] as? Bool, false)
+                XCTAssertEqual(body["EnabledTuners"] as? [String], ["tuner-one"])
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertNotEqual(scenario, "unchanged")
+                let payloads = await trace.posts
+                XCTAssertTrue(payloads.isEmpty)
+            }
+        }
+    }
+
+    func testJellyfinXMLTVRejectsUnavailableChangedRevokedAndAmbiguousWrites() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let providers = "/media/LiveTv/ListingProviders"
+        for scenario in ["revoked", "retired", "changed", "duplicate", "removed", "unconfirmed"] {
+            let trace = EncodingConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(config)" }.count
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    return scenario == "revoked" && reads == 1
+                        ? Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) : Self.adminPolicy
+                case ("GET", config):
+                    let path = scenario == "changed" && reads == 2 ? "/concurrent.xml" : "/original.xml"
+                    let row = ["Id": "xmltv-one", "Type": "xmltv", "Path": path]
+                    if scenario == "retired" && reads == 2 { await scope.retire() }
+                    var rows = [row]
+                    if scenario == "duplicate" && reads == 2 { rows.append(row) }
+                    if scenario == "removed" && reads == 2 { rows = [] }
+                    return try JSONSerialization.data(withJSONObject: ["ListingProviders": rows, "TunerHosts": []])
+                case ("POST", providers): return Data(#"{"Id":"wrong-provider","Type":"xmltv"}"#.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let listing = try await client.jellyfinGuideDataInventory(isCurrent: { scope.current })
+            let seed = try XCTUnwrap(listing.xmltvSeed(for: try XCTUnwrap(listing.providers.first)))
+            var draft = seed.draft
+            draft.path = "/replacement.xml"
+            do {
+                _ = try await client.saveJellyfinXMLTVGuide(draft, using: seed, isCurrent: { scope.current })
+                XCTFail("This guide provider save must fail safely: \(scenario).")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["changed", "duplicate", "removed"].contains(scenario))
+            } catch AdministrationJellyfinGuideError.unconfirmed {
+                XCTAssertEqual(scenario, "unconfirmed")
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "POST \(providers)" }.count, scenario == "unconfirmed" ? 1 : 0)
+        }
+        let trace = EncodingConfigurationTrace()
+        let emby = makeClient(kind: .emby) { request in
+            await trace.record(request)
+            throw MediaServerError.invalidResponse
+        }
+        do {
+            _ = try await emby.jellyfinGuideDataInventory()
+            XCTFail("Emby must not use the Jellyfin guide inventory route.")
+        } catch AdministrationConfigurationError.unsupported {}
+        let embyCalls = await trace.paths
+        XCTAssertTrue(embyCalls.isEmpty)
+    }
+
     func testJellyfinTunerRemovalUsesExactEncodedIdentityAndFreshReadback() async throws {
         let config = "/media/System/Configuration/livetv"
         let tunerRoute = "/media/LiveTv/TunerHosts"

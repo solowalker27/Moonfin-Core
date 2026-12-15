@@ -119,16 +119,14 @@ struct AdministrationJellyfinTuner: Identifiable, Sendable {
     fileprivate let accountID: String
     fileprivate let baseline: [AdministrationM3UTunerField: Data]
 
-    var displaySource: String {
-        guard var address = URLComponents(string: draft.url), address.host != nil else { return draft.url }
-        address.user = nil
-        address.password = nil
-        address.query = nil
-        address.fragment = nil
-        return address.string ?? ""
+    var displaySource: String { administrationLiveTVDisplayLocation(draft.url) }
+
+    func matchesSavedDevice(_ other: Self) -> Bool {
+        id == other.id && type == other.type && accountID == other.accountID
+            && baseline[.deviceID] == other.baseline[.deviceID] && baseline[.url] == other.baseline[.url]
     }
 
-    fileprivate init?(values: [String: Any], accountID: String) throws {
+    init?(values: [String: Any], accountID: String) throws {
         guard let id = values["Id"] as? String, !id.isEmpty, let type = values["Type"] as? String else { return nil }
         self.id = id
         self.type = type
@@ -237,17 +235,24 @@ extension ServerAdministrationClient {
             }
             return try remaining.compactMap { try AdministrationJellyfinTuner(values: $0, accountID: currentAccountID) }
         } catch {
-            if error is CancellationError || tunerAccessDenied(error) { throw error }
+            if error is CancellationError || administrationLiveTVAccessDenied(error) { throw error }
             throw AdministrationJellyfinTunerError.removalUnconfirmed
         }
     }
 
-    private func jellyfinTunerRows(requiringCompleteInventory: Bool = false,
-                                   isCurrent: @escaping CurrentScope) async throws -> [[String: Any]] {
-        let data = try await administrationRequest(path: ["System", "Configuration", "livetv"], isCurrent: isCurrent, cacheControl: "no-store")
+    func jellyfinLiveTVConfiguration(isCurrent: @escaping CurrentScope) async throws -> [String: Any] {
+        guard providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
+        let data = try await administrationRequest(path: ["System", "Configuration", "livetv"],
+                                                   isCurrent: isCurrent, cacheControl: "no-store")
         guard let configuration = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw MediaServerError.invalidResponse
         }
+        return configuration
+    }
+
+    private func jellyfinTunerRows(requiringCompleteInventory: Bool = false,
+                                   isCurrent: @escaping CurrentScope) async throws -> [[String: Any]] {
+        let configuration = try await jellyfinLiveTVConfiguration(isCurrent: isCurrent)
         guard let stored = configuration["TunerHosts"], !(stored is NSNull) else {
             if requiringCompleteInventory { throw MediaServerError.invalidResponse }
             return []
@@ -406,7 +411,7 @@ struct AdministrationJellyfinTunersView: View {
                 return
             } catch {
                 guard !Task.isCancelled, isCurrent() else { return }
-                if tunerAccessDenied(error) {
+                if administrationLiveTVAccessDenied(error) {
                     self.inventory = nil
                     failure = "Administrator Access Required"
                 } else if case AdministrationConfigurationError.changed = error {
@@ -459,7 +464,7 @@ struct AdministrationJellyfinTunersView: View {
         } catch {
             guard !Task.isCancelled, isCurrent(), inventoryLoadGeneration == generation else { return }
             inventory = nil
-            failure = tunerAccessDenied(error) ? "Administrator Access Required" : "Could not load tuner devices"
+            failure = administrationLiveTVAccessDenied(error) ? "Administrator Access Required" : "Could not load tuner devices"
         }
     }
 }
@@ -578,7 +583,7 @@ private struct AdministrationM3UTunerEditor: View {
                 return
             } catch {
                 guard !Task.isCancelled, isCurrent() else { return }
-                if tunerAccessDenied(error) {
+                if administrationLiveTVAccessDenied(error) {
                     denied = true
                     draft = AdministrationM3UTunerDraft()
                 } else if case AdministrationConfigurationError.changed = error {
@@ -600,7 +605,17 @@ private struct AdministrationM3UTunerEditor: View {
     }
 }
 
-private func tunerAccessDenied(_ error: any Error) -> Bool {
+func administrationLiveTVAccessDenied(_ error: any Error) -> Bool {
     if case MediaServerError.http(let status) = error { return status == 401 || status == 403 }
     return false
+}
+
+
+func administrationLiveTVDisplayLocation(_ value: String) -> String {
+    guard var address = URLComponents(string: value), address.host != nil else { return value }
+    address.user = nil
+    address.password = nil
+    address.query = nil
+    address.fragment = nil
+    return address.string ?? ""
 }

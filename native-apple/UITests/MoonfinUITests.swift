@@ -2140,6 +2140,162 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinXMLTVGuideDataUsesServerDefaultsAndPreservesExistingMappings() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_GUIDE_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Live TV guide data fixture.")
+        }
+        struct GuideReceipt: Decodable {
+            struct Provider: Decodable {
+                struct Mapping: Decodable, Equatable {
+                    let name: String
+                    let value: String
+
+                    enum CodingKeys: String, CodingKey { case name = "Name", value = "Value" }
+                }
+                struct Future: Decodable { let revision: Int }
+                let id: String?
+                let type: String
+                let path: String
+                let movieCategories: [String]?
+                let kidsCategories: [String]?
+                let enableAllTuners: Bool?
+                let enabledTuners: [String]?
+                let channelMappings: [Mapping]
+                let futureDefault: Future?
+                let providerFuture: Future?
+
+                enum CodingKeys: String, CodingKey {
+                    case id = "Id", type = "Type", path = "Path"
+                    case movieCategories = "MovieCategories", kidsCategories = "KidsCategories"
+                    case enableAllTuners = "EnableAllTuners", enabledTuners = "EnabledTuners"
+                    case channelMappings = "ChannelMappings", futureDefault = "FutureDefault", providerFuture = "ProviderFuture"
+                }
+            }
+            let reads: Int
+            let defaults: Int
+            let posts: [Provider]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("guide-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> GuideReceipt {
+            try JSONDecoder().decode(GuideReceipt.self, from: try await request("state"))
+        }
+
+        let emby = fixture.path.hasSuffix("/emby")
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let route = app.buttons["admin.livetv.guide"].firstMatch
+        if emby {
+            let transcoding = app.buttons["admin.emby.encoding.open"].firstMatch
+            let branding = app.buttons["admin.branding.open"].firstMatch
+            for _ in 0..<5 where !transcoding.exists { app.swipeUp() }
+            XCTAssertTrue(transcoding.waitForExistence(timeout: 10))
+            XCTAssertFalse(route.exists)
+            for _ in 0..<5 where !branding.exists { app.swipeUp(); XCTAssertFalse(route.exists) }
+            XCTAssertTrue(branding.waitForExistence(timeout: 10))
+            XCTAssertFalse(route.exists)
+            let receipt = try await state()
+            XCTAssertEqual(receipt.reads, 0)
+            XCTAssertEqual(receipt.defaults, 0)
+            XCTAssertTrue(receipt.posts.isEmpty && receipt.rejected.isEmpty && receipt.otherWrites.isEmpty)
+            return
+        }
+        for _ in 0..<5 where !route.exists || !route.isHittable { app.swipeUp() }
+        guard route.waitForExistence(timeout: 10) else {
+            return XCTFail("Jellyfin Server Administration should open its native guide data providers.")
+        }
+        tap(route, in: app)
+        let inventory = app.navigationBars["Guide Data Providers"]
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        let existing = app.buttons["admin.livetv.guide.edit.xmltv-one"].firstMatch
+        XCTAssertTrue(existing.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Schedules Direct"].exists)
+        XCTAssertFalse(app.buttons["admin.livetv.guide.edit.sd-two"].exists)
+        let initial = try await state()
+        XCTAssertEqual(initial.defaults, 0)
+        XCTAssertTrue(initial.posts.isEmpty)
+
+        tap(app.buttons["admin.livetv.guide.add"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["XMLTV"].waitForExistence(timeout: 10))
+        let source = app.textFields["admin.livetv.guide.field.Path"].firstMatch
+        let movies = app.textFields["admin.livetv.guide.field.MovieCategories"].firstMatch
+        XCTAssertEqual(movies.value as? String, "movie|movies")
+        let save = app.buttons["admin.livetv.guide.save"].firstMatch
+        XCTAssertFalse(save.isEnabled)
+        tap(source, in: app)
+        source.typeText("/srv/guide.xml")
+        XCTAssertTrue(save.isEnabled)
+        let staged = try await state()
+        XCTAssertEqual(staged.defaults, 1)
+        XCTAssertTrue(staged.posts.isEmpty)
+        tap(save, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["admin.livetv.guide.edit.xmltv-created"].waitForExistence(timeout: 10))
+        let created = try await state()
+        XCTAssertEqual(created.posts.count, 1)
+        let added = try XCTUnwrap(created.posts.first)
+        XCTAssertNil(added.id)
+        XCTAssertEqual(added.type, "xmltv")
+        XCTAssertEqual(added.path, "/srv/guide.xml")
+        XCTAssertEqual(added.movieCategories, ["movie", "movies"])
+        XCTAssertEqual(added.kidsCategories, ["kids", "family"])
+        XCTAssertEqual(added.enableAllTuners, true)
+        XCTAssertEqual(added.enabledTuners, [])
+        XCTAssertEqual(added.futureDefault?.revision, 3)
+
+        tap(existing, in: app)
+        XCTAssertTrue(app.navigationBars["XMLTV"].waitForExistence(timeout: 10))
+        tap(source, in: app)
+        let oldPath = try XCTUnwrap(source.value as? String)
+        XCTAssertEqual(oldPath, "/srv/previous.xml")
+        source.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: oldPath.count))
+        source.typeText("/srv/edited.xml")
+        _ = try await request("concurrent")
+        tap(save, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        let saved = try await state()
+        XCTAssertEqual(saved.posts.count, 2)
+        let edited = try XCTUnwrap(saved.posts.last)
+        XCTAssertEqual(edited.id, "xmltv-one")
+        XCTAssertEqual(edited.path, "/srv/edited.xml")
+        XCTAssertEqual(edited.channelMappings, [.init(name: "channel-one", value: "verify.two")])
+        XCTAssertEqual(edited.providerFuture?.revision, 2)
+        XCTAssertEqual(edited.enableAllTuners, true)
+        XCTAssertEqual(edited.enabledTuners, [])
+        XCTAssertTrue(saved.rejected.isEmpty && saved.otherWrites.isEmpty)
+
+        tap(existing, in: app)
+        XCTAssertTrue(app.navigationBars["XMLTV"].waitForExistence(timeout: 10))
+        tap(source, in: app)
+        source.typeText(".denied")
+        let beforeRevocation = try await state()
+        _ = try await request("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.reads, beforeRevocation.reads)
+        XCTAssertEqual(denied.defaults, beforeRevocation.defaults)
+        XCTAssertEqual(denied.posts.count, beforeRevocation.posts.count)
+        XCTAssertTrue(denied.rejected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinTunerRemovalConfirmsTheExactRowAndRejectsRevokedAccess() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_TUNER_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1", !fixture.path.hasSuffix("/emby") else {

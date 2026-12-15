@@ -57,6 +57,7 @@
 		09BDA2115BBF6B96A68CA184 /* NativeThemeGlassTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C57A52260F9511444ED5BFA6 /* NativeThemeGlassTests.swift */; };
 		09C6B3A01DD16B098776EBE1 /* SeerrRequestManagementUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3213D2D97B4E5A3BA538090 /* SeerrRequestManagementUITests.swift */; };
 		09FEBC4CFC4297F6C4A13603 /* NativeMediaBarPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D8C7D1C47395952F8702274 /* NativeMediaBarPreview.swift */; };
+		0A50E803754F4C7A274DAC83 /* AdministrationJellyfinGuideData.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46CA73899FBBFFDFCC461512 /* AdministrationJellyfinGuideData.swift */; };
 		0A653856495A44BC13962E61 /* AudiobookSavedPlacesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 137DF4F31B389C2A33FDC21F /* AudiobookSavedPlacesTests.swift */; };
 		0A7C1F83AAB801297C302972 /* ReaderAppearanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE176E7C27DDF28D83D5003D /* ReaderAppearanceTests.swift */; };
 		0A8CBBF46B33D4F0EDD43D54 /* LibraryAlphabetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB7C1C17D7E51211FDDD201F /* LibraryAlphabetTests.swift */; };
@@ -555,6 +556,7 @@
 		5F08D20D83979ADB379C70AD /* SeerrManagedShelvesUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB3E6B42D6E4EE2BCB270570 /* SeerrManagedShelvesUITests.swift */; };
 		5F23B2EFE1B264E9DEC74744 /* FollowedEpisodeCleanupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B6A48E432BFCEAC1A877F31 /* FollowedEpisodeCleanupTests.swift */; };
 		5F75682D99BA7C58AB5EFD99 /* SiloIdentifyMatchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEB2935C2EDD1A23B28ABECC /* SiloIdentifyMatchView.swift */; };
+		5F989D5AC4492F9080DF41DE /* AdministrationJellyfinGuideData.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46CA73899FBBFFDFCC461512 /* AdministrationJellyfinGuideData.swift */; };
 		5FFF4B2F1A4D7AD5F1D2CAFA /* LibraryProfileConfigurationClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C7681EC06855BAE6B38B9D3 /* LibraryProfileConfigurationClient.swift */; };
 		601AE23A83D044A4250752CE /* LiveTVChannelPickerUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAB78B3BCBF0119D683B6B6D /* LiveTVChannelPickerUITests.swift */; };
 		601FE7E18F711EBEFF7179C1 /* LiveTVPlayerGuideView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA209D724A858A5F24AE7680 /* LiveTVPlayerGuideView.swift */; };
@@ -1768,6 +1770,7 @@
 		451C3B2C42A4124E29DE9A64 /* PlaybackVideoSpeedUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackVideoSpeedUITests.swift; sourceTree = "<group>"; };
 		4521B1E83FE74C7AA2965521 /* NativeMediaBarRatings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeMediaBarRatings.swift; sourceTree = "<group>"; };
 		45EBAE325DB6F4962631B272 /* SiloSeriesSubtitlePreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiloSeriesSubtitlePreferences.swift; sourceTree = "<group>"; };
+		46CA73899FBBFFDFCC461512 /* AdministrationJellyfinGuideData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdministrationJellyfinGuideData.swift; sourceTree = "<group>"; };
 		46F63467E20299E55FD6EFD4 /* DownloadTerminalNoticeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadTerminalNoticeUITests.swift; sourceTree = "<group>"; };
 		47449ACBF6A80FF90DD6EF12 /* SeerrDiscoverShelvesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeerrDiscoverShelvesView.swift; sourceTree = "<group>"; };
 		476A59BE18378ADE1933EB72 /* DownloadStoragePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadStoragePolicy.swift; sourceTree = "<group>"; };
@@ -3189,6 +3192,7 @@
 				A3AB5EB946AB70DEE456093D /* AdministrationEmbyHardwareCodecs.swift */,
 				FF6A31F6502241832030BE92 /* AdministrationEncodingSettings.swift */,
 				4EE63959D55B73DA6C7D4FD3 /* AdministrationGeneralSettings.swift */,
+				46CA73899FBBFFDFCC461512 /* AdministrationJellyfinGuideData.swift */,
 				F096D15724F5850EE570E89C /* AdministrationJellyfinHardwareSettings.swift */,
 				5D08EC7C6146A57BE46F34A0 /* AdministrationJellyfinTuners.swift */,
 				65EA872C8C88A0086DAF3CC8 /* AdministrationLibraries.swift */,
@@ -4014,6 +4018,7 @@
 				E9908BBA2710CB4CB61483E1 /* AdministrationEmbyHardwareCodecs.swift in Sources */,
 				D5B2E11ADF0AAE902BBBF3FE /* AdministrationEncodingSettings.swift in Sources */,
 				5E244EA35A82A0FFAB4E82BC /* AdministrationGeneralSettings.swift in Sources */,
+				0A50E803754F4C7A274DAC83 /* AdministrationJellyfinGuideData.swift in Sources */,
 				2859308EC2A56D8A6AF5416A /* AdministrationJellyfinHardwareSettings.swift in Sources */,
 				1B445509606A828B5A8D2017 /* AdministrationJellyfinTuners.swift in Sources */,
 				29D2ADAE5CB4996DAD2EDC83 /* AdministrationLibraries.swift in Sources */,
@@ -4479,6 +4484,7 @@
 				C8FEF9E1C75B35E46A46B1DF /* AdministrationEmbyHardwareCodecs.swift in Sources */,
 				925D43F233E28B9F33617D30 /* AdministrationEncodingSettings.swift in Sources */,
 				41C94CFA2180C539D8492589 /* AdministrationGeneralSettings.swift in Sources */,
+				5F989D5AC4492F9080DF41DE /* AdministrationJellyfinGuideData.swift in Sources */,
 				F6DD6A67F30C455BDFD11AA3 /* AdministrationJellyfinHardwareSettings.swift in Sources */,
 				8086B6C6BEE905AC91CACB54 /* AdministrationJellyfinTuners.swift in Sources */,
 				5E0AEE90768014411AA5099D /* AdministrationLibraries.swift in Sources */,

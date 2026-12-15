@@ -776,6 +776,12 @@ struct ServerAdministrationView: View {
                             Label("Live TV", systemImage: "tv")
                         }
                         .accessibilityIdentifier("admin.livetv.tuners")
+                        NavigationLink { [isCurrent] in
+                            AdministrationJellyfinGuideDataView(client: client, isCurrent: isCurrent)
+                        } label: {
+                            Label("Guide Data Providers", systemImage: "calendar")
+                        }
+                        .accessibilityIdentifier("admin.livetv.guide")
                     }
                     if client.supportsBranding, isCurrent() {
                         NavigationLink { [isCurrent] in
