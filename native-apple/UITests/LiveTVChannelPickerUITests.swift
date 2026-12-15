@@ -1368,11 +1368,19 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertFalse(ordinary.exists)
         XCTAssertFalse(grid.buttons["liveGuide.channel.movie-channel-099"].exists)
         XCTAssertFalse(grid.buttons["liveGuide.channel.movie-channel-401"].exists)
+        let expectedChannels = [ids(1...50), ids(1...200), ids(75...98), ids(201...400), ids(275...298)]
+        let expectedMethods = ["GET", "POST", "GET", "POST", "GET"]
+        let expectedFlags = [false, true, false, true, false]
         let selected = try await receipt()
-        XCTAssertEqual(selected.guideReads.map(\.channels), [ids(1...50), ids(1...200), ids(75...98)],
-                       "Movies should scan one capped filtered batch and verify raw schedules only on displayed matches.")
-        XCTAssertEqual(selected.guideReads.map(\.moviesOnly), [false, true, false])
-        XCTAssertEqual(selected.guideReads.map(\.method), ["GET", "POST", "GET"])
+        let selectedCount = selected.guideReads.count
+        XCTAssertTrue((3...5).contains(selectedCount))
+        if selectedCount > 3 {
+            let firstPrefetchRow = grid.buttons["liveGuide.channel.movie-channel-087"]
+            XCTAssertTrue(firstPrefetchRow.isHittable, "Prefetch requires the viewport to have reached the last 12 of the first 24 matches.")
+        }
+        XCTAssertEqual(selected.guideReads.map(\.channels), Array(expectedChannels.prefix(selectedCount)))
+        XCTAssertEqual(selected.guideReads.map(\.moviesOnly), Array(expectedFlags.prefix(selectedCount)))
+        XCTAssertEqual(selected.guideReads.map(\.method), Array(expectedMethods.prefix(selectedCount)))
         XCTAssertTrue(selected.guideReads.allSatisfy { $0.start == window.start && $0.end == window.end })
 
         let filtered = grid.buttons["liveGuide.filtered.movie-channel-075.movie-channel-075-broadcast"]
@@ -1391,17 +1399,18 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         calendar.lifetime = .keepAlways
         add(calendar)
 
+        XCTAssertFalse(nextMovie.isHittable)
         var paged = selected
         for _ in 0..<12 where paged.guideReads.count < 5 {
             grid.swipeUp(velocity: .slow)
             paged = try await receipt()
         }
-        for _ in 0..<6 where !nextMovie.exists { grid.swipeUp(velocity: .slow) }
-        XCTAssertTrue(nextMovie.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<8 where !nextMovie.isHittable { grid.swipeUp(velocity: .slow) }
+        XCTAssertTrue(nextMovie.isHittable, app.debugDescription)
         let afterScroll = try await receipt()
-        XCTAssertEqual(afterScroll.guideReads.map(\.channels), [ids(1...50), ids(1...200), ids(75...98), ids(201...400), ids(275...298)])
-        XCTAssertEqual(afterScroll.guideReads.map(\.moviesOnly), [false, true, false, true, false])
-        XCTAssertEqual(afterScroll.guideReads.map(\.method), ["GET", "POST", "GET", "POST", "GET"])
+        XCTAssertEqual(afterScroll.guideReads.map(\.channels), expectedChannels)
+        XCTAssertEqual(afterScroll.guideReads.map(\.moviesOnly), expectedFlags)
+        XCTAssertEqual(afterScroll.guideReads.map(\.method), expectedMethods)
         XCTAssertTrue(afterScroll.guideReads.allSatisfy { $0.start == window.start && $0.end == window.end })
         XCTAssertTrue(afterScroll.tuneAttempts.isEmpty)
         XCTAssertEqual(afterScroll.invalidRequests, 0)
