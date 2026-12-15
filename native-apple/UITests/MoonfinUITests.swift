@@ -3851,6 +3851,155 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyHDHomeRunCreatesAndRetargetsOnlyTheConfirmedTuner() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_EMBY_HDHR_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Emby HDHomeRun fixture.")
+        }
+        struct TunerRow: Decodable {
+            struct ProviderData: Decodable { let revision: Int? }
+            let id: String?
+            let device: String?
+            let name: String
+            let address: String
+            let favorites: Bool?
+            let hardware: Bool?
+            let count: Int?
+            let bitrate: Int?
+            let future: ProviderData?
+            enum CodingKeys: String, CodingKey {
+                case id = "Id", device = "DeviceId", name = "FriendlyName", address = "Url"
+                case favorites = "ImportFavoritesOnly", hardware = "AllowHWTranscoding"
+                case count = "TunerCount", bitrate = "FallbackMaxStreamingBitrate", future = "ProviderData"
+            }
+        }
+        struct ReceiptData: Decodable {
+            let posts: [TunerRow]
+            let tuners: [TunerRow]
+            let unexpected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func command(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("emby-hdhr-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> ReceiptData {
+            try JSONDecoder().decode(ReceiptData.self, from: try await command("state"))
+        }
+        func replace(_ field: XCUIElement, with text: String, in app: XCUIApplication) {
+            tap(field, in: app)
+            if let current = field.value as? String, !current.isEmpty, current != field.placeholderValue {
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+            }
+            field.typeText(text)
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(app.buttons["login.type"], in: app)
+        tap(app.buttons["Emby"].firstMatch, in: app)
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["admin.emby.livetv.tuners"].firstMatch, in: app)
+        let inventory = app.navigationBars["Tuner Devices"].firstMatch
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        tap(app.buttons["admin.emby.livetv.tuners.types"].firstMatch, in: app)
+        let types = app.navigationBars["Available Tuner Types"].firstMatch
+        XCTAssertTrue(types.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["HD Homerun"].waitForExistence(timeout: 10))
+        let add = app.buttons["admin.emby.livetv.tuner.hdhomerun.add"].firstMatch
+        guard add.waitForExistence(timeout: 10) else {
+            return XCTFail("The advertised Emby HDHomeRun type should open a native editor.")
+        }
+        let editorTitle = app.navigationBars["Add HDHomeRun Tuner"].firstMatch
+        let source = app.textFields["admin.emby.livetv.tuner.hdhomerun.Url"].firstMatch
+        let name = app.textFields["admin.emby.livetv.tuner.hdhomerun.FriendlyName"].firstMatch
+        let favorites = app.switches["admin.emby.livetv.tuner.hdhomerun.ImportFavoritesOnly"].firstMatch
+        let hardware = app.switches["admin.emby.livetv.tuner.hdhomerun.AllowHWTranscoding"].firstMatch
+        let save = app.buttons["admin.emby.livetv.tuner.hdhomerun.save"].firstMatch
+
+        tap(add, in: app)
+        XCTAssertTrue(editorTitle.waitForExistence(timeout: 10))
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        XCTAssertFalse(save.isEnabled)
+        replace(source, with: "http://device:secret@10.0.0.60", in: app)
+        XCTAssertFalse(save.isEnabled)
+        tap(app.buttons["admin.emby.livetv.tuner.hdhomerun.cancel"].firstMatch, in: app)
+        XCTAssertTrue(types.waitForExistence(timeout: 10))
+        let canceled = try await state()
+        XCTAssertTrue(canceled.posts.isEmpty)
+
+        tap(add, in: app)
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        for field in [favorites, hardware] {
+            for _ in 0..<3 where !field.isHittable { app.swipeUp() }
+            XCTAssertTrue(field.waitForExistence(timeout: 10) && field.isHittable)
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+            XCTAssertEqual(field.value as? String, "1")
+        }
+        XCTAssertFalse(app.buttons["admin.emby.livetv.tuner.hdhomerun.browse"].exists)
+        XCTAssertFalse(app.textFields["admin.emby.livetv.tuner.hdhomerun.TunerCount"].exists)
+        XCTAssertFalse(app.textFields["admin.emby.livetv.tuner.hdhomerun.FallbackMaxStreamingBitrate"].exists)
+        replace(source, with: "10.0.0.60", in: app)
+        replace(name, with: "Created HD receiver", in: app)
+        let staged = try await state()
+        XCTAssertTrue(staged.posts.isEmpty)
+        tap(save, in: app)
+        XCTAssertTrue(types.waitForExistence(timeout: 10))
+        let created = try await state()
+        XCTAssertEqual(created.posts.count, 1)
+        let addition = try XCTUnwrap(created.posts.first)
+        XCTAssertNil(addition.id)
+        XCTAssertNil(addition.device)
+        XCTAssertEqual(addition.name, "Created HD receiver")
+        XCTAssertEqual(addition.address, "10.0.0.60")
+        XCTAssertEqual(addition.favorites, true)
+        XCTAssertEqual(addition.hardware, true)
+        XCTAssertEqual(created.tuners.first(where: { $0.id == "created-hd" })?.device, "10000004")
+
+        tap(types.buttons["BackButton"].firstMatch, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        let edit = app.buttons["admin.emby.livetv.tuner.hdhomerun.edit.existing-hd"].firstMatch
+        tap(edit, in: app)
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        XCTAssertEqual(source.value as? String, "10.0.0.50")
+        XCTAssertEqual(name.value as? String, "Existing HD receiver")
+        _ = try await command("concurrent")
+        replace(source, with: "http://10.0.0.80", in: app)
+        replace(name, with: "Renamed HD receiver", in: app)
+        tap(save, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        let edited = try await state()
+        XCTAssertEqual(edited.posts.count, 2)
+        let submitted = try XCTUnwrap(edited.posts.last)
+        XCTAssertEqual(submitted.id, "existing-hd")
+        XCTAssertEqual(submitted.device, "10000001")
+        XCTAssertEqual(submitted.count, 4)
+        XCTAssertEqual(submitted.bitrate, 27000000)
+        XCTAssertEqual(submitted.future?.revision, 2)
+        let readback = edited.tuners.first(where: { $0.id == "existing-hd" })
+        XCTAssertEqual(readback?.address, "http://10.0.0.80")
+        XCTAssertEqual(readback?.device, "10000003")
+        XCTAssertEqual(edited.tuners.first(where: { $0.id == "peer-hd" })?.device, "10000002")
+        XCTAssertEqual(edited.tuners.first(where: { $0.id == "existing-m3u" })?.name, "Existing playlist")
+
+        tap(edit, in: app)
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        replace(name, with: "Denied change", in: app)
+        _ = try await command("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.posts.count, edited.posts.count)
+        XCTAssertTrue(denied.unexpected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testEmbyM3UStagesAndSavesOnlyTheSelectedTunerWithFreshAuthorization() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_EMBY_M3U_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

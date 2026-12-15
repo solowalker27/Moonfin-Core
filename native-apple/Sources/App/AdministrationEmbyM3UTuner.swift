@@ -1,11 +1,35 @@
 import SwiftUI
 
-enum AdministrationEmbyM3UTunerError: Error {
-    case unavailable, invalidSource, invalidText, invalidCount, unconfirmed, removalUnconfirmed
+enum AdministrationEmbyTunerKind: String, CaseIterable, Sendable {
+    case m3u
+    case hdHomeRun = "hdhomerun"
+
+    var addTitle: LocalizedStringResource {
+        switch self {
+        case .m3u: "Add M3U Tuner"
+        case .hdHomeRun: "Add HDHomeRun Tuner"
+        }
+    }
+
+    var sourceLabel: LocalizedStringResource {
+        switch self {
+        case .m3u: "File or URL"
+        case .hdHomeRun: "Tuner IP address"
+        }
+    }
+
+    var accessibilityPrefix: String { "admin.emby.livetv.tuner.\(rawValue)" }
+}
+
+enum AdministrationEmbyTunerError: Error {
+    case unavailable(AdministrationEmbyTunerKind)
+    case invalidSource, invalidHDHomeRunAddress, invalidText, invalidCount, unconfirmed, removalUnconfirmed
 
     var description: LocalizedStringResource {
         switch self {
-        case .unavailable: "The server does not currently offer M3U tuners."
+        case .unavailable(.m3u): "The server does not currently offer M3U tuners."
+        case .unavailable(.hdHomeRun): "The server does not currently offer HDHomeRun tuners."
+        case .invalidHDHomeRunAddress: "Enter a valid HDHomeRun IP address or HTTP URL."
         case .invalidSource: "Enter a server file path or HTTP URL."
         case .invalidText: "Enter a single line of text."
         case .invalidCount: "Enter a valid simultaneous connection limit."
@@ -15,7 +39,7 @@ enum AdministrationEmbyM3UTunerError: Error {
     }
 }
 
-private enum AdministrationEmbyM3UTunerField: String, CaseIterable {
+private enum AdministrationEmbyTunerField: String, CaseIterable {
     case source = "Url"
     case friendlyName = "FriendlyName"
     case userAgent = "UserAgent"
@@ -24,7 +48,7 @@ private enum AdministrationEmbyM3UTunerField: String, CaseIterable {
     case allowHardwareTranscoding = "AllowHWTranscoding"
 }
 
-struct AdministrationEmbyM3UTunerDraft: Equatable, Sendable {
+struct AdministrationEmbyTunerDraft: Equatable, Sendable {
     var source = ""
     var friendlyName = ""
     var userAgent = ""
@@ -43,29 +67,36 @@ struct AdministrationEmbyM3UTunerDraft: Equatable, Sendable {
         allowHardwareTranscoding = values["AllowHWTranscoding"] as? Bool ?? false
     }
 
-    fileprivate func edits(from original: Self?) throws
-        -> [AdministrationEmbyM3UTunerField: AdministrationConfigurationEdit] {
+    fileprivate func edits(from original: Self?, kind: AdministrationEmbyTunerKind) throws
+        -> [AdministrationEmbyTunerField: AdministrationConfigurationEdit] {
         let address = try Self.clean(source)
-        let url = URLComponents(string: address)
-        let isWeb = ["http", "https"].contains(url?.scheme?.lowercased() ?? "") && url?.host?.isEmpty == false
-        guard isWeb || administrationIsAbsoluteServerPath(address) else {
-            throw AdministrationEmbyM3UTunerError.invalidSource
+        switch kind {
+        case .m3u:
+            let url = URLComponents(string: address)
+            let isWeb = ["http", "https"].contains(url?.scheme?.lowercased() ?? "") && url?.host?.isEmpty == false
+            guard isWeb || administrationIsAbsoluteServerPath(address) else {
+                throw AdministrationEmbyTunerError.invalidSource
+            }
+        case .hdHomeRun:
+            guard AdministrationHDHomeRunTunerDraft.normalizedAddress(address) != nil else {
+                throw AdministrationEmbyTunerError.invalidHDHomeRunAddress
+            }
         }
 
-        var edits: [AdministrationEmbyM3UTunerField: AdministrationConfigurationEdit] = [:]
+        var edits: [AdministrationEmbyTunerField: AdministrationConfigurationEdit] = [:]
         if original?.source != source { edits[.source] = .string(address) }
         if original?.friendlyName != friendlyName {
             let name = try Self.clean(friendlyName)
             edits[.friendlyName] = name.isEmpty ? .null : .string(name)
         }
-        if original?.userAgent != userAgent {
+        if kind == .m3u, original?.userAgent != userAgent {
             let agent = try Self.clean(userAgent)
             edits[.userAgent] = agent.isEmpty ? .null : .string(agent)
         }
-        if original?.tunerCount != tunerCount {
+        if kind == .m3u, original?.tunerCount != tunerCount {
             let text = tunerCount.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let count = Int32(text.isEmpty ? "0" : text), count >= 0 else {
-                throw AdministrationEmbyM3UTunerError.invalidCount
+                throw AdministrationEmbyTunerError.invalidCount
             }
             edits[.tunerCount] = .integer(Int(count))
         }
@@ -80,55 +111,64 @@ struct AdministrationEmbyM3UTunerDraft: Equatable, Sendable {
 
     private static func clean(_ input: String) throws -> String {
         let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard value.rangeOfCharacter(from: .controlCharacters) == nil else { throw AdministrationEmbyM3UTunerError.invalidText }
+        guard value.rangeOfCharacter(from: .controlCharacters) == nil else { throw AdministrationEmbyTunerError.invalidText }
         return value
     }
 }
 
-struct AdministrationEmbyM3UTunerSeed: Sendable {
-    let draft: AdministrationEmbyM3UTunerDraft
+struct AdministrationEmbyTunerSeed: Sendable {
+    let draft: AdministrationEmbyTunerDraft
+    fileprivate let kind: AdministrationEmbyTunerKind
     fileprivate let original: AdministrationEmbyConfiguredTuner?
     fileprivate let accountID: String
     fileprivate let deviceID: String?
-    fileprivate let baseline: [AdministrationEmbyM3UTunerField: Data]
+    fileprivate let baseline: [AdministrationEmbyTunerField: Data]
 
-    fileprivate init(original: AdministrationEmbyConfiguredTuner?, accountID: String, values: [String: Any]) throws {
+    fileprivate init(kind: AdministrationEmbyTunerKind, original: AdministrationEmbyConfiguredTuner?,
+                     accountID: String, values: [String: Any]) throws {
+        self.kind = kind
         self.original = original
         self.accountID = accountID
         deviceID = values["DeviceId"] as? String
-        draft = AdministrationEmbyM3UTunerDraft(values: values)
-        baseline = try AdministrationConfigurationDocument.fragments(AdministrationEmbyM3UTunerField.allCases, in: values)
+        draft = AdministrationEmbyTunerDraft(values: values)
+        baseline = try AdministrationConfigurationDocument.fragments(AdministrationEmbyTunerField.allCases, in: values)
     }
 }
 
 extension ServerAdministrationClient {
-    private static let embyM3UType = "m3u"
-
-    func embyM3UTunerSeed(for original: AdministrationEmbyConfiguredTuner? = nil,
-                         isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationEmbyM3UTunerSeed {
+    func embyTunerSeed(for original: AdministrationEmbyConfiguredTuner? = nil, kind: AdministrationEmbyTunerKind,
+                      isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationEmbyTunerSeed {
         guard providerKind == .emby else { throw AdministrationConfigurationError.unsupported }
-        if let original, original.accountID != currentAccountID || !original.isM3U { throw CancellationError() }
-        try await confirmEmbyM3UType(isCurrent: isCurrent)
+        if let original, original.accountID != currentAccountID || original.type != kind.rawValue {
+            throw CancellationError()
+        }
+        try await confirmEmbyTunerType(kind, isCurrent: isCurrent)
         if let original {
             let rows = try await embyTunerDocuments(isCurrent: isCurrent)
-            guard let values = embyM3URecord(original.id, in: rows) else { throw AdministrationConfigurationError.changed }
-            return try AdministrationEmbyM3UTunerSeed(original: original, accountID: currentAccountID, values: values)
+            guard let values = embyTunerRecord(original.id, kind: kind, in: rows) else {
+                throw AdministrationConfigurationError.changed
+            }
+            if kind == .hdHomeRun {
+                guard let current = AdministrationEmbyConfiguredTuner(values: values, accountID: currentAccountID),
+                      current.matchesTarget(original) else { throw AdministrationConfigurationError.changed }
+            }
+            return try AdministrationEmbyTunerSeed(kind: kind, original: original, accountID: currentAccountID, values: values)
         }
-        return try AdministrationEmbyM3UTunerSeed(original: nil, accountID: currentAccountID, values: [:])
+        return try AdministrationEmbyTunerSeed(kind: kind, original: nil, accountID: currentAccountID, values: [:])
     }
 
-    func saveEmbyM3UTuner(_ draft: AdministrationEmbyM3UTunerDraft, using seed: AdministrationEmbyM3UTunerSeed,
-                         isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationEmbyConfiguredTuner {
+    func saveEmbyTuner(_ draft: AdministrationEmbyTunerDraft, using seed: AdministrationEmbyTunerSeed,
+                      isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationEmbyConfiguredTuner {
         guard providerKind == .emby else { throw AdministrationConfigurationError.unsupported }
         guard seed.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
-        let edits = try draft.edits(from: seed.original == nil ? nil : seed.draft)
+        let edits = try draft.edits(from: seed.original == nil ? nil : seed.draft, kind: seed.kind)
         if let original = seed.original, edits.isEmpty { return original }
 
-        try await confirmEmbyM3UType(isCurrent: isCurrent)
+        try await confirmEmbyTunerType(seed.kind, isCurrent: isCurrent)
         let rows = try await embyTunerDocuments(isCurrent: isCurrent)
-        var values: [String: Any] = ["Type": Self.embyM3UType]
+        var values: [String: Any] = ["Type": seed.kind.rawValue]
         if let original = seed.original {
-            guard let current = embyM3URecord(original.id, in: rows),
+            guard let current = embyTunerRecord(original.id, kind: seed.kind, in: rows),
                   (current["Url"] as? String ?? "") == seed.draft.source, current["DeviceId"] as? String == seed.deviceID else {
                 throw AdministrationConfigurationError.changed
             }
@@ -149,37 +189,48 @@ extension ServerAdministrationClient {
         } catch MediaServerError.http(let status) where (400..<500).contains(status) && status != 408 {
             throw MediaServerError.http(status)
         } catch {
-            throw AdministrationEmbyM3UTunerError.unconfirmed
+            throw AdministrationEmbyTunerError.unconfirmed
         }
         guard let response = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              response["Type"] as? String == Self.embyM3UType,
+              response["Type"] as? String == seed.kind.rawValue,
               let id = response["Id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw AdministrationEmbyM3UTunerError.unconfirmed
+            throw AdministrationEmbyTunerError.unconfirmed
         }
         if let original = seed.original {
-            guard id.utf8.elementsEqual(original.id.utf8) else { throw AdministrationEmbyM3UTunerError.unconfirmed }
+            guard id.utf8.elementsEqual(original.id.utf8) else { throw AdministrationEmbyTunerError.unconfirmed }
         } else {
             guard !rows.contains(where: { ($0["Id"] as? String)?.caseInsensitiveCompare(id) == .orderedSame }) else {
-                throw AdministrationEmbyM3UTunerError.unconfirmed
+                throw AdministrationEmbyTunerError.unconfirmed
             }
         }
 
         let confirmed: [String: Any]
         do {
             let saved = try await embyTunerDocuments(isCurrent: isCurrent)
-            guard let row = embyM3URecord(id, in: saved) else { throw AdministrationEmbyM3UTunerError.unconfirmed }
+            guard let row = embyTunerRecord(id, kind: seed.kind, in: saved) else {
+                throw AdministrationEmbyTunerError.unconfirmed
+            }
             confirmed = row
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             if administrationLiveTVAccessDenied(error) { throw error }
-            throw AdministrationEmbyM3UTunerError.unconfirmed
+            throw AdministrationEmbyTunerError.unconfirmed
+        }
+        if seed.kind == .hdHomeRun {
+            // A retargeted HDHomeRun can report new hardware while retaining the server's configuration ID.
+            guard let deviceID = response["DeviceId"] as? String,
+                  !deviceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let storedDeviceID = confirmed["DeviceId"] as? String,
+                  storedDeviceID.utf8.elementsEqual(deviceID.utf8) else {
+                throw AdministrationEmbyTunerError.unconfirmed
+            }
         }
         let fields = Array(edits.keys)
         let expected = try AdministrationConfigurationDocument.fragments(fields, in: values.filter { !($0.value is NSNull) })
         let applied = try AdministrationConfigurationDocument.fragments(fields, in: confirmed.filter { !($0.value is NSNull) })
         guard expected == applied, let tuner = AdministrationEmbyConfiguredTuner(values: confirmed, accountID: currentAccountID) else {
-            throw AdministrationEmbyM3UTunerError.unconfirmed
+            throw AdministrationEmbyTunerError.unconfirmed
         }
         return tuner
     }
@@ -189,9 +240,9 @@ extension ServerAdministrationClient {
         guard providerKind == .emby, tuner.isM3U else { throw AdministrationConfigurationError.unsupported }
         guard tuner.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
         let rows = try await embyTunerDocuments(requiringCompleteInventory: true, isCurrent: isCurrent)
-        guard let record = embyM3URecord(tuner.id, in: rows),
+        guard let record = embyTunerRecord(tuner.id, kind: .m3u, in: rows),
               let current = AdministrationEmbyConfiguredTuner(values: record, accountID: currentAccountID),
-              current.matchesRemovalTarget(tuner) else { throw AdministrationConfigurationError.changed }
+              current.matchesTarget(tuner) else { throw AdministrationConfigurationError.changed }
 
         do {
             _ = try await administrationRequest(
@@ -209,39 +260,40 @@ extension ServerAdministrationClient {
         do {
             let remaining = try await embyTunerDocuments(requiringCompleteInventory: true, isCurrent: isCurrent)
             guard !remaining.contains(where: { ($0["Id"] as? String)?.caseInsensitiveCompare(tuner.id) == .orderedSame }) else {
-                throw AdministrationEmbyM3UTunerError.removalUnconfirmed
+                throw AdministrationEmbyTunerError.removalUnconfirmed
             }
             return remaining.compactMap { AdministrationEmbyConfiguredTuner(values: $0, accountID: currentAccountID) }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             if administrationLiveTVAccessDenied(error) { throw error }
-            throw AdministrationEmbyM3UTunerError.removalUnconfirmed
+            throw AdministrationEmbyTunerError.removalUnconfirmed
         }
     }
 
-    private func confirmEmbyM3UType(isCurrent: @escaping CurrentScope) async throws {
+    private func confirmEmbyTunerType(_ kind: AdministrationEmbyTunerKind, isCurrent: @escaping CurrentScope) async throws {
         let options = try await embyAdvertisedTunerTypes(isCurrent: isCurrent)
-        guard options.contains(where: { $0.id == Self.embyM3UType }) else { throw AdministrationEmbyM3UTunerError.unavailable }
+        guard options.contains(where: { $0.id == kind.rawValue }) else { throw AdministrationEmbyTunerError.unavailable(kind) }
     }
 
-    private func embyM3URecord(_ id: String, in rows: [[String: Any]]) -> [String: Any]? {
+    private func embyTunerRecord(_ id: String, kind: AdministrationEmbyTunerKind, in rows: [[String: Any]]) -> [String: Any]? {
         let matches = rows.filter { ($0["Id"] as? String)?.caseInsensitiveCompare(id) == .orderedSame }
         guard matches.count == 1, let record = matches.first, let storedID = record["Id"] as? String,
-              storedID.utf8.elementsEqual(id.utf8), record["Type"] as? String == Self.embyM3UType else { return nil }
+              storedID.utf8.elementsEqual(id.utf8), record["Type"] as? String == kind.rawValue else { return nil }
         return record
     }
 }
 
-struct AdministrationEmbyM3UTunerEditor: View {
+struct AdministrationEmbyTunerEditor: View {
     let client: ServerAdministrationClient
+    let kind: AdministrationEmbyTunerKind
     let original: AdministrationEmbyConfiguredTuner?
     let isCurrent: ServerAdministrationClient.CurrentScope
     let didSave: () -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var seed: AdministrationEmbyM3UTunerSeed?
-    @State private var draft = AdministrationEmbyM3UTunerDraft()
+    @State private var seed: AdministrationEmbyTunerSeed?
+    @State private var draft = AdministrationEmbyTunerDraft()
     @State private var failure: LocalizedStringResource?
     @State private var denied = false
     @State private var needsRefresh = false
@@ -249,12 +301,12 @@ struct AdministrationEmbyM3UTunerEditor: View {
     @State private var browsingFile = false
 
     private var canBrowseFile: Bool {
-        seed != nil && isCurrent() && !denied && !needsRefresh && saving == nil
+        kind == .m3u && seed != nil && isCurrent() && !denied && !needsRefresh && saving == nil
     }
 
     private var canSave: Bool {
         guard let seed, isCurrent(), !denied, !needsRefresh, saving == nil,
-              let edits = try? draft.edits(from: original == nil ? nil : seed.draft) else { return false }
+              let edits = try? draft.edits(from: original == nil ? nil : seed.draft, kind: kind) else { return false }
         return !edits.isEmpty
     }
 
@@ -273,7 +325,7 @@ struct AdministrationEmbyM3UTunerEditor: View {
                 }
             }
         }
-        .navigationTitle(original == nil ? "Add M3U Tuner" : "Edit tuner device")
+        .navigationTitle(original == nil ? Text(kind.addTitle) : Text("Edit tuner device"))
         .navigationBarBackButtonHidden()
         #if os(iOS)
         .scrollDismissesKeyboard(.interactively)
@@ -282,12 +334,12 @@ struct AdministrationEmbyM3UTunerEditor: View {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }
                     .disabled(saving != nil)
-                    .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.cancel")
+                    .accessibilityIdentifier("\(kind.accessibilityPrefix).cancel")
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save", action: save)
                     .disabled(!canSave)
-                    .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.save")
+                    .accessibilityIdentifier("\(kind.accessibilityPrefix).save")
             }
         }
         .sheet(isPresented: $browsingFile) {
@@ -307,39 +359,43 @@ struct AdministrationEmbyM3UTunerEditor: View {
     @ViewBuilder
     private var fields: some View {
         Section {
-            TextField("File or URL", text: $draft.source)
+            TextField(text: $draft.source) { Text(kind.sourceLabel) }
                 #if os(iOS)
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
                 #endif
                 .autocorrectionDisabled()
-                .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.Url")
-            Button("Browse Server Files", systemImage: "folder") { browsingFile = true }
-                .disabled(!canBrowseFile)
-                .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.browse")
+                .accessibilityIdentifier("\(kind.accessibilityPrefix).Url")
+            if kind == .m3u {
+                Button("Browse Server Files", systemImage: "folder") { browsingFile = true }
+                    .disabled(!canBrowseFile)
+                    .accessibilityIdentifier("\(kind.accessibilityPrefix).browse")
+            }
             TextField("Friendly name", text: $draft.friendlyName)
-                .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.FriendlyName")
-            TextField("User agent", text: $draft.userAgent)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.UserAgent")
-            TextField("Simultaneous connection limit", text: $draft.tunerCount)
-                #if os(iOS)
-                .keyboardType(.numberPad)
-                #endif
-                .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.TunerCount")
+                .accessibilityIdentifier("\(kind.accessibilityPrefix).FriendlyName")
+            if kind == .m3u {
+                TextField("User agent", text: $draft.userAgent)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("\(kind.accessibilityPrefix).UserAgent")
+                TextField("Simultaneous connection limit", text: $draft.tunerCount)
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
+                    .accessibilityIdentifier("\(kind.accessibilityPrefix).TunerCount")
+            }
         }
         Section {
             Toggle("Import only favorite channels", isOn: $draft.importFavoritesOnly)
-                .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.ImportFavoritesOnly")
+                .accessibilityIdentifier("\(kind.accessibilityPrefix).ImportFavoritesOnly")
             Toggle("Allow hardware transcoding", isOn: $draft.allowHardwareTranscoding)
-                .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.AllowHWTranscoding")
+                .accessibilityIdentifier("\(kind.accessibilityPrefix).AllowHWTranscoding")
         }
     }
 
     private func load() async {
         guard seed == nil, isCurrent() else { return }
         do {
-            let loaded = try await client.embyM3UTunerSeed(for: original, isCurrent: isCurrent)
+            let loaded = try await client.embyTunerSeed(for: original, kind: kind, isCurrent: isCurrent)
             guard !Task.isCancelled, isCurrent() else { return }
             seed = loaded
             draft = loaded.draft
@@ -357,7 +413,7 @@ struct AdministrationEmbyM3UTunerEditor: View {
         saving = Task {
             defer { saving = nil }
             do {
-                _ = try await client.saveEmbyM3UTuner(submitted, using: seed, isCurrent: isCurrent)
+                _ = try await client.saveEmbyTuner(submitted, using: seed, isCurrent: isCurrent)
                 guard !Task.isCancelled, isCurrent() else { return }
                 dismiss()
                 didSave()
@@ -373,11 +429,11 @@ struct AdministrationEmbyM3UTunerEditor: View {
         if administrationLiveTVAccessDenied(error) {
             denied = true
             seed = nil
-            draft = AdministrationEmbyM3UTunerDraft()
+            draft = AdministrationEmbyTunerDraft()
         } else if case AdministrationConfigurationError.changed = error {
             needsRefresh = true
             failure = "Tuner changed on the server"
-        } else if let tunerError = error as? AdministrationEmbyM3UTunerError {
+        } else if let tunerError = error as? AdministrationEmbyTunerError {
             if case .unconfirmed = tunerError { needsRefresh = true }
             if case .unavailable = tunerError { needsRefresh = true }
             failure = tunerError.description

@@ -2058,7 +2058,7 @@ final class ServerAdministrationTests: XCTestCase {
                 XCTAssertTrue(["success", "lost response"].contains(outcome))
                 XCTAssertEqual(remaining.map(\.id), ["other"])
                 XCTAssertEqual(remaining.first?.friendlyName, "Shared Name")
-            } catch AdministrationEmbyM3UTunerError.removalUnconfirmed {
+            } catch AdministrationEmbyTunerError.removalUnconfirmed {
                 XCTAssertTrue(["still present", "missing inventory", "malformed row", "case replacement"].contains(outcome))
             }
             let paths = await trace.paths
@@ -2120,6 +2120,128 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testEmbyHDHomeRunRetargetPreservesConfigurationIdentityAndConfirmsTheNewHardwareID() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let types = "/media/LiveTv/TunerHosts/Types"
+        let save = "/media/LiveTv/TunerHosts"
+        let original = #"{"Id":"same-config","Type":"hdhomerun","Url":"10.0.0.30","FriendlyName":"Original","DeviceId":"10000001","ImportFavoritesOnly":false,"AllowHWTranscoding":false,"TunerCount":2,"FallbackMaxStreamingBitrate":20000000,"ProviderData":{"revision":1}}"#
+        let fresh = original.replacingOccurrences(of: #""revision":1"#, with: #""revision":2"#)
+            .replacingOccurrences(of: #""TunerCount":2"#, with: #""TunerCount":4"#)
+        let returned = fresh.replacingOccurrences(of: "10.0.0.30", with: "http://10.0.0.60")
+            .replacingOccurrences(of: "Original", with: "Renamed receiver")
+            .replacingOccurrences(of: "10000001", with: "10000003")
+            .replacingOccurrences(of: #""ImportFavoritesOnly":false"#, with: #""ImportFavoritesOnly":true"#)
+            .replacingOccurrences(of: #""AllowHWTranscoding":false"#, with: #""AllowHWTranscoding":true"#)
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .emby) { request in
+            let calls = await trace.record(request)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/current"): return Self.adminPolicy
+            case ("GET", types): return Data(#"[{"Id":"hdhomerun","Name":"HD Homerun"}]"#.utf8)
+            case ("GET", config):
+                let peer = #"{"Id":"unchanged","Type":"hdhomerun","DeviceId":"10000002","FriendlyName":"Original"}"#
+                let reads = calls.filter { $0 == "GET \(config)" }.count
+                let primary = calls.contains("POST \(save)") ? returned : (reads >= 3 ? fresh : original)
+                return Data("{\"TunerHosts\":[\(primary),\(peer)]}".utf8)
+            case ("POST", save):
+                XCTAssertNil(request.url?.query)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
+                XCTAssertEqual(body["Type"] as? String, "hdhomerun")
+                XCTAssertEqual(body["Id"] as? String, "same-config")
+                XCTAssertEqual(body["DeviceId"] as? String, "10000001")
+                XCTAssertEqual(body["Url"] as? String, "http://10.0.0.60")
+                XCTAssertEqual(body["FriendlyName"] as? String, "Renamed receiver")
+                XCTAssertEqual(body["ImportFavoritesOnly"] as? Bool, true)
+                XCTAssertEqual(body["AllowHWTranscoding"] as? Bool, true)
+                XCTAssertEqual(body["TunerCount"] as? Int, 4)
+                XCTAssertEqual(body["FallbackMaxStreamingBitrate"] as? Int, 20_000_000)
+                XCTAssertEqual((body["ProviderData"] as? [String: Int])?["revision"], 2)
+                return Data(returned.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let inventory = try await client.embyTunerInventory()
+        let selected = try XCTUnwrap(inventory.first)
+        let seed = try await client.embyTunerSeed(for: selected, kind: .hdHomeRun)
+        var draft = seed.draft
+        draft.source = "http://10.0.0.60"
+        draft.friendlyName = "Renamed receiver"
+        draft.importFavoritesOnly = true
+        draft.allowHardwareTranscoding = true
+        let edited = try await client.saveEmbyTuner(draft, using: seed)
+        XCTAssertEqual(edited.id, selected.id)
+        XCTAssertEqual(edited.displaySource, "http://10.0.0.60")
+        XCTAssertEqual(edited.friendlyName, "Renamed receiver")
+        let paths = await trace.paths
+        XCTAssertEqual(paths.filter { $0.hasPrefix("POST ") }, ["POST \(save)"])
+        XCTAssertEqual(Array(paths.suffix(4)), ["GET /media/Users/current", "POST \(save)",
+                                                "GET /media/Users/current", "GET \(config)"])
+    }
+
+    func testEmbyHDHomeRunRequiresExactAdvertisedTypeAndConfirmedDeviceReadbackWithoutDuplicatePosts() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let types = "/media/LiveTv/TunerHosts/Types"
+        let save = "/media/LiveTv/TunerHosts"
+        let response = #"{"Id":"created-hd","Type":"hdhomerun","DeviceId":"10000004","Url":"10.0.0.60","FriendlyName":"New receiver","ImportFavoritesOnly":true,"AllowHWTranscoding":false}"#
+        for scenario in ["confirmed", "missing device", "device differs", "type removed", "invalid address", "revoked"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .emby) { request in
+                let requests = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/current"):
+                    if scenario == "revoked", requests.contains("GET \(types)") {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", types):
+                    if scenario == "type removed", requests.filter({ $0 == "GET \(types)" }).count > 1 {
+                        return Data(#"[{"Id":"m3u","Name":"M3U"}]"#.utf8)
+                    }
+                    return Data(#"[{"Id":"hdhomerun","Name":"HD Homerun"}]"#.utf8)
+                case ("GET", config):
+                    guard requests.contains("POST \(save)") else { return Data(#"{"TunerHosts":[]}"#.utf8) }
+                    let saved = scenario == "device differs" ? response.replacingOccurrences(of: "10000004", with: "10000006") : response
+                    return Data("{\"TunerHosts\":[\(saved)]}".utf8)
+                case ("POST", save):
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
+                    XCTAssertEqual(Set(body.keys), ["Type", "Url", "FriendlyName", "ImportFavoritesOnly", "AllowHWTranscoding"])
+                    XCTAssertEqual(body["Type"] as? String, "hdhomerun")
+                    XCTAssertEqual(body["Url"] as? String, "10.0.0.60")
+                    XCTAssertEqual(body["ImportFavoritesOnly"] as? Bool, true)
+                    XCTAssertEqual(body["AllowHWTranscoding"] as? Bool, false)
+                    return Data((scenario == "missing device" ? response.replacingOccurrences(of: "10000004", with: "") : response).utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let seed = try await client.embyTunerSeed(kind: .hdHomeRun)
+            var draft = seed.draft
+            draft.source = scenario == "invalid address" ? "http://user:secret@10.0.0.60" : "10.0.0.60"
+            draft.friendlyName = "New receiver"
+            draft.userAgent = "Unrelated hidden M3U value"
+            draft.tunerCount = "10"
+            draft.importFavoritesOnly = true
+            do {
+                let saved = try await client.saveEmbyTuner(draft, using: seed)
+                XCTAssertEqual(scenario, "confirmed")
+                XCTAssertEqual(saved.id, "created-hd")
+            } catch AdministrationEmbyTunerError.unconfirmed {
+                XCTAssertTrue(["missing device", "device differs"].contains(scenario))
+            } catch AdministrationEmbyTunerError.unavailable(let kind) {
+                XCTAssertEqual(scenario, "type removed")
+                XCTAssertEqual(kind, .hdHomeRun)
+            } catch AdministrationEmbyTunerError.invalidHDHomeRunAddress {
+                XCTAssertEqual(scenario, "invalid address")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0.hasPrefix("POST ") }.count,
+                           ["confirmed", "missing device", "device differs"].contains(scenario) ? 1 : 0)
+        }
+    }
+
+
     func testEmbyM3UCreateAppliesOnlyVerifiedFieldsAndReadsBackItsExactNewHost() async throws {
         let config = "/media/System/Configuration/livetv"
         let types = "/media/LiveTv/TunerHosts/Types"
@@ -2152,7 +2274,7 @@ final class ServerAdministrationTests: XCTestCase {
             default: throw MediaServerError.invalidResponse
             }
         }
-        let seed = try await client.embyM3UTunerSeed()
+        let seed = try await client.embyTunerSeed(kind: .m3u)
         var draft = seed.draft
         draft.source = " https://playlist.invalid/approved.m3u "
         draft.friendlyName = "Playlist"
@@ -2160,7 +2282,7 @@ final class ServerAdministrationTests: XCTestCase {
         draft.tunerCount = "3"
         draft.importFavoritesOnly = true
         draft.allowHardwareTranscoding = true
-        let newTuner = try await client.saveEmbyM3UTuner(draft, using: seed)
+        let newTuner = try await client.saveEmbyTuner(draft, using: seed)
         XCTAssertEqual(newTuner.id, "created-em")
         let tracePaths = await trace.paths
         XCTAssertEqual(tracePaths.filter { $0.hasPrefix("POST ") }, ["POST \(save)"])
@@ -2214,19 +2336,19 @@ final class ServerAdministrationTests: XCTestCase {
                 }
             }
             let inventory = try await client.embyTunerInventory()
-            let seed = try await client.embyM3UTunerSeed(for: try XCTUnwrap(inventory.first))
+            let seed = try await client.embyTunerSeed(for: try XCTUnwrap(inventory.first), kind: .m3u)
             var draft = seed.draft
             if scenario != "no edit" { draft.friendlyName = "Renamed" }
             do {
-                let confirmed = try await client.saveEmbyM3UTuner(draft, using: seed)
+                let confirmed = try await client.saveEmbyTuner(draft, using: seed)
                 XCTAssertTrue(["merge", "already applied", "no edit"].contains(scenario))
                 XCTAssertEqual(confirmed.id, "em-selected")
                 XCTAssertEqual(confirmed.friendlyName, scenario == "no edit" ? "Original" : "Renamed")
             } catch AdministrationConfigurationError.changed {
                 XCTAssertTrue(["dirty conflict", "case replacement", "case duplicate"].contains(scenario))
-            } catch AdministrationEmbyM3UTunerError.unavailable {
+            } catch AdministrationEmbyTunerError.unavailable(.m3u) {
                 XCTAssertEqual(scenario, "type disappeared")
-            } catch AdministrationEmbyM3UTunerError.unconfirmed {
+            } catch AdministrationEmbyTunerError.unconfirmed {
                 XCTAssertEqual(scenario, "wrong readback")
             }
             let calls = await trace.paths
@@ -2246,26 +2368,26 @@ final class ServerAdministrationTests: XCTestCase {
             default: throw MediaServerError.invalidResponse
             }
         }
-        let seed = try await client.embyM3UTunerSeed()
+        let seed = try await client.embyTunerSeed(kind: .m3u)
         var draft = seed.draft
         draft.source = "ftp://invalid.example/guide.m3u"
         do {
-            _ = try await client.saveEmbyM3UTuner(draft, using: seed)
+            _ = try await client.saveEmbyTuner(draft, using: seed)
             XCTFail("This tuner accepts a server file path or an HTTP(S) URL.")
-        } catch AdministrationEmbyM3UTunerError.invalidSource {}
+        } catch AdministrationEmbyTunerError.invalidSource {}
         draft.source = "/fixture/validated.m3u"
         draft.tunerCount = "-1"
         do {
-            _ = try await client.saveEmbyM3UTuner(draft, using: seed)
+            _ = try await client.saveEmbyTuner(draft, using: seed)
             XCTFail("A negative simultaneous connection limit must not reach the server.")
-        } catch AdministrationEmbyM3UTunerError.invalidCount {}
+        } catch AdministrationEmbyTunerError.invalidCount {}
         draft.tunerCount = "0"
         do {
-            _ = try await client.saveEmbyM3UTuner(draft, using: seed, isCurrent: { false })
+            _ = try await client.saveEmbyTuner(draft, using: seed, isCurrent: { false })
             XCTFail("A retired profile must not reach an Emby tuner endpoint.")
         } catch is CancellationError {}
         do {
-            _ = try await client.saveEmbyM3UTuner(draft, using: seed)
+            _ = try await client.saveEmbyTuner(draft, using: seed)
             XCTFail("A revoked administrator must not reach an Emby tuner endpoint.")
         } catch MediaServerError.http(403) {}
         let calls = await trace.paths

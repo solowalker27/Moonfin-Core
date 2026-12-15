@@ -24,7 +24,7 @@ struct AdministrationEmbyConfiguredTuner: Sendable {
         deviceID = values["DeviceId"] as? String
     }
 
-    func matchesRemovalTarget(_ other: Self) -> Bool {
+    func matchesTarget(_ other: Self) -> Bool {
         id.utf8.elementsEqual(other.id.utf8) && type == other.type && accountID == other.accountID
             && sourceIdentity == other.sourceIdentity && deviceID == other.deviceID && friendlyName == other.friendlyName
     }
@@ -172,15 +172,16 @@ struct AdministrationEmbyTunerInventoryView: View {
         let canRemove = removalFailure == nil && tuner.isM3U
             && tuners.filter { $0.id.caseInsensitiveCompare(tuner.id) == .orderedSame }.count == 1
         return Group {
-            if tuner.isM3U && removalFailure == nil {
+            if let kind = AdministrationEmbyTunerKind(rawValue: tuner.type), removalFailure == nil {
                 NavigationLink {
-                    AdministrationEmbyM3UTunerEditor(client: client, original: tuner, isCurrent: { isCurrent() }) {
+                    AdministrationEmbyTunerEditor(client: client, kind: kind, original: tuner,
+                                                  isCurrent: { isCurrent() }) {
                         revision += 1
                     }
                 } label: {
                     tunerRow(tuner)
                 }
-                .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.edit.\(tuner.id)")
+                .accessibilityIdentifier("\(kind.accessibilityPrefix).edit.\(tuner.id)")
             } else {
                 tunerRow(tuner)
             }
@@ -224,8 +225,8 @@ struct AdministrationEmbyTunerInventoryView: View {
                     state = .denied
                 } else if case AdministrationConfigurationError.changed = error {
                     removalFailure = "Tuner changed on the server"
-                } else if case AdministrationEmbyM3UTunerError.removalUnconfirmed = error {
-                    removalFailure = AdministrationEmbyM3UTunerError.removalUnconfirmed.description
+                } else if case AdministrationEmbyTunerError.removalUnconfirmed = error {
+                    removalFailure = AdministrationEmbyTunerError.removalUnconfirmed.description
                 } else {
                     removalFailure = "Could not remove tuner device"
                 }
@@ -292,13 +293,16 @@ private struct AdministrationEmbyTunerTypesView: View {
                             Text(verbatim: type.name)
                         }
                     }
-                    if types.contains(where: { $0.id == "m3u" }) {
-                        NavigationLink {
-                            AdministrationEmbyM3UTunerEditor(client: client, original: nil, isCurrent: { isCurrent() }) {}
-                        } label: {
-                            Label("Add M3U Tuner", systemImage: "plus")
+                    ForEach(AdministrationEmbyTunerKind.allCases, id: \.self) { kind in
+                        if types.contains(where: { $0.id == kind.rawValue }) {
+                            NavigationLink {
+                                AdministrationEmbyTunerEditor(client: client, kind: kind, original: nil,
+                                                              isCurrent: { isCurrent() }) {}
+                            } label: {
+                                Label { Text(kind.addTitle) } icon: { Image(systemName: "plus") }
+                            }
+                            .accessibilityIdentifier("\(kind.accessibilityPrefix).add")
                         }
-                        .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.add")
                     }
                 case .denied:
                     Label("Administrator Access Required", systemImage: "lock")
