@@ -973,7 +973,9 @@ Add `--programme-artwork --provider jellyfin` or `--programme-artwork --provider
 
 Use `--programme-image-types` instead for the Classic per-row artwork case and set `TEST_RUNNER_MOONFIN_HOME_ON_NOW_IMAGE_TYPES_URL` to the fixture URL. The optional `TEST_RUNNER_MOONFIN_HOME_ON_NOW_IMAGE_TYPES_PROVIDER=emby` selects Emby. `testClassicOnNowImageTypesAreIndependentAndKeepProviderOrder` verifies distinct bundled and standalone artwork choices, the exact own image/Backdrop request, stable card size and provider order, and zero tuning while changing the artwork setting.
 
-Use `--programme-carousel` with `TEST_RUNNER_MOONFIN_HOME_ON_NOW_CAROUSEL_URL` for the native Carousel case. Set `TEST_RUNNER_MOONFIN_HOME_ON_NOW_CAROUSEL_PROVIDER=emby` for Emby. `testOnNowCarouselSelectsOnFirstTapRefreshesAndTunesOnlyOnRepeat` checks first tap selection for a two-card viewport, independent Details, refreshed airing selection and exact explicit HLS playback. Pass `TEST_RUNNER_MOONFIN_HOME_ON_NOW_ARTWORK_STYLE=v2` with `--programme-artwork` to check the existing Modern direct-tap flow in the older artwork test.
+Use `--programme-carousel` with `TEST_RUNNER_MOONFIN_HOME_ON_NOW_CAROUSEL_URL` for the native Carousel case. Set `TEST_RUNNER_MOONFIN_HOME_ON_NOW_CAROUSEL_PROVIDER=emby` for Emby. `testOnNowCarouselSelectsOnFirstTapRefreshesAndTunesOnlyOnRepeat` checks first tap selection for a two-card viewport, independent Details, refreshed airing selection and exact explicit HLS playback.
+
+Use `--programme-image-types` with `TEST_RUNNER_MOONFIN_HOME_ON_NOW_MODERN_URL` for signed Modern verification, and `TEST_RUNNER_MOONFIN_HOME_ON_NOW_MODERN_PROVIDER=emby` for Emby. `testModernOnNowExpandsAndArmsOnlyTheExactCurrentAiring` covers portrait defaults, fixed-height expansion, authorized Thumb and indexed Backdrop, independent Details, replacement reset and repeat-tap HLS.
 
 ## Live TV Home hub
 

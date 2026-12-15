@@ -1219,10 +1219,11 @@ struct HomeView: View {
             rowStyle == .classic ? rowImageType(row) : nil
         }
         return HomeOnNowShelf(cards: cards, client: .init(session: scope.session), headingIdentifier: heading,
-                              style: rowStyle, imageType: imageType(), watching: liveTVWatch != nil) { artwork in
+                              style: rowStyle, imageType: imageType(), watching: liveTVWatch != nil) { artwork, expanded in
             let showsShelf = row == HomeLayout.onNow ? liveTVOptions.showsStandalone : liveTVOptions.showsBundledOnNow
+            let desired = expanded && rowStyle == .modern ? NativeHomeRowImageType.thumb : imageType()
             return showsShelf && liveTVLoad?.scope == scope && artwork.time.contains(.now)
-                && liveTVSnapshot?.cards.first { $0.id == artwork.programID }?.artwork(for: imageType()) == artwork
+                && liveTVSnapshot?.cards.first { $0.id == artwork.programID }?.artwork(for: desired) == artwork
         } watch: { card in
             guard scope == liveTVScope, liveTVWatch == nil, liveTVOptions.isEnabled else { return }
             liveTVWatch = .airing(.init(scope: scope, card: card))

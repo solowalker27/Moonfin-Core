@@ -2415,9 +2415,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         }
         continueAfterFailure = false
         let provider = ProcessInfo.processInfo.environment["MOONFIN_HOME_ON_NOW_ARTWORK_PROVIDER"] == "emby" ? "Emby" : "Jellyfin"
-        let style = ProcessInfo.processInfo.environment["MOONFIN_HOME_ON_NOW_ARTWORK_STYLE"] == "v2" ? "v2" : "v1"
         let app = launchHome(provider: provider, address: address,
-                             extraArguments: ["-homeRowsStyle", style, "-alwaysAuthenticateSavedProfiles", "NO",
+                             extraArguments: ["-homeRowsStyle", "v1", "-alwaysAuthenticateSavedProfiles", "NO",
                                               "-showServerMessagesButton", "NO"])
 
         func receipt() async throws -> HomeOnNowState {
@@ -2826,6 +2825,196 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(closed.programmeDetails, [])
         XCTAssertEqual(closed.invalidRequests, 0)
         XCTAssertEqual(closed.recordingWrites, 0)
+    }
+
+    @MainActor
+    func testModernOnNowExpandsAndArmsOnlyTheExactCurrentAiring() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_HOME_ON_NOW_MODERN_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authorized Modern On Now fixture.")
+        }
+        continueAfterFailure = false
+        let provider = ProcessInfo.processInfo.environment["MOONFIN_HOME_ON_NOW_MODERN_PROVIDER"] == "emby" ? "Emby" : "Jellyfin"
+        let app = launchHome(provider: provider, address: address,
+                             extraArguments: ["-homeRowsStyle", "v2", "-alwaysAuthenticateSavedProfiles", "NO",
+                                              "-showServerMessagesButton", "NO"])
+
+        func receipt() async throws -> HomeOnNowState {
+            let (data, response) = try await URLSession.shared.data(from: url.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(HomeOnNowState.self, from: data)
+        }
+
+        func waitForReceipt(_ message: String, until matches: (HomeOnNowState) -> Bool) async throws -> HomeOnNowState {
+            var state = try await receipt()
+            for _ in 0..<80 where !matches(state) {
+                try await Task.sleep(for: .milliseconds(125))
+                state = try await receipt()
+            }
+            XCTAssertTrue(matches(state), message + " \(state)")
+            return state
+        }
+
+        func expand(_ card: XCUIElement, from compact: CGRect) async throws {
+            tap(card)
+            var frame = card.frame
+            for _ in 0..<45 {
+                if frame.width > compact.width * 1.5, frame.minX >= app.frame.minX - 1, frame.maxX <= app.frame.maxX + 1 {
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(100))
+                frame = card.frame
+            }
+            XCTAssertGreaterThan(frame.width, compact.width * 1.5, card.debugDescription)
+            XCTAssertGreaterThanOrEqual(frame.minX, app.frame.minX - 1)
+            XCTAssertLessThanOrEqual(frame.maxX, app.frame.maxX + 1)
+            XCTAssertEqual(frame.height, compact.height, accuracy: 1, "Modern widens the card at a fixed artwork height.")
+            XCTAssertTrue(card.isSelected)
+        }
+
+        func assertColors(_ card: XCUIElement, colors: [[Int]]) throws {
+            var expected = 0
+            for _ in 0..<12 where expected < colors.count {
+                let rgb = try livePreviewSample(card.screenshot()).rgb
+                expected = colors.filter { color in
+                    stride(from: 0, to: rgb.count, by: 3).filter { index in
+                        zip(rgb[index..<index + 3], color).allSatisfy { abs(Int($0) - $1) <= 20 }
+                    }.count >= 5
+                }.count
+            }
+            XCTAssertEqual(expected, colors.count, "Expected the authorized expanded artwork for \(card.label).")
+        }
+
+        func capture(_ name: String) {
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        let setting = app.switches["home.row.builtin:onNow"]
+        let form = app.collectionViews.containing(.switch, identifier: "home.activity.merge").firstMatch
+        for _ in 0..<15 where !setting.isHittable {
+            if form.exists { form.swipeUp() } else { app.swipeUp() }
+        }
+        XCTAssertTrue(setting.waitForExistence(timeout: 5), app.debugDescription)
+        if app.frame.width > 600, setting.value as? String != "1" {
+            let viewport = form.exists ? form : app.collectionViews.firstMatch
+            let top = app.navigationBars["Edit Home"].frame.maxY + 14
+            let bottom = viewport.frame.maxY - 14
+            for _ in 0..<4 {
+                let switchFrame = setting.frame
+                if switchFrame.minY >= top && switchFrame.maxY <= bottom { break }
+                let above = switchFrame.minY < top
+                let from = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: above ? 0.36 : 0.58))
+                let to = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: above ? 0.58 : 0.36))
+                from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
+            }
+            XCTAssertGreaterThanOrEqual(setting.frame.minY, top, setting.debugDescription)
+            XCTAssertLessThanOrEqual(setting.frame.maxY, bottom, setting.debugDescription)
+            XCTAssertTrue(setting.wait(for: \.isEnabled, toEqual: true, timeout: 8), setting.debugDescription)
+            setting.tap()
+        }
+        for _ in 0..<3 where setting.value as? String != "1" {
+            setting.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        }
+        if setting.value as? String != "1" { capture("On Now activation control before viewport verification") }
+        XCTAssertEqual(setting.value as? String, "1", setting.debugDescription)
+        tap(app.navigationBars["Edit Home"].buttons["Done"])
+
+        let beta = app.buttons["home.onNow.program.beta-program"]
+        let alpha = app.buttons["home.onNow.program.alpha-program"]
+        XCTAssertTrue(beta.waitForExistence(timeout: 12), app.debugDescription)
+        let betaCompact = beta.frame
+        XCTAssertLessThan(betaCompact.width, betaCompact.height * 0.9, "An untouched Modern programme must be portrait.")
+        XCTAssertTrue(alpha.waitForExistence(timeout: 12), app.debugDescription)
+        let alphaCompact = alpha.frame
+        XCTAssertEqual(alphaCompact.width, betaCompact.width, accuracy: 1)
+        XCTAssertLessThan(betaCompact.minX, alphaCompact.minX)
+        XCTAssertLessThanOrEqual(alphaCompact.maxX, app.frame.maxX)
+        XCTAssertFalse(app.descendants(matching: .any)["home.carousel.home.onNow.standalone"].exists)
+        _ = try await waitForReceipt("Modern loads both exact owned portraits before selection.") {
+            Set($0.artworkTypes ?? []) == ["alpha-program:Primary", "beta-program:Primary"]
+        }
+
+        try await expand(beta, from: betaCompact)
+        let first = try await waitForReceipt("The selected Beta uses its exact first indexed Backdrop.") {
+            $0.artworkTypes?.contains("beta-program:Backdrop/0") == true
+        }
+        XCTAssertTrue(first.lifecycle.isEmpty)
+        XCTAssertTrue(first.scheduleChecks.isEmpty)
+        try assertColors(beta, colors: [[31, 194, 201], [63, 182, 92], [153, 38, 173], [196, 97, 25]])
+        capture("First Modern tap widens the selected programme without tuning")
+
+        let frame = app.frame
+        let centreY = (beta.frame.minY + beta.frame.height * 0.35 - frame.minY) / frame.height
+        let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.87, dy: centreY))
+        let left = app.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: centreY))
+        for _ in 0..<3 {
+            if alpha.exists, alpha.isHittable, alpha.frame.maxX <= frame.maxX { break }
+            right.press(forDuration: 0.05, thenDragTo: left)
+        }
+        try await expand(alpha, from: alphaCompact)
+        let second = try await waitForReceipt("The selected Alpha uses its exact own Thumb.") {
+            $0.artworkTypes?.contains("alpha-program:Thumb") == true
+        }
+        XCTAssertTrue(second.lifecycle.isEmpty)
+        XCTAssertTrue(second.scheduleChecks.isEmpty)
+        try assertColors(alpha, colors: [[49, 106, 212], [58, 220, 164], [95, 44, 157], [171, 79, 27]])
+        capture("Modern selection moves to the second programme and its own Thumb")
+
+        alpha.press(forDuration: 0.8)
+        tap(app.buttons["Details"])
+        let details = app.navigationBars["Alpha Program"]
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["home.onNow.watch"].exists)
+        let detailReceipt = try await receipt()
+        XCTAssertTrue(detailReceipt.lifecycle.isEmpty)
+        XCTAssertTrue(detailReceipt.scheduleChecks.isEmpty)
+
+        var change = URLRequest(url: url.appending(path: "fixture/change-airing"))
+        change.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: change)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        tap(details.buttons["BackButton"])
+
+        let replacement = app.buttons["home.onNow.program.alpha-replacement"]
+        XCTAssertTrue(replacement.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(alpha.exists)
+        XCTAssertFalse(replacement.isSelected)
+        XCTAssertEqual(replacement.frame.width, alphaCompact.width, accuracy: 1)
+        _ = try await waitForReceipt("The changed airing starts again with its own Primary.") {
+            $0.artworkTypes?.contains("alpha-replacement:Primary") == true
+        }
+        try await expand(replacement, from: alphaCompact)
+        let armed = try await waitForReceipt("The changed airing needs its own first tap and authorized artwork.") {
+            $0.artworkTypes?.contains("alpha-replacement:Thumb") == true
+        }
+        XCTAssertTrue(armed.lifecycle.isEmpty)
+        XCTAssertTrue(armed.scheduleChecks.isEmpty)
+        XCTAssertGreaterThan(armed.recommendations, second.recommendations)
+
+        tap(replacement)
+        let close = app.buttons["playback-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 15), app.debugDescription)
+        let playing = try await waitForReceipt("Only a repeated tap on this airing tunes Alpha.") {
+            $0.lifecycle == ["prepare:alpha", "start:alpha"] && ($0.segments["alpha"] ?? 0) > 0
+        }
+        XCTAssertEqual(playing.scheduleChecks, ["alpha"])
+        XCTAssertEqual(playing.segments["beta"], 0)
+        tap(close)
+        let closed = try await waitForReceipt("The selected tuner must close normally.") { $0.lifecycle.last == "close:alpha" }
+        XCTAssertEqual(closed.lifecycle, ["prepare:alpha", "start:alpha", "stop:alpha", "close:alpha"])
+        XCTAssertEqual(Set(closed.artworkTypes ?? []), ["alpha-program:Primary", "alpha-program:Thumb",
+            "beta-program:Primary", "beta-program:Backdrop/0", "alpha-replacement:Primary", "alpha-replacement:Thumb"])
+        XCTAssertEqual(closed.programmeDetails, [])
+        XCTAssertEqual(closed.invalidRequests, 0)
+        XCTAssertEqual(closed.recordingWrites, 0)
+        XCTAssertTrue(replacement.waitForExistence(timeout: 10))
+        XCTAssertFalse(replacement.isSelected)
+        XCTAssertEqual(replacement.frame.width, alphaCompact.width, accuracy: 1)
     }
 
     private struct HomeOnNowState: Decodable {

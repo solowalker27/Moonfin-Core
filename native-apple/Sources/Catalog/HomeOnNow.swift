@@ -135,7 +135,7 @@ struct HomeOnNowShelf: View {
     let style: NativeHomeRowsStyle
     let imageType: NativeHomeRowImageType?
     let watching: Bool
-    let authorizesArtwork: (HomeOnNow.Artwork) -> Bool
+    let authorizesArtwork: (HomeOnNow.Artwork, Bool) -> Bool
     let watch: (HomeOnNow.Card) -> Void
     let showDetails: (HomeOnNow.Card) -> Void
 
@@ -156,6 +156,11 @@ struct HomeOnNowShelf: View {
                 .padding(.horizontal, CatalogLayout.inset)
             if style == .carousel {
                 carousel
+            } else if usesModernTouchLayout {
+                HomeOnNowModernRow(cards: cards, expandedID: selectedCard?.id,
+                                   widthScale: style.presentation(prefersWide: false, isAudio: false).widthScale) { card, height in
+                    cardButton(card, height: height)
+                }
             } else {
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
@@ -211,12 +216,25 @@ struct HomeOnNowShelf: View {
             }
     }
 
-    private var selectionRequiresTap: Bool {
+    private var usesModernTouchLayout: Bool {
         #if os(iOS)
-        style == .carousel
+        style == .modern
         #else
         false
         #endif
+    }
+
+    private var selectionRequiresTap: Bool {
+        #if os(iOS)
+        style == .carousel || usesModernTouchLayout
+        #else
+        false
+        #endif
+    }
+
+    private func artworkIsCurrent(_ artwork: HomeOnNow.Artwork, for card: HomeOnNow.Card) -> Bool {
+        let expanded = usesModernTouchLayout && selectedCard?.id == card.id
+        return card.artwork(for: expanded ? .thumb : imageType) == artwork && authorizesArtwork(artwork, expanded)
     }
 
     private func activate(_ card: HomeOnNow.Card) {
@@ -226,6 +244,7 @@ struct HomeOnNowShelf: View {
                 selection = airing
                 return
             }
+            if usesModernTouchLayout { selection = nil }
         }
         watch(card)
     }
@@ -233,10 +252,11 @@ struct HomeOnNowShelf: View {
     private func tile(_ card: HomeOnNow.Card, height: CGFloat, selected: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             let logo = client.channelArtwork(card.channel)
+            let desired = usesModernTouchLayout && selected ? NativeHomeRowImageType.thumb : imageType
             Group {
-                if let artwork = card.artwork(for: imageType), authorizesArtwork(artwork) {
+                if let artwork = card.artwork(for: desired), artworkIsCurrent(artwork, for: card) {
                     HomeOnNowArtworkView(client: client, artwork: artwork, logo: logo, height: height) {
-                        authorizesArtwork(artwork)
+                        artworkIsCurrent(artwork, for: card)
                     }
                     .id(artwork)
                 } else {
@@ -258,6 +278,46 @@ struct HomeOnNowShelf: View {
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct HomeOnNowModernRow<Tile: View>: View {
+    let cards: [HomeOnNow.Card]
+    let expandedID: String?
+    let widthScale: CGFloat
+    @ViewBuilder let tile: (HomeOnNow.Card, CGFloat) -> Tile
+
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var viewportWidth: CGFloat = 0
+
+    var body: some View {
+        let posterWidth = CatalogLayout.posterWidth(sizeClass) * widthScale
+        let height = posterWidth * 3 / 2
+        let available = max(posterWidth, viewportWidth - 2 * CatalogLayout.inset)
+        let landscapeWidth = min(height * 16 / 9, available)
+        let animation: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.22)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
+                    ForEach(cards) { card in
+                        tile(card, height)
+                            .frame(width: card.id == expandedID ? landscapeWidth : posterWidth, alignment: .leading)
+                            .id(card.id)
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.horizontal, CatalogLayout.inset)
+                .animation(animation, value: expandedID)
+            }
+            .scrollIndicators(.hidden)
+            .scrollTargetBehavior(.viewAligned)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
+            .onChange(of: expandedID) { _, id in
+                guard let id else { return }
+                withAnimation(animation) { proxy.scrollTo(id, anchor: .center) }
+            }
+        }
     }
 }
 
