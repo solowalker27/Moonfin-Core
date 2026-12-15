@@ -141,7 +141,7 @@ struct AdministrationLibraryBackdropSettings: Sendable {
     }
 }
 
-enum AdministrationMovieImageType: String, CaseIterable, Identifiable, Sendable {
+enum AdministrationLibraryImageType: String, CaseIterable, Identifiable, Sendable {
     case primary = "Primary"
     case art = "Art"
     case banner = "Banner"
@@ -152,7 +152,7 @@ enum AdministrationMovieImageType: String, CaseIterable, Identifiable, Sendable 
     var id: Self { self }
 }
 
-struct AdministrationMovieImageTypeSettings: Sendable {
+struct AdministrationLibraryImageTypeSettings: Sendable {
     enum Row: Equatable, Sendable {
         case configured(Bool)
         case inherited(Bool)
@@ -160,18 +160,20 @@ struct AdministrationMovieImageTypeSettings: Sendable {
     }
 
     let library: AdministrationLibrary
-    let rows: [AdministrationMovieImageType: Row]
+    let rows: [AdministrationLibraryImageType: Row]
+    fileprivate let scope: AdministrationLibraryDownloaderScope
     fileprivate let accountID: String
-    fileprivate let limits: [AdministrationMovieImageType: Data]
+    fileprivate let limits: [AdministrationLibraryImageType: Data]
 
-    fileprivate init(_ library: AdministrationLibrary, accountID: String, movie: AdministrationLibraryTypeOptions,
-                     catalog: [String: Any], advertised: [AdministrationMovieImageType]) {
+    fileprivate init(_ library: AdministrationLibrary, scope: AdministrationLibraryDownloaderScope, accountID: String,
+                     typeOptions: AdministrationLibraryTypeOptions, catalog: [String: Any], advertised: [AdministrationLibraryImageType]) {
         self.library = library
+        self.scope = scope
         self.accountID = accountID
-        var rows: [AdministrationMovieImageType: Row] = [:]
-        var limits: [AdministrationMovieImageType: Data] = [:]
+        var rows: [AdministrationLibraryImageType: Row] = [:]
+        var limits: [AdministrationLibraryImageType: Data] = [:]
         for type in advertised {
-            guard let row = try? AdministrationLibraryTypeOptions(type: type.rawValue, arrayKey: "ImageOptions", in: movie.options) else {
+            guard let row = try? AdministrationLibraryTypeOptions(type: type.rawValue, arrayKey: "ImageOptions", in: typeOptions.options) else {
                 rows[type] = .unavailable
                 continue
             }
@@ -686,21 +688,22 @@ extension ServerAdministrationClient {
         }
     }
 
-    func movieImageTypeSettings(for library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
-        -> AdministrationMovieImageTypeSettings {
-        guard downloaderScope(for: library) == .movie else { throw AdministrationConfigurationError.unsupported }
+    func libraryImageTypeSettings(for library: AdministrationLibrary, scope: AdministrationLibraryDownloaderScope,
+                                  isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryImageTypeSettings {
+        guard downloaderScope(for: library) == scope else { throw AdministrationConfigurationError.unsupported }
         let document = try await readLibraryOptionsDocument(for: library, isCurrent: isCurrent)
-        let movie = try AdministrationLibraryTypeOptions(.movie, in: document.options)
-        let catalog = try await libraryImageOptionsCatalog(.movie, isCurrent: isCurrent)
-        let advertised = Self.advertisedMovieImageTypes(catalog.types)
+        let typeOptions = try AdministrationLibraryTypeOptions(scope, in: document.options)
+        let catalog = try await libraryImageOptionsCatalog(scope, isCurrent: isCurrent)
+        let advertised = Self.advertisedImageTypes(catalog.types)
         guard !advertised.isEmpty else { throw AdministrationConfigurationError.unsupported }
-        return AdministrationMovieImageTypeSettings(document.library, accountID: currentAccountID, movie: movie,
+        return AdministrationLibraryImageTypeSettings(document.library, scope: scope, accountID: currentAccountID, typeOptions: typeOptions,
                                                     catalog: catalog.row, advertised: advertised)
     }
 
-    func saveMovieImageTypeSettings(_ selections: [AdministrationMovieImageType: Bool], from previous: AdministrationMovieImageTypeSettings,
-                                    isCurrent: @escaping CurrentScope) async throws -> AdministrationMovieImageTypeSettings {
-        guard downloaderScope(for: previous.library) == .movie,
+    func saveLibraryImageTypeSettings(_ selections: [AdministrationLibraryImageType: Bool], from previous: AdministrationLibraryImageTypeSettings,
+                                    isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryImageTypeSettings {
+        let scope = previous.scope
+        guard downloaderScope(for: previous.library) == scope,
               selections.keys.allSatisfy({ previous.limits[$0] != nil }) else {
             throw AdministrationConfigurationError.unsupported
         }
@@ -710,50 +713,50 @@ extension ServerAdministrationClient {
 
         let catalog: (row: [String: Any], types: [String])
         do {
-            catalog = try await libraryImageOptionsCatalog(.movie, isCurrent: isCurrent)
+            catalog = try await libraryImageOptionsCatalog(scope, isCurrent: isCurrent)
         } catch AdministrationConfigurationError.unsupported {
             throw AdministrationConfigurationError.changed
         }
-        let advertised = Self.advertisedMovieImageTypes(catalog.types)
+        let advertised = Self.advertisedImageTypes(catalog.types)
         guard edits.keys.allSatisfy({ advertised.contains($0) }) else { throw AdministrationConfigurationError.changed }
         let current = try await readLibraryOptionsDocument(for: previous.library, isCurrent: isCurrent)
-        var movie = try AdministrationLibraryTypeOptions(.movie, in: current.options)
-        let settings = AdministrationMovieImageTypeSettings(current.library, accountID: currentAccountID, movie: movie,
+        var typeOptions = try AdministrationLibraryTypeOptions(scope, in: current.options)
+        let settings = AdministrationLibraryImageTypeSettings(current.library, scope: scope, accountID: currentAccountID, typeOptions: typeOptions,
                                                             catalog: catalog.row, advertised: advertised)
         guard edits.keys.allSatisfy({ settings.limits[$0] != nil }) else { throw AdministrationConfigurationError.changed }
         var changed = false
         for (type, enabled) in edits {
-            var row = try AdministrationLibraryTypeOptions(type: type.rawValue, arrayKey: "ImageOptions", in: movie.options)
+            var row = try AdministrationLibraryTypeOptions(type: type.rawValue, arrayKey: "ImageOptions", in: typeOptions.options)
             guard let limit = previous.limits[type] else { throw AdministrationConfigurationError.unsupported }
             let baseline: [AdministrationLibraryImageOptionField: Data] = [.limit: limit]
             if try AdministrationConfigurationDocument.merge([.limit: .integer(enabled ? 1 : 0)], baseline: baseline, into: &row.options) {
-                movie.options["ImageOptions"] = try row.replacingStoredRow()
+                typeOptions.options["ImageOptions"] = try row.replacingStoredRow()
                 changed = true
             }
         }
         guard changed else { return settings }
         var options = current.options
-        options["TypeOptions"] = try movie.replacingStoredRow()
+        options["TypeOptions"] = try typeOptions.replacingStoredRow()
         try await submitLibraryOptions(options, for: current.library, isCurrent: isCurrent)
         do {
             let document = try await readLibraryOptionsDocument(for: current.library, isCurrent: isCurrent)
-            let movie = try AdministrationLibraryTypeOptions(.movie, in: document.options)
-            let confirmed = AdministrationMovieImageTypeSettings(document.library, accountID: currentAccountID, movie: movie,
+            let typeOptions = try AdministrationLibraryTypeOptions(scope, in: document.options)
+            let confirmed = AdministrationLibraryImageTypeSettings(document.library, scope: scope, accountID: currentAccountID, typeOptions: typeOptions,
                                                                  catalog: catalog.row, advertised: advertised)
             guard edits.allSatisfy({ AdministrationLibraryImageOptionField.number(confirmed.limits[$0.key]) == ($0.value ? 1 : 0) }) else {
-                throw AdministrationLibraryError.movieImageTypesUnconfirmed
+                throw AdministrationLibraryError.imageTypesUnconfirmed
             }
             return confirmed
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             if administrationLiveTVAccessDenied(error) { throw error }
-            throw AdministrationLibraryError.movieImageTypesUnconfirmed
+            throw AdministrationLibraryError.imageTypesUnconfirmed
         }
     }
 
-    private static func advertisedMovieImageTypes(_ types: [String]) -> [AdministrationMovieImageType] {
-        AdministrationMovieImageType.allCases.filter { type in
+    private static func advertisedImageTypes(_ types: [String]) -> [AdministrationLibraryImageType] {
+        AdministrationLibraryImageType.allCases.filter { type in
             types.contains(where: { $0.utf8.elementsEqual(type.rawValue.utf8) })
         }
     }
@@ -1177,7 +1180,7 @@ enum AdministrationLibraryError: LocalizedError {
     case metadataOptionsUnconfirmed
     case libraryDownloadersUnconfirmed
     case backdropSettingsUnconfirmed
-    case movieImageTypesUnconfirmed
+    case imageTypesUnconfirmed
     case scanUnavailable
 
     var errorDescription: String? {
@@ -1193,7 +1196,7 @@ enum AdministrationLibraryError: LocalizedError {
         case .metadataOptionsUnconfirmed: "The server did not confirm the library metadata settings."
         case .libraryDownloadersUnconfirmed: "The server did not confirm the library downloaders."
         case .backdropSettingsUnconfirmed: "The server did not confirm the backdrop settings."
-        case .movieImageTypesUnconfirmed: "The server did not confirm the movie image types."
+        case .imageTypesUnconfirmed: "The server did not confirm the image types."
         case .scanUnavailable: "The server did not provide a library scan task."
         }
     }

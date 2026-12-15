@@ -822,8 +822,8 @@ private struct AdministrationLibraryMetadataView: View {
     }
 }
 
-private struct AdministrationMovieImageTypesView: View {
-    private typealias ImageType = AdministrationMovieImageType
+private struct AdministrationLibraryImageTypesView: View {
+    private typealias ImageType = AdministrationLibraryImageType
 
     private enum Issue {
         case permission, changed, unconfirmed, unavailable, failed
@@ -832,33 +832,39 @@ private struct AdministrationMovieImageTypesView: View {
             if administrationLiveTVAccessDenied(error) { self = .permission }
             else if case AdministrationConfigurationError.changed = error { self = .changed }
             else if case AdministrationLibraryError.libraryChanged = error { self = .changed }
-            else if case AdministrationLibraryError.movieImageTypesUnconfirmed = error { self = .unconfirmed }
+            else if case AdministrationLibraryError.imageTypesUnconfirmed = error { self = .unconfirmed }
             else if case AdministrationConfigurationError.unsupported = error { self = .unavailable }
             else { self = .failed }
         }
 
-        var title: LocalizedStringResource {
-            switch self {
+        func title(for scope: AdministrationLibraryDownloaderScope) -> LocalizedStringResource {
+            let series = scope == .series
+            return switch self {
             case .permission: "Administrator Access Required"
-            case .changed: "Movie Image Types Changed on the Server"
-            case .unconfirmed: "The server did not confirm the movie image types."
-            case .unavailable: "Movie Image Types Are Unavailable"
-            case .failed: "Couldn’t Load Movie Image Types"
+            case .changed: series ? "Series Image Types Changed on the Server" : "Movie Image Types Changed on the Server"
+            case .unconfirmed: series ? "The server did not confirm the series image types." : "The server did not confirm the movie image types."
+            case .unavailable: series ? "Series Image Types Are Unavailable" : "Movie Image Types Are Unavailable"
+            case .failed: series ? "Couldn’t Load Series Image Types" : "Couldn’t Load Movie Image Types"
             }
         }
     }
 
     let client: ServerAdministrationClient
     let library: AdministrationLibrary
+    let scope: AdministrationLibraryDownloaderScope
     let isCurrent: ServerAdministrationClient.CurrentScope
     let updated: (AdministrationLibrary) -> Void
 
-    @State private var original: AdministrationMovieImageTypeSettings?
+    @State private var original: AdministrationLibraryImageTypeSettings?
     @State private var draft: [ImageType: Bool] = [:]
     @State private var saved = false
     @State private var issue: Issue?
     @State private var revision = 0
     @State private var saving: Task<Void, Never>?
+
+    private var title: LocalizedStringResource {
+        scope == .series ? "Series Image Types" : "Movie Image Types"
+    }
 
     var body: some View {
         Form {
@@ -867,13 +873,20 @@ private struct AdministrationMovieImageTypesView: View {
             } else {
                 if let issue {
                     Section {
-                        Label(issue.title, systemImage: issue == .permission ? "lock" : "exclamationmark.triangle")
+                        Label {
+                            Text(issue.title(for: scope))
+                        } icon: {
+                            Image(systemName: issue == .permission ? "lock" : "exclamationmark.triangle")
+                        }
                         if issue != .permission {
                             Button("Reload Settings") { revision += 1 }
                         }
                     }
                 }
-                if saved && draft.isEmpty { Label("Movie Image Types Saved", systemImage: "checkmark.circle") }
+                if saved && draft.isEmpty {
+                    if scope == .series { Label("Series Image Types Saved", systemImage: "checkmark.circle") }
+                    else { Label("Movie Image Types Saved", systemImage: "checkmark.circle") }
+                }
                 if let original, issue != .permission {
                     Section {
                         ForEach(ImageType.allCases) { type in
@@ -898,7 +911,7 @@ private struct AdministrationMovieImageTypesView: View {
                 }
             }
         }
-        .navigationTitle("Movie Image Types")
+        .navigationTitle(Text(title))
         .toolbar {
             if original != nil, isCurrent(), issue != .permission {
                 ToolbarItem(placement: .confirmationAction) {
@@ -913,7 +926,7 @@ private struct AdministrationMovieImageTypesView: View {
     }
 
     @ViewBuilder
-    private func imageRow(_ type: ImageType, row: AdministrationMovieImageTypeSettings.Row) -> some View {
+    private func imageRow(_ type: ImageType, row: AdministrationLibraryImageTypeSettings.Row) -> some View {
         let identifier = "admin.library.imageTypes.\(type.rawValue)"
         switch row {
         case .configured(let enabled):
@@ -950,7 +963,7 @@ private struct AdministrationMovieImageTypesView: View {
         draft = [:]
         saved = false
         do {
-            let loaded = try await client.movieImageTypeSettings(for: library, isCurrent: isCurrent)
+            let loaded = try await client.libraryImageTypeSettings(for: library, scope: scope, isCurrent: isCurrent)
             guard !Task.isCancelled, isCurrent() else { return }
             original = loaded
             updated(loaded.library)
@@ -968,7 +981,7 @@ private struct AdministrationMovieImageTypesView: View {
         saving = Task {
             defer { saving = nil }
             do {
-                let confirmed = try await client.saveMovieImageTypeSettings(changes, from: original, isCurrent: isCurrent)
+                let confirmed = try await client.saveLibraryImageTypeSettings(changes, from: original, isCurrent: isCurrent)
                 guard !Task.isCancelled, isCurrent() else { return }
                 self.original = confirmed
                 draft = [:]
@@ -1363,11 +1376,9 @@ private struct AdministrationLibraryDownloadersView: View {
                         }
                         .disabled(hasEdits || saving != nil || issue != nil)
                         .accessibilityIdentifier("admin.library.backdrops")
-                    }
-                    if kind == .artwork && scope == .movie {
                         NavigationLink {
-                            AdministrationMovieImageTypesView(client: client, library: original.library,
-                                                               isCurrent: { [isCurrent] in isCurrent() }, updated: updated)
+                            AdministrationLibraryImageTypesView(client: client, library: original.library, scope: scope,
+                                                                 isCurrent: { [isCurrent] in isCurrent() }, updated: updated)
                         } label: {
                             Label("Image Types", systemImage: "photo.stack")
                         }
