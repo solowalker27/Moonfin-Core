@@ -293,7 +293,12 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try await verifyStockPlexEpisodePicker(fixture: "MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_OFF_URL", selectsPrimaryOff: true)
     }
 
-    private func verifyStockPlexEpisodePicker(fixture name: String, selectsPrimaryOff: Bool = false) async throws {
+    func testStockPlexEpisodePickerRendersTheChosenSRTOnTheReplacementFile() async throws {
+        try await verifyStockPlexEpisodePicker(fixture: "MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_CARRY_URL", selectsNamedCaption: true)
+    }
+
+    private func verifyStockPlexEpisodePicker(fixture name: String, selectsPrimaryOff: Bool = false,
+                                             selectsNamedCaption: Bool = false) async throws {
         let address = try fixture(name)
         func stockState() async throws -> StockPlexEpisodeAudio {
             let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
@@ -339,6 +344,16 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             tap(off)
             expectValue("Off", on: subtitles)
             XCTAssertTrue(visibleCue.waitForNonExistence(timeout: 5))
+        } else if selectsNamedCaption {
+            let visibleCue = app.staticTexts["playback.subtitleText"]
+            XCTAssertTrue(visibleCue.waitForExistence(timeout: 8))
+            XCTAssertEqual(visibleCue.label, try XCTUnwrap(first.cue))
+            let chosen = try XCTUnwrap(first.alternates?.first { !$0.forced })
+            let choice = app.buttons[chosen.title].firstMatch
+            openPlayerControl(subtitles, revealing: choice, in: app)
+            tap(choice)
+            expectValue(chosen.title, on: subtitles)
+            expectCaption(try XCTUnwrap(chosen.cue), in: app)
         }
 
         openEpisodesSheet(in: app)
@@ -368,6 +383,13 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists)
             let firstCaption = try XCTUnwrap(first.caption)
             XCTAssertEqual(Set(current.events.filter { $0.event == "caption" }.map(\.item)), [firstCaption])
+        } else if selectsNamedCaption {
+            let chosen = try XCTUnwrap(second.alternates?.first { !$0.forced })
+            expectCaption(try XCTUnwrap(chosen.cue), in: app)
+            expectValue(chosen.title, on: subtitles)
+            current = try await stockState()
+            XCTAssertEqual(current.events.filter { $0.event == "caption" }.map(\.item),
+                           [try XCTUnwrap(first.caption), try XCTUnwrap(first.alternates?.first { !$0.forced }).route, chosen.route])
         }
         XCTAssertFalse(current.events.contains { $0.event == "preference-write" })
         tap(app.buttons["playback-close"])
@@ -375,11 +397,19 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
 
     private struct StockPlexEpisodeAudio: Decodable {
         struct Episode: Decodable {
+            struct Caption: Decodable {
+                let route: String
+                let title: String
+                let forced: Bool
+                let cue: String?
+            }
+
             let id: String
             let season: String
             let part: String
             let caption: String?
             let cue: String?
+            let alternates: [Caption]?
         }
 
         struct Event: Decodable {
@@ -1066,6 +1096,12 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             if destination.waitForExistence(timeout: 2) { break }
         }
         XCTAssertTrue(destination.exists, app.debugDescription)
+    }
+
+    private func expectCaption(_ cue: String, in app: XCUIApplication) {
+        let caption = app.staticTexts["playback.subtitleText"]
+        let rendered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", cue), object: caption)
+        XCTAssertEqual(XCTWaiter.wait(for: [rendered], timeout: 8), .completed, caption.debugDescription)
     }
 
     private func expectValue(_ value: String, on button: XCUIElement) {

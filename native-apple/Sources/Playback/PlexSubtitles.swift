@@ -173,7 +173,8 @@ struct PlexSubtitleStream: Decodable {
             trackIdentity = nil
         }
         if let key, let format, let id = Self.integer(.index, in: fields) ?? serverID, id >= 0 {
-            track = PlaybackSubtitleTrack(id: id, title: label ?? "Subtitle \(id)", plexSource: PlexSubtitleSource(path: key, format: format))
+            track = PlaybackSubtitleTrack(id: id, title: label ?? "Subtitle \(id)",
+                                          plexSource: PlexSubtitleSource(path: key, format: format), episodeIdentity: trackIdentity)
         } else {
             track = nil
         }
@@ -229,6 +230,22 @@ struct PlexSubtitleStream: Decodable {
         return track
     }
 
+    static func verifiedEpisodeSRT(id: Int, in streams: [PlexSubtitleStream]) -> PlaybackSubtitleTrack? {
+        guard let track = preplayTrack(id: id, streams: streams), track.plexSource?.format == .subrip,
+              track.episodeIdentity != nil else { return nil }
+        return track
+    }
+
+    static func matchingEpisodeSRT(_ identity: PlaybackEpisodeTrackIdentity, in streams: [PlexSubtitleStream]) -> PlaybackSubtitleTrack? {
+        let candidates = streams.indices.compactMap { index -> (id: Int, track: PlaybackEpisodeTrackIdentity)? in
+            guard let track = streams[index].track, track.plexSource?.format == .subrip,
+                  let identity = track.episodeIdentity else { return nil }
+            return (index, identity)
+        }
+        guard let index = identity.match(in: candidates), let id = streams[index].serverID else { return nil }
+        return verifiedEpisodeSRT(id: id, in: streams)
+    }
+
     static func externalTracks(_ streams: [PlexSubtitleStream], baseURL: URL) -> [PlaybackSubtitleTrack] {
         var seen = Set<Int>()
         return streams.compactMap(\.track).filter { track in
@@ -257,7 +274,7 @@ struct PlexSubtitleClient {
         return try await PlaybackSubtitleCues.sidecar(transport(request), format: source.format, offset: partOffset)
     }
 
-    static func loadSplitSidecarBytes(_ request: URLRequest) async throws -> Data {
+    static func loadVerifiedSidecarBytes(_ request: URLRequest) async throws -> Data {
         let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
         guard (200..<300).contains(response.statusCode) else { throw MediaServerError.http(response.statusCode) }
         return try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,

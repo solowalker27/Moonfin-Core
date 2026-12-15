@@ -20,6 +20,7 @@ IMAGE = "sha256:a19e49b18432058b13fef630ae2d42357da3b82f03db692246c236323c35cd95
 TITLE = "Moonfin Plex Episode Fixture"
 TEST_TOKEN = "stock-plex-synthetic-viewer"
 EPISODE_CUES = {1: "Default caption from the original episode", 2: "Default caption from the picked episode"}
+CHOSEN_CUES = {1: "Chosen Japanese caption from the original episode", 2: "Chosen Japanese caption from the picked episode"}
 
 
 def command(*arguments):
@@ -71,6 +72,7 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
         route = urlsplit(self.path)
         query = parse_qs(route.query)
         is_caption = any(episode.get("caption") == route.path
+                         or any(track["route"] == route.path for track in episode.get("alternates", []))
                          for episode in (self.server.episode_tracks or {}).get("episodes", []))
         if not (route.path == "/:/timeline" or route.path.startswith(("/library/sections", "/library/metadata/", "/library/parts/"))
                 or (is_caption and self.server.episode_tracks)):
@@ -82,6 +84,9 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
             return
         if is_caption and self.command == "GET":
             self.record("caption", route.path)
+            if route.path == self.server.unavailable_caption:
+                self.send_error(404)
+                return
         query.pop("X-Plex-Token", None)
         forwarded = self.server.upstream + route.path + "?" + urlencode(query, doseq=True)
         media_request = "/parts/" in route.path or is_caption
@@ -126,7 +131,7 @@ def create_episode_audio(output, color, tracks):
     command(*arguments, str(output))
 
 
-def select_fixture_caption(upstream, episode, part):
+def fixture_captions(upstream, episode, part, season, carry_mode=None):
     def streams(current):
         return [row for row in current.get("Stream", []) if row.get("streamType") == 3
                 and re.fullmatch(r"/library/streams/\d+(?:\.srt)?", row.get("key") or "")
@@ -136,22 +141,38 @@ def select_fixture_caption(upstream, episode, part):
         detail = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
         return detail["Media"][0]["Part"][0]
 
+    def group(captions, language, forced=False):
+        return [track for track in captions if track.get("languageCode") in language
+                and bool(track.get("forced")) == forced]
+
+    full_count = 2 if season == 2 and carry_mode == "ambiguous" else int(carry_mode is not None)
+    forced_count = int(season == 2 and carry_mode is not None)
     for _ in range(18):
         captions = streams(part)
-        if len(captions) == 1:
+        defaults = group(captions, {"eng", "en"})
+        full = group(captions, {"jpn", "ja"})
+        forced = group(captions, {"jpn", "ja"}, forced=True)
+        if len(defaults) == 1 and len(full) == full_count and len(forced) == forced_count:
             break
         time.sleep(0.4)
         part = read_part()
     else:
-        raise RuntimeError("Plex did not index one external synthetic SRT on the exact fixture file.")
-    caption = captions[0]
+        indexed = [(row.get("languageCode"), row.get("forced"), row.get("displayTitle")) for row in captions]
+        raise RuntimeError(f"Unexpected stock SRT metadata on fixture file {part['id']}: {indexed}")
+    caption = defaults[0]
     query = urlencode({"subtitleStreamID": caption["id"], "allParts": "0"})
     upstream(f"/library/parts/{part['id']}?{query}", "PUT")
     fresh = read_part()
     accepted = [row for row in streams(fresh) if row.get("selected") is True or row.get("selected") == 1]
     if fresh["id"] != part["id"] or len(accepted) != 1 or accepted[0]["id"] != caption["id"]:
         raise RuntimeError("Plex did not confirm the synthetic file's default subtitle.")
-    return caption["key"]
+    alternates = [{"route": row["key"], "title": row["displayTitle"], "forced": bool(row.get("forced"))}
+                  for row in full + forced]
+    if len(full) == 1:
+        alternates[0]["cue"] = CHOSEN_CUES[season]
+    if full_count == 2 and full[0]["displayTitle"] != full[1]["displayTitle"]:
+        raise RuntimeError("The stock ambiguous SRT options must have indistinguishable titles.")
+    return {"caption": caption["key"], "cue": EPISODE_CUES[season], "alternates": alternates}
 
 
 def main():
@@ -166,8 +187,10 @@ def main():
     tracks.add_argument("--carry-audio", action="store_true", help="Generate reordered languages and distinct audio tones.")
     tracks.add_argument("--ambiguous-audio", action="store_true", help="Give the destination two indistinguishably named Japanese choices.")
     tracks.add_argument("--subtitle-off", action="store_true", help="Seed an approved SRT default on both stock episodes.")
+    tracks.add_argument("--carry-subtitles", choices=("chosen", "ambiguous", "unavailable"),
+                        help="Generate explicit Japanese SRT choices alongside the saved English defaults.")
     args = parser.parse_args()
-    uses_episode_tracks = args.carry_audio or args.ambiguous_audio or args.subtitle_off
+    uses_episode_tracks = args.carry_audio or args.ambiguous_audio or args.subtitle_off or args.carry_subtitles
     with tempfile.TemporaryDirectory(prefix="moonfin-plex-episode-stock-") as temp:
         root = Path(temp)
         config = root / "config"
@@ -187,8 +210,17 @@ def main():
                 if args.ambiguous_audio and season == 2:
                     tracks.append(("jpn", 1100))
                 create_episode_audio(output, color, tracks)
-                if args.subtitle_off:
-                    output.with_suffix(".en.srt").write_text(f"1\n00:00:00,100 --> 00:01:58,000\n{EPISODE_CUES[season]}\n")
+                captions = {}
+                if args.subtitle_off or args.carry_subtitles:
+                    captions["en"] = EPISODE_CUES[season]
+                if args.carry_subtitles:
+                    captions["ja"] = CHOSEN_CUES[season]
+                    if season == 2:
+                        captions["ja.forced"] = "Forced Japanese caption from the picked episode"
+                        if args.carry_subtitles == "ambiguous":
+                            captions["jpn"] = "Second full Japanese caption from the picked episode"
+                for language, cue in captions.items():
+                    output.with_suffix(f".{language}.srt").write_text(f"1\n00:00:00,100 --> 00:01:58,000\n{cue}\n")
             else:
                 command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s=320x180:r=12",
                         "-f", "lavfi", "-i", f"sine=frequency={430 + season * 110}:sample_rate=44100",
@@ -240,6 +272,7 @@ def main():
             if not re.fullmatch(r"127\.0\.0\.1:\d+", host):
                 raise RuntimeError("Plex did not publish its disposable port to loopback.")
             episode_tracks = None
+            unavailable_caption = None
             if uses_episode_tracks:
                 records = []
                 for season in sorted(children, key=lambda row: row["index"]):
@@ -249,15 +282,17 @@ def main():
                     detail = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
                     part = detail["Media"][0]["Part"][0]
                     record = {"id": str(episode), "season": str(season_id), "part": str(part["id"])}
-                    if args.subtitle_off:
-                        record["caption"] = select_fixture_caption(upstream, episode, part)
-                        record["cue"] = EPISODE_CUES[season["index"]]
+                    if args.subtitle_off or args.carry_subtitles:
+                        record.update(fixture_captions(upstream, episode, part, season["index"], args.carry_subtitles))
+                        if season["index"] == 2 and args.carry_subtitles == "unavailable":
+                            unavailable_caption = next(track["route"] for track in record["alternates"] if not track["forced"])
                     records.append(record)
                 episode_tracks = {"library": str(section), "series": str(series), "episodes": records}
             with ThreadingHTTPServer(("127.0.0.1", args.port), AuthenticatedLoopback) as proxy:
                 proxy.lock = Lock()
                 proxy.events = []
                 proxy.episode_tracks = episode_tracks
+                proxy.unavailable_caption = unavailable_caption
                 proxy.upstream = f"http://{host}"
                 print(f"MOONFIN_STOCK_PLEX_EPISODE_BROWSER_URL=http://127.0.0.1:{proxy.server_port}", flush=True)
                 proxy.serve_forever()

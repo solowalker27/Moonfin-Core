@@ -305,6 +305,19 @@ final class NativePlayerSession {
             && stream?.method == "DirectPlay" && stream?.plexMedia?.parts.count == 1 && (stream?.plexPart?.id ?? 0) > 0
     }
 
+    private func plexEpisodeSubtitles(in stream: PlaybackServer.Stream?) -> [PlexSubtitleStream]? {
+        guard permitsPlexEpisodeTracks(for: stream), let stream, let sourceID = stream.sourceID,
+              stream.plexMedia?.sourceID == sourceID else { return nil }
+        return stream.plexPart?.subtitles
+    }
+
+    private func plexEpisodeIdentity(of track: PlaybackSubtitleTrack) -> PlaybackEpisodeTrackIdentity? {
+        guard let subtitles = plexEpisodeSubtitles(in: stream),
+              let id = subtitles.first(where: { $0.track == track })?.serverID,
+              PlexSubtitleStream.verifiedEpisodeSRT(id: id, in: subtitles) == track else { return nil }
+        return track.episodeIdentity
+    }
+
     var episodeTrackSelection: PlaybackEpisodeTrackSelection {
         guard request.serverKind == .plex else { return recordedEpisodeTracks }
         guard permitsPlexEpisodeTracks(for: stream) else { return PlaybackEpisodeTrackSelection() }
@@ -316,6 +329,9 @@ final class NativePlayerSession {
         if recordedEpisodeTracks.subtitle == .off,
            selectedExternalSubtitle == nil, selectedEmbeddedSubtitle == nil, selectedBurnedSubtitleID == nil {
             carried.subtitle = .off
+        } else if case let .track(identity) = recordedEpisodeTracks.subtitle, subtitleCues != nil,
+                  externalSubtitleTracks.first(where: { $0.id == selectedExternalSubtitle })?.episodeIdentity == identity {
+            carried.subtitle = .track(identity)
         }
         return carried
     }
@@ -927,6 +943,14 @@ final class NativePlayerSession {
     }
 
     func selectExternalSubtitle(_ trackID: Int?, explicitly: Bool = false) {
+        selectExternalSubtitle(trackID, mode: explicitly ? .explicit : .automatic)
+    }
+
+    private enum ExternalSubtitleSelection {
+        case automatic, explicit, plexEpisode(fallback: Int?)
+    }
+
+    private func selectExternalSubtitle(_ trackID: Int?, mode: ExternalSubtitleSelection) {
         if trackID != nil, selectedBurnedSubtitleID != nil { return }
         subtitleLoad?.cancel()
         subtitleLoad = nil
@@ -940,15 +964,21 @@ final class NativePlayerSession {
         guard let trackID, let track = externalSubtitleTracks.first(where: { $0.id == trackID }),
               let playerItem = player.currentItem else { return }
 
-        if explicitly {
+        if case .explicit = mode {
             rememberEpisodeSubtitle(track.episodeIdentity.map(PlaybackEpisodeTrackSelection.Subtitle.track))
+        }
+        let plexEpisodeIdentity: PlaybackEpisodeTrackIdentity?
+        switch mode {
+        case .automatic: plexEpisodeIdentity = nil
+        case .explicit, .plexEpisode: plexEpisodeIdentity = self.plexEpisodeIdentity(of: track)
         }
         if selectedSecondaryExternalSubtitle == trackID { selectSecondaryExternalSubtitle(nil) }
         selectedExternalSubtitle = trackID
         let attempt = generation
         subtitleLoad = Task {
             do {
-                let cues = try await loadExternalSubtitle(track)
+                let isCarriedPlexSRT = if case .plexEpisode = mode { true } else { false }
+                let cues = try await loadExternalSubtitle(track, verifiedPlexSidecar: isCarriedPlexSRT)
                 let group = try? await playerItem.asset.loadMediaSelectionGroup(for: .legible)
                 guard generation == attempt, player.currentItem === playerItem, !Task.isCancelled else { return }
                 if let group, group.allowsEmptySelection {
@@ -956,10 +986,15 @@ final class NativePlayerSession {
                     playerItem.select(nil, in: group)
                 }
                 setExternalSubtitle(cues)
+                if let plexEpisodeIdentity { recordedEpisodeTracks.subtitle = .track(plexEpisodeIdentity) }
             } catch {
-                guard generation == attempt, !Task.isCancelled else { return }
+                guard generation == attempt, player.currentItem === playerItem, !Task.isCancelled else { return }
                 selectedExternalSubtitle = nil
-                subtitleError = (error as? PlaybackFailure)?.localizedDescription ?? "The selected subtitle could not be loaded."
+                if case let .plexEpisode(fallback) = mode {
+                    if let fallback, fallback != trackID { selectExternalSubtitle(fallback) }
+                } else {
+                    subtitleError = (error as? PlaybackFailure)?.localizedDescription ?? "The selected subtitle could not be loaded."
+                }
             }
         }
     }
@@ -1051,15 +1086,15 @@ final class NativePlayerSession {
         externalSubtitleTracks = []
     }
 
-    private func loadExternalSubtitle(_ track: PlaybackSubtitleTrack) async throws -> PlaybackSubtitleCues {
+    private func loadExternalSubtitle(_ track: PlaybackSubtitleTrack, verifiedPlexSidecar: Bool = false) async throws -> PlaybackSubtitleCues {
         if let localFile = track.localFile, request.localURL != nil {
             return try PlaybackSubtitleCues.readable(Data(contentsOf: localFile, options: .mappedIfSafe))
         }
         if let source = track.plexSource, request.serverKind == .plex, let deviceID = request.deviceID,
            let server, let stream {
             let isChosenSplitSidecar = request.trackSelection?.plexSidecarSubtitle != nil && stream.preferredExternalSubtitle == track.id
-            let transport: PlexStreamClient.Transport = isChosenSplitSidecar
-                ? { try await PlexSubtitleClient.loadSplitSidecarBytes($0) } : server.plexTransport
+            let transport: PlexStreamClient.Transport = isChosenSplitSidecar || verifiedPlexSidecar
+                ? { try await PlexSubtitleClient.loadVerifiedSidecarBytes($0) } : server.plexTransport
             let client = PlexSubtitleClient(baseURL: server.baseURL, deviceID: deviceID, token: request.accessToken,
                                             transport: transport)
             return try await client.load(source, partOffset: stream.partOffset)
@@ -1483,7 +1518,10 @@ final class NativePlayerSession {
         }
         externalSubtitleTracks = stream.externalSubtitles
         updateBurnedSubtitleControls(for: stream)
-        if carriedSubtitleOff == nil, !stream.usesPlexPreplaySubtitle, let preferred = stream.preferredExternalSubtitle {
+        if case let .track(identity) = plexEpisodeTracks?.subtitle, let subtitles = plexEpisodeSubtitles(in: stream),
+           let chosen = PlexSubtitleStream.matchingEpisodeSRT(identity, in: subtitles), externalSubtitleTracks.contains(chosen) {
+            selectExternalSubtitle(chosen.id, mode: .plexEpisode(fallback: stream.preferredExternalSubtitle))
+        } else if carriedSubtitleOff == nil, !stream.usesPlexPreplaySubtitle, let preferred = stream.preferredExternalSubtitle {
             selectExternalSubtitle(preferred)
         }
         loadPlaybackInformation(from: item, stream: stream, attempt: attempt)
