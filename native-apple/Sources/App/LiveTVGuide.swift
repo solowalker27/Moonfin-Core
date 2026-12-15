@@ -187,7 +187,7 @@ struct LiveTVGuideCategoryPage {
     }
 }
 
-enum LiveTVGuideFilter: Hashable {
+enum LiveTVGuideFilter: String, Hashable {
     case all, movies, series, sports, news, kids, premiere, favorites
 
     static func available(for provider: ServerKind) -> [Self] {
@@ -775,6 +775,10 @@ struct LiveTVGuideView: View {
                unsupportedCategoryScopes[category] != identity {
                 return LoadIdentity(page: identity, read: .category(filter, channelSort))
             }
+            #elseif os(tvOS)
+            if offersStandaloneTVMovies, filter == .movies, unsupportedCategoryScopes[.movies] != identity {
+                return LoadIdentity(page: identity, read: .category(filter, channelSort))
+            }
             #endif
         }
         return LoadIdentity(page: identity, read: .complete)
@@ -986,9 +990,14 @@ struct LiveTVGuideView: View {
     }
 
     #if os(tvOS)
+    private var offersStandaloneTVMovies: Bool {
+        currentChannelID == nil && client.session.kind == .jellyfin
+    }
+
     private func tvFilterRail(authorized: @escaping () -> Bool) -> some View {
-        HStack(spacing: 8) {
-            ForEach([LiveTVGuideFilter.all, .favorites], id: \.self) { option in
+        let options: [LiveTVGuideFilter] = offersStandaloneTVMovies ? [.all, .favorites, .movies] : [.all, .favorites]
+        return HStack(spacing: 8) {
+            ForEach(options, id: \.self) { option in
                 Button {
                     guard authorized() else { return }
                     filter = option
@@ -1001,7 +1010,7 @@ struct LiveTVGuideView: View {
                 }
                 .accessibilityLabel(Text(option.title))
                 .accessibilityAddTraits(filter == option ? .isSelected : [])
-                .accessibilityIdentifier(option == .all ? "liveGuide.tvFilter.all" : "liveGuide.tvFilter.favorites")
+                .accessibilityIdentifier("liveGuide.tvFilter." + option.rawValue)
             }
         }
         .buttonStyle(.bordered)

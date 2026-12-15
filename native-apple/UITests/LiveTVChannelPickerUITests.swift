@@ -26,6 +26,22 @@ private func livePreviewSample(_ screenshot: XCUIScreenshot) throws -> (rgb: [UI
     return (samples.flatMap { $0 }, colored)
 }
 
+private struct MovieGuideReceipt: Decodable {
+    struct Read: Decodable, Equatable {
+        let method: String
+        let channels: [String]
+        let moviesOnly: Bool
+        let filter: String?
+        let start: String
+        let end: String
+    }
+
+    let guideReads: [Read]
+    let tuneAttempts: [String]
+    let invalidRequests: Int
+    let heldMovieFragment: String?
+}
+
 #if os(iOS)
 final class LiveTVChannelPickerUITests: XCTestCase {
     @MainActor
@@ -1712,22 +1728,6 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(returned.invalidRequests, 0)
     }
 
-    private struct MovieGuideReceipt: Decodable {
-        struct Read: Decodable, Equatable {
-            let method: String
-            let channels: [String]
-            let moviesOnly: Bool
-            let filter: String?
-            let start: String
-            let end: String
-        }
-
-        let guideReads: [Read]
-        let tuneAttempts: [String]
-        let invalidRequests: Int
-        let heldMovieFragment: String?
-    }
-
     @MainActor
     func testStandaloneMoviesGuideFallsBackOnlyForAnExplicitUnsupportedFilter() async throws {
         let environment = ProcessInfo.processInfo.environment
@@ -3011,7 +3011,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     func testSiriRemoteGuideFiltersConfirmedFavoritesAndKeepsThePlayingChannel() async throws {
-        let url = try guideFavoritesFixture()
+        let url = try seededGuideFixture()
         continueAfterFailure = false
         let app = XCUIApplication()
         let remote = XCUIRemote.shared
@@ -3130,18 +3130,12 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     func testSiriRemoteStandaloneFavoritesLoadsOnlyTheConfirmedOffPageChannel() async throws {
-        let url = try guideFavoritesFixture()
+        let url = try seededGuideFixture()
         continueAfterFailure = false
         let app = XCUIApplication()
         let remote = XCUIRemote.shared
         app.launch()
-        openLiveTVLibrary(in: app, with: remote)
-        let guideLink = app.cells["Program Guide"].firstMatch
-        XCTAssertTrue(guideLink.waitForExistence(timeout: 8), app.debugDescription)
-        for _ in 0..<4 where !hasFocus(guideLink) { remote.press(.down) }
-        if !hasFocus(guideLink) { remote.press(.up) }
-        XCTAssertTrue(hasFocus(guideLink), app.debugDescription)
-        remote.press(.select)
+        openStandaloneProgramGuide(in: app, with: remote)
 
         let schedule = app.scrollViews["liveGuide.standalone.schedule"]
         let all = app.buttons["liveGuide.tvFilter.all"]
@@ -3222,10 +3216,251 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         add(continuedCapture)
     }
 
-    private func guideFavoritesFixture() throws -> URL {
+    func testSiriRemoteStandaloneMoviesLoadsAuthorizedPagesAndKeepsVerifiedGaps() async throws {
+        let url = try seededGuideFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openStandaloneProgramGuide(in: app, with: remote)
+
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        let all = app.buttons["liveGuide.tvFilter.all"]
+        let favorites = app.buttons["liveGuide.tvFilter.favorites"]
+        let movies = app.buttons["liveGuide.tvFilter.movies"]
+        let ordinary = grid.buttons["liveGuide.channel.movie-channel-001"]
+        let firstMovie = grid.buttons["liveGuide.channel.movie-channel-075"]
+        let nextMovie = grid.buttons["liveGuide.channel.movie-channel-275"]
+        func ids(_ range: ClosedRange<Int>) -> [String] {
+            range.map { String(format: "movie-channel-%03d", $0) }
+        }
+
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 12), app.debugDescription)
+        let initial = try await readMovieGuideReceipt(url)
+        XCTAssertEqual(initial.guideReads.map(\.channels), [ids(1...50)])
+        let window = try XCTUnwrap(initial.guideReads.first)
+        XCTAssertEqual(window.method, "GET")
+        XCTAssertNil(window.filter)
+        XCTAssertTrue(initial.tuneAttempts.isEmpty)
+        XCTAssertTrue(movies.waitForExistence(timeout: 8),
+                      "The authorized Apple TV standalone guide must expose Movies to the Siri Remote.")
+
+        focusGuideFilters(all: all, favorites: favorites, in: app, with: remote)
+        for _ in 0..<3 where !hasFocus(movies) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(movies), app.debugDescription)
+        XCTAssertTrue(all.isSelected, "Focus should leave All selected until Select.")
+        let beforeSelection = try await readMovieGuideReceipt(url)
+        XCTAssertEqual(beforeSelection.guideReads, initial.guideReads)
+        XCTAssertTrue(beforeSelection.tuneAttempts.isEmpty)
+
+        remote.press(.select)
+        XCTAssertTrue(movies.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        XCTAssertTrue(firstMovie.waitForExistence(timeout: 12), app.debugDescription)
+        let feature = grid.buttons["Feature 075, Guide Channel 075"]
+        XCTAssertTrue(feature.exists)
+        XCTAssertFalse(ordinary.exists)
+        XCTAssertFalse(grid.buttons["liveGuide.channel.movie-channel-099"].exists)
+        XCTAssertFalse(grid.buttons["liveGuide.channel.movie-channel-401"].exists)
+        let firstCategoryPage = try await readMovieGuideReceipt(url)
+        XCTAssertEqual(firstCategoryPage.guideReads.map(\.channels), [ids(1...50), ids(1...200), ids(75...98)])
+        XCTAssertEqual(firstCategoryPage.guideReads.map(\.method), ["GET", "POST", "GET"])
+        XCTAssertEqual(firstCategoryPage.guideReads.map(\.filter), [nil, "IsMovie", nil])
+        XCTAssertTrue(firstCategoryPage.guideReads.allSatisfy { $0.start == window.start && $0.end == window.end })
+        XCTAssertTrue(firstCategoryPage.tuneAttempts.isEmpty)
+        XCTAssertEqual(firstCategoryPage.invalidRequests, 0)
+
+        let filtered = grid.buttons["liveGuide.filtered.movie-channel-075.movie-channel-075-broadcast"]
+        XCTAssertTrue(filtered.exists)
+        XCTAssertNotEqual(filtered.value as? String, "No Program")
+        let filteredFrame = filtered.frame
+        let featureFrame = feature.frame
+        let genuineGap = grid.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@",
+                                                          "liveGuide.gap.movie-channel-075."))
+            .allElementsBoundByIndex.first { gap in
+                let frame = gap.frame
+                return featureFrame.minY <= frame.midY && frame.midY <= featureFrame.maxY
+                    && filteredFrame.maxX < frame.midX && frame.midX < featureFrame.minX
+            }
+        XCTAssertEqual(genuineGap?.value as? String, "No Program")
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "Typed Movies with a blank filtered airing and genuine No Program gap"
+        capture.lifetime = .keepAlways
+        add(capture)
+
+        for _ in 0..<3 where !hasFocus(all) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(all), app.debugDescription)
+        XCTAssertTrue(movies.isSelected)
+        remote.press(.down)
+        XCTAssertTrue(hasFocus(firstMovie), app.debugDescription)
+        for _ in 0..<36 where !hasFocus(nextMovie) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(nextMovie), app.debugDescription)
+        let afterScroll = try await readMovieGuideReceipt(url)
+        XCTAssertEqual(afterScroll.guideReads.map(\.channels),
+                       [ids(1...50), ids(1...200), ids(75...98), ids(201...400), ids(275...298)])
+        XCTAssertEqual(afterScroll.guideReads.map(\.method), ["GET", "POST", "GET", "POST", "GET"])
+        XCTAssertEqual(afterScroll.guideReads.map(\.filter), [nil, "IsMovie", nil, "IsMovie", nil])
+        XCTAssertTrue(afterScroll.guideReads.allSatisfy { $0.start == window.start && $0.end == window.end })
+        XCTAssertTrue(afterScroll.tuneAttempts.isEmpty)
+        XCTAssertEqual(afterScroll.invalidRequests, 0)
+
+        for _ in 0..<36 where !hasFocus(all) { remote.press(.up) }
+        XCTAssertTrue(hasFocus(all), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(all.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(firstMovie.exists)
+        let returning = try await readMovieGuideReceipt(url)
+        XCTAssertEqual(returning.guideReads, afterScroll.guideReads)
+        XCTAssertTrue(returning.tuneAttempts.isEmpty)
+        XCTAssertEqual(returning.invalidRequests, 0)
+
+        for _ in 0..<3 where !hasFocus(movies) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(movies), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(firstMovie.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<3 where !hasFocus(all) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(all), app.debugDescription)
+        remote.press(.down)
+        XCTAssertTrue(hasFocus(firstMovie), app.debugDescription)
+        for _ in 0..<3 where !hasFocus(filtered) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(filtered), app.debugDescription)
+        let beforeTune = try await readMovieGuideReceipt(url)
+        XCTAssertTrue(beforeTune.tuneAttempts.isEmpty)
+        remote.press(.select)
+        var afterTune = try await readMovieGuideReceipt(url)
+        for _ in 0..<50 where afterTune.tuneAttempts.isEmpty {
+            try await Task.sleep(for: .milliseconds(100))
+            afterTune = try await readMovieGuideReceipt(url)
+        }
+        XCTAssertEqual(Set(afterTune.tuneAttempts), ["/Items/movie-channel-075/PlaybackInfo"],
+                       "Only explicit selection of the filtered cell may attempt playback of its authorized channel.")
+    }
+
+    func testSiriRemoteStandaloneMoviesDoesNotBroadenAnAuthorizationFailure() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_MOVIES_FILTER_STATUS"] == "403" else {
+            throw XCTSkip("Run with the seeded Apple TV Movies guide fixture returning HTTP 403.")
+        }
+        let url = try seededGuideFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openStandaloneProgramGuide(in: app, with: remote)
+
+        let ordinary = app.buttons["liveGuide.channel.movie-channel-001"]
+        let all = app.buttons["liveGuide.tvFilter.all"]
+        let favorites = app.buttons["liveGuide.tvFilter.favorites"]
+        let movies = app.buttons["liveGuide.tvFilter.movies"]
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(movies.waitForExistence(timeout: 8), app.debugDescription)
+        let initial = try await readMovieGuideReceipt(url)
+        let window = try XCTUnwrap(initial.guideReads.first)
+        focusGuideFilters(all: all, favorites: favorites, in: app, with: remote)
+        for _ in 0..<3 where !hasFocus(movies) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(movies), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(app.staticTexts["Guide Unavailable"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(ordinary.exists)
+        let denied = try await readMovieGuideReceipt(url)
+        let deniedChannelIDs = (1...200).map { String(format: "movie-channel-%03d", $0) }
+        let deniedRead = try XCTUnwrap(denied.guideReads.last)
+        XCTAssertEqual(denied.guideReads.count, 2)
+        XCTAssertEqual(deniedRead.channels, deniedChannelIDs)
+        XCTAssertEqual(deniedRead.filter, "IsMovie")
+        XCTAssertEqual(deniedRead.method, "POST")
+        XCTAssertEqual(denied.guideReads.map(\.start), [window.start, window.start])
+        XCTAssertEqual(denied.guideReads.map(\.end), [window.end, window.end])
+        XCTAssertTrue(denied.tuneAttempts.isEmpty)
+        XCTAssertEqual(denied.invalidRequests, 0)
+
+        for _ in 0..<3 where !hasFocus(all) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(all), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 8), app.debugDescription)
+        let restored = try await readMovieGuideReceipt(url)
+        XCTAssertEqual(restored.guideReads, denied.guideReads)
+        XCTAssertTrue(restored.tuneAttempts.isEmpty)
+    }
+
+    func testSiriRemoteStandaloneMoviesOnlyTunesTheSelectedFilteredCell() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_MOVIES_HLS"] == "1" else {
+            throw XCTSkip("Run with the seeded Apple TV Movies rolling HLS fixture.")
+        }
+        let url = try seededGuideFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openStandaloneProgramGuide(in: app, with: remote)
+
+        let all = app.buttons["liveGuide.tvFilter.all"]
+        let favorites = app.buttons["liveGuide.tvFilter.favorites"]
+        let movies = app.buttons["liveGuide.tvFilter.movies"]
+        let alpha = app.buttons["liveGuide.channel.alpha"]
+        let beta = app.buttons["liveGuide.channel.beta"]
+        let filtered = app.buttons["liveGuide.filtered.alpha.alpha-upcoming"]
+        XCTAssertTrue(alpha.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(beta.exists)
+        XCTAssertTrue(movies.waitForExistence(timeout: 8))
+        focusGuideFilters(all: all, favorites: favorites, in: app, with: remote)
+        for _ in 0..<3 where !hasFocus(movies) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(movies), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(filtered.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(beta.exists)
+        for _ in 0..<3 where !hasFocus(all) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(all), app.debugDescription)
+        remote.press(.down)
+        XCTAssertTrue(hasFocus(alpha), app.debugDescription)
+        for _ in 0..<6 where !hasFocus(filtered) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(filtered), app.debugDescription)
+        let browsing = try await state(url)
+        XCTAssertEqual(browsing.guideWindows?.map(\.channels), [["alpha", "beta"]])
+        XCTAssertTrue(browsing.lifecycle.isEmpty)
+        XCTAssertTrue(browsing.media.values.allSatisfy { $0 == 0 })
+
+        remote.press(.select)
+        XCTAssertTrue(element("playback-close", in: app).waitForExistence(timeout: 12), app.debugDescription)
+        let alphaTuner = ["prepare:alpha", "start:alpha"]
+        var playing = try await state(url)
+        for _ in 0..<60 where playing.lifecycle != alphaTuner || (playing.media["alpha"] ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            playing = try await state(url)
+        }
+        XCTAssertEqual(playing.lifecycle, alphaTuner)
+        XCTAssertGreaterThan(playing.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(playing.media["beta"], 0)
+        remote.press(.menu)
+        var closed = try await state(url)
+        for _ in 0..<50 where closed.lifecycle.last != "close:alpha" {
+            try await Task.sleep(for: .milliseconds(100))
+            closed = try await state(url)
+        }
+        XCTAssertEqual(closed.lifecycle, alphaTuner + ["stop:alpha", "close:alpha"])
+        XCTAssertTrue(closed.favoriteChanges.isEmpty)
+        XCTAssertEqual(closed.recordingWrites, 0)
+        XCTAssertEqual(closed.invalidRequests, 0)
+    }
+
+    private func readMovieGuideReceipt(_ url: URL) async throws -> MovieGuideReceipt {
+        let (data, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/state"))
+        return try JSONDecoder().decode(MovieGuideReceipt.self, from: data)
+    }
+
+    private func openStandaloneProgramGuide(in app: XCUIApplication, with remote: XCUIRemote) {
+        openLiveTVLibrary(in: app, with: remote)
+        let guideLink = app.cells["Program Guide"].firstMatch
+        XCTAssertTrue(guideLink.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<4 where !hasFocus(guideLink) { remote.press(.down) }
+        if !hasFocus(guideLink) { remote.press(.up) }
+        XCTAssertTrue(hasFocus(guideLink), app.debugDescription)
+        remote.press(.select)
+    }
+
+    private func seededGuideFixture() throws -> URL {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_PLAYER_GUIDE_TV_URL"],
               let url = URL(string: address), url.host() == "127.0.0.1" else {
-            throw XCTSkip("Run with the seeded Apple TV guide Favorites fixture.")
+            throw XCTSkip("Run with a seeded Apple TV Program Guide fixture.")
         }
         return url
     }
