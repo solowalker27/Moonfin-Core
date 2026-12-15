@@ -157,7 +157,7 @@ def create_episode_audio(output, color, tracks, embedded=(), duration=120):
                  "-f", "lavfi", "-i", f"color=c={color}:s=320x180:r=12"]
     for _, frequency in tracks:
         arguments.extend(("-f", "lavfi", "-i", f"sine=frequency={frequency}:sample_rate=44100"))
-    for _, path in embedded:
+    for _, path, _ in embedded:
         arguments.extend(("-i", str(path)))
     arguments.extend(("-map", "0:v", "-t", str(duration), "-c:v", "libx264", "-threads", "1",
                       "-preset", "ultrafast", "-c:a", "aac", "-movflags", "+faststart"))
@@ -166,11 +166,12 @@ def create_episode_audio(output, color, tracks, embedded=(), duration=120):
                           f"-disposition:a:{index}", "default" if index == 0 else "0"))
     if embedded:
         arguments.extend(("-c:s", "mov_text"))
-        for index, (language, _) in enumerate(embedded):
-            title = "Default English" if language == "eng" else "Chosen French"
+        for index, (language, _, forced) in enumerate(embedded):
+            title = "Default English" if language == "eng" else "Chosen French Forced" if forced else "Chosen French"
+            disposition = "default" if language == "eng" else "forced" if forced else "0"
             arguments.extend(("-map", f"{len(tracks) + index + 1}:s", "-metadata:s:s:" + str(index), f"language={language}",
                               "-metadata:s:s:" + str(index), f"handler_name={title}",
-                              "-disposition:s:" + str(index), "default" if language == "eng" else "0"))
+                              "-disposition:s:" + str(index), disposition))
     command(*arguments, str(output))
 
 
@@ -191,14 +192,18 @@ def embedded_fixture_tracks(upstream, episode, part, season, mode):
         media = detail["Media"][0]
         return media["id"], media["Part"][0]
 
-    expected = 2 if mode == "ambiguous" and season == 2 else 1
+    forced_only = mode == "forced" and season == 2
+    expected = 2 if mode == "ambiguous" and season == 2 else int(not forced_only)
     for _ in range(18):
         rendition, current = read_part()
         captions = [row for row in current.get("Stream", []) if row.get("streamType") == 3
                     and not row.get("key") and row.get("codec") in {"mov_text", "tx3g"}]
         english = [row for row in captions if row.get("languageCode") in {"en", "eng"}]
         french = [row for row in captions if row.get("languageCode") in {"fr", "fra", "fre"}]
-        if len(english) == 1 and len(french) == expected:
+        forced = [row for row in french if row.get("forced") in (True, 1, "1")
+                  or "forced" in row.get("displayTitle", "").lower()]
+        french = [row for row in french if row not in forced]
+        if len(english) == 1 and len(french) == expected and len(forced) == int(forced_only):
             break
         time.sleep(0.4)
     else:
@@ -213,7 +218,7 @@ def embedded_fixture_tracks(upstream, episode, part, season, mode):
         raise RuntimeError("The stock ambiguous embedded choices must have the same advertised title.")
     return {"rendition": str(rendition), "embedded": {"defaultCue": EMBEDDED_DEFAULT_CUES[season],
              "chosenCue": EMBEDDED_CHOSEN_CUES[season], "defaultID": default["id"],
-             "fullIDs": [row["id"] for row in french]}}
+             "fullIDs": [row["id"] for row in french], "forcedIDs": [row["id"] for row in forced]}}
 
 
 def fixture_captions(upstream, episode, part, season, carry_mode=None):
@@ -284,12 +289,15 @@ def main():
                         help="Seed a visible selected English SRT on both Next Up episodes.")
     parser.add_argument("--next-up-subtitles", choices=("chosen", "ambiguous", "unavailable"),
                         help="Add named and forced stock SRT choices to Next Up, with optional fallback cases.")
+    parser.add_argument("--next-up-embedded", choices=("chosen", "ambiguous", "forced"),
+                        help="Generate full and forced stock native text captions for Next Up.")
     args = parser.parse_args()
-    if (args.next_up_subtitle_default or args.next_up_subtitles) and not args.next_up:
+    if (args.next_up_subtitle_default or args.next_up_subtitles or args.next_up_embedded) and not args.next_up:
         parser.error("Next Up subtitle options require --next-up")
     if args.next_up_audio and not args.next_up:
         parser.error("--next-up-audio requires --next-up")
-    opening_duration = 96 if args.next_up_audio or args.next_up_subtitles else 86
+    embedded_mode = args.carry_embedded or args.next_up_embedded
+    opening_duration = 180 if args.next_up_embedded else 96 if args.next_up_audio or args.next_up_subtitles else 86
     subtitle_carry = args.carry_subtitles or args.next_up_subtitles
     selected_srt = args.subtitle_off or args.next_up_subtitle_default or subtitle_carry
     uses_episode_tracks = args.carry_audio or args.ambiguous_audio or args.subtitle_off or args.carry_subtitles or args.carry_embedded or args.next_up
@@ -312,17 +320,19 @@ def main():
                 if season == 2 and (args.ambiguous_audio or args.next_up_audio == "ambiguous"):
                     tracks.append(("jpn", 1100))
                 embedded = []
-                if args.carry_embedded:
-                    captions = [("eng", EMBEDDED_DEFAULT_CUES[season]), ("fra", EMBEDDED_CHOSEN_CUES[season])]
-                    if args.carry_embedded == "ambiguous" and season == 2:
-                        captions.append(("fra", "Bonjour Duplicate"))
+                if embedded_mode:
+                    forced_only = embedded_mode == "forced" and season == 2
+                    captions = [("eng", EMBEDDED_DEFAULT_CUES[season], False),
+                                ("fra", "Bonjour Forced" if forced_only else EMBEDDED_CHOSEN_CUES[season], forced_only)]
+                    if embedded_mode == "ambiguous" and season == 2:
+                        captions.append(("fra", "Bonjour Duplicate", False))
                     if season == 2:
                         captions.reverse()
-                    for index, (language, cue) in enumerate(captions):
+                    for index, (language, cue, forced) in enumerate(captions):
                         subtitle = root / f"embedding-{season}-{index}.srt"
                         write_embedded_cue(subtitle, cue)
-                        embedded.append((language, subtitle))
-                duration = 180 if args.carry_embedded else opening_duration if args.next_up and season == 1 else 120
+                        embedded.append((language, subtitle, forced))
+                duration = 180 if embedded_mode else opening_duration if args.next_up and season == 1 else 120
                 create_episode_audio(output, color, tracks, embedded, duration=duration)
                 captions = {}
                 if selected_srt:
@@ -377,7 +387,7 @@ def main():
                         second = next(row["ratingKey"] for row in children if row["index"] == 2)
                         episodes = json.loads(upstream(f"/library/metadata/{second}/children"))["MediaContainer"].get("Metadata", [])
                         if episodes:
-                            timeline_seed(upstream, episodes[0]["ratingKey"], duration=180_000 if args.carry_embedded else 120_000)
+                            timeline_seed(upstream, episodes[0]["ratingKey"], duration=180_000 if embedded_mode else 120_000)
                             break
                 time.sleep(1)
             else:
@@ -401,21 +411,22 @@ def main():
                         if season["index"] == 2 and subtitle_carry == "unavailable":
                             unavailable_caption = next(track["route"] for track in record["alternates"] if not track["forced"])
                     if args.next_up and season["index"] == 1:
-                        bookmark = 70_000
+                        bookmark = 62_000 if args.next_up_embedded else 70_000
                         timeline_seed(upstream, episode, position=bookmark, duration=opening_duration * 1_000)
                         fresh = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
                         if fresh.get("viewOffset") != bookmark:
                             raise RuntimeError(f"Plex returned {fresh.get('viewOffset')} for the {bookmark} ms Next Up bookmark.")
                         record["bookmark"] = bookmark
-                    if args.carry_embedded:
-                        record.update(embedded_fixture_tracks(upstream, episode, part, season["index"], args.carry_embedded))
-                        bookmark = 62_000 if season["index"] == 1 else 65_000
-                        if season["index"] == 1:
-                            timeline_seed(upstream, episode, position=bookmark, duration=180_000)
-                        verified = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
-                        if verified.get("viewOffset") != bookmark:
-                            raise RuntimeError(f"Plex did not confirm the configured source bookmark for {episode}.")
-                        record["bookmark"] = bookmark
+                    if embedded_mode:
+                        record.update(embedded_fixture_tracks(upstream, episode, part, season["index"], embedded_mode))
+                        if args.carry_embedded:
+                            bookmark = 62_000 if season["index"] == 1 else 65_000
+                            if season["index"] == 1:
+                                timeline_seed(upstream, episode, position=bookmark, duration=180_000)
+                            verified = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
+                            if verified.get("viewOffset") != bookmark:
+                                raise RuntimeError(f"Plex did not confirm the configured source bookmark for {episode}.")
+                            record["bookmark"] = bookmark
                     records.append(record)
                 episode_tracks = {"library": str(section), "series": str(series), "episodes": records}
             with ThreadingHTTPServer(("127.0.0.1", args.port), AuthenticatedLoopback) as proxy:

@@ -763,8 +763,63 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertFalse(completed.contains { $0.event == "preference-write" })
     }
 
-    private func startStockPlexNextUp(at address: URL, autoplay: Bool = true, choosingJapanese: Bool = false,
-                                     beforePreview: ((XCUIApplication, StockPlexEpisodeAudio.Episode) throws -> Void)? = nil) async throws
+    func testStockPlexNextUpRendersTheChosenNativeEmbeddedCaption() async throws {
+        try await verifyStockPlexNextUpEmbedded(fixture: "MOONFIN_STOCK_PLEX_NEXT_UP_EMBEDDED_URL", expectsFrench: true)
+    }
+
+    func testStockPlexNextUpRendersSavedFullEnglishForAmbiguousEmbeddedCaptions() async throws {
+        try await verifyStockPlexNextUpEmbedded(fixture: "MOONFIN_STOCK_PLEX_NEXT_UP_AMBIGUOUS_EMBEDDED_URL", expectsFrench: false)
+    }
+
+    private func verifyStockPlexNextUpEmbedded(fixture name: String, expectsFrench: Bool) async throws {
+        let address = try fixture(name)
+        let (app, first, next) = try await startStockPlexNextUp(at: address, choosingJapanese: true, previewWait: 85) { app, first in
+            let subtitles = app.buttons["playback.externalSubtitles"]
+            self.chooseNativeCaption("English", on: subtitles, in: app)
+            _ = try await self.stockNextUpState(at: address) { events in
+                events.contains { $0.event == "playing" && $0.item == first.id && (Int($0.time ?? "") ?? 0) >= 78_000 }
+            }
+            self.chooseNativeCaption("French", on: subtitles, in: app)
+            self.chooseStockPlexSpeed("2×", in: app)
+            _ = try await self.stockNextUpState(at: address, timeout: .seconds(44)) { events in
+                events.contains { $0.event == "playing" && $0.item == first.id && (Int($0.time ?? "") ?? 0) >= 145_000 }
+            }
+            self.chooseStockPlexSpeed("0.5×", in: app)
+        }
+        defer { app.terminate() }
+        _ = try await stockNextUpState(at: address, until: { events in
+            events.contains { $0.event == "stop-requested" && $0.item == first.id }
+        })
+        try await Task.sleep(for: .milliseconds(6_000))
+        let waiting = try await stockNextUpState(at: address)
+        XCTAssertEqual(waiting.filter { $0.event == "stop-requested" && $0.item == first.id }.count, 1)
+        XCTAssertEqual(waiting.first { $0.event == "playing" && $0.item == first.id }?.time, "62000")
+        XCTAssertFalse(waiting.contains { $0.event == "stopped" && $0.item == first.id })
+        XCTAssertFalse(waiting.contains { $0.event == "part" && $0.item == next.part })
+        try await markStockNextUp(at: address, path: "fixture/next-up-release-stop")
+        let started = try await stockNextUpState(at: address, until: { events in
+            events.contains { $0.event == "playing" && $0.item == next.id }
+        })
+        try assertOneStockSuccessor(started, after: first, next: next, originalDuration: 180_000)
+        expectValue("Japanese", on: app.buttons["playback.audioTracks"])
+        let subtitles = app.buttons["playback.externalSubtitles"]
+        let expected = expectsFrench ? "French" : "English"
+        expectValue(expected, on: subtitles)
+        XCTAssertEqual(subtitles.value as? String, expected)
+        let captions = try XCTUnwrap(next.embedded)
+        try await expectNativeCaption(expectsFrench ? captions.chosenCue : captions.defaultCue)
+        let finished = try await stockNextUpState(at: address)
+        XCTAssertFalse(finished.contains { $0.event == "caption" || $0.event == "preference-write" })
+    }
+
+    private func chooseStockPlexSpeed(_ label: String, in app: XCUIApplication) {
+        let choice = app.buttons[label].firstMatch
+        openPlayerControl(app.buttons["playback.speed"], revealing: choice, in: app)
+        tap(choice)
+    }
+
+    private func startStockPlexNextUp(at address: URL, autoplay: Bool = true, choosingJapanese: Bool = false, previewWait: TimeInterval = 52,
+                                     beforePreview: ((XCUIApplication, StockPlexEpisodeAudio.Episode) async throws -> Void)? = nil) async throws
         -> (XCUIApplication, StockPlexEpisodeAudio.Episode, StockPlexEpisodeAudio.Episode) {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -787,9 +842,9 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             tap(japanese)
             expectValue("Japanese", on: audio)
         }
-        try beforePreview?(app, first)
+        try await beforePreview?(app, first)
         let countdown = app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch
-        try await expectToolbar("Plex should expose a Next Up countdown on the real closing pictures.", timeout: 52) {
+        try await expectToolbar("Plex should expose a Next Up countdown on the real closing pictures.", timeout: previewWait) {
             countdown.exists
         }
         try await markStockNextUp(at: address, path: "fixture/next-up-preview-observed")
@@ -797,10 +852,10 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         return (app, first, next)
     }
 
-    private func stockNextUpState(at address: URL,
+    private func stockNextUpState(at address: URL, timeout: Duration = .seconds(20),
                                  until condition: ([StockPlexEpisodeAudio.Event]) -> Bool = { _ in true }) async throws
         -> [StockPlexEpisodeAudio.Event] {
-        let deadline = ContinuousClock.now + .seconds(20)
+        let deadline = ContinuousClock.now + timeout
         var events: [StockPlexEpisodeAudio.Event]
         repeat {
             let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))

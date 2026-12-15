@@ -1522,7 +1522,7 @@ final class NativePlayerSession {
         let preplaySubtitle: PlexSubtitleSelection?
         let preplayAudio: PlexAudioSelection?
         let carriedAudio: NativeMediaTracks.EpisodeTrackMatch?
-        let carriedEmbedded: NativeMediaTracks.EpisodeTrackMatch?
+        let episodeEmbedded: (match: NativeMediaTracks.EpisodeTrackMatch, carriesChoice: Bool)?
         let carriedSubtitleOff: PlexEpisodeSubtitleOff?
         let plexEpisodeTracks = permitsPlexEpisodeTracks(for: stream) ? pendingPlexEpisodeTracks : nil
         do {
@@ -1535,12 +1535,8 @@ final class NativePlayerSession {
             } else {
                 carriedAudio = nil
             }
-            if case let .plexEmbedded(identity) = plexEpisodeTracks?.subtitle, let part = plexEpisodeSubtitlePart(in: stream),
-               let local = PlexSubtitleStream.matchingEpisodeEmbedded(identity, in: part) {
-                carriedEmbedded = await NativeMediaTracks.matchingEpisodeTrack(local, kind: .legible, in: prepared.playerItem.asset)
-            } else {
-                carriedEmbedded = nil
-            }
+            episodeEmbedded = await plexEpisodeEmbeddedSelection(plexEpisodeTracks?.subtitle, stream: stream,
+                                                                  asset: prepared.playerItem.asset)
             carriedSubtitleOff = plexEpisodeTracks?.subtitle == .off
                 ? await PlexEpisodeSubtitleOff(asset: prepared.playerItem.asset) : nil
         } catch {
@@ -1563,7 +1559,7 @@ final class NativePlayerSession {
         if case let .track(identity) = plexEpisodeTracks?.subtitle, let part = plexEpisodeSubtitlePart(in: stream),
            let chosen = PlexSubtitleStream.matchingEpisodeSRT(identity, in: part.subtitles), externalSubtitleTracks.contains(chosen) {
             selectExternalSubtitle(chosen.id, mode: .plexEpisode(fallback: stream.preferredExternalSubtitle))
-        } else if carriedSubtitleOff == nil, carriedEmbedded == nil, !stream.usesPlexPreplaySubtitle,
+        } else if carriedSubtitleOff == nil, episodeEmbedded == nil, !stream.usesPlexPreplaySubtitle,
                   let preferred = stream.preferredExternalSubtitle {
             selectExternalSubtitle(preferred)
         }
@@ -1572,7 +1568,7 @@ final class NativePlayerSession {
         watchLiveStream(stream, autoplay: shouldPlay)
 
         let hasPreplayTracks = stream.usesPlexPreplaySubtitle || preplayAudio != nil
-        let appliesStartupTracks = hasPreplayTracks || carriedAudio != nil || carriedEmbedded != nil || carriedSubtitleOff != nil
+        let appliesStartupTracks = hasPreplayTracks || carriedAudio != nil || episodeEmbedded != nil || carriedSubtitleOff != nil
         if position.playerTime > 0 || appliesStartupTracks {
             await seek(to: position, autoplay: shouldPlay && !appliesStartupTracks)
             guard attempt == generation, !Task.isCancelled else { return }
@@ -1607,13 +1603,14 @@ final class NativePlayerSession {
             }
             mediaTracks.synchronizeSelection(for: item)
         }
-        if let carriedEmbedded {
+        if let episodeEmbedded {
+            let match = episodeEmbedded.match
             let applied = applyExplicitPlexEmbeddedSelection {
-                item.select(carriedEmbedded.option, in: carriedEmbedded.group)
-                return item.currentMediaSelection.selectedMediaOption(in: carriedEmbedded.group) == carriedEmbedded.option
+                item.select(match.option, in: match.group)
+                return item.currentMediaSelection.selectedMediaOption(in: match.group) == match.option
             }
             if applied {
-                recordedEpisodeTracks.subtitle = .plexEmbedded(carriedEmbedded.identity)
+                if episodeEmbedded.carriesChoice { recordedEpisodeTracks.subtitle = .plexEmbedded(match.identity) }
                 mediaTracks.synchronizeSelection(for: item)
             } else if let preferred = stream.preferredExternalSubtitle {
                 selectExternalSubtitle(preferred)
@@ -1625,6 +1622,24 @@ final class NativePlayerSession {
         playbackStarted(at: currentMediaTime)
         loadMarkers(attempt: attempt)
         loadNavigation(for: item.asset, stream: stream, attempt: attempt)
+    }
+
+    private func plexEpisodeEmbeddedSelection(_ selection: PlaybackEpisodeTrackSelection.Subtitle?,
+                                               stream: PlaybackServer.Stream, asset: AVAsset) async
+        -> (match: NativeMediaTracks.EpisodeTrackMatch, carriesChoice: Bool)? {
+        guard case let .plexEmbedded(identity) = selection, let part = plexEpisodeSubtitlePart(in: stream) else { return nil }
+        if let chosen = PlexSubtitleStream.matchingEpisodeEmbedded(identity, in: part),
+           let match = await NativeMediaTracks.matchingEpisodeTrack(chosen, kind: .legible, in: asset) {
+            return (match, true)
+        }
+        guard let confirmedPart = request.requiredPlexNextUpFile?.part,
+              confirmedPart.partID == part.id, confirmedPart.key == part.key else { return nil }
+        let saved = part.subtitles.filter(\.selected)
+        guard saved.count == 1, let id = saved.first?.serverID,
+              let full = PlexSubtitleStream.preplayEmbeddedChoice(id: id, partKey: part.key, streams: part.subtitles)?.embeddedIdentity,
+              !full.isForced, let match = await NativeMediaTracks.matchingEpisodeTrack(full, kind: .legible, in: asset) else { return nil }
+        // AVKit can otherwise activate its synthesized forced option for the saved language.
+        return (match, false)
     }
 
     private func applyExplicitPlexEmbeddedSelection(_ select: () -> Bool) -> Bool {
@@ -2691,8 +2706,7 @@ final class NativePlayerSession {
         cancelAudiobookSleep()
         finishedPlexNextUpFile = verifiedPlexNextUpFile
         if finishedPlexNextUpFile != nil {
-            var tracks = episodeTrackSelection
-            if case .plexEmbedded = tracks.subtitle { tracks.subtitle = nil }
+            let tracks = episodeTrackSelection
             finishedPlexNextUpTracks = tracks.isEmpty ? nil : tracks
         }
         isFinished = true

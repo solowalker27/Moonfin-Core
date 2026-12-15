@@ -169,7 +169,9 @@ final class PlexEpisodeBrowserTests: XCTestCase {
                           "MOONFIN_STOCK_PLEX_NEXT_UP_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_HELD_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_REJECTED_URL",
                           "MOONFIN_STOCK_PLEX_NEXT_UP_AUDIO_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_AMBIGUOUS_AUDIO_URL",
                           "MOONFIN_STOCK_PLEX_NEXT_UP_SUBTITLE_OFF_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_SRT_URL",
-                          "MOONFIN_STOCK_PLEX_NEXT_UP_AMBIGUOUS_SRT_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_UNAVAILABLE_SRT_URL"]
+                          "MOONFIN_STOCK_PLEX_NEXT_UP_AMBIGUOUS_SRT_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_UNAVAILABLE_SRT_URL",
+                          "MOONFIN_STOCK_PLEX_NEXT_UP_EMBEDDED_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_AMBIGUOUS_EMBEDDED_URL",
+                          "MOONFIN_STOCK_PLEX_NEXT_UP_FORCED_EMBEDDED_URL"]
         let name = candidates.first { ProcessInfo.processInfo.environment[$0] != nil } ?? "MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL"
         let address = try fixture(name)
         let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")
@@ -331,9 +333,24 @@ final class PlexEpisodeBrowserTests: XCTestCase {
                                        expectedLanguage: "ja", expectedMatchingTracks: 1, namedCaption: .unavailable)
     }
 
+    func testStockPlexNextUpRendersTheFreshNamedEmbeddedCaption() async throws {
+        try await verifyStockNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_NEXT_UP_EMBEDDED_URL", selectsJapanese: true,
+                                       expectedLanguage: "ja", expectedMatchingTracks: 1, embeddedCaption: .chosen)
+    }
+
+    func testStockPlexNextUpRendersSavedEmbeddedCaptionForAmbiguousFullTracks() async throws {
+        try await verifyStockNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_NEXT_UP_AMBIGUOUS_EMBEDDED_URL", selectsJapanese: true,
+                                       expectedLanguage: "ja", expectedMatchingTracks: 1, embeddedCaption: .ambiguous)
+    }
+
+    func testStockPlexNextUpRendersSavedEmbeddedCaptionInsteadOfTheForcedOnlyMatch() async throws {
+        try await verifyStockNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_NEXT_UP_FORCED_EMBEDDED_URL", selectsJapanese: true,
+                                       expectedLanguage: "ja", expectedMatchingTracks: 1, embeddedCaption: .forcedOnly)
+    }
+
     private func verifyStockNextUpAudio(fixture name: String, selectsJapanese: Bool,
                                        expectedLanguage: String, expectedMatchingTracks: Int, selectsPrimaryOff: Bool = false,
-                                       namedCaption: CaptionCarry? = nil) async throws {
+                                       namedCaption: CaptionCarry? = nil, embeddedCaption: EmbeddedCarry? = nil) async throws {
         let address = try fixture(name)
         let initial = try await stockAudioReceipt(at: address)
         let from = try XCTUnwrap(initial.episodes.first)
@@ -345,17 +362,21 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         let originalEpisode = try XCTUnwrap(originalPage.items.first)
         let successor = try XCTUnwrap(successorPage.items.first)
         let bookmark = try XCTUnwrap(originalEpisode.userData?.positionTicks)
-        XCTAssertEqual(bookmark, 700_000_000)
-        let oldRequest = try playback(originalEpisode, account: viewer, resumeTicks: bookmark)
-        var nextRequest = try playback(successor, account: viewer)
+        let expectedBookmark: Int64 = embeddedCaption == nil ? 700_000_000 : 620_000_000
+        XCTAssertEqual(bookmark, expectedBookmark)
+        let originalRendition = embeddedCaption == nil ? nil : try verifyStockEmbeddedRendition(originalEpisode, expected: from)
+        let successorRendition = embeddedCaption == nil ? nil : try verifyStockEmbeddedRendition(successor, expected: to)
+        let oldRequest = try playback(originalEpisode, account: viewer, resumeTicks: bookmark, rendition: originalRendition)
+        var nextRequest = try playback(successor, account: viewer, rendition: successorRendition)
         nextRequest.plexDirectEpisodeFile = try XCTUnwrap(successor.mediaSources?.first?.plexDirectEpisodeFile)
         var queue = PlaybackQueue(request: oldRequest)
         queue.append([nextRequest])
         let original = NativePlayerSession(request: oldRequest, observesNextUp: true)
+        if embeddedCaption != nil { preferStockEmbeddedEnglish(in: original) }
         defer { original.stop() }
         await original.start()
         try await wait("The original authorized Direct Play episode never resumed at its stock bookmark.") {
-            original.navigationPosition > 70 && audioLanguage(in: original) == "en"
+            original.navigationPosition > Double(expectedBookmark) / 10_000_000 && audioLanguage(in: original) == "en"
         }
         let japanese = try XCTUnwrap(original.audioTracks.first { $0.episodeIdentity?.language == "ja" })
         let originalIndex = try XCTUnwrap(original.audioTracks.firstIndex { $0.id == japanese.id })
@@ -382,10 +403,26 @@ final class PlexEpisodeBrowserTests: XCTestCase {
             original.selectExternalSubtitle(local.id, explicitly: true)
             try await wait("The original file did not render its chosen full SRT.") { original.subtitleText == cue }
             explicitSubtitle = .track(try XCTUnwrap(local.episodeIdentity))
+        } else if embeddedCaption != nil {
+            let metadata = try XCTUnwrap(from.embedded)
+            let meter = try await observeStockEmbeddedCaptions(in: original)
+            let english = try XCTUnwrap(original.embeddedSubtitleTracks.first {
+                $0.episodeIdentity?.language == "en" && $0.episodeIdentity?.isForced == false
+            })
+            original.selectEmbeddedSubtitle(english.id)
+            await original.seekFromNavigation(to: 80.25)
+            try await wait("The authorized file did not emit its saved full embedded English cue.") { meter.contains(metadata.defaultCue) }
+            let french = try XCTUnwrap(original.embeddedSubtitleTracks.first {
+                $0.episodeIdentity?.language == "fr" && $0.episodeIdentity?.isForced == false
+            })
+            original.selectEmbeddedSubtitle(french.id)
+            explicitSubtitle = .plexEmbedded(try XCTUnwrap(french.episodeIdentity))
+            await original.seekFromNavigation(to: 84.25)
+            try await wait("The original chosen French track did not emit its authored embedded cue.") { meter.contains(metadata.chosenCue) }
         }
         XCTAssertEqual(original.episodeTrackSelection.subtitle, explicitSubtitle)
         original.player.pause()
-        await original.seekFromNavigation(to: 95.25)
+        await original.seekFromNavigation(to: embeddedCaption == nil ? 95.25 : 179.25)
         try await wait("The original file did not reach the Next Up source window.") {
             PlaybackNextUpDisplay.extended.includes(original.nextUpWindow)
         }
@@ -431,6 +468,7 @@ final class PlexEpisodeBrowserTests: XCTestCase {
             next.navigationPosition > 0.1 && next.audioTracks.count >= 3
         }
         XCTAssertEqual(audioLanguage(in: next), expectedLanguage)
+        let embeddedMeter = embeddedCaption == nil ? nil : try await observeStockEmbeddedCaptions(in: next)
         var finalCaption: String?
         if let namedCaption {
             let chosen = try XCTUnwrap(to.alternates?.first { !$0.forced })
@@ -467,7 +505,7 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         let stop = try XCTUnwrap(final.firstIndex { $0.event == "stopped" && $0.item == from.id })
         let firstFile = try XCTUnwrap(final.firstIndex { $0.event == "part" && $0.item == to.part })
         let successorStarts = final.filter { $0.event == "playing" && $0.item == to.id }
-        XCTAssertEqual(final[stop].time, "96000")
+        XCTAssertEqual(final[stop].time, embeddedCaption == nil ? "96000" : "180000")
         XCTAssertEqual(successorStarts.first?.time, "0")
         XCTAssertEqual(Set(successorStarts.compactMap(\.session)).count, 1)
         XCTAssertNotEqual(successorStarts.first?.session, final[stop].session)
@@ -492,12 +530,33 @@ final class PlexEpisodeBrowserTests: XCTestCase {
             let firstSuccessorCaption = try XCTUnwrap(final.firstIndex { $0.event == "caption" && $0.item == nextChosen.route })
             XCTAssertLessThan(stop, firstSuccessorCaption)
         }
+        if let embeddedCaption {
+            let metadata = try XCTUnwrap(to.embedded)
+            let meter = try XCTUnwrap(embeddedMeter)
+            let selected = embeddedSelection(in: next)
+            let cue = embeddedCaption == .chosen ? metadata.chosenCue : metadata.defaultCue
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !meter.contains(cue), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(100)) }
+            XCTAssertTrue(meter.contains(cue), "Expected authored full cue \(cue), got \(meter.cues). Native selection \(String(describing: selected)).")
+            XCTAssertEqual(selected?.language, embeddedCaption == .chosen ? "fr" : "en")
+            XCTAssertEqual(selected?.isForced, false)
+            XCTAssertFalse(next.player.appliesMediaSelectionCriteriaAutomatically)
+            XCTAssertEqual(next.episodeTrackSelection.subtitle, embeddedCaption == .chosen ? explicitSubtitle : nil)
+            XCTAssertFalse(final.contains { $0.event == "caption" })
+            XCTAssertEqual(try XCTUnwrap(final.first { $0.event == "playing" && $0.item == from.id }?.time), "62000")
+            if embeddedCaption == .ambiguous { XCTAssertEqual(metadata.fullIDs.count, 2) }
+            if embeddedCaption == .forcedOnly {
+                XCTAssertTrue(metadata.fullIDs.isEmpty)
+                XCTAssertEqual(metadata.forcedIDs?.count, 1)
+            }
+        }
         XCTAssertFalse(final.contains { $0.event == "preference-write" })
         await next.stopAndWaitForReporting()
+        if embeddedCaption != nil { XCTAssertTrue(next.player.appliesMediaSelectionCriteriaAutomatically) }
     }
 
     private enum CaptionCarry { case chosen, ambiguous, unavailable }
-    private enum EmbeddedCarry { case chosen, ambiguous }
+    private enum EmbeddedCarry { case chosen, ambiguous, forcedOnly }
 
     private func verifyStockPlexEpisodeAudio(fixture name: String, destinationLanguage: String, destinationTracks: Int,
                                             carriesPrimaryOff: Bool = false, captionCarry: CaptionCarry? = nil,
@@ -832,6 +891,7 @@ final class PlexEpisodeBrowserTests: XCTestCase {
                 let chosenCue: String
                 let defaultID: Int
                 let fullIDs: [Int]
+                let forcedIDs: [Int]?
             }
         }
 
