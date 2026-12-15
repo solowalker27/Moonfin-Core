@@ -115,6 +115,7 @@
 		13D009A83DE8ABC16620096D /* GlobalSmartReadyTopUpTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B58A24443668B1CF68F02F4B /* GlobalSmartReadyTopUpTests.swift */; };
 		1435118BE774E04619CE4183 /* FederatedHomeLatestShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = F960333B92DB7079E25BCC24 /* FederatedHomeLatestShelf.swift */; };
 		14652510D6E8E322E569EB3B /* SiloTitleMembershipTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84E063805ED4692BD45F6007 /* SiloTitleMembershipTests.swift */; };
+		14734D0C8F32D83ECF47278C /* HomeLiveTV.swift in Sources */ = {isa = PBXBuildFile; fileRef = 026EB35766C53EBFB0C85DF7 /* HomeLiveTV.swift */; };
 		147A07333529DEBC94F1CD99 /* RemoteSubtitleDownloadUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D5D1DCE4243D408BF1A7F01 /* RemoteSubtitleDownloadUITests.swift */; };
 		152FEFB02BC0A04E6AF4F351 /* MoonbaseHomeSettingsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D073942904B62798EB85330D /* MoonbaseHomeSettingsUITests.swift */; };
 		1537D2DD94A6F80B201AD784 /* SeerrDiscoverShortcutsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40F973DE616EA9C0D64C101C /* SeerrDiscoverShortcutsView.swift */; };
@@ -1061,6 +1062,7 @@
 		B701B41FFB7349D7794E93B3 /* MoonbaseRecordingStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06A236536AA9E23D898A8759 /* MoonbaseRecordingStatusView.swift */; };
 		B75E001869AAA100FBEEED34 /* ThemeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38C0E2A318F7BDAFEE2FB1FF /* ThemeStore.swift */; };
 		B7B0701F0723914BD0804E8F /* TVVideoPlaybackSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDBA9252C9FE9DB91F009C22 /* TVVideoPlaybackSurface.swift */; };
+		B8F2F440FAEE0832D21011FA /* HomeLiveTV.swift in Sources */ = {isa = PBXBuildFile; fileRef = 026EB35766C53EBFB0C85DF7 /* HomeLiveTV.swift */; };
 		B8FA31B1CE35035AD06CB0EB /* AccountPIN.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DFDE8CD2748749BD376387E /* AccountPIN.swift */; };
 		B927426FF5E3BD2B5B62720F /* NativeThemePixelFrame.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CEFA6C0F840EAF383D48B0A /* NativeThemePixelFrame.swift */; };
 		B93647224C2239BB46FBBADC /* ServerMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BA2958861EBC6E8D7E947EF /* ServerMessages.swift */; };
@@ -1518,6 +1520,7 @@
 		0077302F29D346CF0D80A526 /* AchievementFriendPrivacyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AchievementFriendPrivacyView.swift; sourceTree = "<group>"; };
 		016860180EDC9F58AE0A3E54 /* NativeThemeTypographyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeThemeTypographyTests.swift; sourceTree = "<group>"; };
 		021E979CF1C9E543DA16932B /* PlaybackInformationUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackInformationUITests.swift; sourceTree = "<group>"; };
+		026EB35766C53EBFB0C85DF7 /* HomeLiveTV.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeLiveTV.swift; sourceTree = "<group>"; };
 		027B525FF44088EDD572EC79 /* PlexMoonbaseDiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlexMoonbaseDiscoveryTests.swift; sourceTree = "<group>"; };
 		0296C8D3A5652B7526CE8E1F /* TitleReviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TitleReviewTests.swift; sourceTree = "<group>"; };
 		032C42C91F8E0C9E05264767 /* CatalogParityUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogParityUITests.swift; sourceTree = "<group>"; };
@@ -3399,6 +3402,7 @@
 				D393421BB14AD3C530801092 /* HomeGenresShelf.swift */,
 				BE1D4FD3728559C577ACAD6E /* HomeLayout.swift */,
 				9C6D484446088299F6C2ED32 /* HomeListeningPage.swift */,
+				026EB35766C53EBFB0C85DF7 /* HomeLiveTV.swift */,
 				C92EAA747038C596E5E423C2 /* HomeOnNow.swift */,
 				A8A2C431D3881D1390F2FFEA /* HomeRecommendations.swift */,
 				93699CC919007EBB9A72D6FF /* HomeReleaseCalendar.swift */,
@@ -4098,6 +4102,7 @@
 				EEE55EAFAF9BA23A86366A07 /* HomeGenresShelf.swift in Sources */,
 				B95607C9A8AA904A850B400D /* HomeLayout.swift in Sources */,
 				AA624E047252A4EF67101FC9 /* HomeListeningPage.swift in Sources */,
+				14734D0C8F32D83ECF47278C /* HomeLiveTV.swift in Sources */,
 				E78CAC6D87778ECA17B43DD4 /* HomeOnNow.swift in Sources */,
 				365C039660CB43DDD9D83E97 /* HomeRecommendations.swift in Sources */,
 				58E47620C26B0207B7BB8214 /* HomeReleaseCalendar.swift in Sources */,
@@ -4561,6 +4566,7 @@
 				C63CD9C86D5AEB5FE65D11AB /* HomeGenresShelf.swift in Sources */,
 				52DE814D5A5D3955C9441D9C /* HomeLayout.swift in Sources */,
 				D00ABFA2D335CDDBE10FAF1B /* HomeListeningPage.swift in Sources */,
+				B8F2F440FAEE0832D21011FA /* HomeLiveTV.swift in Sources */,
 				C7CC44F01848064B1FEEF2FF /* HomeOnNow.swift in Sources */,
 				8AC5527C87500C2F0CC01CC5 /* HomeRecommendations.swift in Sources */,
 				5346F9090D408CC7A0BB606F /* HomeReleaseCalendar.swift in Sources */,

@@ -86,16 +86,38 @@ struct LiveTVClient {
         return try await JSONDecoder().decode(Response<LiveTVItem>.self, from: server.send(request)).items
     }
 
-    func onNowRequest() throws -> URLRequest {
+    func homeLineupProbeRequest() throws -> URLRequest {
+        guard HomeOnNow.supports(session.kind), !session.token.isEmpty else { throw MediaServerError.invalidURL }
+        return try server.request(path: ["LiveTv", "Channels"], query: [
+            URLQueryItem(name: "UserId", value: session.userID),
+            URLQueryItem(name: "Limit", value: "1"),
+        ])
+    }
+
+    func hasHomeLineup() async throws -> Bool {
+        let request = try homeLineupProbeRequest()
+        let response = try await JSONDecoder().decode(Response<LiveTVItem>.self, from: server.send(request))
+        return response.items.contains { !$0.id.isEmpty }
+    }
+
+    func hasHomeAiring() async throws -> Bool {
+        let programs = try await onNowPrograms(probe: true)
+        let now = Date.now
+        return programs.contains {
+            !$0.id.isEmpty && $0.channelID?.isEmpty == false && $0.isAiring(at: now)
+        }
+    }
+
+    func onNowRequest(probe: Bool = false) throws -> URLRequest {
         guard HomeOnNow.supports(session.kind), !session.token.isEmpty else { throw MediaServerError.invalidURL }
         return try server.request(path: ["LiveTv", "Programs", "Recommended"], query: [
-            URLQueryItem(name: "Limit", value: String(HomeOnNow.limit)),
+            URLQueryItem(name: "Limit", value: probe ? "1" : String(HomeOnNow.limit)),
             URLQueryItem(name: "IsAiring", value: "true"),
         ])
     }
 
-    func onNowPrograms() async throws -> [LiveTVProgram] {
-        let request = try onNowRequest()
+    func onNowPrograms(probe: Bool = false) async throws -> [LiveTVProgram] {
+        let request = try onNowRequest(probe: probe)
         return try await JSONDecoder().decode(Response<LiveTVProgram>.self, from: server.send(request)).items
     }
 
@@ -259,6 +281,57 @@ struct LiveTVClient {
     }
 }
 
+enum LiveTVDestination: String, CaseIterable, Identifiable {
+    case guide, recordings, schedule, series
+
+    var id: Self { self }
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .guide: LocalizedStringResource("Program Guide")
+        case .recordings: LocalizedStringResource("Recordings")
+        case .schedule: LocalizedStringResource("Scheduled Recordings")
+        case .series: LocalizedStringResource("Series Recordings")
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .guide: "rectangle.split.3x3"
+        case .recordings: "record.circle"
+        case .schedule: "calendar"
+        case .series: "calendar.badge.clock"
+        }
+    }
+}
+
+struct LiveTVDestinationView: View {
+    let destination: LiveTVDestination
+    let client: LiveTVClient
+    let play: (LiveTVItem, Bool) -> Void
+
+    var body: some View {
+        switch destination {
+        case .guide:
+            LiveTVGuideView(client: client) { play($0, true) }
+        case .recordings:
+            LiveTVSavedRecordingsView(client: client) { play($0, false) }
+        case .schedule:
+            LiveTVList(title: "Scheduled Recordings", empty: "No Scheduled Recordings", load: client.timers) {
+                EmptyView()
+            } row: { timer in
+                RecordingTimerRow(client: client, timer: timer)
+            }
+        case .series:
+            LiveTVList(title: "Series Recordings", empty: "No Series Recordings", load: client.seriesTimers) {
+                EmptyView()
+            } row: { timer in
+                RecordingTimerRow(client: client, timer: timer, series: true)
+            }
+        }
+    }
+}
+
 struct LiveTVView: View {
     let session: ServerSession
     let play: (_ id: String, _ title: String, _ runtimeTicks: Int64?, _ isLive: Bool) -> Void
@@ -267,38 +340,12 @@ struct LiveTVView: View {
     var body: some View {
         LiveTVList(title: "Live TV", empty: "No Channels", load: client.channels) {
             Section("Guide") {
-                NavigationLink {
-                    LiveTVGuideView(client: client, tune: tune)
-                } label: {
-                    Label("Program Guide", systemImage: "rectangle.split.3x3")
-                }
+                link(.guide)
             }
             Section("DVR") {
-                NavigationLink {
-                    LiveTVSavedRecordingsView(client: client) { recording in
-                        play(recording.id, recording.name, recording.runtimeTicks, false)
-                    }
-                } label: {
-                    Label("Recordings", systemImage: "record.circle")
-                }
-                NavigationLink {
-                    LiveTVList(title: "Scheduled Recordings", empty: "No Scheduled Recordings", load: client.timers) {
-                        EmptyView()
-                    } row: { timer in
-                        RecordingTimerRow(client: client, timer: timer)
-                    }
-                } label: {
-                    Label("Scheduled Recordings", systemImage: "calendar")
-                }
-                NavigationLink {
-                    LiveTVList(title: "Series Recordings", empty: "No Series Recordings", load: client.seriesTimers) {
-                        EmptyView()
-                    } row: { timer in
-                        RecordingTimerRow(client: client, timer: timer, series: true)
-                    }
-                } label: {
-                    Label("Series Recordings", systemImage: "calendar.badge.clock")
-                }
+                link(.recordings)
+                link(.schedule)
+                link(.series)
             }
         } row: { channel in
             NavigationLink {
@@ -321,6 +368,17 @@ struct LiveTVView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func link(_ destination: LiveTVDestination) -> some View {
+        NavigationLink {
+            LiveTVDestinationView(destination: destination, client: client) { item, isLive in
+                if isLive { tune(item) }
+                else { play(item.id, item.name, item.runtimeTicks, false) }
+            }
+        } label: {
+            Label { Text(destination.title) } icon: { Image(systemName: destination.icon) }
         }
     }
 

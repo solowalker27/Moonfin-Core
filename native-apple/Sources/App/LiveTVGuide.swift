@@ -60,6 +60,11 @@ struct LiveTVGuideView: View {
     @State private var page: Page?
     @State private var error: String?
     @State private var guideChannels: [LiveTVItem]?
+    @AppStorage(LiveTVChannelSortPreferences.storageKey) private var channelSortData = Data()
+
+    private var channelSort: LiveTVChannelSort {
+        LiveTVChannelSortPreferences(data: channelSortData).order(for: client.session.accountID)
+    }
 
     private struct Page {
         let window: LiveTVGuideWindow
@@ -89,7 +94,7 @@ struct LiveTVGuideView: View {
                     ScrollView([.horizontal, .vertical]) {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             timelineHeader(window: page.window)
-                            ForEach(page.channels) { channel in
+                            ForEach(channelSort.ordered(page.channels)) { channel in
                                 channelRow(channel, cells: page.cells[channel.id] ?? [])
                             }
                         }
@@ -113,6 +118,26 @@ struct LiveTVGuideView: View {
             }
         }
         .navigationTitle("Program Guide")
+        .toolbar {
+            ToolbarItem {
+                Menu("Sort Channels", systemImage: "arrow.up.arrow.down") {
+                    ForEach(LiveTVChannelSort.allCases) { order in
+                        Button {
+                            var preferences = LiveTVChannelSortPreferences(data: channelSortData)
+                            preferences.set(order, for: client.session.accountID)
+                            channelSortData = preferences.data
+                        } label: {
+                            if channelSort == order {
+                                Label { Text(order.title) } icon: { Image(systemName: "checkmark") }
+                            } else {
+                                Text(order.title)
+                            }
+                        }
+                    }
+                }
+                .accessibilityIdentifier("liveGuide.sort")
+            }
+        }
         .task(id: window.start) { await load(window) }
     }
 

@@ -20,17 +20,8 @@ enum HomeOnNow {
         }
     }
 
-    struct Scope: Hashable {
-        let session: ServerSession
-        let profileRevision: UUID
-
-        func hash(into hasher: inout Hasher) {
-            hasher.combine(profileRevision)
-        }
-    }
-
     struct Selection: Hashable {
-        let scope: Scope
+        let scope: HomeLiveTV.Scope
         let card: Card
     }
 
@@ -106,6 +97,7 @@ enum HomeOnNow {
 struct HomeOnNowShelf: View {
     let cards: [HomeOnNow.Card]
     let client: LiveTVClient
+    let headingIdentifier: String
     let watching: Bool
     let watch: (HomeOnNow.Card) -> Void
     let showDetails: (HomeOnNow.Card) -> Void
@@ -117,6 +109,7 @@ struct HomeOnNowShelf: View {
             Text("On Now")
                 .font(.title2.bold())
                 .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier(headingIdentifier)
                 .padding(.horizontal, CatalogLayout.inset)
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
@@ -152,17 +145,7 @@ struct HomeOnNowShelf: View {
 
     private func tile(_ card: HomeOnNow.Card) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            AsyncImage(url: client.channelArtwork(card.channel)) { phase in
-                if let image = phase.image {
-                    image.resizable().scaledToFit().padding(12)
-                } else {
-                    Image(systemName: "tv").font(.title2).foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 78)
-            .background(.quaternary, in: .rect(cornerRadius: 13))
-            .accessibilityHidden(true)
+            LiveTVChannelLogo(url: client.channelArtwork(card.channel))
             Text(card.program.title)
                 .font(.headline)
                 .lineLimit(2)

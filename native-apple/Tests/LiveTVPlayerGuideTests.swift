@@ -144,6 +144,163 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         return try JSONDecoder().decode(LiveTVItem.self, from: JSONSerialization.data(withJSONObject: fields))
     }
 
+    // Flutter test/ui/screens/settings/on_now_availability_test.dart.
+    func testHomeLiveTVCapabilitiesUseTheExactBoundedAuthenticatedProbes() throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let session = onNowSession(kind: kind, token: "demo")
+            let client = LiveTVClient(session: session)
+            let lineup = try client.homeLineupProbeRequest()
+            let airing = try client.onNowRequest(probe: true)
+            XCTAssertEqual(lineup.value(forHTTPHeaderField: "Authorization"), session.authorization)
+            XCTAssertEqual(airing.value(forHTTPHeaderField: "Authorization"), session.authorization)
+            XCTAssertEqual(lineup.url?.path, "/prefix/LiveTv/Channels")
+            XCTAssertEqual(airing.url?.path, "/prefix/LiveTv/Programs/Recommended")
+            XCTAssertEqual(try queryFields(lineup), ["Limit": "1", "UserId": "viewer"])
+            XCTAssertEqual(try queryFields(airing), ["Limit": "1", "IsAiring": "true"])
+        }
+        XCTAssertThrowsError(try LiveTVClient(session: onNowSession(kind: .plex, token: "demo")).homeLineupProbeRequest())
+        XCTAssertThrowsError(try LiveTVClient(session: onNowSession(kind: .jellyfin, token: "")).homeLineupProbeRequest())
+    }
+
+    @MainActor
+    func testHomeLiveTVSettingsHideUnavailableLineupsAndDistinguishNoAiring() async {
+        let missing = await HomeLiveTV.availability(authorized: { true }, hasLineup: { false }, hasAiring: {
+            XCTFail("An unlisted profile must not fetch airing availability.")
+            return true
+        })
+        XCTAssertEqual(missing, .unavailable)
+
+        let lineupOnly = await HomeLiveTV.availability(authorized: { true }, hasLineup: { true }, hasAiring: { false })
+        XCTAssertEqual(lineupOnly, .lineup)
+
+        let active = await HomeLiveTV.availability(authorized: { true }, hasLineup: { true }, hasAiring: { true })
+        XCTAssertEqual(active, .airing)
+
+        var revision = UUID()
+        let requestedRevision = revision
+        let retired = await HomeLiveTV.availability(authorized: { revision == requestedRevision }, hasLineup: { true }, hasAiring: {
+            revision = UUID()
+            return true
+        })
+        XCTAssertEqual(retired, .unavailable)
+    }
+
+    // Flutter test/ui/screens/home/on_now_loading_test.dart.
+    @MainActor
+    func testHomeLiveTVKeepsStandaloneIndependentAndSharesOneAuthorizedListing() async throws {
+        var layout = HomeLayout()
+        XCTAssertFalse(layout.isEnabled(row: HomeLayout.liveTV, accountID: "first"))
+        XCTAssertFalse(layout.isEnabled(row: HomeLayout.onNow, accountID: "first"))
+        layout.setEnabled(true, row: HomeLayout.liveTV, accountID: "first")
+        XCTAssertFalse(HomeLayout(data: layout.data).isEnabled(row: HomeLayout.onNow, accountID: "first"))
+        XCTAssertFalse(HomeLayout(data: layout.data).isEnabled(row: HomeLayout.liveTV, accountID: "second"))
+
+        let off = HomeLiveTV.Options(showsHub: false, showsStandalone: false)
+        let absent = await HomeLiveTV.snapshot(options: off, authorized: { true }, channels: {
+            XCTFail("With both preferences off, the full lineup must remain unread.")
+            return []
+        }, programs: {
+            XCTFail("With both preferences off, no recommendation shelf should load.")
+            return []
+        }, now: { self.now })
+        XCTAssertNil(absent)
+
+        let program = try program("alpha-current", from: -100, to: 500)
+        let favorite = try homeChannel("alpha", number: "10.2", favorite: true)
+        for (hub, standalone) in [(true, false), (false, true), (true, true)] {
+            var lineups = 0
+            var recommendations = 0
+            let options = HomeLiveTV.Options(showsHub: hub, showsStandalone: standalone)
+            let snapshot = await HomeLiveTV.snapshot(options: options, authorized: { true }, channels: {
+                lineups += 1
+                return [favorite]
+            }, programs: {
+                recommendations += 1
+                return [program]
+            }, now: { self.now })
+            XCTAssertEqual(lineups, 1)
+            XCTAssertEqual(recommendations, 1)
+            XCTAssertEqual(options.showsBundledOnNow, hub && !standalone)
+            XCTAssertEqual(snapshot?.cards.map(\.program.id), [program.id])
+            XCTAssertEqual(snapshot?.favorites(order: .number).map(\.id), ["alpha"])
+        }
+
+        var fetchedRecommendations = false
+        let options = HomeLiveTV.Options(showsHub: true, showsStandalone: true)
+        let noLineup = await HomeLiveTV.snapshot(options: options, authorized: { true }, channels: { [] }, programs: {
+            fetchedRecommendations = true
+            return [program]
+        }, now: { self.now })
+        XCTAssertFalse(fetchedRecommendations)
+        XCTAssertEqual(noLineup?.channels.count, 0)
+    }
+
+    // Flutter test/viewmodels/live_tv_guide_view_model_test.dart and guide comparator.
+    func testLiveTVChannelOrderKeepsNumericSegmentsNameFallbackAndFavoritePriority() throws {
+        let lineup = try [
+            homeChannel("ten-point-ten", name: "Earlier", number: "10.10", favorite: true),
+            homeChannel("ten-point-two", name: "Later", number: "10.2", favorite: true),
+            homeChannel("one", name: "Regular", number: "1", favorite: false),
+            homeChannel("unparseable", name: "Zulu Unsigned", number: "web", favorite: true),
+            homeChannel("missing", name: "alpha unsigned", number: nil, favorite: true),
+        ]
+        XCTAssertEqual(LiveTVChannelSort.number.ordered(lineup).map(\.id),
+                       ["one", "ten-point-two", "ten-point-ten", "missing", "unparseable"])
+        XCTAssertEqual(LiveTVChannelSort.name.ordered(lineup).map(\.id),
+                       ["missing", "ten-point-ten", "ten-point-two", "one", "unparseable"])
+        XCTAssertEqual(LiveTVChannelSort.favoritesFirst.ordered(lineup).map(\.id),
+                       ["ten-point-two", "ten-point-ten", "missing", "unparseable", "one"])
+
+        var preferred = LiveTVChannelSortPreferences()
+        preferred.set(.name, for: "first")
+        let restored = LiveTVChannelSortPreferences(data: preferred.data)
+        XCTAssertEqual(restored.order(for: "first"), .name)
+        XCTAssertEqual(restored.order(for: "second"), .number)
+        let snapshot = HomeLiveTV.Snapshot(channels: lineup, cards: [])
+        XCTAssertEqual(snapshot.favorites(order: .name).map(\.id), ["missing", "ten-point-ten", "ten-point-two", "unparseable"])
+    }
+
+    @MainActor
+    func testHomeLiveTVFavoriteRequiresExactUniqueCurrentChannelAndActiveProfile() async throws {
+        let favorite = try homeChannel("alpha", number: "10.2", favorite: true)
+        let other = try homeChannel("beta", number: "10.10", favorite: true)
+        let chosen = try await HomeLiveTV.validatedFavorite("alpha", authorized: { true }, channels: { [other, favorite] })
+        XCTAssertEqual(chosen.id, "alpha")
+
+        let removedFavorite = try homeChannel("alpha", number: "10.2", favorite: false)
+        for lineup in [[other], [favorite, favorite], [removedFavorite]] {
+            do {
+                _ = try await HomeLiveTV.validatedFavorite("alpha", authorized: { true }, channels: { lineup })
+                XCTFail("A revoked, ambiguous or removed favorite must not tune.")
+            } catch let error as HomeLiveTV.WatchUnavailable {
+                XCTAssertEqual(error, .lineup)
+            }
+        }
+
+        var active = true
+        do {
+            _ = try await HomeLiveTV.validatedFavorite("alpha", authorized: { active }, channels: {
+                active = false
+                return [favorite]
+            })
+            XCTFail("A retired activation must not tune a returned channel.")
+        } catch let error as HomeLiveTV.WatchUnavailable {
+            XCTAssertEqual(error, .profile)
+        }
+    }
+
+    private func queryFields(_ request: URLRequest) throws -> [String: String] {
+        let url = try XCTUnwrap(request.url)
+        let fields = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        return Dictionary(uniqueKeysWithValues: fields.compactMap { item in item.value.map { (item.name, $0) } })
+    }
+
+    private func homeChannel(_ id: String, name: String? = nil, number: String?, favorite: Bool) throws -> LiveTVItem {
+        var raw: [String: Any] = ["Id": id, "Name": name ?? id, "UserData": ["IsFavorite": favorite]]
+        raw["ChannelNumber"] = number
+        return try JSONDecoder().decode(LiveTVItem.self, from: JSONSerialization.data(withJSONObject: raw))
+    }
+
     func testExpiredAndOtherChannelsNeverAppearAsCurrentOrNext() throws {
         let rows = try [
             program("late", from: 1400, to: 2400),

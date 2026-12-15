@@ -180,24 +180,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             throw XCTSkip("Run with the authorized Home On Now fixture and rolling HLS.")
         }
         continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
-                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
-        app.launch()
-        let addressField = app.textFields["login.address"]
-        reveal(addressField, in: app)
-        tap(addressField)
-        addressField.typeText(address)
-        let username = app.textFields["login.username"]
-        reveal(username, in: app)
-        if username.frame.midY > app.frame.midY {
-            let aboveKeyboard = app.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.45))
-            aboveKeyboard.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.20)))
-        }
-        tap(username)
-        username.typeText("viewer")
-        reveal(app.buttons["login.signIn"], in: app)
-        tap(app.buttons["login.signIn"])
+        let app = launchHome(provider: "Jellyfin", address: address,
+                             extraArguments: ["-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"])
 
         func seekState() async throws -> HomeOnNowState {
             let (data, response) = try await URLSession.shared.data(from: url.appending(path: "fixture/state"))
@@ -314,6 +298,184 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
+    func testHomeLiveTVCompositeUsesAvailabilityAndTunesOnlyTheAuthorizedFavorite() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_TV_HOME_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated Home Live TV fixture.")
+        }
+        continueAfterFailure = false
+        let app = launchHome(provider: "Jellyfin", address: address)
+
+        func receipt() async throws -> HomeLiveTVState {
+            let (data, response) = try await URLSession.shared.data(from: url.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(HomeLiveTVState.self, from: data)
+        }
+
+        func awaitReceipt(_ ready: (HomeLiveTVState) -> Bool) async throws -> HomeLiveTVState {
+            var current = try await receipt()
+            for _ in 0..<45 where !ready(current) {
+                try await Task.sleep(for: .milliseconds(150))
+                current = try await receipt()
+            }
+            return current
+        }
+
+        func updateFixture(_ path: String) async throws {
+            var request = URLRequest(url: url.appending(path: "fixture/" + path))
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+
+        func openEditor() {
+            tap(app.buttons["home.options"])
+            tap(app.buttons["Edit Home"])
+            XCTAssertTrue(app.navigationBars["Edit Home"].waitForExistence(timeout: 12), app.debugDescription)
+        }
+
+        func closeEditor() { tap(app.navigationBars["Edit Home"].buttons["Done"]) }
+
+        func showSetting(_ setting: XCUIElement) {
+            let form = app.collectionViews.containing(.switch, identifier: "home.activity.merge").firstMatch
+            for _ in 0..<8 where !setting.isHittable {
+                if form.exists { form.swipeUp() } else { app.swipeUp() }
+            }
+        }
+
+        func enable(_ setting: XCUIElement) {
+            showSetting(setting)
+            XCTAssertTrue(setting.isHittable, setting.debugDescription)
+            XCTAssertTrue(setting.isEnabled, setting.debugDescription)
+            XCTAssertEqual(setting.value as? String, "0")
+            setting.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+            XCTAssertEqual(setting.value as? String, "1", setting.debugDescription)
+        }
+
+        let initially = try await receipt()
+        XCTAssertEqual(initially.lineups, 0)
+        XCTAssertEqual(initially.recommendations, 0)
+        XCTAssertEqual(initially.channelProbes, 0)
+        XCTAssertEqual(initially.programProbes, 0)
+
+        let hub = app.switches["home.row.builtin:liveTV"]
+        let standalone = app.switches["home.row.builtin:onNow"]
+        openEditor()
+        showSetting(hub)
+        XCTAssertTrue(hub.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertEqual(hub.value as? String, "0")
+        showSetting(standalone)
+        XCTAssertTrue(standalone.isEnabled)
+        XCTAssertEqual(standalone.value as? String, "0")
+        let probed = try await awaitReceipt { $0.programProbes > initially.programProbes }
+        XCTAssertGreaterThan(probed.channelProbes, initially.channelProbes)
+        XCTAssertGreaterThan(probed.programProbes, initially.programProbes)
+        XCTAssertEqual(probed.lineups, 0)
+        XCTAssertEqual(probed.recommendations, 0)
+        closeEditor()
+
+        try await updateFixture("phase/unavailable")
+        openEditor()
+        let unavailable = try await awaitReceipt { $0.channelProbes > probed.channelProbes }
+        XCTAssertGreaterThan(unavailable.channelProbes, probed.channelProbes)
+        XCTAssertEqual(unavailable.programProbes, probed.programProbes)
+        XCTAssertTrue(hub.waitForNonExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(standalone.waitForNonExistence(timeout: 5), app.debugDescription)
+        closeEditor()
+
+        try await updateFixture("phase/lineup")
+        openEditor()
+        let lineupOnly = try await awaitReceipt { $0.programProbes > unavailable.programProbes }
+        XCTAssertGreaterThan(lineupOnly.programProbes, unavailable.programProbes)
+        showSetting(hub)
+        XCTAssertTrue(hub.isEnabled)
+        showSetting(standalone)
+        XCTAssertTrue(standalone.exists)
+        XCTAssertFalse(standalone.isEnabled)
+        XCTAssertEqual(lineupOnly.lineups, 0)
+        XCTAssertEqual(lineupOnly.recommendations, 0)
+        closeEditor()
+
+        try await updateFixture("phase/airing")
+        openEditor()
+        let ready = try await awaitReceipt { $0.programProbes > lineupOnly.programProbes }
+        XCTAssertGreaterThan(ready.programProbes, lineupOnly.programProbes)
+        enable(hub)
+        closeEditor()
+
+        let guide = app.buttons["home.liveTV.link.guide"]
+        let alpha = app.buttons["home.liveTV.favorite.alpha"]
+        let beta = app.buttons["home.liveTV.favorite.beta"]
+        let bundledAiring = app.staticTexts["home.liveTV.onNow"]
+        let standaloneAiring = app.staticTexts["home.onNow.standalone"]
+        XCTAssertTrue(guide.waitForExistence(timeout: 12), app.debugDescription)
+        reveal(bundledAiring, in: app)
+        XCTAssertTrue(bundledAiring.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(standaloneAiring.exists)
+        reveal(alpha, in: app)
+        XCTAssertTrue(alpha.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(beta.exists)
+        XCTAssertLessThan(alpha.frame.minX, beta.frame.minX)
+        let enabled = try await awaitReceipt { $0.recommendations > 0 }
+        XCTAssertGreaterThan(enabled.lineups, 0)
+        XCTAssertGreaterThan(enabled.recommendations, 0)
+        XCTAssertTrue(enabled.lifecycle.isEmpty)
+
+        reveal(guide, in: app)
+        tap(guide)
+        XCTAssertTrue(app.navigationBars["Program Guide"].waitForExistence(timeout: 12), app.debugDescription)
+        tap(app.buttons["liveGuide.sort"])
+        tap(app.buttons["Name"])
+        tap(app.navigationBars["Program Guide"].buttons["BackButton"])
+        reveal(beta, in: app)
+        XCTAssertTrue(beta.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertLessThan(beta.frame.minX, alpha.frame.minX)
+
+        openEditor()
+        enable(standalone)
+        closeEditor()
+        reveal(standaloneAiring, in: app)
+        XCTAssertTrue(standaloneAiring.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(bundledAiring.exists)
+        XCTAssertTrue(alpha.exists)
+        XCTAssertTrue(beta.exists)
+
+        try await updateFixture("revoke-beta")
+        tap(beta)
+        let denied = app.alerts["Couldn’t Watch Live"]
+        XCTAssertTrue(denied.waitForExistence(timeout: 10), app.debugDescription)
+        let refused = try await receipt()
+        XCTAssertTrue(refused.lifecycle.isEmpty)
+        XCTAssertGreaterThan(refused.lineups, enabled.lineups)
+        tap(denied.buttons["OK"])
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 12), app.debugDescription)
+
+        tap(alpha)
+        let close = app.buttons["playback-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 18), app.debugDescription)
+        let playing = try await awaitReceipt { $0.lifecycle.last == "start:alpha" && ($0.segments["alpha"] ?? 0) > 0 }
+        XCTAssertEqual(playing.lifecycle, ["prepare:alpha", "start:alpha"])
+        XCTAssertGreaterThan(playing.segments["alpha"] ?? 0, 0)
+        XCTAssertEqual(playing.segments["beta"], 0)
+        tap(close)
+        let finished = try await awaitReceipt { $0.lifecycle.last == "close:alpha" }
+        XCTAssertEqual(finished.lifecycle, ["prepare:alpha", "start:alpha", "stop:alpha", "close:alpha"])
+        XCTAssertEqual(finished.invalidRequests, 0)
+        XCTAssertEqual(finished.recordingWrites, 0)
+    }
+
+    private struct HomeLiveTVState: Decodable {
+        let lineups: Int
+        let recommendations: Int
+        let channelProbes: Int
+        let programProbes: Int
+        let lifecycle: [String]
+        let segments: [String: Int]
+        let invalidRequests: Int
+        let recordingWrites: Int
+    }
+
+    @MainActor
     private func livePreviewSample(_ preview: XCUIElement) throws -> (rgb: [UInt8], colored: Int) {
         let image = try XCTUnwrap(preview.screenshot().image.cgImage)
         let clip = CGRect(x: CGFloat(image.width) * 0.18, y: CGFloat(image.height) * 0.18,
@@ -335,9 +497,9 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
-    private func launchChannel(provider: String, address: String) -> XCUIApplication {
+    private func launchHome(provider: String, address: String, extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"] + extraArguments
         app.launch()
         let server = app.textFields["login.address"]
         reveal(server, in: app)
@@ -362,6 +524,13 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         reveal(submit, in: app)
         tap(submit)
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15))
+
+        return app
+    }
+
+    @MainActor
+    private func launchChannel(provider: String, address: String) -> XCUIApplication {
+        let app = launchHome(provider: provider, address: address)
         let libraryTab = app.tabBars.buttons["Libraries"].firstMatch
         tap(libraryTab.exists ? libraryTab : app.buttons["rectangle.stack"].firstMatch)
         tap(app.buttons["Live TV"])

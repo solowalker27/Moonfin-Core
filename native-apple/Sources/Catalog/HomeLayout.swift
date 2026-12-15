@@ -41,6 +41,7 @@ struct HomeLayout {
     static let rewatch = "builtin:rewatch"
     static let seasonal = "builtin:seasonal"
     static let onNow = "builtin:onNow"
+    static let liveTV = "builtin:liveTV"
 
     private struct PeerOrder: Codable {
         let endpoint: URL
@@ -504,7 +505,7 @@ struct HomeLayout {
 
     private func requiresOptIn(_ row: String) -> Bool {
         row == Self.resumeAudio || row == Self.genres || row == Self.studios || row == Self.recentlyReleased ||
-            row == Self.seasonal || row == Self.onNow || row == SiloHomeRows.collectionsRowID || row.hasPrefix(SiloHomeRows.curatedPrefix) ||
+            row == Self.seasonal || row == Self.onNow || row == Self.liveTV || row == SiloHomeRows.collectionsRowID || row.hasPrefix(SiloHomeRows.curatedPrefix) ||
             row.hasPrefix(SeerrManagedShelf.homeRowPrefix) ||
             row.hasPrefix(ExternalChart.homeRowPrefix) || HomeReleaseSection(rawValue: row) != nil || HomeGameShelf.containsRow(row) || HomeSupplement.allCases.contains { $0.id == row }
     }

@@ -538,9 +538,9 @@ struct MoonfinLibraryShell: View {
                                   detail: detail, remote: homeRemote, remoteEnabled: remoteControlActive) { open in
                     HomeView(catalog: catalog, accounts: accounts,
                              allowsFeaturedRotation: selectedTab == .home && playback == nil && quickLook == nil && !screensaverShowing,
-                             open: open, tuneLiveTV: { channel, origin in
+                             open: open, playLiveTV: { item, origin, isLive in
                                  guard kidsModePolicy.allows(.liveTV), accounts.active == origin, session == origin else { return }
-                                 play(itemID: channel.id, title: channel.name, runtimeTicks: channel.runtimeTicks, isLive: true)
+                                 play(itemID: item.id, title: item.name, runtimeTicks: item.runtimeTicks, isLive: isLive)
                              })
                         .toolbar {
                             if !kidsModePolicy.enabled {

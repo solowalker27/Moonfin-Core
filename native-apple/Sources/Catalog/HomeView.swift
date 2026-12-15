@@ -30,8 +30,9 @@ struct HomeView: View {
         let sharedSources: [ServerSession]
     }
 
-    private struct OnNowLoad: Equatable {
-        let scope: HomeOnNow.Scope
+    private struct LiveTVHomeLoad: Equatable {
+        let scope: HomeLiveTV.Scope
+        let options: HomeLiveTV.Options
         let homeRevision: Int
         let refresh: Int
     }
@@ -127,7 +128,7 @@ struct HomeView: View {
     let accounts: Accounts
     let allowsFeaturedRotation: Bool
     let open: (MediaItem) -> Void
-    let tuneLiveTV: (LiveTVItem, ServerSession) -> Void
+    let playLiveTV: (LiveTVItem, ServerSession, Bool) -> Void
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(\.catalogIsAtRoot) private var atCatalogRoot
@@ -140,6 +141,7 @@ struct HomeView: View {
     @AppStorage(SeerrDiscoveryPreferences.storageKey) private var seerrDiscoveryData = Data()
     @AppStorage("hiddenHomeTitles") private var hiddenTitles = Data()
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
+    @AppStorage(LiveTVChannelSortPreferences.storageKey) private var channelSortData = Data()
     @AppStorage(NativeHomeRowsStyle.storageKey) private var rowStyle = NativeHomeRowsStyle.classic
     @AppStorage(NativeMediaBarPreferences.storageKey) private var mediaBarData = Data()
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var calendarPreferencesData = Data()
@@ -158,11 +160,11 @@ struct HomeView: View {
     @State private var sharedListeningResult: (ListeningLoad, FederatedHomeActivity.Snapshot)?
     @State private var listeningPageTask: Task<Void, Never>?
     @State private var listeningPageFailed = false
-    @State private var onNowResult: (HomeOnNow.Scope, [HomeOnNow.Card])?
+    @State private var liveTVResult: (LiveTVHomeLoad, HomeLiveTV.Snapshot)?
     @State private var onNowSelection: HomeOnNow.Selection?
-    @State private var onNowWatch: HomeOnNow.Selection?
-    @State private var onNowWatchUnavailable = false
-    @State private var onNowRefresh = 0
+    @State private var liveTVWatch: HomeLiveTV.Watch?
+    @State private var liveTVWatchUnavailable = false
+    @State private var liveTVRefresh = 0
     @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
     @State private var recommendations: [HomeRecommendationShelf] = []
     @State private var rewatchItems: [MediaItem] = []
@@ -271,27 +273,25 @@ struct HomeView: View {
         layout.nextUpWindow(accountID: accountID)
     }
 
-    private var onNowSession: ServerSession? {
-        guard !accounts.kidsMode.isEnabled, let session = catalog.server?.session, accounts.active == session,
-              HomeOnNow.supports(session.kind), !session.token.isEmpty else { return nil }
-        return session
+    private var liveTVScope: HomeLiveTV.Scope? {
+        HomeLiveTV.scope(session: catalog.server?.session, accounts: accounts)
     }
 
-    private var onNowScope: HomeOnNow.Scope? {
-        guard let session = onNowSession, layout.isEnabled(row: HomeLayout.onNow, accountID: session.accountID) else { return nil }
-        return .init(session: session, profileRevision: accounts.activeProfileRevision)
+    private var liveTVOptions: HomeLiveTV.Options {
+        .init(showsHub: layout.isEnabled(row: HomeLayout.liveTV, accountID: accountID),
+              showsStandalone: layout.isEnabled(row: HomeLayout.onNow, accountID: accountID))
     }
 
-    private var onNowLoad: OnNowLoad? {
+    private var liveTVLoad: LiveTVHomeLoad? {
         guard scenePhase == .active, atCatalogRoot, onNowSelection == nil,
-              let scope = onNowScope, catalog.homeRevision > 0 else { return nil }
-        return .init(scope: scope, homeRevision: catalog.homeRevision, refresh: onNowRefresh)
+              let scope = liveTVScope, liveTVOptions.isEnabled, catalog.homeRevision > 0 else { return nil }
+        return .init(scope: scope, options: liveTVOptions, homeRevision: catalog.homeRevision, refresh: liveTVRefresh)
     }
 
-    private var onNowCards: [HomeOnNow.Card] {
-        guard let (scope, cards) = onNowResult, scope == onNowScope else { return [] }
-        let now = Date.now
-        return cards.filter { $0.program.isAiring(at: now) }
+    private var liveTVSnapshot: HomeLiveTV.Snapshot? {
+        guard let (request, snapshot) = liveTVResult, request.scope == liveTVScope,
+              request.options == liveTVOptions else { return nil }
+        return snapshot
     }
 
     private var listeningLoad: ListeningLoad? {
@@ -711,6 +711,9 @@ struct HomeView: View {
         if let server = catalog.server, HomeListeningPage.supports(server.session.kind) {
             builtins.append(.init(id: HomeLayout.resumeAudio, title: String(localized: "Continue Listening")))
         }
+        if liveTVScope != nil {
+            builtins.append(.init(id: HomeLayout.liveTV, title: String(localized: "Live TV")))
+        }
         builtins.append(.init(id: HomeLayout.latest, title: "Recently Added"))
         if catalog.server != nil {
             builtins.append(.init(id: HomeLayout.recentlyReleased, title: "Recently Released"))
@@ -736,7 +739,7 @@ struct HomeView: View {
         let games = gameShelves.map { HomeLayoutEditor.Row(id: $0.id, title: $0.title) }
         let chartRows = chartOptions.map { HomeLayoutEditor.Row(id: $0.homeRowID, title: $0.title) }
         let seasonal = includesSeasonalOptions ? [HomeLayoutEditor.Row(id: HomeLayout.seasonal, title: "Seasonal Row")] : []
-        let onNow = onNowSession == nil ? [] : [HomeLayoutEditor.Row(id: HomeLayout.onNow, title: String(localized: "On Now"))]
+        let onNow = liveTVScope == nil ? [] : [HomeLayoutEditor.Row(id: HomeLayout.onNow, title: String(localized: "On Now"))]
         return builtins + libraries + optional + custom + seerrRows + calendarRows + games + chartRows + seasonal + onNow
     }
 
@@ -871,10 +874,13 @@ struct HomeView: View {
         let seasonalRows = seasonal.map { !$0.items.isEmpty || !suggested.isEmpty } == true ? [HomeLayout.seasonal] : []
         let studios = studioCards
         let studioRows = studios.isEmpty ? [] : [HomeLayout.studios]
-        let onNow = onNowCards
+        let liveTV = liveTVSnapshot
+        let now = Date.now
+        let onNow = liveTV?.cards.filter { $0.program.isAiring(at: now) } ?? []
+        let liveTVRows = liveTVOptions.showsHub && liveTV?.channels.isEmpty == false ? [HomeLayout.liveTV] : []
+        let onNowRows = liveTVOptions.showsStandalone && !onNow.isEmpty ? [HomeLayout.onNow] : []
         let additionalRows = Set(activity.keys).union(listeningRows).union(latest.keys)
-            .union(genreRows).union(releaseRows).union(seasonalRows).union(studioRows)
-            .union(onNow.isEmpty ? [] : [HomeLayout.onNow])
+            .union(genreRows).union(releaseRows).union(seasonalRows).union(studioRows).union(liveTVRows).union(onNowRows)
         let rows = visibleRows(shelves: shelves, additionalRows: additionalRows)
         Group {
             if catalog.loadingHome && catalog.shelves.isEmpty {
@@ -917,8 +923,10 @@ struct HomeView: View {
                                 featuredBar(height: mediaBarHeight)
                             } else if row == HomeLayout.pinnedLibraries {
                                 pinnedShelf
-                            } else if row == HomeLayout.onNow, let scope = onNowScope {
-                                onNowShelf(onNow, scope: scope)
+                            } else if row == HomeLayout.liveTV, let scope = liveTVScope, let liveTV {
+                                liveTVSection(liveTV, onNow: onNow, scope: scope)
+                            } else if row == HomeLayout.onNow, let scope = liveTVScope {
+                                onNowShelf(onNow, scope: scope, heading: "home.onNow.standalone")
                             } else if row == HomeLayout.resumeAudio, !listening.isEmpty {
                                 FederatedHomeActivityShelf(title: "Continue Listening", identifier: "home.federated-listening",
                                     hits: listening, catalog: catalog, open: openSharedListeningHit, rowStyle: rowStyle,
@@ -1034,7 +1042,9 @@ struct HomeView: View {
             }
         }
         .navigationDestination(item: $onNowSelection) { selection in
-            HomeOnNowProgramDetails(selection: selection, authorized: { selection.scope == onNowScope }, tune: tuneLiveTV)
+            HomeOnNowProgramDetails(selection: selection, authorized: {
+                selection.scope == liveTVScope && liveTVOptions.isEnabled
+            }, tune: tuneLiveTV)
         }
         .navigationDestination(item: $customGenre) { row in
             if !kidsModePolicy.enabled, case .genre(let libraryID, let genreID, let scope) = row.source,
@@ -1043,10 +1053,10 @@ struct HomeView: View {
                                  genre: GenreCategory(id: genreID, name: row.title, count: nil), genreScope: scope)
             }
         }
-        .modifier(HomeOnNowUnavailableAlert(shown: $onNowWatchUnavailable))
-        .onChange(of: onNowScope) { _, _ in
-            onNowWatch = nil
-            onNowWatchUnavailable = false
+        .modifier(HomeOnNowUnavailableAlert(shown: $liveTVWatchUnavailable))
+        .onChange(of: liveTVScope) { _, _ in
+            liveTVWatch = nil
+            liveTVWatchUnavailable = false
         }
         .onChange(of: kidsModePolicy.enabled) { _, enabled in
             if enabled { customGenre = nil }
@@ -1080,8 +1090,8 @@ struct HomeView: View {
         .task(id: recentLoad(for: .released)) { await loadRecentShelves(.released) }
         .task(id: genreLoad) { await loadGenres(genreLoad) }
         .task(id: listeningLoad) { await loadListening(listeningLoad) }
-        .task(id: onNowLoad) { await refreshOnNow(onNowLoad) }
-        .task(id: onNowWatch) { await watchOnNow(onNowWatch) }
+        .task(id: liveTVLoad) { await refreshLiveTVHome(liveTVLoad) }
+        .task(id: liveTVWatch) { await watchLiveTV(liveTVWatch) }
         .task(id: studioLoad) { await loadStudios(studioLoad) }
         .onDisappear {
             activityPaging?.cancel()
@@ -1180,54 +1190,81 @@ struct HomeView: View {
         genreResult = (request, snapshot)
     }
 
-    private func onNowShelf(_ cards: [HomeOnNow.Card], scope: HomeOnNow.Scope) -> some View {
-        HomeOnNowShelf(cards: cards, client: .init(session: scope.session), watching: onNowWatch != nil) { card in
-            guard scope == onNowScope, onNowWatch == nil else { return }
-            onNowWatch = .init(scope: scope, card: card)
-        } showDetails: { card in
-            if scope == onNowScope { onNowSelection = .init(scope: scope, card: card) }
+    private func liveTVSection(_ snapshot: HomeLiveTV.Snapshot, onNow: [HomeOnNow.Card],
+                               scope: HomeLiveTV.Scope) -> some View {
+        let client = LiveTVClient(session: scope.session)
+        let sort = LiveTVChannelSortPreferences(data: channelSortData).order(for: scope.session.accountID)
+        let favorites = snapshot.favorites(order: sort)
+        return VStack(alignment: .leading, spacing: 24) {
+            HomeLiveTVHub(client: client, authorized: {
+                scope == liveTVScope && liveTVOptions.showsHub
+            }) { item, isLive in
+                playLiveTV(item, scope.session, isLive)
+            }
+            if liveTVOptions.showsBundledOnNow, !onNow.isEmpty {
+                onNowShelf(onNow, scope: scope, heading: "home.liveTV.onNow")
+            }
+            if !favorites.isEmpty {
+                HomeFavoriteChannelsShelf(channels: favorites, client: client, watching: liveTVWatch != nil) { channel in
+                    guard scope == liveTVScope, liveTVWatch == nil, liveTVOptions.showsHub else { return }
+                    liveTVWatch = .favorite(scope, channelID: channel.id)
+                }
+            }
         }
     }
 
-    private func watchOnNow(_ selection: HomeOnNow.Selection?) async {
-        guard let selection else { return }
-        defer { if onNowWatch == selection { onNowWatch = nil } }
+    private func onNowShelf(_ cards: [HomeOnNow.Card], scope: HomeLiveTV.Scope, heading: String) -> some View {
+        HomeOnNowShelf(cards: cards, client: .init(session: scope.session), headingIdentifier: heading,
+                       watching: liveTVWatch != nil) { card in
+            guard scope == liveTVScope, liveTVWatch == nil, liveTVOptions.isEnabled else { return }
+            liveTVWatch = .airing(.init(scope: scope, card: card))
+        } showDetails: { card in
+            if scope == liveTVScope { onNowSelection = .init(scope: scope, card: card) }
+        }
+    }
+
+    private func tuneLiveTV(_ channel: LiveTVItem, origin: ServerSession) {
+        playLiveTV(channel, origin, true)
+    }
+
+    private func watchLiveTV(_ watch: HomeLiveTV.Watch?) async {
+        guard let watch else { return }
+        defer { if liveTVWatch == watch { liveTVWatch = nil } }
+        func authorized() -> Bool {
+            watch.scope == liveTVScope && watch.isEnabled(in: liveTVOptions) && atCatalogRoot && scenePhase == .active
+        }
         do {
-            try await HomeOnNow.watch(selection, authorized: {
-                selection.scope == onNowScope && atCatalogRoot && scenePhase == .active
-            }, tune: tuneLiveTV)
+            switch watch {
+            case .airing(let selection):
+                try await HomeOnNow.watch(selection, authorized: authorized, tune: tuneLiveTV)
+            case .favorite(let scope, let channelID):
+                let client = LiveTVClient(session: scope.session)
+                let channel = try await HomeLiveTV.validatedFavorite(channelID, authorized: authorized, channels: client.channels)
+                try Task.checkCancellation()
+                guard authorized() else { return }
+                tuneLiveTV(channel, origin: scope.session)
+            }
         } catch where Task.isCancelled {
             return
         } catch {
-            guard selection.scope == onNowScope, atCatalogRoot, scenePhase == .active else { return }
-            onNowWatchUnavailable = true
-            onNowRefresh += 1
+            guard authorized() else { return }
+            liveTVWatchUnavailable = true
+            liveTVRefresh += 1
         }
     }
 
-    private func refreshOnNow(_ request: OnNowLoad?) async {
+    private func refreshLiveTVHome(_ request: LiveTVHomeLoad?) async {
         guard let request else {
-            if onNowScope == nil { onNowResult = nil }
+            if liveTVScope == nil || !liveTVOptions.isEnabled { liveTVResult = nil }
             return
         }
         let client = LiveTVClient(session: request.scope.session)
-        while !Task.isCancelled, request == onNowLoad {
-            let cards: [HomeOnNow.Card]
-            do {
-                let lineup = try await client.channels()
-                guard !Task.isCancelled, request == onNowLoad else { return }
-                if lineup.isEmpty {
-                    cards = []
-                } else {
-                    let recommendations = try await client.onNowPrograms()
-                    cards = HomeOnNow.cards(channels: lineup, recommendations: recommendations, at: .now)
-                }
-            } catch {
-                cards = []
-            }
-            guard !Task.isCancelled, request == onNowLoad else { return }
-            onNowResult = (request.scope, cards)
-            let interval = min(60, cards.compactMap { $0.program.end?.timeIntervalSinceNow }.min() ?? 60)
+        while !Task.isCancelled, request == liveTVLoad {
+            let snapshot = await HomeLiveTV.snapshot(options: request.options, authorized: { request == liveTVLoad },
+                                                     channels: client.channels, programs: { try await client.onNowPrograms() })
+            guard !Task.isCancelled, request == liveTVLoad, let snapshot else { return }
+            liveTVResult = (request, snapshot)
+            let interval = min(60, snapshot.cards.compactMap { $0.program.end?.timeIntervalSinceNow }.min() ?? 60)
             do { try await Task.sleep(for: .seconds(max(1, interval))) }
             catch { return }
         }
@@ -1628,10 +1665,32 @@ struct HomeLayoutEditor: View {
     var activityGroupingSyncContext: MoonbaseFeatureContext? = nil
     var homeSettingsAccounts: Accounts? = nil
     var onLatestSettingsSaved: (() async -> Void)? = nil
+    @State private var liveTVProbe: (HomeLiveTV.Scope, HomeLiveTV.Availability)?
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @Environment(\.dismiss) private var dismiss
 
     private var layout: HomeLayout { HomeLayout(data: layoutData) }
+
+    private var liveTVSettingsScope: HomeLiveTV.Scope? {
+        guard let accounts = homeSettingsAccounts, let session = customCatalog?.server?.session,
+              session.accountID == accountID else { return nil }
+        return HomeLiveTV.scope(session: session, accounts: accounts)
+    }
+
+    private var liveTVAvailability: HomeLiveTV.Availability {
+        guard let (scope, availability) = liveTVProbe, scope == liveTVSettingsScope else { return .unavailable }
+        return availability
+    }
+
+    private func checkLiveTVAvailability(_ scope: HomeLiveTV.Scope?) async {
+        guard let scope else { liveTVProbe = nil; return }
+        let client = LiveTVClient(session: scope.session)
+        let availability = await HomeLiveTV.availability(authorized: { scope == liveTVSettingsScope },
+                                                         hasLineup: client.hasHomeLineup, hasAiring: client.hasHomeAiring)
+        guard !Task.isCancelled, scope == liveTVSettingsScope else { return }
+        liveTVProbe = (scope, availability)
+    }
+
     private var supportsNextUpWindow: Bool {
         guard let provider = customCatalog?.server?.session.kind else { return false }
         return HomeNextUpWindow.supports(provider)
@@ -1645,7 +1704,9 @@ struct HomeLayoutEditor: View {
             Row(id: id, title: "Recommendation Row \(index + 1)")
         }
         let defaults = allRows.map(\.id)
+        let availability = liveTVAvailability
         let order = layout.rows(defaults: defaults, accountID: accountID, moonbaseOrderEndpoint: moonbaseOrderEndpoint)
+            .filter { availability.hasLineup || ($0 != HomeLayout.liveTV && $0 != HomeLayout.onNow) }
         let customIDs = Set(layout.customRows(accountID: accountID).map(\.id))
         NavigationStack {
             List {
@@ -1780,6 +1841,7 @@ struct HomeLayoutEditor: View {
                                     get: { layout.isEnabled(row: id, accountID: accountID) },
                                     set: { enabled in update { $0.setEnabled(enabled, row: id, accountID: accountID) } }
                                 ))
+                                .disabled(id == HomeLayout.onNow && availability != .airing)
                                 .accessibilityIdentifier("home.row.\(id)")
                                 HStack {
                                     Button("Move Up", systemImage: "arrow.up") {
@@ -1839,6 +1901,7 @@ struct HomeLayoutEditor: View {
                 }
             }
         }
+        .task(id: liveTVSettingsScope) { await checkLiveTVAvailability(liveTVSettingsScope) }
     }
 
     private var releaseOptions: some View {
