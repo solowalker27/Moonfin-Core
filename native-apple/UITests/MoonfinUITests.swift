@@ -457,8 +457,11 @@ final class MoonfinUITests: XCTestCase {
         let presentation = element(usesDrawer ? "detail.quickLook.drawer" : "detail.quickLook.sheet", in: app)
         XCTAssertTrue(presentation.exists)
         if usesDrawer {
-            XCTAssertGreaterThan(presentation.frame.minX, app.frame.midX)
-            XCTAssertLessThanOrEqual(presentation.frame.width, 620)
+            let viewport = app.frame
+            let drawer = presentation.frame
+            let expectedWidth = min(620, max(420, viewport.width * 0.5))
+            XCTAssertEqual(drawer.maxX, viewport.maxX, accuracy: 1)
+            XCTAssertEqual(drawer.width, expectedWidth, accuracy: 1)
         }
 
         let play = app.buttons["detail.play"]
