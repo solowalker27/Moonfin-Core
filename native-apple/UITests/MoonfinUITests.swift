@@ -2140,6 +2140,98 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinXMLTVMappingConfirmsTheExactProviderAndPair() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_MAPPING_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Jellyfin XMLTV channel mapping fixture.")
+        }
+        struct MappingReceipt: Decodable, Equatable {
+            let options: [String]
+            let posts: [[String: String]]
+            let rejected: [String]
+            let otherWrites: [[String: String]]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("mapping-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> MappingReceipt {
+            try JSONDecoder().decode(MappingReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["admin.livetv.guide"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Guide Data Providers"].waitForExistence(timeout: 10))
+        let first = app.buttons["admin.livetv.guide.mapping.xmltv-one"].firstMatch
+        let peer = app.buttons["admin.livetv.guide.mapping.xmltv-peer"].firstMatch
+        guard first.waitForExistence(timeout: 10) else {
+            return XCTFail("A saved XMLTV guide provider should offer native channel mapping.")
+        }
+        let channel = app.buttons["admin.livetv.mapping.tuner.m3u-main"].firstMatch
+        let map = app.buttons["admin.livetv.mapping.save"].firstMatch
+        let cancel = app.buttons["admin.livetv.mapping.cancel"].firstMatch
+        let navigation = app.navigationBars["Map Channels"].firstMatch
+        func expectMapping(_ label: String) async throws {
+            for _ in 0..<28 {
+                if channel.exists && channel.value as? String == label { return }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTAssertEqual(channel.value as? String, label)
+        }
+
+        tap(peer, in: app)
+        try await expectMapping("Peer Only")
+        tap(channel, in: app)
+        XCTAssertTrue(app.buttons["admin.livetv.mapping.option.peer.only"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["admin.livetv.mapping.option.verify.one"].exists)
+        tap(cancel, in: app)
+        let back = navigation.buttons["Guide Data Providers"].firstMatch
+        tap(back.exists ? back : navigation.buttons.firstMatch, in: app)
+
+        tap(first, in: app)
+        try await expectMapping("Verify One")
+        tap(channel, in: app)
+        let target = app.buttons["admin.livetv.mapping.option.verify.two"].firstMatch
+        XCTAssertTrue(target.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["admin.livetv.mapping.option.peer.only"].exists)
+        XCTAssertFalse(map.isEnabled)
+        tap(target, in: app)
+        XCTAssertTrue(map.isEnabled)
+        let staged = try await state()
+        XCTAssertEqual(staged.options, ["xmltv-peer", "xmltv-one"])
+        XCTAssertTrue(staged.posts.isEmpty)
+        tap(cancel, in: app)
+        try await expectMapping("Verify One")
+        let canceled = try await state()
+        XCTAssertEqual(canceled, staged)
+
+        tap(channel, in: app)
+        tap(target, in: app)
+        tap(map, in: app)
+        try await expectMapping("Verify Two")
+        let saved = try await state()
+        XCTAssertEqual(saved.options, ["xmltv-peer", "xmltv-one", "xmltv-one"])
+        XCTAssertEqual(saved.posts, [["ProviderId": "xmltv-one", "TunerChannelId": "m3u-main", "ProviderChannelId": "verify.two"]])
+        XCTAssertTrue(saved.rejected.isEmpty && saved.otherWrites.isEmpty)
+
+        tap(channel, in: app)
+        tap(app.buttons["admin.livetv.mapping.option.verify.one"].firstMatch, in: app)
+        _ = try await request("revoke")
+        tap(map, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied, saved)
+    }
+
+    @MainActor
     func testJellyfinXMLTVGuideDataUsesServerDefaultsAndPreservesExistingMappings() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_GUIDE_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

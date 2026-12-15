@@ -106,10 +106,15 @@ struct AdministrationJellyfinGuideProvider: Identifiable, Sendable {
     let id: String
     let type: String
     let displaySource: String
+    let accountID: String
+    private let path: String
     fileprivate let archive: Data
-    fileprivate let accountID: String
 
-    fileprivate var isXMLTV: Bool { type.lowercased() == "xmltv" }
+    var isXMLTV: Bool { type.lowercased() == "xmltv" }
+
+    func matchesGuideSource(_ other: Self) -> Bool {
+        id == other.id && type == other.type && accountID == other.accountID && path == other.path
+    }
 
     fileprivate init?(values: [String: Any], accountID: String) throws {
         guard let id = values["Id"] as? String, !id.isEmpty else { return nil }
@@ -117,7 +122,7 @@ struct AdministrationJellyfinGuideProvider: Identifiable, Sendable {
         type = values["Type"] as? String ?? ""
         self.accountID = accountID
         archive = try JSONSerialization.data(withJSONObject: values)
-        let path = values["Path"] as? String ?? ""
+        path = values["Path"] as? String ?? ""
         displaySource = administrationLiveTVDisplayLocation(path.isEmpty ? values["ListingsId"] as? String ?? "" : path)
     }
 }
@@ -269,11 +274,11 @@ struct AdministrationJellyfinGuideDataView: View {
             if !isCurrent() {
                 guideErrorLabel("Administrator Access Required")
             } else if let inventory {
-                Section {
-                    if inventory.providers.isEmpty {
-                        Text("No listing providers configured").foregroundStyle(.secondary)
-                    }
-                    ForEach(Array(inventory.providers.enumerated()), id: \.offset) { _, provider in
+                if inventory.providers.isEmpty {
+                    Section { Text("No listing providers configured").foregroundStyle(.secondary) }
+                }
+                ForEach(Array(inventory.providers.enumerated()), id: \.offset) { _, provider in
+                    Section {
                         if let seed = inventory.xmltvSeed(for: provider) {
                             NavigationLink {
                                 AdministrationXMLTVGuideEditor(client: client, initial: seed, isCurrent: isCurrent) { revision += 1 }
@@ -281,6 +286,12 @@ struct AdministrationJellyfinGuideDataView: View {
                                 providerLabel(provider)
                             }
                             .accessibilityIdentifier("admin.livetv.guide.edit.\(provider.id)")
+                            NavigationLink {
+                                AdministrationJellyfinChannelMappingsView(client: client, provider: provider, isCurrent: isCurrent)
+                            } label: {
+                                Label("Map Channels", systemImage: "link")
+                            }
+                            .accessibilityIdentifier("admin.livetv.guide.mapping.\(provider.id)")
                         } else {
                             providerLabel(provider)
                         }

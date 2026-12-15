@@ -1713,6 +1713,160 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testJellyfinChannelMappingWritesTheExactConfirmedProviderAndPair() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let options = "/media/LiveTv/ChannelMappingOptions"
+        let mappings = "/media/LiveTv/ChannelMappings"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            await trace.record(request)
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"): return Self.adminPolicy
+            case ("GET", config):
+                return Data(#"{"ListingProviders":[{"Id":"first+&","Type":"xmltv","Path":"/first.xml"},{"Id":"peer","Type":"xmltv","Path":"/peer.xml"}]}"#.utf8)
+            case ("GET", options):
+                let parts = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)
+                let query = try XCTUnwrap(parts?.queryItems?.first)
+                XCTAssertEqual(parts?.queryItems?.count, 1)
+                XCTAssertEqual(query.name, "providerId")
+                if query.value == "peer" {
+                    return Data(#"{"TunerChannels":[{"Id":"tuner","Name":"Local"}],"ProviderChannels":[{"Id":"peer.only","Name":"Peer only"}]}"#.utf8)
+                }
+                XCTAssertEqual(parts?.percentEncodedQuery, "providerId=first%2B%26")
+                return Data(#"{"ProviderName":"XmlTV","TunerChannels":[{"Id":"tuner","Name":"Local","ProviderChannelId":"one","ProviderChannelName":"First"}],"ProviderChannels":[{"Id":"two","Name":"Second"},{"Id":"one","Name":"First"},{"Id":"peer.only","Name":"Foreign","ProviderId":"peer"}]}"#.utf8)
+            case ("POST", mappings):
+                XCTAssertNil(request.url?.query)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                return Data(#"{"Id":"tuner","Name":"Local","ProviderChannelId":"two","ProviderChannelName":"Second"}"#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+
+        let inventory = try await client.jellyfinGuideDataInventory()
+        let first = try XCTUnwrap(inventory.providers.first)
+        let peer = try XCTUnwrap(inventory.providers.last)
+        let peerSnapshot = try await client.jellyfinGuideChannelMappings(for: peer)
+        XCTAssertEqual(peerSnapshot.providerChannels.map(\.id), ["peer.only"])
+        let snapshot = try await client.jellyfinGuideChannelMappings(for: first)
+        XCTAssertEqual(snapshot.providerChannels.map(\.id), ["one", "two"])
+        XCTAssertEqual(snapshot.tunerChannels.first?.providerChannelID, "one")
+        let staged = await trace.posts
+        XCTAssertTrue(staged.isEmpty)
+        do {
+            _ = try await client.setJellyfinGuideChannelMapping(in: snapshot, tunerChannelID: "tuner", providerChannelID: "peer.only")
+            XCTFail("A channel from another provider must not reach POST.")
+        } catch AdministrationConfigurationError.changed {}
+        let same = try await client.setJellyfinGuideChannelMapping(in: snapshot, tunerChannelID: "tuner", providerChannelID: "one")
+        XCTAssertEqual(same.providerChannelID, "one")
+        let unchanged = await trace.posts
+        XCTAssertTrue(unchanged.isEmpty)
+        let saved = try await client.setJellyfinGuideChannelMapping(in: snapshot, tunerChannelID: "tuner", providerChannelID: "two")
+        XCTAssertEqual(saved.providerChannelID, "two")
+        XCTAssertEqual(saved.providerChannelName, "Second")
+        let writes = await trace.posts
+        XCTAssertEqual(writes.count, 1)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(writes.first)) as? [String: String])
+        XCTAssertEqual(body, ["ProviderId": "first+&", "TunerChannelId": "tuner", "ProviderChannelId": "two"])
+    }
+
+    func testJellyfinChannelMappingRejectsRevokedAndStaleProviderOrChannelSelections() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let options = "/media/LiveTv/ChannelMappingOptions"
+        let mappings = "/media/LiveTv/ChannelMappings"
+        for scenario in ["revoked", "retired", "provider-replaced", "duplicate-provider", "tuner-removed",
+                         "mapping-changed", "provider-channel-removed", "duplicate-channel"] {
+            let trace = EncodingConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let inventoryReads = calls.filter { $0 == "GET \(config)" }.count
+                let optionReads = calls.filter { $0 == "GET \(options)" }.count
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if scenario == "revoked", optionReads == 1 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case ("GET", config):
+                    let old = ["Id": "selected", "Type": "xmltv", "Path": "/old.xml"]
+                    var entries = [old]
+                    if inventoryReads == 3, scenario == "provider-replaced" { entries[0]["Path"] = "/different.xml" }
+                    if inventoryReads == 3, scenario == "duplicate-provider" { entries.append(old) }
+                    return try JSONSerialization.data(withJSONObject: ["ListingProviders": entries])
+                case ("GET", options):
+                    var tuner = [["Id": "tuner", "Name": "Local", "ProviderChannelId": "one"]]
+                    var known = [["Id": "one", "Name": "First"], ["Id": "two", "Name": "Second"]]
+                    if optionReads == 2 {
+                        switch scenario {
+                        case "retired": await scope.retire()
+                        case "tuner-removed": tuner = []
+                        case "mapping-changed": tuner[0]["ProviderChannelId"] = "different"
+                        case "provider-channel-removed": known.removeLast()
+                        case "duplicate-channel": known.append(["Id": "two", "Name": "Conflicting"])
+                        default: break
+                        }
+                    }
+                    return try JSONSerialization.data(withJSONObject: ["TunerChannels": tuner, "ProviderChannels": known])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+
+            let inventory = try await client.jellyfinGuideDataInventory(isCurrent: { scope.current })
+            let record = try XCTUnwrap(inventory.providers.first)
+            let snapshot = try await client.jellyfinGuideChannelMappings(for: record, isCurrent: { scope.current })
+            do {
+                _ = try await client.setJellyfinGuideChannelMapping(in: snapshot, tunerChannelID: "tuner", providerChannelID: "two",
+                                                                  isCurrent: { scope.current })
+                XCTFail("A stale or unauthorized mapping should fail: \(scenario).")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertFalse(["revoked", "retired"].contains(scenario))
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains("POST \(mappings)"))
+        }
+    }
+
+    func testJellyfinChannelMappingRequiresMatchingAcknowledgementAndNeverRetriesWrite() async throws {
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            await trace.record(request)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"): return Self.adminPolicy
+            case ("GET", "/media/System/Configuration/livetv"):
+                return Data(#"{"ListingProviders":[{"Id":"p","Type":"xmltv","Path":"/p.xml"}]}"#.utf8)
+            case ("GET", "/media/LiveTv/ChannelMappingOptions"):
+                return Data(#"{"TunerChannels":[{"Id":"t","Name":"Local"}],"ProviderChannels":[{"Id":"c","Name":"Guide"}]}"#.utf8)
+            case ("POST", "/media/LiveTv/ChannelMappings"):
+                return Data(#"{"Id":"unexpected","ProviderChannelId":"c","ProviderChannelName":"Guide"}"#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let inventory = try await client.jellyfinGuideDataInventory()
+        let provider = try XCTUnwrap(inventory.providers.first)
+        let options = try await client.jellyfinGuideChannelMappings(for: provider)
+        do {
+            _ = try await client.setJellyfinGuideChannelMapping(in: options, tunerChannelID: "t", providerChannelID: "c")
+            XCTFail("The interface must not report a mapping for the wrong tuner channel.")
+        } catch AdministrationJellyfinMappingError.unconfirmed {}
+        let writes = await trace.posts
+        XCTAssertEqual(writes.count, 1)
+
+        let embyTrace = EncodingConfigurationTrace()
+        let emby = makeClient(kind: .emby) { request in
+            await embyTrace.record(request)
+            throw MediaServerError.invalidResponse
+        }
+        do {
+            _ = try await emby.jellyfinGuideChannelMappings(for: provider)
+            XCTFail("Emby must not use the Jellyfin channel mapping route.")
+        } catch AdministrationConfigurationError.unsupported {}
+        let embyCalls = await embyTrace.paths
+        XCTAssertTrue(embyCalls.isEmpty)
+    }
+
     func testJellyfinXMLTVCreationUsesItsAuthorizedDefaultsAndExactValidation() async throws {
         let config = "/media/System/Configuration/livetv"
         let providers = "/media/LiveTv/ListingProviders"
