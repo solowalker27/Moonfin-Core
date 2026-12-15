@@ -819,11 +819,14 @@ final class MoonfinUITests: XCTestCase {
 
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.54, dy: 0.42)).tap()
         XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 3))
-        XCTAssertTrue(try screenshotColor(in: app, at: closePoint).allSatisfy { $0 > 120 },
-                      "One picture tap should draw Moonfin’s Close alongside the native controls.")
+        let revealedClose = close.frame
+        XCTAssertFalse(revealedClose.isEmpty)
+        let revealedClosePoint = CGPoint(x: revealedClose.midX, y: revealedClose.midY)
+        XCTAssertTrue(try screenshotColor(in: app, at: revealedClosePoint).allSatisfy { $0 > 120 },
+                      "One picture tap should draw Close alongside the native controls.")
         let screen = app.frame
-        app.coordinate(withNormalizedOffset: CGVector(dx: (closePoint.x - screen.minX) / screen.width,
-                                                      dy: (closePoint.y - screen.minY) / screen.height)).tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: (revealedClosePoint.x - screen.minX) / screen.width,
+                                                      dy: (revealedClosePoint.y - screen.minY) / screen.height)).tap()
         let details = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: play)
         XCTAssertEqual(XCTWaiter.wait(for: [details], timeout: 4), .completed)
         XCTAssertTrue(app.staticTexts[movie].exists)
