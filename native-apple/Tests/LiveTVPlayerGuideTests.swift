@@ -509,6 +509,33 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         return try JSONDecoder().decode(LiveTVRecordingTimer.self, from: JSONEncoder().encode(fields))
     }
 
+    func testGuideFavoriteWaitsForMatchingReadbackAndDoesNotReplayAnUncertainChange() {
+        var favorite = LiveTVGuideFavoriteState.unknown
+        XCTAssertFalse(favorite.beginChange(to: true, current: false))
+        XCTAssertTrue(favorite.acceptReadback(false))
+        XCTAssertEqual(favorite, .confirmed(false))
+
+        XCTAssertTrue(favorite.beginChange(to: true, current: false))
+        XCTAssertEqual(favorite, .awaitingReadback(true))
+        XCTAssertFalse(favorite.beginChange(to: true, current: false))
+        XCTAssertFalse(favorite.beginChange(to: false, current: true))
+        XCTAssertFalse(favorite.acceptReadback(false))
+        XCTAssertEqual(favorite, .awaitingReadback(true))
+        XCTAssertTrue(favorite.acceptReadback(true))
+        XCTAssertEqual(favorite, .confirmed(true))
+    }
+
+    func testGuideFavoriteUsesAuthoritativeCurrentValueBeforeAddingOrRemoving() {
+        var favorite = LiveTVGuideFavoriteState.confirmed(false)
+        XCTAssertFalse(favorite.beginChange(to: true, current: true))
+        XCTAssertEqual(favorite, .confirmed(true))
+        XCTAssertTrue(favorite.beginChange(to: false, current: true))
+        XCTAssertFalse(favorite.acceptReadback(true))
+        XCTAssertFalse(favorite.beginChange(to: false, current: true))
+        XCTAssertTrue(favorite.acceptReadback(false))
+        XCTAssertEqual(favorite, .confirmed(false))
+    }
+
     private func program(_ id: String, channel: String = "alpha", from: TimeInterval, to: TimeInterval,
                          timer: String? = nil) throws -> LiveTVProgram {
         var fields = [

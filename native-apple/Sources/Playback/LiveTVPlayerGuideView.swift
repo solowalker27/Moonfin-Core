@@ -35,6 +35,7 @@ struct LiveTVPlayerGuideView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var schedule: LiveTVOnNowSchedule?
     @State private var recordingRevision = 0
+    @State private var lineupRevision = 0
 
     private struct ScheduleIdentity: Hashable {
         let channelID: String
@@ -50,7 +51,8 @@ struct LiveTVPlayerGuideView: View {
                 guideHeader
                 LiveTVGuideView(client: client, currentChannelID: channelID,
                                 authorizesChannelWatch: authorizesChannelWatch, recordingRevision: recordingRevision,
-                                onRecordingChanged: recordingChanged, tune: selectChannel)
+                                lineupRevision: lineupRevision, onRecordingChanged: recordingChanged,
+                                onFavoriteChanged: favoriteChanged, tune: selectChannel)
             }
             .navigationTitle("Program Guide")
             .toolbar {
@@ -106,7 +108,7 @@ struct LiveTVPlayerGuideView: View {
             LiveTVProgramView(client: client, program: program, tune: { dismiss() }, requiresFreshSchedule: true,
                               guideWatch: LiveTVGuideProgramWatch(channelID: channelID, authorized: authorizesChannelWatch,
                                                                  tune: selectChannel),
-                              onGuideRecordingChanged: recordingChanged)
+                              onGuideRecordingChanged: recordingChanged, onGuideFavoriteChanged: favoriteChanged)
         } label: {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
@@ -129,6 +131,10 @@ struct LiveTVPlayerGuideView: View {
 
     private func recordingChanged() {
         recordingRevision += 1
+    }
+
+    private func favoriteChanged() {
+        lineupRevision += 1
     }
 
     private func loadPrograms() async {

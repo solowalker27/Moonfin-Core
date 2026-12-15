@@ -424,6 +424,131 @@ final class LiveTVChannelPickerUITests: XCTestCase {
 
 
     @MainActor
+    func testGuideFavoriteConfirmsItsExactChannelWithoutTuningOrReplaying() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_FAVORITE_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated channel favorite and rolling HLS fixture.")
+        }
+        continueAfterFailure = false
+        let app = launchHome(provider: "Jellyfin", address: address)
+        openLiveTV(in: app)
+        tap(app.buttons["Program Guide"])
+        tap(app.buttons["liveGuide.sort"])
+        tap(app.buttons["Favorites First"])
+        tap(app.navigationBars["Program Guide"].buttons["BackButton"])
+        watchAlpha(in: app)
+        let alphaTuner = ["prepare:alpha", "start:alpha"]
+        let favorite = app.buttons["playback.guide.favoriteChannel"]
+        let refresh = app.buttons["playback.guide.refreshFavorite"]
+        let pickerFavorite = app.buttons["playback.channel.favorite.beta"]
+
+        func changeFixture(_ action: String) async throws {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+
+        func assertGuideOrder(betaFirst: Bool) {
+            let alpha = app.buttons["liveGuide.channel.alpha"]
+            let beta = app.buttons["liveGuide.channel.beta"]
+            let grid = app.scrollViews.containing(.button, identifier: "liveGuide.channel.beta").firstMatch
+            XCTAssertTrue(grid.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<4 where !alpha.isHittable || !beta.isHittable { grid.swipeRight() }
+            let order = NSPredicate { _, _ in
+                guard alpha.isHittable, beta.isHittable else { return false }
+                return betaFirst ? beta.frame.minY < alpha.frame.minY : alpha.frame.minY < beta.frame.minY
+            }
+            let updated = XCTNSPredicateExpectation(predicate: order, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 8), .completed, app.debugDescription)
+        }
+
+        tapVisibleLivePlaybackButton("playback.liveGuide", in: app)
+        assertGuideOrder(betaFirst: false)
+        openBetaUpcoming(in: app)
+        XCTAssertTrue(favorite.waitForExistence(timeout: 8), "Program details should offer to favorite their channel. \(app.debugDescription)")
+        XCTAssertEqual(favorite.label, "Favorite Channel")
+
+        try await changeFixture("hold-favorite-readback")
+        tap(favorite)
+        XCTAssertTrue(refresh.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(favorite.exists, "An unconfirmed write must expose only a readback.")
+        var receipt = try await state(url)
+        for _ in 0..<40 where (receipt.favoriteReadbackFailures ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            receipt = try await state(url)
+        }
+        XCTAssertEqual(receipt.favoriteChanges, ["+beta"])
+        let failedReadbacks = try XCTUnwrap(receipt.favoriteReadbackFailures)
+        XCTAssertGreaterThan(failedReadbacks, 0)
+        XCTAssertTrue(refresh.wait(for: \.isEnabled, toEqual: true, timeout: 8), app.debugDescription)
+
+        tap(refresh)
+        for _ in 0..<40 where (receipt.favoriteReadbackFailures ?? 0) <= failedReadbacks {
+            try await Task.sleep(for: .milliseconds(100))
+            receipt = try await state(url)
+        }
+        XCTAssertGreaterThan(receipt.favoriteReadbackFailures ?? 0, failedReadbacks)
+        XCTAssertEqual(receipt.favoriteChanges, ["+beta"])
+        XCTAssertTrue(refresh.wait(for: \.isEnabled, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertFalse(favorite.exists)
+
+        try await changeFixture("release-favorite-readback")
+        tap(refresh)
+        XCTAssertTrue(favorite.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(favorite.label, "Unfavorite Channel")
+        receipt = try await state(url)
+        XCTAssertEqual(receipt.favoriteChanges, ["+beta"])
+        XCTAssertEqual(receipt.lifecycle, alphaTuner)
+
+        tap(app.navigationBars["Beta Upcoming"].buttons["BackButton"])
+        assertGuideOrder(betaFirst: true)
+        tap(app.buttons["playback.guide.close"])
+        tapVisibleLivePlaybackButton("playback.liveChannels", in: app)
+        waitForFavorite(pickerFavorite, expected: "Favorite")
+        XCTAssertTrue(app.buttons["playback.channel.alpha"].isSelected)
+        tap(app.buttons["playback.channels.close"])
+
+        tapVisibleLivePlaybackButton("playback.liveGuide", in: app)
+        openBetaUpcoming(in: app)
+        XCTAssertTrue(favorite.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(favorite.label, "Unfavorite Channel")
+        try await changeFixture("revoke-beta")
+        tap(favorite)
+        let alert = app.alerts["Favorite Channel"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+        receipt = try await state(url)
+        XCTAssertEqual(receipt.favoriteChanges, ["+beta"])
+        XCTAssertEqual(receipt.invalidRequests, 0)
+        XCTAssertEqual(receipt.lifecycle, alphaTuner)
+        tap(alert.buttons["OK"])
+
+        try await changeFixture("restore-beta")
+        tap(favorite)
+        XCTAssertTrue(favorite.wait(for: \.label, toEqual: "Favorite Channel", timeout: 8), app.debugDescription)
+        tap(app.navigationBars["Beta Upcoming"].buttons["BackButton"])
+        assertGuideOrder(betaFirst: false)
+        tap(app.buttons["playback.guide.close"])
+        tapVisibleLivePlaybackButton("playback.liveChannels", in: app)
+        waitForFavorite(pickerFavorite, expected: "Not a favorite")
+        XCTAssertTrue(app.buttons["playback.channel.alpha"].isSelected)
+        tap(app.buttons["playback.channels.close"])
+        tapVisibleLivePlaybackButton("playback-close", in: app)
+
+        receipt = try await state(url)
+        for _ in 0..<50 where receipt.lifecycle.last != "close:alpha" {
+            try await Task.sleep(for: .milliseconds(100))
+            receipt = try await state(url)
+        }
+        XCTAssertEqual(receipt.favoriteChanges, ["+beta", "-beta"])
+        XCTAssertEqual(receipt.lifecycle, alphaTuner + ["stop:alpha", "close:alpha"])
+        XCTAssertGreaterThan(receipt.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(receipt.media["beta"], 0)
+        XCTAssertEqual(receipt.recordingWrites, 0)
+        XCTAssertEqual(receipt.invalidRequests, 0)
+    }
+
+    @MainActor
     private func openBetaUpcoming(in app: XCUIApplication) {
         let upcoming = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Beta Upcoming")).firstMatch
         let grid = app.scrollViews.containing(.button, identifier: "liveGuide.channel.beta").firstMatch
@@ -797,6 +922,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let invalidRequests: Int
         let recordingWrites: Int?
         let guideCancellation: GuideCancellationReceipt?
+        let favoriteReadbackFailures: Int?
     }
 
     private struct GuideCancellationReceipt: Decodable {

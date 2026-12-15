@@ -476,6 +476,7 @@ struct LiveTVProgramView: View {
     var requiresFreshSchedule = false
     var guideWatch: LiveTVGuideProgramWatch? = nil
     var onGuideRecordingChanged: (() -> Void)? = nil
+    var onGuideFavoriteChanged: (() -> Void)? = nil
     var allowsRecording = true
     var watchInProgress = false
     var watchAccessibilityIdentifier = ""
@@ -512,6 +513,9 @@ struct LiveTVProgramView: View {
                 Button("Watch Live", systemImage: "play.fill", action: tune)
                     .disabled(watchInProgress)
                     .accessibilityIdentifier(watchAccessibilityIdentifier)
+            }
+            if let guideWatch, program.channelID == guideWatch.channelID {
+                LiveTVGuideFavoriteRow(client: client, scope: guideWatch, onFavoriteChanged: onGuideFavoriteChanged)
             }
             if allowsRecording { recordingRows }
         }

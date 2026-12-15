@@ -98,6 +98,9 @@ class Fixture(DVR["Fixture"]):
                 if query.get("EnableUserData") != ["true"] or query.get("AddCurrentProgram") != ["true"]:
                     return self.reject()
                 with self.server.lock:
+                    if self.server.favorite_readback_held:
+                        self.server.state["favoriteReadbackFailures"] += 1
+                        return self.reply(503)
                     rows = [
                         dict(channel, UserData={"IsFavorite": channel["Id"] in self.server.favorites},
                              CurrentProgram=self.program(channel["Id"]))
@@ -170,12 +173,18 @@ class Fixture(DVR["Fixture"]):
         if path != prefix + "beta":
             return self.reject()
         with self.server.lock:
+            if self.server.guide_favorite and not self.server.beta_in_lineup:
+                self.server.state["invalidRequests"] += 1
+                return self.reply(422)
             if enabled:
                 self.server.favorites.add("beta")
             else:
                 self.server.favorites.discard("beta")
             prefix = "+" if enabled else "-"
             self.server.state["favoriteChanges"].append(prefix + "beta")
+            if self.server.arm_favorite_readback_hold:
+                self.server.arm_favorite_readback_hold = False
+                self.server.favorite_readback_held = True
         self.reply(204)
 
     def do_POST(self):
@@ -195,6 +204,15 @@ class Fixture(DVR["Fixture"]):
             with self.server.lock:
                 target = GUIDE_TIMER if path.endswith("/restore-guide-timer") else GUIDE_REPLACEMENT_TIMER
                 self.server.state["guideCancellation"]["timerIDs"] = [target, GUIDE_OTHER_TIMER]
+            return self.reply(204)
+        if path in ("/fixture/hold-favorite-readback", "/fixture/release-favorite-readback"):
+            if not self.server.guide_favorite:
+                return self.reply(404)
+            with self.server.lock:
+                if path.endswith("/hold-favorite-readback"):
+                    self.server.arm_favorite_readback_hold = True
+                else:
+                    self.server.favorite_readback_held = False
             return self.reply(204)
         if path == "/Users/AuthenticateByName":
             return super().do_POST()
@@ -289,6 +307,7 @@ def main():
     parser.add_argument("--reject-close", action="store_true")
     parser.add_argument("--player-order", choices=["iphone", "tvos"])
     parser.add_argument("--guide-cancel", action="store_true")
+    parser.add_argument("--guide-favorite", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-channel-picker-") as temp:
         folder = Path(temp)
@@ -296,6 +315,9 @@ def main():
         with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
             server.provider = args.provider
             server.guide_cancel = args.guide_cancel
+            server.guide_favorite = args.guide_favorite
+            server.arm_favorite_readback_hold = False
+            server.favorite_readback_held = False
             server.reject_close = args.reject_close
             server.segments = segments
             server.media = {segment: (folder / segment).read_bytes() for _, segment in segments}
@@ -316,6 +338,8 @@ def main():
             server.end = now + timedelta(hours=1)
             server.state = dict(lifecycle=[], favoriteChanges=[], invalidRequests=0, recordingWrites=0,
                                 media={"alpha": 0, "beta": 0}, artwork={"alpha": 0, "beta": 0})
+            if args.guide_favorite:
+                server.state["favoriteReadbackFailures"] = 0
             if args.guide_cancel:
                 server.state["guideCancellation"] = dict(
                     timerIDs=[GUIDE_TIMER, GUIDE_OTHER_TIMER], seriesIDs=[GUIDE_SERIES], deleteAttempts=[]
