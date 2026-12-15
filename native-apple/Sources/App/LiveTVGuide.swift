@@ -763,7 +763,7 @@ struct LiveTVGuideView: View {
         if currentChannelID == nil, filteredChannelAuthorization != nil {
             if filter == .all { return LoadIdentity(page: identity, read: .all(channelSort)) }
             if filter == .favorites { return LoadIdentity(page: identity, read: .favorites(channelSort)) }
-            if let category = filter.serverCategory, client.supportsGuideCategory(category),
+            if client.supportsGuideCategories, let category = filter.serverCategory,
                unsupportedCategoryScopes[category] != identity {
                 return LoadIdentity(page: identity, read: .category(category, channelSort))
             }

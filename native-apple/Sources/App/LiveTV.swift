@@ -189,8 +189,8 @@ struct LiveTVClient {
 
     private static let guideChannelQueryLimit = 1800
 
-    func supportsGuideCategory(_ category: LiveTVGuideServerCategory) -> Bool {
-        session.kind == .jellyfin || (session.kind == .emby && category == .movies)
+    var supportsGuideCategories: Bool {
+        session.kind == .jellyfin || session.kind == .emby
     }
 
     @MainActor
@@ -219,7 +219,7 @@ struct LiveTVClient {
 
     func guideRequest(channelIDs: [String], in window: LiveTVGuideWindow,
                       category: LiveTVGuideServerCategory? = nil) throws -> URLRequest {
-        if let category, !supportsGuideCategory(category) { throw MediaServerError.invalidResponse }
+        guard category == nil || supportsGuideCategories else { throw MediaServerError.invalidResponse }
         let path = ["LiveTv", "Programs"]
         let channels = channelIDs.joined(separator: ",")
         let minEnd = window.start.ISO8601Format()

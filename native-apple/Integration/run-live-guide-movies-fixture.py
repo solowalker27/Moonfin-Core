@@ -156,7 +156,8 @@ class Fixture(DVR["Fixture"]):
         if movies_only and self.server.movie_filter_status and (
                 self.server.provider == "jellyfin" or "movie-channel-101" in ids):
             return self.reply(self.server.movie_filter_status)
-        if flag and flag == self.server.denied_filter:
+        if flag and flag == self.server.denied_filter and (
+                self.server.provider == "jellyfin" or "movie-channel-101" in ids):
             return self.reply(403)
         rows = []
         for channel in ids:
@@ -180,6 +181,9 @@ class Fixture(DVR["Fixture"]):
                                       start + timedelta(minutes=65), movie=True))
         elif flag:
             rows.append(category_programme(FOREIGN_ID, start + timedelta(minutes=35), start + timedelta(minutes=65), flag))
+            if self.server.provider == "emby" and "movie-channel-001" in ids and "movie-channel-199" not in ids:
+                rows.append(category_programme("movie-channel-199", start + timedelta(minutes=35),
+                                               start + timedelta(minutes=65), flag))
             if "movie-channel-054" in ids:
                 wrong_genre = programme("movie-channel-054", start, start + timedelta(minutes=15))
                 wrong_genre["Name"] = flag.removeprefix("Is") + " Marathon on 054"
@@ -207,8 +211,6 @@ def main():
     args = parser.parse_args()
     if args.denied_filter and not args.category_matrix:
         parser.error("--denied-filter requires --category-matrix")
-    if args.provider == "emby" and args.category_matrix:
-        parser.error("the category matrix requires Jellyfin")
     if args.hold_first_movie_fragment and (args.provider != "emby" or args.movie_filter_status):
         parser.error("holding the first fragment requires a successful Emby fixture")
     with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:

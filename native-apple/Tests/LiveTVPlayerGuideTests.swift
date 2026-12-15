@@ -46,8 +46,8 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         XCTAssertNil(LiveTVGuideFilter.premiere.serverCategory)
         XCTAssertNil(LiveTVGuideFilter.all.serverCategory)
         XCTAssertNil(LiveTVGuideFilter.favorites.serverCategory)
-        let emby = LiveTVClient(session: onNowSession(kind: .emby, token: "fixture-token"))
-        XCTAssertThrowsError(try emby.guideRequest(channelIDs: ["alpha"], in: window, category: .series))
+        let plex = LiveTVClient(session: onNowSession(kind: .plex, token: "fixture-token"))
+        XCTAssertThrowsError(try plex.guideRequest(channelIDs: ["alpha"], in: window, category: .series))
     }
 
     func testGuideCategoryFallbackIsLimitedToExplicitUnsupportedResponses() {
@@ -61,24 +61,27 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         XCTAssertFalse(LiveTVGuideCategoryPage.permitsOrdinaryFallback(for: URLError(.notConnectedToInternet)))
     }
 
-    func testEmbyMovieGuideUsesTheDocumentedBoundedQueryWithoutARequestBody() throws {
+    func testEmbyGuideCategoriesUseTheDocumentedBoundedQueryWithoutARequestBody() throws {
         let client = LiveTVClient(session: onNowSession(kind: .emby, token: "fixture-token"))
         let window = LiveTVGuideWindow(start: now)
-        let request = try client.guideRequest(channelIDs: ["alpha", "beta"], in: window, category: .movies)
-        let fields = try XCTUnwrap(URLComponents(url: XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems)
-        let values = Dictionary(uniqueKeysWithValues: fields.compactMap { item in item.value.map { (item.name, $0) } })
-        XCTAssertEqual(request.httpMethod, "GET")
-        XCTAssertNil(request.httpBody)
-        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Emby ") == true)
-        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("fixture-token") == true)
-        XCTAssertEqual(values, ["ChannelIds": "alpha,beta", "IsMovie": "true", "EnableTotalRecordCount": "false",
-                                "MinEndDate": window.start.ISO8601Format(), "MaxStartDate": window.end.ISO8601Format(),
-                                "EnableImages": "false", "EnableUserData": "false", "UserId": "viewer", "Fields": "Overview"])
+        let categories: [(LiveTVGuideServerCategory, String)] = [(.movies, "IsMovie"), (.series, "IsSeries"),
+                                                               (.sports, "IsSports"), (.news, "IsNews"), (.kids, "IsKids")]
+        for (category, flag) in categories {
+            let request = try client.guideRequest(channelIDs: ["alpha", "beta"], in: window, category: category)
+            let fields = try XCTUnwrap(URLComponents(url: XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems)
+            let values = Dictionary(uniqueKeysWithValues: fields.compactMap { item in item.value.map { (item.name, $0) } })
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertNil(request.httpBody)
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Emby ") == true)
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("fixture-token") == true)
+            XCTAssertEqual(values, ["ChannelIds": "alpha,beta", flag: "true", "EnableTotalRecordCount": "false",
+                                    "MinEndDate": window.start.ISO8601Format(), "MaxStartDate": window.end.ISO8601Format(),
+                                    "EnableImages": "false", "EnableUserData": "false", "UserId": "viewer", "Fields": "Overview"])
+        }
 
         let ids = (1...101).map { String(format: "movie-channel-%03d", $0) }
         XCTAssertThrowsError(try client.guideRequest(channelIDs: ids, in: window, category: .movies))
         XCTAssertThrowsError(try client.guideRequest(channelIDs: ids, in: window))
-        XCTAssertThrowsError(try client.guideRequest(channelIDs: ["alpha"], in: window, category: .series))
     }
 
     func testMovieGuidePageCapsCandidatesAndRejectsNonmatchingForeignAndRetiredData() throws {
