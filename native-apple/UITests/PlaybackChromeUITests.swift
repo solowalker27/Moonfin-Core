@@ -15,22 +15,39 @@ final class PlaybackChromeUITests: XCTestCase {
         if !nativePause.exists { tapVideo(in: app) }
         XCTAssertTrue(nativePause.waitForExistence(timeout: 4), app.debugDescription)
         XCTAssertEqual(actions.count, actionIDs.count, app.debugDescription)
-        let close = app.playerCloseControl.frame
-        XCTAssertFalse(close.isEmpty)
-        XCTAssertTrue(app.showsPlaybackControl(in: close))
+        let close = app.playerCloseControl
+        let initialCloseFrame = close.frame
+        XCTAssertFalse(initialCloseFrame.isEmpty)
+        XCTAssertTrue(app.showsPlaybackControl(in: initialCloseFrame))
 
+        var observedCloseFrames = [initialCloseFrame]
         let idle = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            !app.showsPlaybackControl(in: close) && !app.buttons["Pause"].firstMatch.exists
+            // AVKit can hide its status bar while the Moonfin actions are still visible.
+            if close.exists {
+                let frame = close.frame
+                if !frame.isEmpty, !observedCloseFrames.contains(frame) {
+                    observedCloseFrames.append(frame)
+                }
+            }
+            guard !close.isHittable, !nativePause.exists, let pixels = app.screenshot().image.cgImage else {
+                return false
+            }
+            let bounds = app.frame
+            return observedCloseFrames.allSatisfy {
+                !app.showsPlaybackControl(in: $0, screenshot: pixels, appBounds: bounds)
+            }
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [idle], timeout: 8), .completed,
                        "The video should make both transport and Moonfin actions unavailable after idle. \(app.debugDescription)")
 
         tapVideo(in: app)
         let revealed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            app.showsPlaybackControl(in: close) && app.buttons["Pause"].firstMatch.exists
+            guard nativePause.exists, close.exists else { return false }
+            let frame = close.frame
+            return app.showsPlaybackControl(in: frame) && close.frame == frame
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [revealed], timeout: 3), .completed, app.debugDescription)
-        tapClose(in: app, frame: close)
+        close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 5), app.debugDescription)
     }
 
@@ -173,12 +190,19 @@ final class PlaybackChromeUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [idle], timeout: 8), .completed, app.debugDescription)
         tapVideo(in: app)
-        XCTAssertTrue(slider.waitForExistence(timeout: 3), app.debugDescription)
-        XCTAssertTrue(nativePause.waitForExistence(timeout: 3), app.debugDescription)
-        let closeFrame = app.buttons["playback-close"].frame
-        XCTAssertFalse(closeFrame.isEmpty)
-        XCTAssertTrue(app.showsPlaybackControl(in: closeFrame), "The picture tap should render the timeline's Close action.")
-        tapClose(in: app, frame: closeFrame)
+        let close = app.buttons["playback-close"]
+        // Observe both sets of controls together. Successive waits can consume the
+        // AVKit reveal window and its status-bar change moves the Close button.
+        let revealed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard slider.exists, nativePause.exists, close.exists else { return false }
+            let closeFrame = close.frame
+            return app.showsPlaybackControl(in: closeFrame) && close.frame == closeFrame
+        }, object: nil)
+        guard XCTWaiter.wait(for: [revealed], timeout: 3) == .completed else {
+            XCTFail("One picture tap should render the timeline, native transport and Close action. " + app.debugDescription)
+            return
+        }
+        close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 5), app.debugDescription)
     }
 
