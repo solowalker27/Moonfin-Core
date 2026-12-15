@@ -15,12 +15,17 @@ struct LiveTVProgram: Decodable, Identifiable {
     let channelID: String?
     let isMovie: Bool?
     let isSeries: Bool?
+    let isSports: Bool?
+    let isNews: Bool?
+    let isKids: Bool?
+    let isPremiere: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", episodeTitle = "EpisodeTitle", season = "ParentIndexNumber"
         case episode = "IndexNumber", overview = "Overview", startDate = "StartDate", endDate = "EndDate"
         case timerID = "TimerId", seriesTimerID = "SeriesTimerId", channelID = "ChannelId"
-        case isMovie = "IsMovie", isSeries = "IsSeries"
+        case isMovie = "IsMovie", isSeries = "IsSeries", isSports = "IsSports"
+        case isNews = "IsNews", isKids = "IsKids", isPremiere = "IsPremiere"
     }
 
     var episodeLine: String {

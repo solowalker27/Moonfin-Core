@@ -52,18 +52,76 @@ struct LiveTVGuideCell: Identifiable {
 }
 
 enum LiveTVGuideFilter: Hashable {
-    case all, movies, series, favorites
+    case all, movies, series, sports, news, kids, premiere, favorites
 
-    var filtersPrograms: Bool { self == .movies || self == .series }
+    static func available(for provider: ServerKind) -> [Self] {
+        switch provider {
+        case .jellyfin, .emby: [.all, .movies, .series, .sports, .news, .kids, .premiere, .favorites]
+        case .plex: [.all, .movies, .series, .premiere, .favorites]
+        }
+    }
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .all: LocalizedStringResource("All")
+        case .movies: LocalizedStringResource("Movies")
+        case .series: LocalizedStringResource("Series")
+        case .sports: LocalizedStringResource("Sports")
+        case .news: LocalizedStringResource("News")
+        case .kids: LocalizedStringResource("Kids")
+        case .premiere: LocalizedStringResource("Premiere")
+        case .favorites: LocalizedStringResource("Favorites")
+        }
+    }
+
+    var filtersPrograms: Bool { self != .all && self != .favorites }
 
     func includes(_ program: LiveTVProgram) -> Bool {
         switch self {
         case .movies: program.isMovie == true
         case .series: program.isSeries == true
+        case .sports: program.isSports == true
+        case .news: program.isNews == true
+        case .kids: program.isKids == true
+        case .premiere: program.isPremiere == true
         case .all, .favorites: true
         }
     }
 }
+
+#if os(iOS)
+private struct LiveTVGuideFilterPicker: View {
+    @Binding var selection: LiveTVGuideFilter
+    let options: [LiveTVGuideFilter]
+    let identifier: String
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        if sizeClass == .compact {
+            menu
+        } else {
+            ViewThatFits(in: .horizontal) {
+                picker.pickerStyle(.segmented).fixedSize(horizontal: true, vertical: false)
+                menu
+            }
+        }
+    }
+
+    private var menu: some View {
+        picker.pickerStyle(.menu).frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var picker: some View {
+        Picker("Filter", selection: $selection) {
+            ForEach(options, id: \.self) { option in
+                Text(option.title).tag(option)
+            }
+        }
+        .accessibilityIdentifier(identifier)
+        .accessibilityValue(Text(selection.title))
+    }
+}
+#endif
 
 struct LiveTVGuideFocusDetails: Equatable {
     enum Target: Hashable {
@@ -372,14 +430,8 @@ struct LiveTVGuideView: View {
             PickerRow(window: $window)
             #if os(iOS)
             if allowsGuideRead {
-                Picker("Filter", selection: $filter) {
-                    Text("All").tag(LiveTVGuideFilter.all)
-                    Text("Movies").tag(LiveTVGuideFilter.movies)
-                    Text("Series").tag(LiveTVGuideFilter.series)
-                    Text("Favorites").tag(LiveTVGuideFilter.favorites)
-                }
-                .pickerStyle(.segmented)
-                .accessibilityIdentifier(currentChannelID == nil ? "liveGuide.standalone.filter" : "liveGuide.filter")
+                LiveTVGuideFilterPicker(selection: $filter, options: LiveTVGuideFilter.available(for: client.session.kind),
+                                        identifier: currentChannelID == nil ? "liveGuide.standalone.filter" : "liveGuide.filter")
                 .disabled(channelWatch != nil)
                 .padding(.horizontal)
                 .padding(.bottom, 8)

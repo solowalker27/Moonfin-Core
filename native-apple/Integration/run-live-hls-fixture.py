@@ -50,11 +50,11 @@ class Fixture(SimpleHTTPRequestHandler):
             pass
 
 
-def generate_segments(folder):
+def generate_segments(folder, duration=180):
     subprocess.run(
         ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-         "testsrc2=duration=180:size=320x180:rate=15", "-f", "lavfi", "-i",
-         "sine=frequency=500:duration=180", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+         f"testsrc2=duration={duration}:size=320x180:rate=15", "-f", "lavfi", "-i",
+         f"sine=frequency=500:duration={duration}", "-c:v", "libx264", "-pix_fmt", "yuv420p",
          "-preset", "ultrafast", "-c:a", "aac", "-g", "30", "-sc_threshold", "0",
          "-hls_time", "2", "-hls_playlist_type", "vod",
          "-hls_segment_filename", str(folder / "sequence%03d.ts"), str(folder / "all.m3u8")],

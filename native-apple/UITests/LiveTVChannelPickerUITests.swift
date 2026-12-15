@@ -556,9 +556,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         }
         continueAfterFailure = false
         let app = launchChannel(provider: "Jellyfin", address: address)
-        let filter = app.segmentedControls["liveGuide.filter"]
-        let all = filter.buttons["All"]
-        let favorites = filter.buttons["Favorites"]
+        let filterID = "liveGuide.filter"
+        let filter = guideFilterControl(filterID, in: app)
         let alpha = app.buttons["liveGuide.channel.alpha"]
         let beta = app.buttons["liveGuide.channel.beta"]
         let current = app.buttons["playback.guide.current"]
@@ -590,16 +589,16 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(filter.waitForExistence(timeout: 6),
                       "The program guide should show All and Favorites as separate filters. \(app.debugDescription)")
-        XCTAssertTrue(all.isSelected)
+        XCTAssertTrue(guideFilterIsSelected("All", identifier: filterID, in: app), app.debugDescription)
         let initial = try await state(url)
         let initialWindows = try XCTUnwrap(initial.guideWindows)
         XCTAssertEqual(initialWindows.map(\.channels), [["alpha", "beta"]])
 
-        selectGuideFilter(favorites, in: app)
-        XCTAssertTrue(favorites.isSelected)
+        selectGuideFilter("Favorites", identifier: filterID, in: app)
+        XCTAssertTrue(guideFilterIsSelected("Favorites", identifier: filterID, in: app), app.debugDescription)
         XCTAssertTrue(beta.waitForNonExistence(timeout: 6), app.debugDescription)
         checkAlphaGuide()
-        selectGuideFilter(all, in: app)
+        selectGuideFilter("All", identifier: filterID, in: app)
         XCTAssertTrue(beta.waitForExistence(timeout: 6), app.debugDescription)
         let afterFilters = try await state(url)
         XCTAssertEqual(afterFilters.guideWindows, initialWindows)
@@ -629,8 +628,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         tap(refresh)
         XCTAssertTrue(favorite.wait(for: \.label, toEqual: "Unfavorite Channel", timeout: 8), app.debugDescription)
         returnToGuide()
-        selectGuideFilter(favorites, in: app)
-        XCTAssertTrue(favorites.isSelected)
+        selectGuideFilter("Favorites", identifier: filterID, in: app)
+        XCTAssertTrue(guideFilterIsSelected("Favorites", identifier: filterID, in: app), app.debugDescription)
         XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
         checkAlphaGuide()
         let confirmed = try await state(url)
@@ -646,7 +645,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         openBetaUpcoming(in: app)
         XCTAssertTrue(app.staticTexts["Description for the next program."].exists)
         returnToGuide()
-        XCTAssertTrue(favorites.isSelected)
+        XCTAssertTrue(guideFilterIsSelected("Favorites", identifier: filterID, in: app), app.debugDescription)
         let grid = app.scrollViews.containing(.button, identifier: "liveGuide.channel.beta").firstMatch
         for _ in 0..<4 where !beta.isHittable { grid.swipeRight() }
         XCTAssertTrue(beta.isHittable, app.debugDescription)
@@ -656,7 +655,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(revoked.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(revoked.staticTexts["This channel is no longer available."].exists)
         tap(revoked.buttons["OK"])
-        XCTAssertTrue(favorites.isSelected)
+        XCTAssertTrue(guideFilterIsSelected("Favorites", identifier: filterID, in: app), app.debugDescription)
         XCTAssertTrue(beta.waitForNonExistence(timeout: 8), app.debugDescription)
         let refreshed = try await state(url)
         XCTAssertEqual(refreshed.guideWindows?.last?.channels, ["alpha"])
@@ -666,9 +665,9 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         tap(app.buttons["playback.guide.close"])
         tapVisibleLivePlaybackButton("playback.liveGuide", in: app)
         checkAlphaGuide()
-        XCTAssertTrue(all.isSelected)
+        XCTAssertTrue(guideFilterIsSelected("All", identifier: filterID, in: app), app.debugDescription)
         XCTAssertTrue(beta.waitForNonExistence(timeout: 6), app.debugDescription)
-        selectGuideFilter(favorites, in: app)
+        selectGuideFilter("Favorites", identifier: filterID, in: app)
         XCTAssertTrue(beta.waitForNonExistence(timeout: 6), app.debugDescription)
         let afterRevocation = try await state(url)
         let reopenedWindow = try XCTUnwrap(afterRevocation.guideWindows?.last)
@@ -683,16 +682,16 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         tap(app.buttons["playback.guide.close"])
         tapVisibleLivePlaybackButton("playback.liveGuide", in: app)
         checkAlphaGuide()
-        selectGuideFilter(favorites, in: app)
+        selectGuideFilter("Favorites", identifier: filterID, in: app)
         XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
         openBetaUpcoming(in: app)
         XCTAssertTrue(favorite.wait(for: \.label, toEqual: "Unfavorite Channel", timeout: 8), app.debugDescription)
         tap(favorite)
         XCTAssertTrue(favorite.wait(for: \.label, toEqual: "Favorite Channel", timeout: 8), app.debugDescription)
         returnToGuide()
-        XCTAssertTrue(favorites.isSelected)
+        XCTAssertTrue(guideFilterIsSelected("Favorites", identifier: filterID, in: app), app.debugDescription)
         XCTAssertTrue(beta.waitForNonExistence(timeout: 8), app.debugDescription)
-        selectGuideFilter(all, in: app)
+        selectGuideFilter("All", identifier: filterID, in: app)
         XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
         checkAlphaGuide()
 
@@ -722,10 +721,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         openLiveTV(in: app)
         tap(app.buttons["Program Guide"])
 
-        let filter = app.segmentedControls["liveGuide.standalone.filter"]
-        let all = filter.buttons["All"]
-        let movies = filter.buttons["Movies"]
-        let series = filter.buttons["Series"]
+        let filterID = "liveGuide.standalone.filter"
         let grid = app.scrollViews["liveGuide.standalone.schedule"]
         let alpha = grid.buttons["liveGuide.channel.alpha"]
         let beta = grid.buttons["liveGuide.channel.beta"]
@@ -742,20 +738,17 @@ final class LiveTVChannelPickerUITests: XCTestCase {
 
         XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(beta.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertTrue(all.isSelected)
+        XCTAssertTrue(guideFilterIsSelected("All", identifier: filterID, in: app), app.debugDescription)
         XCTAssertTrue(namedMovieWithoutFlag.exists)
-        XCTAssertTrue(movies.waitForExistence(timeout: 6),
-                      "The native guide should offer Movies for typed provider program metadata. \(app.debugDescription)")
-        XCTAssertTrue(series.exists)
         let initial = try await state(url)
         let initialWindows = try XCTUnwrap(initial.guideWindows)
         XCTAssertEqual(initialWindows.map(\.channels), [["alpha", "beta"]])
 
-        selectGuideFilter(movies, in: app)
+        selectGuideFilter("Movies", identifier: filterID, in: app)
         XCTAssertTrue(movie.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(beta.waitForNonExistence(timeout: 8), app.debugDescription)
         XCTAssertFalse(namedMovieWithoutFlag.exists, "A name does not identify a Movie category.")
-        selectGuideFilter(series, in: app)
+        selectGuideFilter("Series", identifier: filterID, in: app)
         XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(movie.waitForNonExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(alphaFiltered.waitForExistence(timeout: 8), app.debugDescription)
@@ -768,7 +761,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         openBetaUpcoming(in: app)
         XCTAssertTrue(app.staticTexts["Description for the next program."].exists)
         tap(app.navigationBars["Beta Upcoming"].buttons["BackButton"])
-        XCTAssertTrue(series.wait(for: \.isSelected, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(guideFilterIsSelected("Series", identifier: filterID, in: app), app.debugDescription)
         let afterDetails = try await state(url)
         XCTAssertTrue(afterDetails.lifecycle.isEmpty)
         XCTAssertEqual(afterDetails.guideWindows?.last, initialWindows[0])
@@ -785,7 +778,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
 
         tapVisibleLivePlaybackButton("playback.liveGuide", in: app)
         let current = app.buttons["playback.guide.current"]
-        let playerFilter = app.segmentedControls["liveGuide.filter"]
+        let playerFilterID = "liveGuide.filter"
         let playerGrid = app.scrollViews["liveGuide.schedule"]
         let playingChannel = playerGrid.buttons["liveGuide.channel.alpha"]
         let betaFiltered = playerGrid.buttons["liveGuide.filtered.beta.beta-program"]
@@ -793,14 +786,14 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(current.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(current.label.contains("Alpha Program"))
         XCTAssertTrue(playerGrid.buttons["liveGuide.channel.beta"].waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(playerFilter.buttons["All"].isSelected)
+        XCTAssertTrue(guideFilterIsSelected("All", identifier: playerFilterID, in: app), app.debugDescription)
         let playerBeforeFiltering = try await state(url)
         let playerWindows = try XCTUnwrap(playerBeforeFiltering.guideWindows)
         XCTAssertEqual(playerWindows.last?.channels, ["alpha", "beta"])
-        selectGuideFilter(playerFilter.buttons["Movies"], in: app)
+        selectGuideFilter("Movies", identifier: playerFilterID, in: app)
         XCTAssertTrue(playerGrid.buttons["liveGuide.channel.beta"].waitForNonExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(playingChannel.isSelected)
-        selectGuideFilter(playerFilter.buttons["Series"], in: app)
+        selectGuideFilter("Series", identifier: playerFilterID, in: app)
         XCTAssertTrue(playingChannel.isSelected)
         XCTAssertTrue(betaFiltered.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertNotEqual(betaFiltered.value as? String, "No Program")
@@ -835,6 +828,125 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             closed = try await state(url)
         }
         XCTAssertEqual(closed.lifecycle, retuned + ["stop:beta", "close:beta"])
+        XCTAssertTrue(closed.favoriteChanges.isEmpty)
+        XCTAssertEqual(closed.recordingWrites, 0)
+        XCTAssertEqual(closed.invalidRequests, 0)
+    }
+
+    @MainActor
+    func testPlayerGuideProviderCategoriesKeepTheCurrentChannelPlaying() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_LIVE_GUIDE_EXTRA_CATEGORIES_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the provider-marked rolling HLS guide fixture.")
+        }
+        let provider = environment["MOONFIN_LIVE_GUIDE_EXTRA_CATEGORIES_PROVIDER"] == "emby" ? "Emby" : "Jellyfin"
+        continueAfterFailure = false
+        let app = launchHome(provider: provider, address: address)
+        openLiveTV(in: app)
+        tap(app.buttons["Program Guide"])
+        let filterID = "liveGuide.standalone.filter"
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        let alpha = grid.buttons["liveGuide.channel.alpha"]
+        let beta = grid.buttons["liveGuide.channel.beta"]
+
+        XCTAssertTrue(alpha.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(guideFilterIsSelected("All", identifier: filterID, in: app), app.debugDescription)
+        XCTAssertTrue(grid.buttons["Beta Sports News Kids Premiere, Beta Channel"].exists)
+
+        let initial = try await state(url)
+        let windows = try XCTUnwrap(initial.guideWindows)
+        XCTAssertEqual(windows.map(\.channels), [["alpha", "beta"]])
+        XCTAssertTrue(initial.lifecycle.isEmpty)
+
+        selectGuideFilter("Premiere", identifier: filterID, in: app)
+        XCTAssertTrue(alpha.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 8), "A title or IsNew must not imply Premiere. \(app.debugDescription)")
+        XCTAssertTrue(grid.buttons["Alpha Program, Alpha Channel"].exists)
+        if app.frame.width < 500 {
+            let segments = app.segmentedControls[filterID]
+            XCTAssertFalse(segments.exists && segments.isHittable,
+                           "The complete category picker should fit on a compact iPhone as a native menu.")
+        }
+
+        selectGuideFilter("Sports", identifier: filterID, in: app)
+        XCTAssertTrue(alpha.exists)
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(grid.buttons["Alpha Program, Alpha Channel"].exists)
+
+        selectGuideFilter("News", identifier: filterID, in: app)
+        XCTAssertTrue(alpha.exists)
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(grid.buttons["Alpha Upcoming, Alpha Channel"].exists)
+        XCTAssertTrue(grid.buttons["liveGuide.filtered.alpha.alpha-program"].exists)
+
+        selectGuideFilter("Kids", identifier: filterID, in: app)
+        XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(alpha.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(grid.buttons["Beta Upcoming, Beta Channel"].exists)
+        XCTAssertTrue(grid.buttons["liveGuide.filtered.beta.beta-program"].exists)
+
+        selectGuideFilter("All", identifier: filterID, in: app)
+        XCTAssertTrue(alpha.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
+        let browsed = try await state(url)
+        XCTAssertEqual(browsed.guideWindows, windows)
+        XCTAssertTrue(browsed.lifecycle.isEmpty)
+        XCTAssertTrue(browsed.favoriteChanges.isEmpty)
+        XCTAssertEqual(browsed.recordingWrites, 0)
+        XCTAssertEqual(browsed.invalidRequests, 0)
+
+        tap(app.navigationBars["Program Guide"].buttons["BackButton"])
+        watchAlpha(in: app)
+        tapVisibleLivePlaybackButton("playback.liveGuide", in: app)
+        let playerFilterID = "liveGuide.filter"
+        let playerGrid = app.scrollViews["liveGuide.schedule"]
+        let current = app.buttons["playback.guide.current"]
+        let alphaTuner = ["prepare:alpha", "start:alpha"]
+        XCTAssertTrue(current.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(current.label.contains("Alpha Program"))
+        XCTAssertTrue(playerGrid.buttons["liveGuide.channel.beta"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(guideFilterIsSelected("All", identifier: playerFilterID, in: app), app.debugDescription)
+
+        var playing = try await state(url)
+        for _ in 0..<50 where playing.lifecycle != alphaTuner || (playing.media["alpha"] ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            playing = try await state(url)
+        }
+        XCTAssertEqual(playing.lifecycle, alphaTuner)
+        XCTAssertGreaterThan(playing.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(playing.guideWindows?.last?.channels, ["alpha", "beta"])
+
+        selectGuideFilter("Kids", identifier: playerFilterID, in: app)
+        XCTAssertTrue(playerGrid.buttons["liveGuide.channel.beta"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(playerGrid.buttons["liveGuide.channel.alpha"].waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(playerGrid.buttons["Beta Upcoming, Beta Channel"].exists)
+        XCTAssertTrue(current.label.contains("Alpha Program"))
+
+        let kidsGuide = XCTAttachment(screenshot: app.screenshot())
+        kidsGuide.name = "Kids guide with Alpha still playing"
+        kidsGuide.lifetime = .keepAlways
+        add(kidsGuide)
+
+        let filteredWhilePlaying = try await state(url)
+        XCTAssertEqual(filteredWhilePlaying.guideWindows, playing.guideWindows)
+        XCTAssertEqual(filteredWhilePlaying.lifecycle, alphaTuner)
+        XCTAssertGreaterThan(filteredWhilePlaying.media["alpha"] ?? 0, playing.media["alpha"] ?? 0)
+        XCTAssertEqual(filteredWhilePlaying.media["beta"], 0)
+        XCTAssertTrue(filteredWhilePlaying.favoriteChanges.isEmpty)
+        XCTAssertEqual(filteredWhilePlaying.recordingWrites, 0)
+        XCTAssertEqual(filteredWhilePlaying.invalidRequests, 0)
+
+        tap(app.buttons["playback.guide.close"])
+        tapVisibleLivePlaybackButton("playback-close", in: app)
+        var closed = try await state(url)
+        for _ in 0..<50 where closed.lifecycle.last != "close:alpha" {
+            try await Task.sleep(for: .milliseconds(100))
+            closed = try await state(url)
+        }
+        XCTAssertEqual(closed.lifecycle, alphaTuner + ["stop:alpha", "close:alpha"])
+        XCTAssertEqual(closed.media["beta"], 0)
         XCTAssertTrue(closed.favoriteChanges.isEmpty)
         XCTAssertEqual(closed.recordingWrites, 0)
         XCTAssertEqual(closed.invalidRequests, 0)
@@ -1336,7 +1448,44 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
-    private func selectGuideFilter(_ option: XCUIElement, in app: XCUIApplication) {
+    private func guideFilterControl(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    @MainActor
+    private func guideFilterIsSelected(_ title: String, identifier: String, in app: XCUIApplication) -> Bool {
+        let segments = app.segmentedControls[identifier]
+        if segments.exists, segments.isHittable {
+            return segments.buttons[title].isSelected
+        }
+        return guideFilterControl(identifier, in: app).value as? String == title
+    }
+
+    @MainActor
+    private func selectGuideFilter(_ title: String, identifier: String, in app: XCUIApplication) {
+        let control = guideFilterControl(identifier, in: app)
+        XCTAssertTrue(control.waitForExistence(timeout: 8), app.debugDescription)
+        let segments = app.segmentedControls[identifier]
+        if segments.exists, segments.isHittable {
+            let option = segments.buttons[title]
+            XCTAssertTrue(option.waitForExistence(timeout: 6),
+                          "The guide should offer the provider-supported \(title) filter. \(app.debugDescription)")
+            selectGuideFilterSegment(option, in: app)
+            return
+        }
+        guard !guideFilterIsSelected(title, identifier: identifier, in: app) else { return }
+        tap(control)
+        let choices = app.buttons.matching(NSPredicate(format: "label == %@", title))
+        let choice = choices.allElementsBoundByIndex.first { $0.isHittable } ?? choices.firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 6),
+                      "The guide should offer the provider-supported \(title) filter. \(app.debugDescription)")
+        tap(choice)
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", title), object: control)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 8), .completed, app.debugDescription)
+    }
+
+    @MainActor
+    private func selectGuideFilterSegment(_ option: XCUIElement, in app: XCUIApplication) {
         XCTAssertTrue(option.wait(for: \.isHittable, toEqual: true, timeout: 8), app.debugDescription)
         for _ in 0..<2 where !option.isSelected {
             let viewport = app.frame

@@ -6,6 +6,32 @@ import XCTest
 final class LiveTVPlayerGuideTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 21_600)
 
+    func testGuideExtraCategoryAvailabilityMatchesProviderGuideCapability() {
+        let complete: [LiveTVGuideFilter] = [.all, .movies, .series, .sports, .news, .kids, .premiere, .favorites]
+        XCTAssertEqual(LiveTVGuideFilter.available(for: .jellyfin), complete)
+        XCTAssertEqual(LiveTVGuideFilter.available(for: .emby), complete)
+        XCTAssertEqual(LiveTVGuideFilter.available(for: .plex), [.all, .movies, .series, .premiere, .favorites])
+    }
+
+    func testGuideExtraCategoriesReadOnlyTheirExplicitProviderFlags() throws {
+        let programs = try JSONDecoder().decode([LiveTVProgram].self, from: Data("""
+            [
+                {"Id":"premiere","Name":"Premiere","IsPremiere":true,"IsNew":false},
+                {"Id":"sports","Name":"Sports","IsSports":true},
+                {"Id":"news","Name":"News","IsNews":true},
+                {"Id":"kids","Name":"Kids","IsKids":true},
+                {"Id":"all-flags","Name":"All Flags","IsPremiere":true,"IsSports":true,"IsNews":true,"IsKids":true},
+                {"Id":"new-only","Name":"Sports News Kids Premiere","IsNew":true,"PremiereDate":"2026-01-01T00:00:00Z"},
+                {"Id":"none","Name":"None","IsPremiere":false,"IsSports":false,"IsNews":false,"IsKids":false}
+            ]
+            """.utf8))
+
+        XCTAssertEqual(programs.filter(LiveTVGuideFilter.premiere.includes).map(\.id), ["premiere", "all-flags"])
+        XCTAssertEqual(programs.filter(LiveTVGuideFilter.sports.includes).map(\.id), ["sports", "all-flags"])
+        XCTAssertEqual(programs.filter(LiveTVGuideFilter.news.includes).map(\.id), ["news", "all-flags"])
+        XCTAssertEqual(programs.filter(LiveTVGuideFilter.kids.includes).map(\.id), ["kids", "all-flags"])
+    }
+
     func testGuideProgramCategoriesRequireAnExplicitMatchingProviderFlag() throws {
         let programs = try JSONDecoder().decode([LiveTVProgram].self, from: Data("""
             [
