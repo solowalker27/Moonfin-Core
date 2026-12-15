@@ -917,6 +917,8 @@ Run the same fixture with `--categories` and set `TEST_RUNNER_MOONFIN_DVR_SAVED_
 
 Run the same fixture with `--next-24` and set `TEST_RUNNER_MOONFIN_DVR_NEXT_24=YES` to run `LiveTVSeriesRecordingUITests/testUpcomingSavedRecordingsShowsExactAiringsWithoutTuningOrEditingTimers`. This mode verifies the active and pending timer order, the exact authorized timer and programme detail reads, refusal of changed or revoked airings, and zero tuner or timer writes. Run the test with each provider separately.
 
+Run the same fixture with `--artwork` and set `TEST_RUNNER_MOONFIN_DVR_RECORDING_ARTWORK=YES` to run `LiveTVSeriesRecordingUITests/testSavedRecordingsDisplaysOnlyAuthorizedTaggedPrimaryArtwork`. This mode verifies visible Primary artwork and tag replacement, absent and Thumb-priority metadata, failed and redirected artwork requests, and the exact unchanged recorded-item playback flow. Run on iPhone with Jellyfin and Emby separately.
+
 ## Scheduled recordings
 
 Run `python3 native-apple/Integration/run-dvr-schedule-fixture.py jellyfin` or `python3 native-apple/Integration/run-dvr-schedule-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_LIVE_DVR_SCHEDULE_URL` to the printed loopback URL and `TEST_RUNNER_MOONFIN_LIVE_DVR_SCHEDULE_PROVIDER` to `Jellyfin` or `Emby`. Run `LiveTVSeriesRecordingUITests/testScheduledRecordingsGroupsEligibleTimersAndCancelsOnlyTheConfirmedTimer` on an iPhone simulator.

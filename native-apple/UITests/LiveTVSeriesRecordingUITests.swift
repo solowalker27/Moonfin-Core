@@ -3,6 +3,7 @@ import XCTest
 
 #if os(iOS)
 import UIKit
+import Vision
 
 final class LiveTVSeriesRecordingUITests: XCTestCase {
     @MainActor
@@ -248,6 +249,180 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
         let programDetails: [Read]
         let negotiations: [String]
         let streams: [String]
+        let invalidReads: [String]
+        let invalidWrites: [String]
+    }
+
+    @MainActor
+    func testSavedRecordingsDisplaysOnlyAuthorizedTaggedPrimaryArtwork() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_DVR_RECORDING_ARTWORK"] == "YES",
+              let address = environment["MOONFIN_DVR_SAVED_SHELVES_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let provider = environment["MOONFIN_DVR_SAVED_SHELVES_PROVIDER"] else {
+            throw XCTSkip("Run with the authenticated recording artwork fixture.")
+        }
+        continueAfterFailure = false
+        func id(_ number: Int) -> String {
+            provider == "Emby" ? String(50 + number) : "aaaa000000000000000000000000000\(number)"
+        }
+        let app = signIn(provider: provider, address: address)
+        func artworkState() async throws -> RecordingArtworkFixtureState {
+            let (data, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/saved-state"))
+            return try JSONDecoder().decode(RecordingArtworkFixtureState.self, from: data)
+        }
+        func changeArtwork(_ operation: String) async throws {
+            var request = URLRequest(url: url.appending(path: "fixture/recording-image-" + operation))
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+        func awaitArtwork(_ expected: RecordingArtworkFixtureState.Read) async throws {
+            for _ in 0..<60 {
+                let state = try await artworkState()
+                if state.artworkReads.contains(expected) { return }
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            XCTFail("Missing authenticated tagged artwork request for \(expected)")
+        }
+        func awaitRenderedPrimary(_ row: XCUIElement, color: [UInt8]) async throws {
+            for _ in 0..<10 {
+                if try recordingArtworkRightEdge(row, in: app, color: color) != nil { return }
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            XCTFail("The recording row never rendered its own Primary artwork.")
+        }
+
+        openLiveTV(in: app)
+        tap(app.buttons["Recordings"])
+        let recent = app.buttons["Recent Documentary Recording"]
+        let movie = app.buttons["Archive Movie Recording"]
+        let denied = app.buttons["Revoked Movie Recording"]
+        let redirected = app.buttons["Replaced Movie Recording"]
+        XCTAssertTrue(recent.waitForExistence(timeout: 10))
+        XCTAssertTrue(movie.exists)
+        XCTAssertTrue(denied.exists)
+        XCTAssertTrue(redirected.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["dvr.incomplete.badge." + id(1)].firstMatch.waitForExistence(timeout: 8))
+
+        let original = RecordingArtworkFixtureState.Read(id: id(1), tag: "fixture-recording-primary-1")
+        let replacement = RecordingArtworkFixtureState.Read(id: id(1), tag: "fixture-recording-primary-2")
+        let deniedArtwork = RecordingArtworkFixtureState.Read(id: id(3), tag: "fixture-recording-denied")
+        let redirectedArtwork = RecordingArtworkFixtureState.Read(id: id(4), tag: "fixture-recording-redirect")
+        let firstColor: [UInt8] = [232, 31, 181]
+        let secondColor: [UInt8] = [24, 191, 116]
+        try await awaitArtwork(original)
+        try await awaitArtwork(deniedArtwork)
+        try await awaitArtwork(redirectedArtwork)
+        try await awaitRenderedPrimary(recent, color: firstColor)
+        let before = try await artworkState()
+        XCTAssertTrue(before.details.isEmpty)
+        XCTAssertTrue(before.negotiations.isEmpty)
+        XCTAssertTrue(before.artworkRedirectHits.isEmpty)
+        for row in [movie, denied, redirected] {
+            XCTAssertNil(try recordingArtworkRightEdge(row, in: app, color: firstColor))
+        }
+
+        try await changeArtwork("replace")
+        // The iPad test runner waits for List refresh animations before the gesture returns.
+        let holdsReplacement = UIDevice.current.userInterfaceIdiom != .pad
+        if !holdsReplacement { try await changeArtwork("release") }
+        let recordings = app.collectionViews.firstMatch
+        let top = recordings.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.26))
+        top.press(forDuration: 0.08, thenDragTo: recordings.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.65)))
+        try await awaitArtwork(replacement)
+        if holdsReplacement {
+            XCTAssertNil(try recordingArtworkRightEdge(recent, in: app, color: firstColor),
+                         "The previous tag must disappear while its replacement loads.")
+            try await changeArtwork("release")
+        }
+        try await awaitRenderedPrimary(recent, color: secondColor)
+        if !holdsReplacement {
+            XCTAssertNil(try recordingArtworkRightEdge(recent, in: app, color: firstColor))
+        }
+        let screenshot = app.screenshot()
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = "Current authorized tag displayed in Saved Recordings"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let band = try recordingRowBand(recent, in: app, screenshot: screenshot)
+        let imageEnd = try XCTUnwrap(recordingArtworkRightEdge(in: band, color: secondColor))
+        let text = VNRecognizeTextRequest()
+        text.recognitionLevel = .accurate
+        text.recognitionLanguages = ["en-US"]
+        try VNImageRequestHandler(cgImage: band.image, options: [:]).perform([text])
+        let caption = try XCTUnwrap(text.results?.first {
+            $0.topCandidates(1).first?.string.contains("Recent Documentary") == true
+        })
+        let captionStart = band.viewport.minX + caption.boundingBox.minX * band.viewport.width
+        let gap = captionStart - imageEnd
+        print("Saved recording Primary-to-title gap: \(gap) points")
+        XCTAssertGreaterThanOrEqual(gap, 7, "Artwork must leave space before the recording title.")
+
+        tap(app.buttons["All Recordings"])
+        let fullShelf = app.navigationBars["All Recordings"]
+        XCTAssertTrue(fullShelf.waitForExistence(timeout: 8))
+        let older = app.buttons["Older Channel Recording"]
+        XCTAssertTrue(older.waitForExistence(timeout: 8))
+        XCTAssertNil(try recordingArtworkRightEdge(older, in: app, color: secondColor))
+        tap(fullShelf.buttons.firstMatch)
+        XCTAssertTrue(movie.waitForExistence(timeout: 8))
+        try await playSavedRecording(movie, id: id(2), in: app, at: url)
+
+        let final = try await artworkState()
+        XCTAssertEqual(Set(final.artworkReads), [original, replacement, deniedArtwork, redirectedArtwork])
+        XCTAssertTrue(final.artworkRedirectHits.isEmpty)
+        XCTAssertTrue(final.invalidReads.isEmpty)
+        XCTAssertTrue(final.invalidWrites.isEmpty)
+        XCTAssertEqual(final.details, [id(2)])
+        XCTAssertEqual(final.negotiations, [id(2)])
+    }
+
+    @MainActor
+    private func recordingArtworkRightEdge(_ row: XCUIElement, in app: XCUIApplication, color: [UInt8]) throws -> CGFloat? {
+        try recordingArtworkRightEdge(in: recordingRowBand(row, in: app, screenshot: app.screenshot()), color: color)
+    }
+
+    @MainActor
+    private func recordingRowBand(_ row: XCUIElement, in app: XCUIApplication, screenshot: XCUIScreenshot) throws
+        -> (image: CGImage, viewport: CGRect) {
+        let screenshot = try XCTUnwrap(screenshot.image.cgImage)
+        let viewport = app.frame
+        let frame = row.frame
+        let scale = CGFloat(screenshot.height) / viewport.height
+        let band = CGRect(x: 0, y: (frame.minY - viewport.minY) * scale,
+                          width: CGFloat(screenshot.width), height: frame.height * scale).integral
+        return (try XCTUnwrap(screenshot.cropping(to: band)), viewport)
+    }
+
+    private func recordingArtworkRightEdge(in band: (image: CGImage, viewport: CGRect), color: [UInt8]) throws -> CGFloat? {
+        let width = 160
+        let height = 24
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        try pixels.withUnsafeMutableBytes { buffer in
+            let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: width, height: height,
+                                                  bitsPerComponent: 8, bytesPerRow: width * 4,
+                                                  space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(band.image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        let matches = stride(from: 0, to: pixels.count, by: 4).filter { start in
+            zip(pixels[start..<start + 3], color).allSatisfy { abs(Int($0) - Int($1)) < 26 }
+        }.map { ($0 / 4) % width }
+        guard matches.count >= 24, let right = matches.max() else { return nil }
+        return band.viewport.minX + CGFloat(right + 1) / CGFloat(width) * band.viewport.width
+    }
+
+    private struct RecordingArtworkFixtureState: Decodable {
+        struct Read: Decodable, Hashable {
+            let id: String
+            let tag: String
+        }
+
+        let artworkReads: [Read]
+        let artworkRedirectHits: [String]
+        let details: [String]
+        let negotiations: [String]
         let invalidReads: [String]
         let invalidWrites: [String]
     }

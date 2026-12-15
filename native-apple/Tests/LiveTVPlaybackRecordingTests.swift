@@ -6,6 +6,24 @@ final class LiveTVPlaybackRecordingTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private let channel = "channel"
 
+    func testSavedRecordingPrimaryUsesTheAdvertisedTagAndPreservesThumbPriority() throws {
+        func recording(_ tags: [String: String]? = nil) throws -> LiveTVItem {
+            var payload: [String: Any] = ["Id": "recording", "Name": "Saved Programme"]
+            payload["ImageTags"] = tags
+            return try decode(payload)
+        }
+        let first = try XCTUnwrap(recording(["Primary": "cache-tag-one"]).recordingPrimaryArtwork)
+        let second = try XCTUnwrap(recording(["Primary": "cache-tag-two"]).recordingPrimaryArtwork)
+        XCTAssertEqual(first.recordingID, "recording")
+        XCTAssertEqual(first.tag, "cache-tag-one")
+        XCTAssertEqual(second.tag, "cache-tag-two")
+        XCTAssertNotEqual(first, second)
+        XCTAssertNil(try recording().recordingPrimaryArtwork)
+        XCTAssertNil(try recording(["Primary": " "]).recordingPrimaryArtwork)
+        XCTAssertNil(try recording(["Backdrop": "other"]).recordingPrimaryArtwork)
+        XCTAssertNil(try recording(["Thumb": "", "Primary": "secondary"]).recordingPrimaryArtwork)
+    }
+
     func testScheduledRecordingsNormalizeProviderUnsetDatesWithoutAcceptingMalformedEnds() throws {
         let unset = "0001-01-01T00:00:00.0000000Z"
         let scheduled = now.addingTimeInterval(1800).ISO8601Format()

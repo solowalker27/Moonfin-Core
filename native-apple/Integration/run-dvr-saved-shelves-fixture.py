@@ -3,12 +3,14 @@
 
 import argparse
 import json
+import struct
+import zlib
 from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from runpy import run_path
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Event, Lock
 from urllib.parse import parse_qs, urlsplit
 
 CINEMA = run_path(Path(__file__).with_name("run-cinema-mode-fixture.py"))
@@ -18,6 +20,8 @@ ROUTE = "/LiveTv/Recordings"
 SOURCE = "the-recorded-film-source"
 TIMERS = "/LiveTv/Timers"
 PROGRAMS = "/LiveTv/Programs"
+ARTWORK_TAGS = ("fixture-recording-primary-1", "fixture-recording-primary-2")
+ARTWORK_COLORS = ((232, 31, 181), (24, 191, 116))
 CATEGORIES = [
     ("series", "IsSeries", "Recorded Series Episode", "Episode"),
     ("sports", "IsSports", "Recorded Sports Event", "Movie"),
@@ -87,6 +91,19 @@ def upcoming_recordings(provider):
     return channel, timers, programmes
 
 
+def primary_png(color):
+    width, height = 96, 64
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    def scanline():
+        return b"\x00" + bytes(color) * width
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(scanline() * height)) + chunk(b"IEND", b""))
+
+
 class Fixture(CINEMA["Fixture"]):
     def record(self, key, value):
         with self.server.lock:
@@ -99,6 +116,11 @@ class Fixture(CINEMA["Fixture"]):
         if path == "/fixture/saved-state":
             with self.server.lock:
                 return self.data(self.server.state)
+        if self.server.artwork and path == "/fixture/recording-image-redirect-target":
+            self.record("artworkRedirectHits", path)
+            return self.reply(418)
+        if self.server.artwork and path.startswith("/Items/") and "/Images/" in path:
+            return self.recording_image(path, query)
         if path == "/Moonfin/Ping" or path == "/Moonfin/LiveTv/Recordings/Incomplete":
             if not self.headers.get("Authorization", "").startswith("MediaBrowser ") or f'Token="{TOKEN}"' not in self.headers.get("Authorization", ""):
                 return self.reply(401)
@@ -213,9 +235,50 @@ class Fixture(CINEMA["Fixture"]):
             return self.serve_movie()
         return super().do_GET()
 
+    def recording_image(self, path, query):
+        components = path.split("/")
+        identifier = components[2]
+        tag = query.get("tag", [None])[0]
+        available = {self.server.recent_id: ARTWORK_TAGS,
+                     self.server.refused_id: ("fixture-recording-denied",),
+                     self.server.replaced_id: ("fixture-recording-redirect",)}
+        expected_query = {"tag": [tag], "maxWidth": ["300"], "maxHeight": ["300"]}
+        if (not self.authorized() or self.headers.get("Accept") != "image/*" or components[3:] != ["Images", "Primary"]
+                or tag not in available.get(identifier, ()) or query != expected_query):
+            self.record("invalidReads", self.path)
+            return self.reply(403)
+        self.record("artworkReads", {"id": identifier, "tag": tag})
+        if identifier == self.server.refused_id:
+            return self.reply(403)
+        if identifier == self.server.replaced_id:
+            self.send_response(302)
+            self.send_header("Location", "/fixture/recording-image-redirect-target")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        version = ARTWORK_TAGS.index(tag)
+        if version == 1 and not self.server.release_artwork.wait(timeout=20):
+            return self.reply(503)
+        png = primary_png(ARTWORK_COLORS[version])
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(png)))
+        self.end_headers()
+        try:
+            self.wfile.write(png)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def do_POST(self):
         route = urlsplit(self.path)
         path = route.path
+        if self.server.artwork and path == "/fixture/recording-image-replace":
+            with self.server.lock:
+                self.server.recordings[self.server.recent_id]["ImageTags"] = {"Primary": ARTWORK_TAGS[1]}
+            return self.reply(204)
+        if self.server.artwork and path == "/fixture/recording-image-release":
+            self.server.release_artwork.set()
+            return self.reply(204)
         if self.server.upcoming and path.startswith("/fixture/upcoming/"):
             phase = path.removeprefix("/fixture/upcoming/")
             if phase not in ("valid", "revoked", "lineup-revoked", "timer-replaced", "program-moved", "program-replaced"):
@@ -255,6 +318,7 @@ def main():
     parser.add_argument("provider", choices=("jellyfin", "emby"))
     parser.add_argument("--categories", action="store_true")
     parser.add_argument("--next-24", action="store_true")
+    parser.add_argument("--artwork", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-saved-recordings-") as work:
         movie = MEDIA["fixture_media"](Path(work))
@@ -262,11 +326,21 @@ def main():
             server.movie = movie
             server.provider = args.provider
             server.upcoming = args.next_24
+            server.artwork = args.artwork
             server.phase = "valid"
             if args.next_24:
                 server.upcoming_channel, server.upcoming_timers, server.upcoming_programmes = upcoming_recordings(args.provider)
             ids, server.recordings, server.playable_sources, server.category_ids = saved_recordings(args.provider, args.categories)
             server.recent_id, server.movie_id, server.refused_id, server.replaced_id, server.older_id = ids
+            if args.artwork:
+                server.release_artwork = Event()
+                for identifier, tags in (
+                    (server.recent_id, {"Primary": ARTWORK_TAGS[0]}),
+                    (server.refused_id, {"Primary": "fixture-recording-denied"}),
+                    (server.replaced_id, {"Primary": "fixture-recording-redirect"}),
+                    (server.older_id, {"Thumb": "fixture-recording-thumb", "Primary": "fixture-recording-lower-priority"}),
+                ):
+                    server.recordings[identifier]["ImageTags"] = tags
             CINEMA["TITLES"].update(server.recordings)
             server.lock = Lock()
             server.sessions = {}
@@ -274,6 +348,7 @@ def main():
                 "collections", "details", "streams", "negotiations", "reports",
                 "invalidReads", "invalidWrites", "incompleteReads",
                 "timerLists", "timerDetails", "programDetails",
+                "artworkReads", "artworkRedirectHits",
             )}
             print(f"http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()

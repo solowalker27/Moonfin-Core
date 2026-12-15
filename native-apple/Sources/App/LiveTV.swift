@@ -83,10 +83,21 @@ struct LiveTVItem: Decodable, Identifiable {
 
     var isFavorite: Bool { userData?.isFavorite == true }
 
+    var recordingPrimaryArtwork: LiveTVRecordingPrimaryArtwork? {
+        guard imageTags?["Thumb"] == nil, let tag = imageTags?["Primary"],
+              !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return LiveTVRecordingPrimaryArtwork(recordingID: id, tag: tag)
+    }
+
     var label: String {
         guard let channelNumber, !channelNumber.isEmpty else { return name }
         return "\(channelNumber)  \(name)"
     }
+}
+
+struct LiveTVRecordingPrimaryArtwork: Hashable {
+    let recordingID: String
+    let tag: String
 }
 
 enum LiveTVRecordingShelf: Hashable {
@@ -148,6 +159,14 @@ struct LiveTVClient {
     func onNowArtwork(for artwork: HomeOnNow.Artwork, isCurrent: () -> Bool) async throws -> CGImage? {
         guard HomeOnNow.supports(session.kind), !session.token.isEmpty else { return nil }
         return try await artworkImage(ownerID: artwork.programID, tag: artwork.tag, type: artwork.type, isCurrent: isCurrent)
+    }
+
+    @MainActor
+    func recordingPrimaryArtwork(for artwork: LiveTVRecordingPrimaryArtwork, isCurrent: () -> Bool) async throws -> CGImage? {
+        guard (session.kind == .jellyfin || session.kind == .emby), !session.token.isEmpty,
+              isArtworkOwnerID(artwork.recordingID) else { return nil }
+        return try await artworkImage(ownerID: artwork.recordingID, tag: artwork.tag, type: .primary,
+                                      maxDimension: 300, isCurrent: isCurrent)
     }
 
     #if os(tvOS)
@@ -245,6 +264,8 @@ struct LiveTVClient {
         return (thumb.id, thumb.tag, .thumb, nil)
     }
 
+    #endif
+
     private func isArtworkOwnerID(_ id: String) -> Bool {
         if session.kind == .emby, id.utf8.allSatisfy({ (48...57).contains($0) }), let number = Int64(id), number > 0 {
             return true
@@ -255,20 +276,18 @@ struct LiveTVClient {
             && compact.utf8.contains { $0 != 48 }
     }
 
-    #endif
-
     @MainActor
-    private func artworkImage(ownerID: String, tag: String, type: ArtworkImageType,
+    private func artworkImage(ownerID: String, tag: String, type: ArtworkImageType, maxDimension: Int = 640,
                               isCurrent: () -> Bool) async throws -> CGImage? {
         let imagePath = ["Items", ownerID, "Images", type.rawValue]
         var image = try server.request(path: type == .backdrop ? imagePath + ["0"] : imagePath, query: [
             URLQueryItem(name: "tag", value: tag),
-            URLQueryItem(name: "maxWidth", value: "640"),
-            URLQueryItem(name: "maxHeight", value: "640"),
+            URLQueryItem(name: "maxWidth", value: String(maxDimension)),
+            URLQueryItem(name: "maxHeight", value: String(maxDimension)),
         ])
         image.setValue("image/*", forHTTPHeaderField: "Accept")
         let data = try await artworkData(for: image, limit: 4 * 1_048_576, requiresImage: true, isCurrent: isCurrent)
-        return PlaybackNavigationImages.image(from: data, maxDimension: 640)
+        return PlaybackNavigationImages.image(from: data, maxDimension: maxDimension)
     }
 
     @MainActor

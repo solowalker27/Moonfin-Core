@@ -16,6 +16,10 @@ struct LiveTVSavedRecordingsView: View {
         func contains(_ recordingID: String) -> Bool {
             sections.contains { section in section.recordings.contains { $0.id == recordingID } }
         }
+
+        func contains(_ artwork: LiveTVRecordingPrimaryArtwork, in shelf: LiveTVRecordingShelf) -> Bool {
+            sections.first { $0.id == shelf }?.recordings.contains { $0.recordingPrimaryArtwork == artwork } == true
+        }
     }
 
     private struct PlaybackSelection: Hashable {
@@ -137,10 +141,10 @@ struct LiveTVSavedRecordingsView: View {
         ForEach(collection.sections) { section in
             if !section.recordings.isEmpty {
                 if section.id == .all {
-                    recordingRows(section.recordings, scope: collection.scope)
+                    recordingRows(section, scope: collection.scope)
                 } else {
                     Section {
-                        recordingRows(section.recordings, scope: collection.scope)
+                        recordingRows(section, scope: collection.scope)
                     } header: {
                         Text(section.id.title)
                     }
@@ -149,11 +153,23 @@ struct LiveTVSavedRecordingsView: View {
         }
     }
 
-    private func recordingRows(_ recordings: [LiveTVItem], scope: HomeLiveTV.Scope) -> some View {
-        ForEach(recordings) { recording in
+    private func recordingRows(_ section: RecordingSection, scope: HomeLiveTV.Scope) -> some View {
+        ForEach(section.recordings) { recording in
             VStack(alignment: .leading, spacing: 6) {
-                Button(recording.name, systemImage: "play.circle") {
+                Button {
                     selection = PlaybackSelection(scope: scope, recordingID: recording.id)
+                } label: {
+                    if let artwork = recording.recordingPrimaryArtwork {
+                        HStack(spacing: 12) {
+                            SavedRecordingArtworkView(client: client, scope: scope, artwork: artwork) {
+                                self.scope == scope && collection?.contains(artwork, in: section.id) == true
+                            }
+                            Text(recording.name)
+                                .multilineTextAlignment(.leading)
+                        }
+                    } else {
+                        Label(recording.name, systemImage: "play.circle")
+                    }
                 }
                 .buttonStyle(.borderless)
                 .disabled(selection != nil || upcomingSelection != nil)
@@ -249,6 +265,49 @@ struct LiveTVSavedRecordingsView: View {
         } catch {
             guard !Task.isCancelled, isCurrent() else { return }
             selectionError = error.localizedDescription
+        }
+    }
+}
+
+private struct SavedRecordingArtworkView: View {
+    private struct Selection: Hashable {
+        let scope: HomeLiveTV.Scope
+        let artwork: LiveTVRecordingPrimaryArtwork
+    }
+
+    private struct LoadedArtwork {
+        let selection: Selection
+        let image: CGImage
+    }
+
+    let client: LiveTVClient
+    let scope: HomeLiveTV.Scope
+    let artwork: LiveTVRecordingPrimaryArtwork
+    let isCurrent: () -> Bool
+
+    @State private var loaded: LoadedArtwork?
+
+    private var selection: Selection { Selection(scope: scope, artwork: artwork) }
+
+    var body: some View {
+        Group {
+            if let loaded, loaded.selection == selection, isCurrent() {
+                Image(decorative: loaded.image, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: "play.circle")
+            }
+        }
+        .frame(width: 64, height: 40)
+        .clipShape(.rect(cornerRadius: 6))
+        .accessibilityHidden(true)
+        .task(id: selection) {
+            let expected = selection
+            loaded = nil
+            guard isCurrent(), let image = try? await client.recordingPrimaryArtwork(for: expected.artwork, isCurrent: isCurrent),
+                  !Task.isCancelled, isCurrent() else { return }
+            loaded = LoadedArtwork(selection: expected, image: image)
         }
     }
 }
