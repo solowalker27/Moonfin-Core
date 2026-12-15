@@ -1331,13 +1331,15 @@ final class LiveTVChannelPickerUITests: XCTestCase {
 
     @MainActor
     func testStandaloneMoviesGuideUsesCappedAuthenticatedSearchAndKeepsVerifiedGaps() async throws {
-        guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_MOVIES_URL"],
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_LIVE_GUIDE_MOVIES_URL"],
               let url = URL(string: address), url.host() == "127.0.0.1" else {
-            throw XCTSkip("Run with the authorized sparse Jellyfin Movies guide fixture.")
+            throw XCTSkip("Run with the authorized sparse Movies guide fixture.")
         }
         continueAfterFailure = false
+        let emby = environment["MOONFIN_LIVE_GUIDE_MOVIES_PROVIDER"] == "emby"
         XCUIDevice.shared.orientation = .portrait
-        let app = launchHome(provider: "Jellyfin", address: address)
+        let app = launchHome(provider: emby ? "Emby" : "Jellyfin", address: address)
         openLiveTV(in: app)
         tap(app.buttons["Program Guide"])
         chooseStandaloneGuideGrid(in: app)
@@ -1367,14 +1369,19 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(feature.exists)
         XCTAssertFalse(ordinary.exists)
         XCTAssertFalse(grid.buttons["liveGuide.channel.movie-channel-099"].exists)
+        XCTAssertFalse(grid.buttons["liveGuide.channel.movie-channel-150"].exists)
         XCTAssertFalse(grid.buttons["liveGuide.channel.movie-channel-401"].exists)
-        let expectedChannels = [ids(1...50), ids(1...200), ids(75...98), ids(201...400), ids(275...298)]
-        let expectedMethods = ["GET", "POST", "GET", "POST", "GET"]
-        let expectedFlags = [false, true, false, true, false]
+        let expectedChannels = emby ? [ids(1...50), ids(1...100), ids(101...200), ids(75...98),
+                                      ids(201...300), ids(301...400), ids(275...298)]
+                                   : [ids(1...50), ids(1...200), ids(75...98), ids(201...400), ids(275...298)]
+        let expectedMethods = emby ? Array(repeating: "GET", count: 7) : ["GET", "POST", "GET", "POST", "GET"]
+        let expectedFlags = emby ? [false, true, true, false, true, true, false] : [false, true, false, true, false]
+        let expectedFirstCount = emby ? 4 : 3
         let selected = try await receipt()
         let selectedCount = selected.guideReads.count
-        XCTAssertTrue((3...5).contains(selectedCount))
-        if selectedCount > 3 {
+        XCTAssertTrue((expectedFirstCount...expectedChannels.count).contains(selectedCount),
+                      "The first category page should have bounded flagged requests and one raw backfill. Reads: \(selected.guideReads.map { $0.channels.count })")
+        if selectedCount > expectedFirstCount {
             let firstPrefetchRow = grid.buttons["liveGuide.channel.movie-channel-087"]
             XCTAssertTrue(firstPrefetchRow.isHittable, "Prefetch requires the viewport to have reached the last 12 of the first 24 matches.")
         }
@@ -1401,7 +1408,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
 
         XCTAssertFalse(nextMovie.isHittable)
         var paged = selected
-        for _ in 0..<12 where paged.guideReads.count < 5 {
+        for _ in 0..<12 where paged.guideReads.count < expectedChannels.count {
             grid.swipeUp(velocity: .slow)
             paged = try await receipt()
         }
@@ -1439,6 +1446,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let guideReads: [Read]
         let tuneAttempts: [String]
         let invalidRequests: Int
+        let heldMovieFragment: String?
     }
 
     @MainActor
@@ -1447,11 +1455,12 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         guard let address = environment["MOONFIN_LIVE_GUIDE_MOVIES_URL"],
               let url = URL(string: address), url.host() == "127.0.0.1",
               let status = environment["MOONFIN_LIVE_GUIDE_MOVIES_FILTER_STATUS"], ["400", "403"].contains(status) else {
-            throw XCTSkip("Run with the Jellyfin Movies guide fixture returning HTTP 400 or 403 for the filter.")
+            throw XCTSkip("Run with the Movies guide fixture returning HTTP 400 or 403 for the filter.")
         }
         continueAfterFailure = false
+        let emby = environment["MOONFIN_LIVE_GUIDE_MOVIES_PROVIDER"] == "emby"
         XCUIDevice.shared.orientation = .portrait
-        let app = launchHome(provider: "Jellyfin", address: address)
+        let app = launchHome(provider: emby ? "Emby" : "Jellyfin", address: address)
         openLiveTV(in: app)
         tap(app.buttons["Program Guide"])
         chooseStandaloneGuideGrid(in: app)
@@ -1467,12 +1476,85 @@ final class LiveTVChannelPickerUITests: XCTestCase {
 
         let (data, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/state"))
         let receipt = try JSONDecoder().decode(MovieGuideReceipt.self, from: data)
-        XCTAssertEqual(receipt.guideReads.map { $0.channels.count }, status == "400" ? [50, 200, 425] : [50, 200])
-        XCTAssertEqual(receipt.guideReads.map(\.moviesOnly), status == "400" ? [false, true, false] : [false, true])
+        if emby {
+            var expected = [1...50, 1...100, 101...200]
+            if status == "400" { expected += [1...100, 101...200, 201...300, 301...400, 401...425] }
+            XCTAssertEqual(receipt.guideReads.map(\.channels), expected.map { range in
+                range.map { String(format: "movie-channel-%03d", $0) }
+            })
+            XCTAssertEqual(receipt.guideReads.map(\.method), Array(repeating: "GET", count: expected.count))
+            XCTAssertEqual(receipt.guideReads.map(\.moviesOnly), [false, true, true] + Array(repeating: false, count: expected.count - 3))
+        } else {
+            XCTAssertEqual(receipt.guideReads.map { $0.channels.count }, status == "400" ? [50, 200, 425] : [50, 200])
+            XCTAssertEqual(receipt.guideReads.map(\.moviesOnly), status == "400" ? [false, true, false] : [false, true])
+        }
         let window = try XCTUnwrap(receipt.guideReads.first)
         XCTAssertTrue(receipt.guideReads.allSatisfy { $0.start == window.start && $0.end == window.end })
         XCTAssertTrue(receipt.tuneAttempts.isEmpty)
         XCTAssertEqual(receipt.invalidRequests, 0)
+    }
+
+    @MainActor
+    func testStandaloneEmbyMoviesStopsFetchingWhenTheFilterIsSuperseded() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_LIVE_GUIDE_MOVIES_SUPERSEDE"] == "1",
+              let address = environment["MOONFIN_LIVE_GUIDE_MOVIES_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the Emby Movies fixture holding its first category fragment.")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchHome(provider: "Emby", address: address)
+        openLiveTV(in: app)
+        tap(app.buttons["Program Guide"])
+        chooseStandaloneGuideGrid(in: app)
+        let filter = "liveGuide.standalone.filter"
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        let ordinary = grid.buttons["liveGuide.channel.movie-channel-001"]
+        let movie = grid.buttons["liveGuide.channel.movie-channel-075"]
+        func ids(_ range: ClosedRange<Int>) -> [String] {
+            range.map { String(format: "movie-channel-%03d", $0) }
+        }
+        func receipt() async throws -> MovieGuideReceipt {
+            let (data, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/state"))
+            return try JSONDecoder().decode(MovieGuideReceipt.self, from: data)
+        }
+        func waitForHeldFragment(_ status: String) async throws -> MovieGuideReceipt {
+            var snapshot = try await receipt()
+            for _ in 0..<60 where snapshot.heldMovieFragment != status {
+                try await Task.sleep(for: .milliseconds(100))
+                snapshot = try await receipt()
+            }
+            XCTAssertEqual(snapshot.heldMovieFragment, status)
+            return snapshot
+        }
+
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 12), app.debugDescription)
+        selectGuideFilter("Movies", identifier: filter, in: app)
+        let held = try await waitForHeldFragment("waiting")
+        XCTAssertEqual(held.guideReads.map(\.channels), [ids(1...50), ids(1...100)])
+        XCTAssertEqual(held.guideReads.map(\.filter), [nil, "IsMovie"])
+
+        selectGuideFilter("All", identifier: filter, in: app)
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(movie.exists)
+        var release = URLRequest(url: url.appending(path: "fixture/release-movies"))
+        release.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: release)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        let released = try await waitForHeldFragment("returned")
+        XCTAssertEqual(released.guideReads, held.guideReads)
+
+        selectGuideFilter("Movies", identifier: filter, in: app)
+        XCTAssertTrue(movie.waitForExistence(timeout: 12), app.debugDescription)
+        let completed = try await receipt()
+        XCTAssertEqual(completed.guideReads.map(\.channels), [ids(1...50), ids(1...100), ids(1...100), ids(101...200), ids(75...98)])
+        XCTAssertEqual(completed.guideReads.map(\.filter), [nil, "IsMovie", "IsMovie", "IsMovie", nil])
+        XCTAssertEqual(completed.guideReads.map(\.method), Array(repeating: "GET", count: 5))
+        let window = try XCTUnwrap(completed.guideReads.first)
+        XCTAssertTrue(completed.guideReads.allSatisfy { $0.start == window.start && $0.end == window.end })
+        XCTAssertTrue(completed.tuneAttempts.isEmpty)
+        XCTAssertEqual(completed.invalidRequests, 0)
     }
 
     @MainActor

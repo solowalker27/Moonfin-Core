@@ -7,7 +7,7 @@ from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
 from runpy import run_path
-from threading import Lock
+from threading import Event, Lock
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -82,6 +82,13 @@ class Fixture(DVR["Fixture"]):
 
     def do_POST(self):
         path = urlsplit(self.path).path
+        if path == "/fixture/release-movies" and self.server.hold_first_movie_fragment:
+            with self.server.lock:
+                waiting = self.server.state.get("heldMovieFragment") == "waiting"
+            if not waiting:
+                return self.reply(409)
+            self.server.release_movie_fragment.set()
+            return self.reply(204)
         if path == "/LiveTv/Programs":
             try:
                 options = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
@@ -102,8 +109,11 @@ class Fixture(DVR["Fixture"]):
         ids = options.get("ChannelIds")
         if not isinstance(ids, list) or not ids or any(not isinstance(item, str) or item not in CHANNEL_IDS for item in ids):
             return self.reject()
-        use_post = len(",".join(ids)) > 1800
-        if len(set(ids)) != len(ids) or (self.command == "POST") != use_post:
+        use_post = self.command == "POST"
+        is_long = len(",".join(ids)) > 1800
+        if len(set(ids)) != len(ids) or use_post != is_long:
+            return self.reject()
+        if self.server.provider == "emby" and use_post and not self.server.observe_legacy_post:
             return self.reject()
         if options.get("EnableImages") != (False if use_post else "false"):
             return self.reject()
@@ -129,12 +139,22 @@ class Fixture(DVR["Fixture"]):
                 return self.reject()
         except (KeyError, TypeError, AttributeError, ValueError):
             return self.reject()
+        held = False
         with self.server.lock:
             self.server.state["guideReads"].append({
                 "method": self.command, "channels": ids, "moviesOnly": movies_only,
                 "filter": flag, "start": options["MinEndDate"], "end": options["MaxStartDate"],
             })
-        if movies_only and self.server.movie_filter_status:
+            if (movies_only and self.server.hold_first_movie_fragment and "movie-channel-001" in ids
+                    and "heldMovieFragment" not in self.server.state):
+                held = True
+                self.server.state["heldMovieFragment"] = "waiting"
+        if held and not self.server.release_movie_fragment.wait(timeout=45):
+            with self.server.lock:
+                self.server.state["heldMovieFragment"] = "timedOut"
+            return self.reply(504)
+        if movies_only and self.server.movie_filter_status and (
+                self.server.provider == "jellyfin" or "movie-channel-101" in ids):
             return self.reply(self.server.movie_filter_status)
         if flag and flag == self.server.denied_filter:
             return self.reply(403)
@@ -155,26 +175,47 @@ class Fixture(DVR["Fixture"]):
         if movies_only:
             # A returned channel or title term never grants membership in this filtered batch.
             rows.append(programme(FOREIGN_ID, start + timedelta(minutes=30), start + timedelta(minutes=60), movie=True))
+            if self.server.provider == "emby" and "movie-channel-001" in ids and "movie-channel-150" not in ids:
+                rows.append(programme("movie-channel-150", start + timedelta(minutes=35),
+                                      start + timedelta(minutes=65), movie=True))
         elif flag:
             rows.append(category_programme(FOREIGN_ID, start + timedelta(minutes=35), start + timedelta(minutes=65), flag))
             if "movie-channel-054" in ids:
                 wrong_genre = programme("movie-channel-054", start, start + timedelta(minutes=15))
                 wrong_genre["Name"] = flag.removeprefix("Is") + " Marathon on 054"
                 rows.append(wrong_genre)
-        return self.reply(200, {"Items": rows})
+        try:
+            return self.reply(200, {"Items": rows})
+        except (BrokenPipeError, ConnectionResetError):
+            if not held:
+                raise
+        finally:
+            if held:
+                with self.server.lock:
+                    self.server.state["heldMovieFragment"] = "returned"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--provider", choices=["jellyfin", "emby"], default="jellyfin")
     parser.add_argument("--movie-filter-status", type=int, choices=[400, 403], default=None)
+    parser.add_argument("--observe-legacy-post", action="store_true")
+    parser.add_argument("--hold-first-movie-fragment", action="store_true")
     parser.add_argument("--category-matrix", action="store_true")
     parser.add_argument("--denied-filter", choices=MATRIX_IDS)
     args = parser.parse_args()
     if args.denied_filter and not args.category_matrix:
         parser.error("--denied-filter requires --category-matrix")
+    if args.provider == "emby" and args.category_matrix:
+        parser.error("the category matrix requires Jellyfin")
+    if args.hold_first_movie_fragment and (args.provider != "emby" or args.movie_filter_status):
+        parser.error("holding the first fragment requires a successful Emby fixture")
     with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
-        server.provider = "jellyfin"
+        server.provider = args.provider
+        server.observe_legacy_post = args.observe_legacy_post
+        server.hold_first_movie_fragment = args.hold_first_movie_fragment
+        server.release_movie_fragment = Event()
         server.movie_filter_status = args.movie_filter_status
         server.category_matrix = args.category_matrix
         server.denied_filter = args.denied_filter

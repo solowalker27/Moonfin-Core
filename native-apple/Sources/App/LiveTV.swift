@@ -187,21 +187,45 @@ struct LiveTVClient {
         try Task.checkCancellation()
     }
 
-    func guide(channelIDs: [String], in window: LiveTVGuideWindow,
-               category: LiveTVGuideServerCategory? = nil) async throws -> [LiveTVProgram] {
+    private static let guideChannelQueryLimit = 1800
+
+    func supportsGuideCategory(_ category: LiveTVGuideServerCategory) -> Bool {
+        session.kind == .jellyfin || (session.kind == .emby && category == .movies)
+    }
+
+    @MainActor
+    func guide(channelIDs: [String], in window: LiveTVGuideWindow, category: LiveTVGuideServerCategory? = nil,
+               authorized: () -> Bool = { true }) async throws -> [LiveTVProgram] {
         guard !channelIDs.isEmpty else { return [] }
-        let request = try guideRequest(channelIDs: channelIDs, in: window, category: category)
-        return try await JSONDecoder().decode(Response<LiveTVProgram>.self, from: server.send(request)).items
+        let usesEmbyQuery = session.kind == .emby
+        let batches = usesEmbyQuery ? try Self.embyGuideBatches(channelIDs) : [channelIDs]
+        var programs: [LiveTVProgram] = []
+        for batch in batches {
+            try Task.checkCancellation()
+            guard authorized() else { throw CancellationError() }
+            let request = try guideRequest(channelIDs: batch, in: window, category: category)
+            let response = try await JSONDecoder().decode(Response<LiveTVProgram>.self, from: server.send(request))
+            try Task.checkCancellation()
+            guard authorized() else { throw CancellationError() }
+            if usesEmbyQuery {
+                let requested = Set(batch)
+                programs.append(contentsOf: response.items.filter { requested.contains($0.channelID ?? "") })
+            } else {
+                programs.append(contentsOf: response.items)
+            }
+        }
+        return programs
     }
 
     func guideRequest(channelIDs: [String], in window: LiveTVGuideWindow,
                       category: LiveTVGuideServerCategory? = nil) throws -> URLRequest {
-        guard category == nil || session.kind == .jellyfin else { throw MediaServerError.invalidResponse }
+        if let category, !supportsGuideCategory(category) { throw MediaServerError.invalidResponse }
         let path = ["LiveTv", "Programs"]
         let channels = channelIDs.joined(separator: ",")
         let minEnd = window.start.ISO8601Format()
         let maxStart = window.end.ISO8601Format()
-        if channels.utf8.count > 1800 {
+        if channels.utf8.count > Self.guideChannelQueryLimit {
+            guard session.kind != .emby else { throw MediaServerError.invalidResponse }
             var body: [String: Any] = [
                 "ChannelIds": channelIDs, "MinEndDate": minEnd, "MaxStartDate": maxStart,
                 "EnableImages": false, "EnableUserData": false, "UserId": session.userID,
@@ -228,6 +252,25 @@ struct LiveTVClient {
             query.append(URLQueryItem(name: "EnableTotalRecordCount", value: "false"))
         }
         return try server.request(path: path, query: query)
+    }
+
+    private static func embyGuideBatches(_ channelIDs: [String]) throws -> [[String]] {
+        var batches: [[String]] = []
+        var batch: [String] = []
+        var byteCount = 0
+        for channelID in channelIDs {
+            let bytes = channelID.utf8.count
+            guard bytes > 0, bytes <= guideChannelQueryLimit else { throw MediaServerError.invalidResponse }
+            if !batch.isEmpty, byteCount + 1 + bytes > guideChannelQueryLimit {
+                batches.append(batch)
+                batch = []
+                byteCount = 0
+            }
+            byteCount += batch.isEmpty ? bytes : 1 + bytes
+            batch.append(channelID)
+        }
+        if !batch.isEmpty { batches.append(batch) }
+        return batches
     }
 
     func recordings() async throws -> [LiveTVItem] {

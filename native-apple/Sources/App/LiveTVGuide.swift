@@ -763,7 +763,7 @@ struct LiveTVGuideView: View {
         if currentChannelID == nil, filteredChannelAuthorization != nil {
             if filter == .all { return LoadIdentity(page: identity, read: .all(channelSort)) }
             if filter == .favorites { return LoadIdentity(page: identity, read: .favorites(channelSort)) }
-            if client.session.kind == .jellyfin, let category = filter.serverCategory,
+            if let category = filter.serverCategory, client.supportsGuideCategory(category),
                unsupportedCategoryScopes[category] != identity {
                 return LoadIdentity(page: identity, read: .category(category, channelSort))
             }
@@ -1258,7 +1258,9 @@ struct LiveTVGuideView: View {
             } else {
                 let requestedIDs = identity.read.channelIDs(in: loaded)
                 while let batch = loaded.nextBatch(in: requestedIDs, limit: identity.read.batchLimit) {
-                    let programs = try await client.guide(channelIDs: batch.channelIDs, in: requested)
+                    let programs = try await client.guide(channelIDs: batch.channelIDs, in: requested) {
+                        loadingPage == token && loadIdentity == identity && allowsGuideRead
+                    }
                     try Task.checkCancellation()
                     guard loadingPage == token, loadIdentity == identity, allowsGuideRead,
                           loaded.merge(programs, from: batch) else { return }
@@ -1314,7 +1316,9 @@ struct LiveTVGuideView: View {
         }
 
         do {
-            let programs = try await client.guide(channelIDs: batch.channelIDs, in: batch.identity.window)
+            let programs = try await client.guide(channelIDs: batch.channelIDs, in: batch.identity.window) {
+                loadIdentity == identity && nextBatch == batch && allowsGuideRead
+            }
             try Task.checkCancellation()
             guard loadIdentity == identity, nextBatch == batch, allowsGuideRead,
                   var current = page, current.merge(programs, from: batch) else { return }
@@ -1369,7 +1373,8 @@ struct LiveTVGuideView: View {
             guard authorized() else { throw CancellationError() }
             let programs: [LiveTVProgram]
             do {
-                programs = try await client.guide(channelIDs: batch.channelIDs, in: rawPage.window, category: batch.identity.category)
+                programs = try await client.guide(channelIDs: batch.channelIDs, in: rawPage.window,
+                                                  category: batch.identity.category, authorized: authorized)
             } catch {
                 try Task.checkCancellation()
                 guard authorized() else { throw CancellationError() }
@@ -1387,7 +1392,7 @@ struct LiveTVGuideView: View {
         while let batch = rawPage.nextBatch(in: matched, limit: LiveTVGuideProgramPage.batchSize) {
             try Task.checkCancellation()
             guard authorized() else { throw CancellationError() }
-            let programs = try await client.guide(channelIDs: batch.channelIDs, in: rawPage.window)
+            let programs = try await client.guide(channelIDs: batch.channelIDs, in: rawPage.window, authorized: authorized)
             try Task.checkCancellation()
             guard authorized(), rawPage.merge(programs, from: batch) else { throw CancellationError() }
         }
