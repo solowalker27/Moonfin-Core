@@ -98,6 +98,7 @@ class Fixture(DVR["Fixture"]):
                         dict(channel, UserData={"IsFavorite": channel["Id"] in self.server.favorites},
                              CurrentProgram=self.program(channel["Id"]))
                         for channel in self.server.channels
+                        if channel["Id"] != "beta" or self.server.beta_in_lineup
                     ]
                 return self.reply(200, {"Items": rows})
             if route.path == "/LiveTv/Programs":
@@ -159,6 +160,10 @@ class Fixture(DVR["Fixture"]):
             with self.server.lock:
                 self.server.airing_changed = True
             return self.reply(204)
+        if path in ("/fixture/revoke-beta", "/fixture/restore-beta"):
+            with self.server.lock:
+                self.server.beta_in_lineup = path.endswith("/restore-beta")
+            return self.reply(204)
         if path == "/Users/AuthenticateByName":
             return super().do_POST()
         if "FavoriteItems" in path:
@@ -178,7 +183,8 @@ class Fixture(DVR["Fixture"]):
                 requested = path.split("/")[2]
                 ordered = state["lifecycle"] in ([], ["prepare:alpha", "start:alpha", "stop:alpha", "close:alpha"])
                 expected = "alpha" if not state["lifecycle"] else "beta"
-                if channel is None and ordered and expected == requested and payload.get("AutoOpenLiveStream") is True:
+                allowed = requested != "beta" or self.server.beta_in_lineup
+                if channel is None and ordered and expected == requested and allowed and payload.get("AutoOpenLiveStream") is True:
                     self.server.active = requested
                     self.server.clock = time.monotonic()
                     state["lifecycle"].append("prepare:" + requested)
@@ -258,6 +264,7 @@ def main():
             server.clock = time.monotonic()
             now = datetime.now(timezone.utc)
             server.airing_changed = False
+            server.beta_in_lineup = True
             server.start = now - timedelta(minutes=5)
             server.end = now + timedelta(hours=1)
             server.state = dict(lifecycle=[], favoriteChanges=[], invalidRequests=0, recordingWrites=0,

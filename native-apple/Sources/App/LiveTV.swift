@@ -453,6 +453,7 @@ struct LiveTVProgramView: View {
     let program: LiveTVProgram
     let tune: () -> Void
     var requiresFreshSchedule = false
+    var guideWatch: LiveTVGuideProgramWatch? = nil
     var allowsRecording = true
     var watchInProgress = false
     var watchAccessibilityIdentifier = ""
@@ -461,6 +462,8 @@ struct LiveTVProgramView: View {
     @State private var chooseSeries = false
     @State private var saving = false
     @State private var message: String?
+    @State private var watchingGuideChannel = false
+    @State private var guideWatchError: String?
 
     var body: some View {
         List {
@@ -468,7 +471,19 @@ struct LiveTVProgramView: View {
             if let overview = program.overview, !overview.isEmpty {
                 Text(overview)
             }
-            if program.isAiring(at: .now) {
+            if let guideWatch {
+                let now = Date.now
+                let boundaries = [program.start, program.end].compactMap { $0 }.filter { $0 > now }.sorted()
+                TimelineView(.explicit([now] + boundaries)) { _ in
+                    if let action = guideWatch.action(for: program, at: .now) {
+                        Button { watchingGuideChannel = true } label: {
+                            Label { Text(action.title) } icon: { Image(systemName: "play.fill") }
+                        }
+                        .disabled(watchingGuideChannel)
+                        .accessibilityIdentifier("playback.guide.watchChannel")
+                    }
+                }
+            } else if program.isAiring(at: .now) {
                 Button("Watch Live", systemImage: "play.fill", action: tune)
                     .disabled(watchInProgress)
                     .accessibilityIdentifier(watchAccessibilityIdentifier)
@@ -488,6 +503,22 @@ struct LiveTVProgramView: View {
         )) {
             Button("OK", role: .cancel) { message = nil }
         } message: { Text(message ?? "") }
+        .alert("Live TV Channel", isPresented: Binding(
+            get: { guideWatchError != nil }, set: { if !$0 { guideWatchError = nil } }
+        )) {
+            Button("OK", role: .cancel) { guideWatchError = nil }
+        } message: { Text(guideWatchError ?? "") }
+        .task(id: watchingGuideChannel) {
+            guard watchingGuideChannel, let guideWatch else { return }
+            defer { watchingGuideChannel = false }
+            do {
+                try await guideWatch.watch(program, channels: client.channels)
+            } catch where Task.isCancelled {
+                return
+            } catch {
+                guideWatchError = error.localizedDescription
+            }
+        }
     }
 
     @ViewBuilder

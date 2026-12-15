@@ -376,6 +376,86 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         XCTAssertEqual(player.rate, 0)
     }
 
+    @MainActor
+    func testGuideWatchDistinguishesCurrentFromFutureAndEndedAirings() async throws {
+        let current = try program("current", channel: "beta", from: 0, to: 60)
+        let future = try program("future", channel: "beta", from: 120, to: 180)
+        let ended = try program("ended", channel: "beta", from: -60, to: 0)
+        let invalid = try program("invalid", channel: "beta", from: 10, to: 10)
+        let alpha = try onNowChannel("alpha")
+        let beta = try onNowChannel("beta")
+        var tunes: [String] = []
+        let watch = LiveTVGuideProgramWatch(channelID: "beta", authorized: { true }, tune: { tunes.append($0.id) })
+
+        XCTAssertEqual(watch.action(for: current, at: now), .watchLive)
+        XCTAssertEqual(watch.action(for: future, at: now), .watchChannelLive)
+        XCTAssertEqual(watch.action(for: ended, at: now), .watchChannelLive)
+        XCTAssertNil(watch.action(for: invalid, at: now))
+        try await watch.watch(future) { [alpha, beta] }
+        try await watch.watch(ended) { [beta, alpha] }
+        XCTAssertEqual(tunes, ["beta", "beta"])
+    }
+
+    @MainActor
+    func testGuideWatchRejectsWrongOrAmbiguousChannelBeforeTuning() async throws {
+        let upcoming = try program("upcoming", channel: "beta", from: 120, to: 180)
+        let foreign = try program("other", channel: "alpha", from: 120, to: 180)
+        let alpha = try onNowChannel("alpha")
+        let beta = try onNowChannel("beta")
+        let watch = LiveTVGuideProgramWatch(channelID: "beta", authorized: { true }, tune: { _ in
+            XCTFail("A missing, duplicate or foreign channel must not tune.")
+        })
+
+        XCTAssertNil(watch.action(for: foreign, at: now))
+        do {
+            try await watch.watch(foreign) {
+                XCTFail("A mismatched airing must not read the lineup.")
+                return [alpha, beta]
+            }
+            XCTFail("An airing on another channel must be refused.")
+        } catch let error as LiveTVGuideProgramWatch.Unavailable {
+            XCTAssertEqual(error, .channel)
+        }
+        for lineup in [[alpha], [alpha, beta, beta]] {
+            do {
+                try await watch.watch(upcoming) { lineup }
+                XCTFail("Watch requires exactly one matching authorized channel.")
+            } catch let error as LiveTVGuideProgramWatch.Unavailable {
+                XCTAssertEqual(error, .channel)
+            }
+        }
+    }
+
+    @MainActor
+    func testGuideWatchDoesNotReadOrTuneAfterItsProfileRetires() async throws {
+        let upcoming = try program("upcoming", channel: "beta", from: 120, to: 180)
+        let beta = try onNowChannel("beta")
+        var authorized = true
+        let watch = LiveTVGuideProgramWatch(channelID: "beta", authorized: { authorized }, tune: { _ in
+            XCTFail("A retired profile must never tune.")
+        })
+
+        do {
+            try await watch.watch(upcoming) {
+                authorized = false
+                await Task.yield()
+                return [beta]
+            }
+            XCTFail("The authorization must still match at lineup completion.")
+        } catch let error as LiveTVGuideProgramWatch.Unavailable {
+            XCTAssertEqual(error, .profile)
+        }
+        do {
+            try await watch.watch(upcoming) {
+                XCTFail("A retired profile must not read the lineup again.")
+                return [beta]
+            }
+            XCTFail("The authorization must still match at selection.")
+        } catch let error as LiveTVGuideProgramWatch.Unavailable {
+            XCTAssertEqual(error, .profile)
+        }
+    }
+
     private func program(_ id: String, channel: String = "alpha", from: TimeInterval, to: TimeInterval,
                          timer: String? = nil) throws -> LiveTVProgram {
         var fields = [

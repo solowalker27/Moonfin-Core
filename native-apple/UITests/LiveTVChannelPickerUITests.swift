@@ -252,6 +252,86 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
+    func testPlayerGuideUpcomingAiringWatchesTheExactAuthorizedLiveChannel() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_PLAYER_GUIDE_WATCH_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated rolling program guide HLS fixture.")
+        }
+        continueAfterFailure = false
+        let app = launchChannel(provider: "Jellyfin", address: address)
+        let liveGuide = "playback.liveGuide"
+        let watch = app.buttons["Watch Channel Live"]
+        let alphaTuner = ["prepare:alpha", "start:alpha"]
+
+        tapVisibleLivePlaybackButton(liveGuide, in: app)
+        tap(app.buttons["playback.guide.current"])
+        XCTAssertTrue(app.buttons["Watch Live"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(watch.exists)
+        tap(app.navigationBars["Alpha Program"].buttons["BackButton"])
+
+        tap(app.buttons["playback.guide.next"])
+        XCTAssertTrue(app.navigationBars["Alpha Upcoming"].waitForExistence(timeout: 8))
+        XCTAssertTrue(watch.waitForExistence(timeout: 6), "An upcoming program should offer its channel live. \(app.debugDescription)")
+        tap(watch)
+        XCTAssertTrue(app.navigationBars["Program Guide"].waitForNonExistence(timeout: 8))
+        var receipt = try await state(url)
+        XCTAssertEqual(receipt.lifecycle, alphaTuner)
+        XCTAssertGreaterThan(receipt.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(receipt.media["beta"], 0)
+
+        tapVisibleLivePlaybackButton(liveGuide, in: app)
+        let upcoming = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Beta Upcoming")).firstMatch
+        let grid = app.scrollViews.containing(.button, identifier: "liveGuide.channel.beta").firstMatch
+        XCTAssertTrue(grid.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<4 where !upcoming.isHittable {
+            grid.swipeLeft()
+        }
+        tap(upcoming)
+        XCTAssertTrue(app.navigationBars["Beta Upcoming"].waitForExistence(timeout: 8))
+        XCTAssertTrue(watch.exists)
+
+        func setBetaLineup(_ action: String) async throws {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+
+        try await setBetaLineup("revoke-beta")
+        tap(watch)
+        let alert = app.alerts["Live TV Channel"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(alert.staticTexts["This channel is no longer available."].exists)
+        XCTAssertTrue(app.navigationBars["Beta Upcoming"].exists)
+        receipt = try await state(url)
+        XCTAssertEqual(receipt.lifecycle, alphaTuner)
+        XCTAssertEqual(receipt.media["beta"], 0)
+        XCTAssertEqual(receipt.invalidRequests, 0)
+        tap(alert.buttons["OK"])
+
+        try await setBetaLineup("restore-beta")
+        tap(watch)
+        XCTAssertTrue(app.navigationBars["Program Guide"].waitForNonExistence(timeout: 8))
+        let retuned = alphaTuner + ["stop:alpha", "close:alpha", "prepare:beta", "start:beta"]
+        receipt = try await state(url)
+        for _ in 0..<60 where receipt.lifecycle != retuned || (receipt.media["beta"] ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            receipt = try await state(url)
+        }
+        XCTAssertEqual(receipt.lifecycle, retuned)
+        XCTAssertGreaterThan(receipt.media["beta"] ?? 0, 0)
+        tapVisibleLivePlaybackButton("playback-close", in: app)
+        for _ in 0..<50 where receipt.lifecycle.last != "close:beta" {
+            try await Task.sleep(for: .milliseconds(100))
+            receipt = try await state(url)
+        }
+        XCTAssertEqual(receipt.lifecycle, retuned + ["stop:beta", "close:beta"])
+        XCTAssertEqual(receipt.recordingWrites, 0)
+        XCTAssertEqual(receipt.favoriteChanges, [])
+        XCTAssertEqual(receipt.invalidRequests, 0)
+    }
+
+    @MainActor
     func testHomeOnNowRejectsChangedAndRevokedAiringsBeforeTuningTheExactChannel() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_HOME_ON_NOW_URL"],
               let url = URL(string: address), url.host == "127.0.0.1" else {

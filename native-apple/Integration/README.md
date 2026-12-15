@@ -843,6 +843,8 @@ Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfi
 
 Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and set `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUIDE_URL` to its printed address for `LiveTVChannelPickerUITests/testPlayerGuideShowsCurrentAndNextRejectsAChangedAiringAndRetunes`. The test checks current and upcoming programs over a rolling stream and samples changing pixels in the in-player preview. It checks that activating the preview returns to the same tuner. The fixture changes the active program after the viewer opens its details and verifies that no old recording is submitted. It then checks the acknowledged tuner handoff and the replacement channel’s preview.
 
+For the signed iPhone channel-only action, use a fresh Jellyfin fixture with `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUIDE_WATCH_URL` for `LiveTVChannelPickerUITests/testPlayerGuideUpcomingAiringWatchesTheExactAuthorizedLiveChannel`. It checks the exact current and upcoming actions, a revoked lineup, and returning to the playing channel without an extra tune.
+
 For Apple TV, run the same fixture and use `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUIDE_TV_URL` with `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUIDE_TV_SEED=1`. Run the hosted `testSeedAppleTVPlayerGuideAccount` followed by the signed UI `testSiriRemoteGuideShowsMovingVideoAndKeepsOneTunerUntilRetune` in the same simulator run. The UI test captures moving pixels before and after the Siri Remote retune and verifies that using Select and Back keeps the original tuner active.
 
 ## Live TV bitrate

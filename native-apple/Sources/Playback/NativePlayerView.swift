@@ -82,6 +82,7 @@ struct NativePlayerView: View {
     }
     let remoteSignal: RemotePlaybackSignal?
     let liveTVSession: ServerSession?
+    let authorizesLiveChannelSelection: () -> Bool
     let onLiveChannelSelected: ((PlaybackRequest) -> Void)?
     @Environment(RemotePlaybackVolumeControl.self) private var remoteVolume: RemotePlaybackVolumeControl?
     let allowsKeyboardInput: Bool
@@ -104,6 +105,7 @@ struct NativePlayerView: View {
         watchParty: MoonbaseWatchPartyPlayer? = nil,
         remoteSignal: RemotePlaybackSignal? = nil,
         liveTVSession: ServerSession? = nil,
+        authorizesLiveChannelSelection: @escaping () -> Bool = { false },
         onLiveChannelSelected: ((PlaybackRequest) -> Void)? = nil,
         allowsKeyboardInput: Bool = true,
         hasNextAudioItem: Bool = false,
@@ -127,6 +129,7 @@ struct NativePlayerView: View {
         self.watchParty = watchParty
         self.remoteSignal = remoteSignal
         self.liveTVSession = liveTVSession
+        self.authorizesLiveChannelSelection = authorizesLiveChannelSelection
         self.onLiveChannelSelected = onLiveChannelSelected
         self.allowsKeyboardInput = allowsKeyboardInput
         self.hasNextAudioItem = hasNextAudioItem
@@ -515,7 +518,8 @@ struct NativePlayerView: View {
         .sheet(isPresented: $showsLiveGuide, onDismiss: switchToSelectedLiveChannel) {
             if let liveTVSession {
                 LiveTVPlayerGuideView(client: LiveTVClient(session: liveTVSession), channelID: session.request.itemID,
-                                      previewPlayer: session.player, selectChannel: selectLiveGuideChannel)
+                                      previewPlayer: session.player, authorizesChannelWatch: authorizesLiveChannelSelection,
+                                      selectChannel: selectLiveGuideChannel)
                     #if os(iOS)
                     .presentationDetents([.fraction(0.8), .large])
                     #endif
@@ -997,6 +1001,7 @@ struct NativePlayerView: View {
     #endif
 
     private func selectLiveGuideChannel(_ channel: LiveTVItem) {
+        guard authorizesLiveChannelSelection() else { return }
         if channel.id != session.request.itemID { pendingLiveChannel = channel }
         showsLiveGuide = false
     }
@@ -1008,7 +1013,7 @@ struct NativePlayerView: View {
     }
 
     private func switchToLiveChannel(_ channel: LiveTVItem) {
-        guard let liveTVSession, channelSwitch == nil, let onLiveChannelSelected,
+        guard authorizesLiveChannelSelection(), let liveTVSession, channelSwitch == nil, let onLiveChannelSelected,
               let request = session.request.replacingLiveChannel(with: channel, session: liveTVSession) else { return }
         channelSwitch = Task {
             defer { channelSwitch = nil }

@@ -144,6 +144,9 @@ struct QueuePlayerView: View {
     @ViewBuilder private var playerSurface: some View {
         let request = queue.current
         let playbackID = queue.playbackID
+        let authorizesLiveChannelSelection = {
+            queue.playbackID == playbackID && kidsModePolicy.allows(.liveTV) && authorizesAutomation()
+        }
         let countdown = countdownPrompt
         let upcomingLookup = upcomingEpisodeScope
         let upcomingCountdown = upcomingCountdownID
@@ -178,9 +181,10 @@ struct QueuePlayerView: View {
         }, onActivity: {
             if queue.playbackID == playbackID { stillWatching.noteActivity() }
         }, onClose: close, remoteSignal: transportPlayerID == playbackID ? transportSignal : nil,
-           liveTVSession: request.isLive && kidsModePolicy.allows(.liveTV) && authorizesAutomation() ? liveTVSession : nil,
+           liveTVSession: request.isLive && authorizesLiveChannelSelection() ? liveTVSession : nil,
+           authorizesLiveChannelSelection: authorizesLiveChannelSelection,
            onLiveChannelSelected: { next in
-               guard queue.playbackID == playbackID, kidsModePolicy.allows(.liveTV), authorizesAutomation() else { return }
+               guard authorizesLiveChannelSelection() else { return }
                queue = PlaybackQueue(request: next)
            },
            allowsKeyboardInput: !showsQueue && !showsEpisodes && episodeTransition == nil && stillWatching.pending == nil,

@@ -22,6 +22,7 @@ TRANSLATION_KEYS = {
     "Group Name": "chatGroupName",
     "Add People": "chatAddMember",
     "Remove from Group": "chatRemoveMember",
+    "Watch Channel Live": "watchChannelLive",
     "Leave Group": "chatLeave",
     "View Photo": "chatViewPhoto",
     "Send Photo": "chatAttach",

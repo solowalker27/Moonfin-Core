@@ -51,9 +51,56 @@ struct LiveTVGuideCell: Identifiable {
     }
 }
 
+struct LiveTVGuideProgramWatch {
+    enum Action: Equatable {
+        case watchLive, watchChannelLive
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .watchLive: LocalizedStringResource("Watch Live")
+            case .watchChannelLive: LocalizedStringResource("Watch Channel Live")
+            }
+        }
+    }
+
+    enum Unavailable: LocalizedError, Equatable {
+        case profile, channel
+
+        var errorDescription: String? {
+            switch self {
+            case .profile: String(localized: "The active profile changed.")
+            case .channel: String(localized: "This channel is no longer available.")
+            }
+        }
+    }
+
+    let channelID: String
+    let authorized: @MainActor () -> Bool
+    let tune: @MainActor (LiveTVItem) -> Void
+
+    func action(for program: LiveTVProgram, at date: Date) -> Action? {
+        guard !program.id.isEmpty, !channelID.isEmpty, program.channelID == channelID,
+              let start = program.start, let end = program.end, start < end else { return nil }
+        return start <= date && date < end ? .watchLive : .watchChannelLive
+    }
+
+    @MainActor
+    func watch(_ program: LiveTVProgram, channels: () async throws -> [LiveTVItem]) async throws {
+        try Task.checkCancellation()
+        guard authorized() else { throw Unavailable.profile }
+        guard action(for: program, at: .now) != nil else { throw Unavailable.channel }
+        let matching = try await channels().filter { $0.id == channelID }
+        try Task.checkCancellation()
+        guard authorized() else { throw Unavailable.profile }
+        guard matching.count == 1, let channel = matching.first else { throw Unavailable.channel }
+        tune(channel)
+    }
+}
+
 struct LiveTVGuideView: View {
     let client: LiveTVClient
     var currentChannelID: String? = nil
+    var authorizesChannelWatch: (() -> Bool)? = nil
     let tune: (LiveTVItem) -> Void
 
     @State private var window = LiveTVGuideWindow(containing: .now)
@@ -179,7 +226,10 @@ struct LiveTVGuideView: View {
                     if let program = cell.program {
                         NavigationLink {
                             LiveTVProgramView(client: client, program: program, tune: { tune(channel) },
-                                              requiresFreshSchedule: currentChannelID != nil)
+                                              requiresFreshSchedule: currentChannelID != nil,
+                                              guideWatch: authorizesChannelWatch.map {
+                                                  LiveTVGuideProgramWatch(channelID: channel.id, authorized: $0, tune: tune)
+                                              })
                         } label: {
                             Text(program.title)
                                 .font(.footnote.weight(.medium))

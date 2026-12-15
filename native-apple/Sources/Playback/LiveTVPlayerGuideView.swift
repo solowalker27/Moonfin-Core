@@ -29,6 +29,7 @@ struct LiveTVPlayerGuideView: View {
     let client: LiveTVClient
     let channelID: String
     let previewPlayer: AVPlayer
+    let authorizesChannelWatch: () -> Bool
     let selectChannel: (LiveTVItem) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -41,7 +42,8 @@ struct LiveTVPlayerGuideView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 guideHeader
-                LiveTVGuideView(client: client, currentChannelID: channelID, tune: selectChannel)
+                LiveTVGuideView(client: client, currentChannelID: channelID,
+                                authorizesChannelWatch: authorizesChannelWatch, tune: selectChannel)
             }
             .navigationTitle("Program Guide")
             .toolbar {
@@ -92,7 +94,9 @@ struct LiveTVPlayerGuideView: View {
     private func programLink(_ program: LiveTVProgram, label: LocalizedStringKey, icon: String,
                              identifier: String) -> some View {
         NavigationLink {
-            LiveTVProgramView(client: client, program: program, tune: { dismiss() }, requiresFreshSchedule: true)
+            LiveTVProgramView(client: client, program: program, tune: { dismiss() }, requiresFreshSchedule: true,
+                              guideWatch: LiveTVGuideProgramWatch(channelID: channelID, authorized: authorizesChannelWatch,
+                                                                 tune: selectChannel))
         } label: {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
