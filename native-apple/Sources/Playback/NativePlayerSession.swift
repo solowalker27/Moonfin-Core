@@ -367,6 +367,11 @@ final class NativePlayerSession {
     }
 
     private var cappedPlexEpisodeSubtitle: PlaybackEpisodeTrackSelection.Subtitle? {
+        if case let .plexEmbedded(identity) = recordedCappedPlexSubtitle,
+           stream?.verifiedCappedPlexEmbeddedSubtitle == identity, selectedBurnedSubtitleID != nil,
+           selectedExternalSubtitle == nil {
+            return .plexEmbedded(identity)
+        }
         guard permitsCappedPlexSubtitleSelection(for: stream), selectedEmbeddedSubtitle == nil,
               selectedBurnedSubtitleID == nil else { return nil }
         switch recordedCappedPlexSubtitle {
@@ -1628,6 +1633,9 @@ final class NativePlayerSession {
         }
         externalSubtitleTracks = stream.externalSubtitles
         updateBurnedSubtitleControls(for: stream)
+        if request.requiredPlexNextUpEmbedded != nil, let identity = stream.verifiedCappedPlexEmbeddedSubtitle {
+            recordedCappedPlexSubtitle = .plexEmbedded(identity)
+        }
         if case let .track(identity) = plexEpisodeTracks?.subtitle, let part = plexEpisodeSubtitlePart(in: stream),
            let chosen = PlexSubtitleStream.matchingEpisodeSRT(identity, in: part.subtitles), externalSubtitleTracks.contains(chosen) {
             selectExternalSubtitle(chosen.id, mode: .plexEpisode(fallback: stream.preferredExternalSubtitle))
@@ -1951,6 +1959,9 @@ final class NativePlayerSession {
         if previousCappedSubtitle == .off, let cappedSubtitleOff,
            applyExplicitPlexEmbeddedSelection({ cappedSubtitleOff.apply(to: item) }) {
             recordedCappedPlexSubtitle = .off
+        } else if case let .plexEmbedded(identity) = previousCappedSubtitle,
+                  replacement.verifiedCappedPlexEmbeddedSubtitle == identity {
+            recordedCappedPlexSubtitle = .plexEmbedded(identity)
         }
         if replacement.usesPlexPreplaySubtitle {
             selectExternalSubtitle(replacement.preferredExternalSubtitle)
@@ -2093,6 +2104,10 @@ final class NativePlayerSession {
         player.pause()
         await installPlexReplacement(replacement, replacing: previous, from: server, prepared: prepared, position: position,
                                     autoplay: autoplay, rate: rate, attempt: attempt)
+        if generation == attempt, player.currentItem === prepared.playerItem, prompt == nil, !isFinished,
+           selectedBurnedSubtitleID == id, let identity = replacement.verifiedCappedPlexEmbeddedSubtitle {
+            recordedCappedPlexSubtitle = .plexEmbedded(identity)
+        }
     }
 
     func changeStreamingQuality(_ choice: StreamingQuality) async throws {

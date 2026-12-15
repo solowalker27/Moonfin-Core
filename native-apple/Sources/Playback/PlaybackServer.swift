@@ -20,6 +20,7 @@ struct PlaybackServer {
         var verifiedPlexNextUpBitrate: Int?
         var allowsCappedPlexSubtitleOff = false
         var nextUpPlexExternalSubtitle: PlaybackSubtitleTrack?
+        var verifiedCappedPlexEmbeddedSubtitle: PlaybackEpisodeTrackIdentity?
         var usesServerEncoder = false
         var allowsLegacyVideoFallback = false
 

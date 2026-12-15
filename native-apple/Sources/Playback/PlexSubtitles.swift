@@ -232,6 +232,23 @@ struct PlexSubtitleStream: Decodable {
 
     static func matchingEpisodeEmbedded(_ identity: PlaybackEpisodeTrackIdentity, in part: PlexCatalog.Playable.Part)
         -> PlaybackEpisodeTrackIdentity? {
+        matchingEpisodeEmbeddedStream(identity, in: part)?.trackIdentity
+    }
+
+    static func fullEmbeddedChoice(id: Int, in part: PlexCatalog.Playable.Part) -> PlexPreplayCaptions.Choice? {
+        guard let choice = preplayEmbeddedChoice(id: id, partKey: part.key, streams: part.subtitles),
+              choice.embeddedIdentity?.isForced == false else { return nil }
+        return choice
+    }
+
+    static func matchingFullEmbeddedChoice(_ identity: PlaybackEpisodeTrackIdentity, in part: PlexCatalog.Playable.Part)
+        -> PlexPreplayCaptions.Choice? {
+        guard !identity.isForced, let id = matchingEpisodeEmbeddedStream(identity, in: part)?.serverID else { return nil }
+        return fullEmbeddedChoice(id: id, in: part)
+    }
+
+    private static func matchingEpisodeEmbeddedStream(_ identity: PlaybackEpisodeTrackIdentity, in part: PlexCatalog.Playable.Part)
+        -> PlexSubtitleStream? {
         guard PlexCatalog.supportsNativeTracks(in: part.key) else { return nil }
         let streams = part.subtitles
         let candidates = streams.compactMap { stream -> (id: Int, track: PlaybackEpisodeTrackIdentity)? in
@@ -241,7 +258,7 @@ struct PlexSubtitleStream: Decodable {
             return (id, identity)
         }
         guard let id = identity.match(in: candidates), streams.filter({ $0.serverID == id }).count == 1 else { return nil }
-        return candidates.first { $0.id == id }?.track
+        return streams.first { $0.serverID == id }
     }
 
     static func verifiedEpisodeSRT(id: Int, in streams: [PlexSubtitleStream]) -> PlaybackSubtitleTrack? {

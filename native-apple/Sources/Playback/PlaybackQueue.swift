@@ -145,6 +145,11 @@ struct PlaybackQueue {
         } else {
             request.requiredPlexNextUpSidecar = nil
         }
+        if request.maxStreamingBitrate != nil, case let .plexEmbedded(identity) = plexNextUpPlayback?.tracks?.subtitle, !identity.isForced {
+            request.requiredPlexNextUpEmbedded = identity
+        } else {
+            request.requiredPlexNextUpEmbedded = nil
+        }
         return request
     }
 

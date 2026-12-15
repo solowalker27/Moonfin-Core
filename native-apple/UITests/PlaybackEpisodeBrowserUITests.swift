@@ -805,6 +805,157 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
                                              carriesAudio: true, namedSubtitle: .ambiguous)
     }
 
+    func testStockPlexCappedNextUpRendersTheExactFullEmbeddedChoiceAndReopensWithItsSavedCaption() async throws {
+        try await verifyStockPlexCappedNextUpEmbedded(.chosen, fixture: "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_URL")
+    }
+
+    func testStockPlexCappedNextUpAmbiguousEmbeddedChoiceKeepsTheSavedSRT() async throws {
+        try await verifyStockPlexCappedNextUpEmbedded(.ambiguous, fixture: "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_AMBIGUOUS_URL")
+    }
+
+    func testStockPlexCappedNextUpForcedOnlyEmbeddedChoiceKeepsTheSavedSRT() async throws {
+        try await verifyStockPlexCappedNextUpEmbedded(.forcedOnly, fixture: "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_FORCED_URL")
+    }
+
+    func testStockPlexCappedNextUpUntouchedEmbeddedChoiceKeepsTheSavedSRT() async throws {
+        try await verifyStockPlexCappedNextUpEmbedded(.untouched, fixture: "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_URL")
+    }
+
+    func testStockPlexCappedNextUpRefusedEmbeddedSelectionKeepsTheSavedSRTForReopen() async throws {
+        try await verifyStockPlexCappedNextUpEmbedded(.refused, fixture: "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_REFUSED_URL")
+    }
+
+    private enum StockCappedNextUpEmbedded {
+        case chosen, ambiguous, forcedOnly, untouched, refused
+    }
+
+    private func verifyStockPlexCappedNextUpEmbedded(_ selection: StockCappedNextUpEmbedded, fixture name: String) async throws {
+        let address = try fixture(name)
+        let (app, first, next) = try await startStockPlexNextUp(at: address, previewWait: 75,
+                                                              maximumBitrate: 4_000_000) { [self] app, first in
+            let saved = try XCTUnwrap(first.cue)
+            expectCaption(saved, in: app)
+            try await expectNativeCaption(saved)
+            if selection != .untouched {
+                let embedded = try XCTUnwrap(first.embedded)
+                let label = try XCTUnwrap(embedded.fullTitle)
+                let streamID = try XCTUnwrap(embedded.fullIDs.first)
+                chooseNativeCaption(label, on: app.buttons["playback.externalSubtitles"], in: app)
+                try await expectNativeCaption(embedded.chosenCue)
+                XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists)
+                let selected = try await stockNextUpState(at: address) { events in
+                    events.contains { $0.event == "encoder-caption-confirmed" && $0.item == first.id && $0.time == "burn:\(streamID)" }
+                }
+                let original = try XCTUnwrap(selected.first { $0.event == "playing" && $0.item == first.id })
+                XCTAssertEqual(original.time, "62000")
+            }
+            chooseStockPlexSpeed("1.5×", in: app)
+        }
+        defer { app.terminate() }
+
+        let waiting = try await stockNextUpState(at: address) { events in
+            events.contains { $0.event == "stop-requested" && $0.item == first.id }
+        }
+        let active = try XCTUnwrap(waiting.last { $0.event == "encoder-started" && $0.item == first.id })
+        let oldWrites = selection == .untouched ? [] : [first.part]
+        XCTAssertEqual(waiting.filter { $0.event == "caption-preference-write" }.map(\.item), oldWrites)
+        XCTAssertFalse(waiting.contains { $0.item == next.id || $0.event == "stopped" })
+        try await markStockNextUp(at: address, path: "fixture/next-up-release-stop")
+        let release = try await stockNextUpState(at: address) { events in
+            events.contains { $0.event == "encoder-release-requested" && $0.session == active.session }
+        }
+        let oldStop = try XCTUnwrap(release.first { $0.event == "stopped" && $0.item == first.id })
+        XCTAssertEqual(oldStop.time, "120000")
+        try await Task.sleep(for: .milliseconds(950))
+        let held = try await stockNextUpState(at: address)
+        XCTAssertFalse(held.contains { $0.item == next.id || ($0.event == "caption-preference-write" && $0.item == next.part) })
+        try await markStockNextUp(at: address, path: "fixture/next-up-release-encoder")
+
+        let savedCue = try XCTUnwrap(next.cue)
+        if selection == .refused {
+            let unavailable = app.alerts["Playback Unavailable"]
+            XCTAssertTrue(unavailable.waitForExistence(timeout: 12), unavailable.debugDescription)
+            let refused = try await stockNextUpState(at: address) { events in
+                events.contains { $0.event == "refused-caption-readback" && $0.item == next.id }
+            }
+            XCTAssertEqual(refused.filter { $0.event == "caption-preference-write" }.map(\.item), [first.part, next.part])
+            XCTAssertTrue(refused.contains { $0.event == "encoder-scoped-absence" && $0.session == active.session })
+            XCTAssertFalse(refused.contains { $0.item == next.id && ["encoder-decision-requested", "encoder-started", "playing"].contains($0.event) })
+            try await reopenStockCappedEmbeddedSuccessor(app, address: address, episode: next, cue: savedCue, locallyRendered: true)
+            return
+        }
+
+        let started = try await stockNextUpState(at: address) { events in
+            events.contains { $0.event == "playing" && $0.item == next.id }
+                && events.contains { $0.event == "encoder-first-segment" && $0.item == next.id }
+        }
+        let absence = try XCTUnwrap(started.firstIndex { $0.event == "encoder-scoped-absence" && $0.session == active.session })
+        let decision = try XCTUnwrap(started.firstIndex { $0.event == "encoder-decision-requested" && $0.item == next.id })
+        let play = try XCTUnwrap(started.first { $0.event == "playing" && $0.item == next.id })
+        XCTAssertEqual(play.time, "0")
+        XCTAssertNotEqual(play.session, oldStop.session)
+        XCTAssertLessThan(absence, decision)
+        let audio = try XCTUnwrap(next.defaultAudioID)
+        XCTAssertTrue(started.contains { $0.event == "encoder-audio-confirmed" && $0.session == play.session && $0.time == String(audio) })
+        XCTAssertFalse(started.contains { $0.event == "preference-write" || $0.event == "unexpected-preference-write" })
+
+        let embedded = try XCTUnwrap(next.embedded)
+        if selection == .chosen {
+            XCTAssertEqual(embedded.fullIDs.count, 1)
+            XCTAssertEqual(embedded.forcedIDs.count, 1)
+            let named = try XCTUnwrap(embedded.fullIDs.first)
+            XCTAssertNotEqual(named, try XCTUnwrap(first.embedded?.fullIDs.first))
+            let write = try XCTUnwrap(started.firstIndex { $0.event == "caption-preference-write" && $0.item == next.part })
+            let readback = try XCTUnwrap(started.firstIndex { $0.event == "caption-preference-readback" && $0.item == next.id })
+            XCTAssertEqual(started.filter { $0.event == "caption-preference-write" }.map(\.item), [first.part, next.part])
+            XCTAssertEqual(started[write].time, String(named))
+            XCTAssertLessThan(absence, write)
+            XCTAssertLessThan(write, readback)
+            XCTAssertLessThan(readback, decision)
+            XCTAssertTrue(started.contains { $0.event == "encoder-caption-confirmed" && $0.session == play.session && $0.time == "burn:\(named)" })
+            XCTAssertFalse(started.contains { $0.event == "caption" && $0.item == next.caption })
+            try await expectNativeCaption(embedded.chosenCue)
+            XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists)
+            expectValue(try XCTUnwrap(embedded.fullTitle), on: app.buttons["playback.externalSubtitles"])
+
+            tap(app.revealPlayerCloseControl())
+            _ = try await stockNextUpState(at: address) { events in
+                events.contains { $0.event == "stopped" && $0.item == next.id && $0.session == play.session }
+            }
+            try await reopenStockCappedEmbeddedSuccessor(app, address: address, episode: next,
+                                                        cue: embedded.chosenCue, locallyRendered: false)
+            let reopened = try await stockNextUpState(at: address) { events in
+                events.contains { $0.event == "playing" && $0.item == next.id && $0.session != play.session }
+            }
+            XCTAssertEqual(reopened.filter { $0.event == "caption-preference-write" }.map(\.item), [first.part, next.part])
+            XCTAssertFalse(reopened.contains { $0.event == "caption" && $0.item == next.caption })
+        } else {
+            if selection == .ambiguous { XCTAssertEqual(embedded.fullIDs.count, 2) }
+            if selection == .forcedOnly {
+                XCTAssertTrue(embedded.fullIDs.isEmpty)
+                XCTAssertEqual(embedded.forcedIDs.count, 1)
+            }
+            XCTAssertEqual(started.filter { $0.event == "caption-preference-write" }.map(\.item), oldWrites)
+            XCTAssertTrue(started.contains { $0.event == "caption" && $0.item == next.caption })
+            expectCaption(savedCue, in: app)
+            try await expectNativeCaption(savedCue)
+        }
+    }
+
+    private func reopenStockCappedEmbeddedSuccessor(_ app: XCUIApplication, address: URL, episode: StockPlexEpisodeAudio.Episode,
+                                                    cue: String, locallyRendered: Bool) async throws {
+        app.terminate()
+        let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let stock = try JSONDecoder().decode(StockPlexEpisodeAudio.self, from: data)
+        let reopened = openStockPlexEpisode(at: address, stock: stock, episode: episode, maximumBitrate: 4_000_000,
+                                          playbackArguments: ["-resumePlayback", "NO"])
+        defer { reopened.terminate() }
+        if locallyRendered { expectCaption(cue, in: reopened) }
+        try await expectNativeCaption(cue)
+        if !locallyRendered { XCTAssertFalse(reopened.staticTexts["playback.subtitleText"].exists) }
+    }
+
     func testStockPlexCappedNextUpAmbiguousAudioKeepsTheSavedAudioAndCaption() async throws {
         try await verifyStockCappedNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AMBIGUOUS_AUDIO_URL")
     }
@@ -1559,6 +1710,9 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             struct Embedded: Decodable {
                 let defaultCue: String
                 let chosenCue: String
+                let fullIDs: [Int]
+                let forcedIDs: [Int]
+                let fullTitle: String?
             }
         }
 

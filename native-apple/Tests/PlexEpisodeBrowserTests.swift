@@ -176,6 +176,8 @@ final class PlexEpisodeBrowserTests: XCTestCase {
                           "MOONFIN_STOCK_PLEX_CAPPED_AUDIO_SWITCH_URL", "MOONFIN_STOCK_PLEX_CAPPED_AUDIO_SWITCH_REJECTED_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AUDIO_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AMBIGUOUS_AUDIO_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_NAMED_SRT_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AMBIGUOUS_SRT_URL",
+                          "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_AMBIGUOUS_URL",
+                          "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_FORCED_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_REFUSED_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AUDIO_RELEASE_REJECTED_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AUDIO_PREFERENCE_REJECTED_URL"]
         let name = candidates.first { ProcessInfo.processInfo.environment[$0] != nil } ?? "MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL"
@@ -447,6 +449,59 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         }
         await player.stopAndWaitForReporting()
         XCTAssertTrue(player.player.appliesMediaSelectionCriteriaAutomatically)
+    }
+    #endif
+
+    #if os(iOS)
+    func testStockPlexCappedEmbeddedSelectionKeepsTheExactEpisodeAndSourceClock() async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_URL")
+        let receipt = try await stockAudioReceipt(at: address)
+        let source = try XCTUnwrap(receipt.episodes.first)
+        let chosen = try XCTUnwrap(source.embedded?.fullIDs.first)
+        let resume = Int64(try XCTUnwrap(source.bookmark)) * 10_000
+        let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")
+        let page = try await MediaServer(session: viewer).page(.detail(source.id))
+        var request = try playback(XCTUnwrap(page.items.first), account: viewer, resumeTicks: resume)
+        request.maxStreamingBitrate = 4_000_000
+        let player = NativePlayerSession(request: request)
+        defer { player.stop() }
+        await player.start()
+        try await wait("The exact capped file should play its saved SRT at the original bookmark.") {
+            player.navigationPosition > Double(resume) / 10_000_000 && player.subtitleText == source.cue
+        }
+        let confirmedFile = try XCTUnwrap(player.verifiedPlexNextUpFile)
+        let logicalSession = try XCTUnwrap(player.resolvedPlaySessionID)
+        let originalAudio = try XCTUnwrap(player.selectedCappedPlexAudio)
+        let originalItem = try XCTUnwrap(player.player.currentItem)
+
+        let position = player.navigationPosition
+        try await player.switchBurnedSubtitle(chosen)
+        try await wait("Plex should replace the native item with the selected server-rendered caption.") {
+            player.player.currentItem !== originalItem && player.selectedBurnedSubtitleID == chosen
+        }
+        XCTAssertEqual(player.verifiedPlexNextUpFile, confirmedFile)
+        XCTAssertEqual(player.resolvedPlaySessionID, logicalSession)
+        XCTAssertEqual(player.selectedCappedPlexAudio, originalAudio)
+        XCTAssertEqual(player.navigationPosition, position, accuracy: 2)
+        XCTAssertNil(player.selectedExternalSubtitle)
+        let events = try await stockAudioReceipt(at: address).events
+        let preference = try XCTUnwrap(events.firstIndex { $0.event == "caption-preference-write" && $0.item == source.part })
+        let readback = try XCTUnwrap(events.firstIndex { $0.event == "caption-preference-readback" && $0.item == source.id })
+        let rendered = try XCTUnwrap(events.firstIndex { $0.event == "encoder-caption-confirmed" && $0.item == source.id
+            && $0.time == "burn:\(chosen)" })
+        XCTAssertLessThan(preference, readback)
+        XCTAssertLessThan(readback, rendered)
+        XCTAssertEqual(events.filter { $0.event == "caption-preference-write" }.map(\.time), [String(chosen)])
+        XCTAssertFalse(events.contains { $0.event == "preference-write" || $0.event == "unexpected-preference-write" })
+
+        for path in ["fixture/next-up-release-stop", "fixture/next-up-release-encoder"] {
+            var release = URLRequest(url: address.appending(path: path))
+            release.httpMethod = "POST"
+            PlexLinkClient.configure(&release, deviceID: viewer.deviceID, token: viewer.token)
+            let (_, accepted) = try await URLSession.shared.data(for: release)
+            XCTAssertEqual((accepted as? HTTPURLResponse)?.statusCode, 204)
+        }
+        await player.stopAndWaitForReporting()
     }
     #endif
 

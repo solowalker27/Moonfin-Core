@@ -457,6 +457,75 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
         XCTAssertTrue(calls.isEmpty)
     }
 
+    func testCappedPlexNextUpEmbeddedWritesOnlyChangedScopedTracksAndRequiresTheExactBurn() async throws {
+        let scenarios: [(HLSAudioFixture.EmbeddedMode, String?, [String: String]?)] = [
+            (.chosen, nil, ["subtitleStreamID": "130", "allParts": "0"]),
+            (.chosen, "ja", ["subtitleStreamID": "130", "audioStreamID": "82", "allParts": "0"]),
+            (.lostReceipt, "ja", ["subtitleStreamID": "130", "audioStreamID": "82", "allParts": "0"]),
+            (.alreadySelected, nil, nil)
+        ]
+        let french = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "fr", title: "French"))
+        for (mode, audioLanguage, expectedWrite) in scenarios {
+            let fixture = HLSAudioFixture(.applied, capped: true, nextUp: true, subtitleDecision: "ignore",
+                                          cappedEmbedded: mode)
+            var request = try cappedAudioNextUpRequest(language: audioLanguage)
+            request.requiredPlexNextUpEmbedded = french
+            let stream = try await makeHLSAudioClient(fixture).resolve(request, forceTranscoding: true)
+            XCTAssertEqual(stream.verifiedPlexNextUpBitrate, 4_000_000)
+            XCTAssertEqual(stream.verifiedCappedPlexEmbeddedSubtitle, french)
+            XCTAssertEqual(stream.selectedBurnedSubtitleID, 130)
+            XCTAssertEqual(stream.plexPart?.selectedAudioID, audioLanguage == nil ? 81 : 82)
+            XCTAssertNil(stream.preferredExternalSubtitle)
+            XCTAssertEqual(Self.query(stream.url)["subtitles"], "burn")
+            let calls = await fixture.calls
+            XCTAssertEqual(calls.map(\.method), expectedWrite == nil ? ["GET", "GET"] : ["GET", "PUT", "GET", "GET"])
+            XCTAssertEqual(calls.filter { $0.method == "PUT" }.first?.query, expectedWrite)
+            XCTAssertTrue(calls.allSatisfy(\.authenticated))
+        }
+    }
+
+    func testCappedPlexNextUpEmbeddedPreservesTheSavedSRTForAmbiguityAndForcedOnly() async throws {
+        for mode in [HLSAudioFixture.EmbeddedMode.ambiguous, .forcedOnly] {
+            let fixture = HLSAudioFixture(.applied, capped: true, nextUp: true, subtitleDecision: "ignore",
+                                          cappedEmbedded: mode)
+            var request = try cappedAudioNextUpRequest(language: nil)
+            request.requiredPlexNextUpEmbedded = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "fr", title: "French"))
+            let stream = try await makeHLSAudioClient(fixture).resolve(request, forceTranscoding: true)
+            XCTAssertEqual(stream.preferredExternalSubtitle, 3)
+            XCTAssertNil(stream.verifiedCappedPlexEmbeddedSubtitle)
+            XCTAssertNil(stream.selectedBurnedSubtitleID)
+            let calls = await fixture.calls
+            XCTAssertEqual(calls.map(\.method), ["GET", "GET"])
+            XCTAssertEqual(calls.last?.query["subtitles"], "none")
+        }
+    }
+
+    func testCappedPlexNextUpEmbeddedReadbackRefusalAndWrongBurnCannotOpenTheSuccessor() async throws {
+        for mode in [HLSAudioFixture.EmbeddedMode.refused, .wrongBurn] {
+            let fixture = HLSAudioFixture(.applied, capped: true, nextUp: true, subtitleDecision: "ignore",
+                                          cappedEmbedded: mode)
+            var request = try cappedAudioNextUpRequest(language: nil)
+            request.requiredPlexNextUpEmbedded = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "fr", title: "French"))
+            do {
+                _ = try await makeHLSAudioClient(fixture).resolve(request, forceTranscoding: true)
+                XCTFail("An unconfirmed saved choice or mismatched burn must never create playable successor state.")
+            } catch is PlaybackFailure { }
+            let calls = await fixture.calls
+            XCTAssertEqual(calls.filter { $0.method == "PUT" }.map(\.query), [["subtitleStreamID": "130", "allParts": "0"]])
+            XCTAssertTrue(calls.allSatisfy(\.authenticated))
+            if mode == .refused {
+                XCTAssertEqual(calls.map(\.method), ["GET", "PUT", "GET"])
+                let savedID = await fixture.savedEmbeddedID
+                XCTAssertNil(savedID)
+            } else {
+                XCTAssertEqual(calls.map(\.method), ["GET", "PUT", "GET", "GET", "GET"])
+                let decision = try XCTUnwrap(calls.first { $0.path.hasSuffix("/decision") })
+                XCTAssertEqual(calls.last?.query["session"], decision.query["session"])
+                XCTAssertTrue(calls.last?.path.hasSuffix("/stop") == true)
+            }
+        }
+    }
+
     private func cappedAudioNextUpRequest(language: String?) throws -> PlaybackRequest {
         var request = cappedAudioRequest()
         request.accountID = "fixture-account"
@@ -1012,21 +1081,26 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
         private let nextUp: Bool
         private let subtitleDecision: String?
         enum NamedSidecar { case unique, ambiguous, forcedOnly, remote }
+        enum EmbeddedMode { case chosen, ambiguous, forcedOnly, alreadySelected, lostReceipt, refused, wrongBurn }
 
         private let compatibleSidecar: Bool
         private let namedSidecar: NamedSidecar?
+        private let cappedEmbedded: EmbeddedMode?
+        private(set) var savedEmbeddedID: Int?
         private var selectionApplied: Bool
         private var missesReadback: Bool
         private(set) var calls: [Fixture.Call] = []
 
         init(_ mode: Mode, capped: Bool = false, nextUp: Bool = false, subtitleDecision: String? = nil,
-             compatibleSidecar: Bool = true, namedSidecar: NamedSidecar? = nil) {
+             compatibleSidecar: Bool = true, namedSidecar: NamedSidecar? = nil, cappedEmbedded: EmbeddedMode? = nil) {
             self.mode = mode
             self.capped = capped
             self.nextUp = nextUp
             self.subtitleDecision = subtitleDecision
             self.compatibleSidecar = compatibleSidecar
             self.namedSidecar = namedSidecar
+            self.cappedEmbedded = cappedEmbedded
+            savedEmbeddedID = cappedEmbedded == .alreadySelected ? 130 : nil
             selectionApplied = mode == .alreadySelected && !capped
             missesReadback = mode == .unconfirmed
         }
@@ -1081,7 +1155,18 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
                     ? active.replacingOccurrences(of: "\"id\":71", with: "\"id\":72") : active
                 let body = Data(data.utf8)
                 XCTAssertNoThrow(try JSONSerialization.jsonObject(with: body))
-                return body
+                return try cappedEmbedded.map { try addingEmbeddedTracks($0, to: body) } ?? body
+            }
+            if method == "PUT", let cappedEmbedded {
+                XCTAssertEqual(url.path, "/plex/library/parts/102")
+                XCTAssertEqual(query["subtitleStreamID"], "130")
+                XCTAssertEqual(query["allParts"], "0")
+                XCTAssertNil(savedEmbeddedID, "There may be only one embedded preference write.")
+                if cappedEmbedded == .refused { throw MediaServerError.http(503) }
+                savedEmbeddedID = 130
+                if query["audioStreamID"] == "82" { selectionApplied = true }
+                if cappedEmbedded == .lostReceipt { throw URLError(.networkConnectionLost) }
+                return Data()
             }
             if method == "PUT" {
                 XCTAssertEqual(url.path, "/plex/library/parts/102")
@@ -1099,7 +1184,10 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
                                        "streamType": 2, "selected": true, "decision": "copy"]
             var streams = [audio]
             if capped { streams.append(["streamType": 1, "bitrate": 2400, "decision": "transcode"]) }
-            if let subtitleDecision {
+            if let savedEmbeddedID {
+                streams.append(["id": cappedEmbedded == .wrongBurn ? 131 : savedEmbeddedID,
+                                "streamType": 3, "selected": true, "decision": "burn"])
+            } else if let subtitleDecision {
                 streams.append(["id": 71, "streamType": 3, "selected": true, "decision": subtitleDecision])
             }
             let part: [String: Any] = ["id": selectionApplied && mode == .wrongPart ? "103" : "102",
@@ -1108,6 +1196,35 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
             let item: [String: Any] = ["ratingKey": "42", "Media": [media]]
             let session = try XCTUnwrap(query["session"])
             return try JSONSerialization.data(withJSONObject: ["MediaContainer": ["Metadata": [item], "resourceSession": session]])
+        }
+
+        private func addingEmbeddedTracks(_ mode: EmbeddedMode, to data: Data) throws -> Data {
+            var root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            var container = try XCTUnwrap(root["MediaContainer"] as? [String: Any])
+            var rows = try XCTUnwrap(container["Metadata"] as? [[String: Any]])
+            var media = try XCTUnwrap(rows[0]["Media"] as? [[String: Any]])
+            var parts = try XCTUnwrap(media[1]["Part"] as? [[String: Any]])
+            var streams = try XCTUnwrap(parts[0]["Stream"] as? [[String: Any]])
+            if savedEmbeddedID != nil {
+                let previous = try XCTUnwrap(streams.firstIndex { $0["id"] as? Int == 71 })
+                streams[previous]["selected"] = false
+            }
+            streams.append(["streamType": 3, "index": 20, "id": 129, "codec": "mov_text",
+                            "languageCode": "fra", "displayTitle": "French Forced", "forced": true])
+            if mode != .forcedOnly {
+                streams.append(["streamType": 3, "index": 21, "id": 130, "codec": "mov_text",
+                                "languageCode": "fra", "displayTitle": "French", "selected": savedEmbeddedID == 130])
+            }
+            if mode == .ambiguous {
+                streams.append(["streamType": 3, "index": 22, "id": 131, "codec": "mov_text",
+                                "languageCode": "fra", "displayTitle": "French"])
+            }
+            parts[0]["Stream"] = streams
+            media[1]["Part"] = parts
+            rows[0]["Media"] = media
+            container["Metadata"] = rows
+            root["MediaContainer"] = container
+            return try JSONSerialization.data(withJSONObject: root)
         }
     }
 
