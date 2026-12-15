@@ -6,54 +6,67 @@ import XCTest
 final class LiveTVPlayerGuideTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 21_600)
 
-    func testJellyfinMovieGuideRequestScopesExactFlagsInGetAndPostWithoutChangingOrdinaryGuide() throws {
+    func testJellyfinGuideCategoriesScopeExactFlagsInGetAndPostWithoutChangingOrdinaryGuide() throws {
         let client = LiveTVClient(session: onNowSession(kind: .jellyfin, token: "fixture-token"))
         let window = LiveTVGuideWindow(start: now)
-        let get = try client.guideRequest(channelIDs: ["alpha", "beta"], in: window, moviesOnly: true)
-        let items = try XCTUnwrap(URLComponents(url: XCTUnwrap(get.url), resolvingAgainstBaseURL: false)?.queryItems)
-        let values = Dictionary(uniqueKeysWithValues: items.compactMap { item in item.value.map { (item.name, $0) } })
-        XCTAssertEqual(get.httpMethod, "GET")
-        XCTAssertTrue(get.value(forHTTPHeaderField: "Authorization")?.contains("fixture-token") == true)
-        XCTAssertEqual(values, ["ChannelIds": "alpha,beta", "IsMovie": "true", "EnableTotalRecordCount": "false",
-                                "MinEndDate": window.start.ISO8601Format(), "MaxStartDate": window.end.ISO8601Format(),
-                                "EnableImages": "false", "EnableUserData": "false", "UserId": "viewer", "Fields": "Overview"])
         let ids = (1...200).map { String(format: "movie-channel-%03d", $0) }
-        let post = try client.guideRequest(channelIDs: ids, in: window, moviesOnly: true)
-        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(post.httpBody)) as? [String: Any])
-        XCTAssertEqual(post.httpMethod, "POST")
-        XCTAssertEqual(Set(body.keys), Set(values.keys))
-        XCTAssertEqual(body["ChannelIds"] as? [String], ids)
-        XCTAssertEqual(body["IsMovie"] as? Bool, true)
-        XCTAssertEqual(body["EnableTotalRecordCount"] as? Bool, false)
-        XCTAssertEqual(body["EnableImages"] as? Bool, false)
-        XCTAssertEqual(body["EnableUserData"] as? Bool, false)
-        XCTAssertEqual(body["UserId"] as? String, "viewer")
-        XCTAssertEqual(body["Fields"] as? [String], ["Overview"])
-        XCTAssertEqual(body["MinEndDate"] as? String, window.start.ISO8601Format())
-        XCTAssertEqual(body["MaxStartDate"] as? String, window.end.ISO8601Format())
+        let categories: [(LiveTVGuideFilter, String)] = [(.movies, "IsMovie"), (.series, "IsSeries"),
+                                                        (.sports, "IsSports"), (.news, "IsNews"), (.kids, "IsKids")]
+        let envelope = ["MinEndDate": window.start.ISO8601Format(), "MaxStartDate": window.end.ISO8601Format(),
+                        "EnableImages": "false", "EnableUserData": "false", "UserId": "viewer", "Fields": "Overview"]
+        let categoryKeys = Set(categories.map(\.1))
+        for (filter, flag) in categories {
+            let category = try XCTUnwrap(filter.serverCategory)
+            let get = try client.guideRequest(channelIDs: ["alpha", "beta"], in: window, category: category)
+            let items = try XCTUnwrap(URLComponents(url: XCTUnwrap(get.url), resolvingAgainstBaseURL: false)?.queryItems)
+            let values = Dictionary(uniqueKeysWithValues: items.compactMap { item in item.value.map { (item.name, $0) } })
+            XCTAssertEqual(get.httpMethod, "GET")
+            XCTAssertTrue(get.value(forHTTPHeaderField: "Authorization")?.contains("fixture-token") == true)
+            XCTAssertEqual(values, envelope.merging(["ChannelIds": "alpha,beta", flag: "true", "EnableTotalRecordCount": "false"]) { current, _ in current })
+
+            let post = try client.guideRequest(channelIDs: ids, in: window, category: category)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(post.httpBody)) as? [String: Any])
+            XCTAssertEqual(post.httpMethod, "POST")
+            XCTAssertTrue(post.value(forHTTPHeaderField: "Authorization")?.contains("fixture-token") == true)
+            XCTAssertEqual(Set(body.keys), Set(values.keys))
+            XCTAssertEqual(body["ChannelIds"] as? [String], ids)
+            XCTAssertEqual(body[flag] as? Bool, true)
+            XCTAssertEqual(body["EnableTotalRecordCount"] as? Bool, false)
+            XCTAssertEqual(body["EnableImages"] as? Bool, false)
+            XCTAssertEqual(body["EnableUserData"] as? Bool, false)
+            XCTAssertEqual(body["UserId"] as? String, "viewer")
+            XCTAssertEqual(body["Fields"] as? [String], ["Overview"])
+            XCTAssertEqual(body["MinEndDate"] as? String, window.start.ISO8601Format())
+            XCTAssertEqual(body["MaxStartDate"] as? String, window.end.ISO8601Format())
+        }
 
         let ordinary = try client.guideRequest(channelIDs: ["alpha", "beta"], in: window)
         let ordinaryItems = try XCTUnwrap(URLComponents(url: XCTUnwrap(ordinary.url), resolvingAgainstBaseURL: false)?.queryItems)
-        XCTAssertFalse(ordinaryItems.contains { $0.name == "IsMovie" || $0.name == "EnableTotalRecordCount" })
+        XCTAssertFalse(ordinaryItems.contains { categoryKeys.contains($0.name) || $0.name == "EnableTotalRecordCount" })
+        XCTAssertNil(LiveTVGuideFilter.premiere.serverCategory)
+        XCTAssertNil(LiveTVGuideFilter.all.serverCategory)
+        XCTAssertNil(LiveTVGuideFilter.favorites.serverCategory)
+        let emby = LiveTVClient(session: onNowSession(kind: .emby, token: "fixture-token"))
+        XCTAssertThrowsError(try emby.guideRequest(channelIDs: ["alpha"], in: window, category: .series))
     }
 
-    func testGuideMovieFallbackIsLimitedToExplicitUnsupportedResponses() {
+    func testGuideCategoryFallbackIsLimitedToExplicitUnsupportedResponses() {
         for status in [400, 404, 405, 501] {
-            XCTAssertTrue(LiveTVGuideMoviePage.permitsOrdinaryFallback(for: MediaServerError.http(status)))
+            XCTAssertTrue(LiveTVGuideCategoryPage.permitsOrdinaryFallback(for: MediaServerError.http(status)))
         }
         for status in [401, 403, 422, 429, 500] {
-            XCTAssertFalse(LiveTVGuideMoviePage.permitsOrdinaryFallback(for: MediaServerError.http(status)))
+            XCTAssertFalse(LiveTVGuideCategoryPage.permitsOrdinaryFallback(for: MediaServerError.http(status)))
         }
-        XCTAssertFalse(LiveTVGuideMoviePage.permitsOrdinaryFallback(for: CancellationError()))
-        XCTAssertFalse(LiveTVGuideMoviePage.permitsOrdinaryFallback(for: URLError(.notConnectedToInternet)))
+        XCTAssertFalse(LiveTVGuideCategoryPage.permitsOrdinaryFallback(for: CancellationError()))
+        XCTAssertFalse(LiveTVGuideCategoryPage.permitsOrdinaryFallback(for: URLError(.notConnectedToInternet)))
     }
 
     func testMovieGuidePageCapsCandidatesAndRejectsNonmatchingForeignAndRetiredData() throws {
         let ids = (1...425).map { String(format: "movie-channel-%03d", $0) }
         let window = LiveTVGuideWindow(start: now)
-        let identity = LiveTVGuideMoviePage.Identity(
-            guide: .init(accountID: "viewer", window: window, recordingRevision: 0, lineupRevision: 0), sort: .number)
-        var page = LiveTVGuideMoviePage(identity: identity, orderedChannelIDs: ids)
+        let identity = LiveTVGuideCategoryPage.Identity(
+            guide: .init(accountID: "viewer", window: window, recordingRevision: 0, lineupRevision: 0), sort: .number, category: .movies)
+        var page = LiveTVGuideCategoryPage(identity: identity, orderedChannelIDs: ids)
         let first = try XCTUnwrap(page.nextBatch)
         XCTAssertEqual(first.channelIDs, Array(ids.prefix(200)))
         func airing(_ id: String, channel: String, movie: Bool, offset: TimeInterval = 0) throws -> LiveTVProgram {
@@ -71,11 +84,39 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         XCTAssertFalse(page.merge([visible], from: first))
         let second = try XCTUnwrap(page.nextBatch)
         XCTAssertEqual(second.channelIDs, Array(ids[200..<400]))
-        let replacementIdentity = LiveTVGuideMoviePage.Identity(
-            guide: .init(accountID: "viewer", window: window.shifted(by: 1), recordingRevision: 0, lineupRevision: 0), sort: .number)
-        var replacement = LiveTVGuideMoviePage(identity: replacementIdentity, orderedChannelIDs: ids)
+        let replacementIdentity = LiveTVGuideCategoryPage.Identity(
+            guide: .init(accountID: "viewer", window: window.shifted(by: 1), recordingRevision: 0, lineupRevision: 0), sort: .number, category: .movies)
+        var replacement = LiveTVGuideCategoryPage(identity: replacementIdentity, orderedChannelIDs: ids)
         XCTAssertFalse(replacement.merge([foreign], from: second))
         XCTAssertTrue(replacement.matchingChannelIDs.isEmpty)
+    }
+
+    func testGuideCategoryPagesRequireTheirOwnPositiveFlagAndBatchIdentity() throws {
+        let guide = LiveTVGuideProgramPage.Identity(accountID: "viewer", window: .init(start: now),
+                                                     recordingRevision: 0, lineupRevision: 0)
+        let ids = ["series", "sports", "news", "kids"]
+        let cases: [(LiveTVGuideServerCategory, String, String)] = [(.series, "series", "IsSeries"),
+                                                                   (.sports, "sports", "IsSports"),
+                                                                   (.news, "news", "IsNews"),
+                                                                   (.kids, "kids", "IsKids")]
+        let rows = try cases.map { _, id, flag -> LiveTVProgram in
+            let data: [String: Any] = ["Id": id, "Name": "Shared Title", "ChannelId": id, flag: true,
+                                       "StartDate": now.addingTimeInterval(10).ISO8601Format(),
+                                       "EndDate": now.addingTimeInterval(60).ISO8601Format()]
+            return try JSONDecoder().decode(LiveTVProgram.self, from: JSONSerialization.data(withJSONObject: data))
+        }
+        let retired = LiveTVGuideCategoryPage(identity: .init(guide: guide, sort: .number, category: .movies),
+                                             orderedChannelIDs: ids)
+        let retiredBatch = try XCTUnwrap(retired.nextBatch)
+        for (category, id, _) in cases {
+            var page = LiveTVGuideCategoryPage(identity: .init(guide: guide, sort: .number, category: category),
+                                              orderedChannelIDs: ids)
+            XCTAssertFalse(page.merge(rows, from: retiredBatch))
+            XCTAssertTrue(page.matchingChannelIDs.isEmpty)
+            let current = try XCTUnwrap(page.nextBatch)
+            XCTAssertTrue(page.merge(rows, from: current))
+            XCTAssertEqual(page.matchingChannelIDs, [id])
+        }
     }
 
     func testGuideFavoritesSelectsOnlyConfirmedMissingChannelIDsWithoutDiscardingTheFirstPage() throws {

@@ -1431,6 +1431,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             let method: String
             let channels: [String]
             let moviesOnly: Bool
+            let filter: String?
             let start: String
             let end: String
         }
@@ -1472,6 +1473,99 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(receipt.guideReads.allSatisfy { $0.start == window.start && $0.end == window.end })
         XCTAssertTrue(receipt.tuneAttempts.isEmpty)
         XCTAssertEqual(receipt.invalidRequests, 0)
+    }
+
+    @MainActor
+    func testStandaloneJellyfinGuidePagesExactSeriesSportsNewsAndKidsFlags() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_LIVE_GUIDE_CATEGORY_MATRIX_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authorized Jellyfin guide category matrix fixture.")
+        }
+        continueAfterFailure = false
+        let deniesSports = environment["MOONFIN_LIVE_GUIDE_MATRIX_DENIED_SPORTS"] == "1"
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchHome(provider: "Jellyfin", address: address)
+        openLiveTV(in: app)
+        tap(app.buttons["Program Guide"])
+        chooseStandaloneGuideGrid(in: app)
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        let filter = "liveGuide.standalone.filter"
+        func channel(_ number: Int) -> XCUIElement {
+            grid.buttons[String(format: "liveGuide.channel.movie-channel-%03d", number)]
+        }
+        func receipt() async throws -> MovieGuideReceipt {
+            let (data, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/state"))
+            return try JSONDecoder().decode(MovieGuideReceipt.self, from: data)
+        }
+
+        XCTAssertTrue(channel(1).waitForExistence(timeout: 12), app.debugDescription)
+        let initial = try await receipt()
+        let window = try XCTUnwrap(initial.guideReads.first)
+        var expected: [(ClosedRange<Int>, String?)] = [(1...50, nil)]
+        func confirmReads() async throws -> Int {
+            let actual = try await receipt()
+            XCTAssertEqual(actual.guideReads.map(\.channels.count), expected.map { $0.0.count },
+                           "Filtering should read only the capped candidate batch and matching channels' raw schedules.")
+            XCTAssertEqual(actual.guideReads.map(\.filter), expected.map(\.1))
+            let channels = expected.map { range, _ in
+                range.map { String(format: "movie-channel-%03d", $0) }
+            }
+            XCTAssertEqual(actual.guideReads.map(\.channels), channels)
+            XCTAssertEqual(actual.guideReads.map(\.method), channels.map { $0.joined(separator: ",").utf8.count > 1800 ? "POST" : "GET" })
+            XCTAssertTrue(actual.guideReads.allSatisfy { $0.start == window.start && $0.end == window.end })
+            XCTAssertTrue(actual.tuneAttempts.isEmpty)
+            XCTAssertEqual(actual.invalidRequests, 0)
+            return actual.guideReads.count
+        }
+        _ = try await confirmReads()
+
+        selectGuideFilter("Series", identifier: filter, in: app)
+        XCTAssertTrue(channel(55).waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(grid.buttons["Series 055, Guide Channel 055"].exists)
+        XCTAssertFalse(channel(54).exists)
+        XCTAssertFalse(channel(401).exists)
+        expected += [(1...200, "IsSeries"), (55...84, nil)]
+        var readCount = try await confirmReads()
+        XCTAssertFalse(channel(255).isHittable)
+        for _ in 0..<12 where readCount < 5 {
+            grid.swipeUp(velocity: .slow)
+            readCount = try await receipt().guideReads.count
+        }
+        for _ in 0..<8 where !channel(255).isHittable { grid.swipeUp(velocity: .slow) }
+        XCTAssertTrue(channel(255).isHittable, app.debugDescription)
+        expected += [(201...400, "IsSeries"), (255...284, nil)]
+        _ = try await confirmReads()
+
+        selectGuideFilter("All", identifier: filter, in: app)
+        XCTAssertTrue(grid.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<8 where !channel(1).isHittable { grid.swipeDown(velocity: .fast) }
+        XCTAssertTrue(channel(1).isHittable, app.debugDescription)
+        _ = try await confirmReads()
+
+        for (label, candidates) in [("Sports", 89...118), ("News", 124...153), ("Kids", 165...194)] {
+            selectGuideFilter(label, identifier: filter, in: app)
+            expected.append((1...200, "Is" + label))
+            if deniesSports && label == "Sports" {
+                XCTAssertTrue(app.staticTexts["Guide Unavailable"].waitForExistence(timeout: 12), app.debugDescription)
+                XCTAssertFalse(grid.exists)
+            } else {
+                let first = candidates.lowerBound
+                XCTAssertTrue(channel(first).waitForExistence(timeout: 12), app.debugDescription)
+                XCTAssertTrue(grid.buttons[String(format: "%@ %03d, Guide Channel %03d", label, first, first)].exists)
+                XCTAssertFalse(channel(55).exists)
+                XCTAssertFalse(channel(54).exists)
+                XCTAssertFalse(channel(401).exists)
+                expected.append((candidates, nil))
+            }
+            _ = try await confirmReads()
+        }
+
+        selectGuideFilter("Premiere", identifier: filter, in: app)
+        XCTAssertTrue(channel(207).waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(grid.buttons["Premiere 207, Guide Channel 207"].exists)
+        expected.append((1...425, nil))
+        _ = try await confirmReads()
     }
 
     @MainActor

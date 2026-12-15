@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve sparse movie programmes on a large authorized Jellyfin lineup."""
+"""Serve sparse categorized programmes on a large authorized Jellyfin lineup."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -22,8 +22,17 @@ MOVIE_IDS = {
     f"movie-channel-{number:03d}"
     for number in (*range(75, 99), *range(275, 299))
 }
+MATRIX_RANGES = {
+    "IsSeries": (*range(55, 85), *range(255, 285)),
+    "IsSports": range(89, 119),
+    "IsNews": range(124, 154),
+    "IsKids": range(165, 195),
+}
+MATRIX_IDS = {flag: {f"movie-channel-{number:03d}" for number in numbers}
+              for flag, numbers in MATRIX_RANGES.items()}
 EXCLUDED_ID = "movie-channel-099"
 FOREIGN_ID = "movie-channel-401"
+PREMIERE_ID = "movie-channel-207"
 
 
 def programme(channel, start, end, *, movie=False):
@@ -36,6 +45,14 @@ def programme(channel, start, end, *, movie=False):
         "EndDate": end.isoformat(),
         "IsMovie": movie,
     }
+
+
+def category_programme(channel, start, end, flag):
+    result = programme(channel, start, end)
+    label = flag.removeprefix("Is")
+    number = channel.removeprefix("movie-channel-")
+    result.update({"Id": f"{channel}-{label.lower()}", "Name": f"{label} {number}", flag: True})
+    return result
 
 
 class Fixture(DVR["Fixture"]):
@@ -94,11 +111,17 @@ class Fixture(DVR["Fixture"]):
             return self.reject()
         if options.get("Fields") != (["Overview"] if use_post else "Overview"):
             return self.reject()
-        movies_only = "IsMovie" in options
-        if movies_only and (options.get("IsMovie") != (True if use_post else "true")
-                            or options.get("EnableTotalRecordCount") != (False if use_post else "false")
-                            or any(name in options for name in ("IsSeries", "IsSports", "IsKids", "IsNews", "IsPremiere"))):
+        flags = [name for name in ("IsMovie", *MATRIX_IDS, "IsPremiere") if name in options]
+        if len(flags) > 1:
             return self.reject()
+        flag = flags[0] if flags else None
+        if flag:
+            supported = {"IsMovie", *MATRIX_IDS} if self.server.category_matrix else {"IsMovie"}
+            enabled = options[flag] is True if use_post else options[flag] == "true"
+            no_count = options.get("EnableTotalRecordCount") is False if use_post else options.get("EnableTotalRecordCount") == "false"
+            if flag not in supported or len(ids) > 200 or not enabled or not no_count:
+                return self.reject()
+        movies_only = flag == "IsMovie"
         try:
             start = datetime.fromisoformat(options["MinEndDate"].replace("Z", "+00:00"))
             end = datetime.fromisoformat(options["MaxStartDate"].replace("Z", "+00:00"))
@@ -109,19 +132,35 @@ class Fixture(DVR["Fixture"]):
         with self.server.lock:
             self.server.state["guideReads"].append({
                 "method": self.command, "channels": ids, "moviesOnly": movies_only,
-                "start": options["MinEndDate"], "end": options["MaxStartDate"],
+                "filter": flag, "start": options["MinEndDate"], "end": options["MaxStartDate"],
             })
         if movies_only and self.server.movie_filter_status:
             return self.reply(self.server.movie_filter_status)
+        if flag and flag == self.server.denied_filter:
+            return self.reply(403)
         rows = []
         for channel in ids:
-            if not movies_only or channel == EXCLUDED_ID:
+            if flag is None or (movies_only and channel == EXCLUDED_ID):
                 rows.append(programme(channel, start, start + timedelta(minutes=15)))
-            if channel in MOVIE_IDS:
+            if not self.server.category_matrix and flag in (None, "IsMovie") and channel in MOVIE_IDS:
                 rows.append(programme(channel, start + timedelta(minutes=35), start + timedelta(minutes=65), movie=True))
+            if self.server.category_matrix:
+                for category, members in MATRIX_IDS.items():
+                    if flag in (None, category) and channel in members:
+                        rows.append(category_programme(channel, start + timedelta(minutes=35),
+                                                       start + timedelta(minutes=65), category))
+                if flag is None and channel == PREMIERE_ID:
+                    rows.append(category_programme(channel, start + timedelta(minutes=35),
+                                                   start + timedelta(minutes=65), "IsPremiere"))
         if movies_only:
             # A returned channel or title term never grants membership in this filtered batch.
             rows.append(programme(FOREIGN_ID, start + timedelta(minutes=30), start + timedelta(minutes=60), movie=True))
+        elif flag:
+            rows.append(category_programme(FOREIGN_ID, start + timedelta(minutes=35), start + timedelta(minutes=65), flag))
+            if "movie-channel-054" in ids:
+                wrong_genre = programme("movie-channel-054", start, start + timedelta(minutes=15))
+                wrong_genre["Name"] = flag.removeprefix("Is") + " Marathon on 054"
+                rows.append(wrong_genre)
         return self.reply(200, {"Items": rows})
 
 
@@ -129,10 +168,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--movie-filter-status", type=int, choices=[400, 403], default=None)
+    parser.add_argument("--category-matrix", action="store_true")
+    parser.add_argument("--denied-filter", choices=MATRIX_IDS)
     args = parser.parse_args()
+    if args.denied_filter and not args.category_matrix:
+        parser.error("--denied-filter requires --category-matrix")
     with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
         server.provider = "jellyfin"
         server.movie_filter_status = args.movie_filter_status
+        server.category_matrix = args.category_matrix
+        server.denied_filter = args.denied_filter
         server.state = {"guideReads": [], "invalidRequests": 0, "tuneAttempts": [], "deleted": False}
         server.lock = Lock()
         print(f"http://127.0.0.1:{server.server_port}", flush=True)

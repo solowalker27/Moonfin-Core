@@ -187,14 +187,16 @@ struct LiveTVClient {
         try Task.checkCancellation()
     }
 
-    func guide(channelIDs: [String], in window: LiveTVGuideWindow, moviesOnly: Bool = false) async throws -> [LiveTVProgram] {
+    func guide(channelIDs: [String], in window: LiveTVGuideWindow,
+               category: LiveTVGuideServerCategory? = nil) async throws -> [LiveTVProgram] {
         guard !channelIDs.isEmpty else { return [] }
-        let request = try guideRequest(channelIDs: channelIDs, in: window, moviesOnly: moviesOnly)
+        let request = try guideRequest(channelIDs: channelIDs, in: window, category: category)
         return try await JSONDecoder().decode(Response<LiveTVProgram>.self, from: server.send(request)).items
     }
 
-    func guideRequest(channelIDs: [String], in window: LiveTVGuideWindow, moviesOnly: Bool = false) throws -> URLRequest {
-        guard !moviesOnly || session.kind == .jellyfin else { throw MediaServerError.invalidResponse }
+    func guideRequest(channelIDs: [String], in window: LiveTVGuideWindow,
+                      category: LiveTVGuideServerCategory? = nil) throws -> URLRequest {
+        guard category == nil || session.kind == .jellyfin else { throw MediaServerError.invalidResponse }
         let path = ["LiveTv", "Programs"]
         let channels = channelIDs.joined(separator: ",")
         let minEnd = window.start.ISO8601Format()
@@ -205,8 +207,8 @@ struct LiveTVClient {
                 "EnableImages": false, "EnableUserData": false, "UserId": session.userID,
                 "Fields": ["Overview"],
             ]
-            if moviesOnly {
-                body["IsMovie"] = true
+            if let category {
+                body[category.rawValue] = true
                 body["EnableTotalRecordCount"] = false
             }
             return try server.request(path: path, method: "POST", body: JSONSerialization.data(withJSONObject: body))
@@ -221,8 +223,8 @@ struct LiveTVClient {
             URLQueryItem(name: "Fields", value: "Overview"),
             URLQueryItem(name: "UserId", value: session.userID)
         ]
-        if moviesOnly {
-            query.append(URLQueryItem(name: "IsMovie", value: "true"))
+        if let category {
+            query.append(URLQueryItem(name: category.rawValue, value: "true"))
             query.append(URLQueryItem(name: "EnableTotalRecordCount", value: "false"))
         }
         return try server.request(path: path, query: query)
