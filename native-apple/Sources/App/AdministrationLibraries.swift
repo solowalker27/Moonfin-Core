@@ -123,6 +123,12 @@ extension ServerAdministrationClient {
     }
 
     func validateLibraryFolder(_ path: String, writable: Bool = false, isCurrent: CurrentScope? = nil) async throws {
+        if isEmby && writable {
+            // Emby probes writability only when IsFile is omitted.
+            try await validateEnvironmentPath(path, isFile: false, writable: false, isCurrent: isCurrent)
+            try await validateEnvironmentPath(path, isFile: nil, writable: true, isCurrent: isCurrent)
+            return
+        }
         try await validateEnvironmentPath(path, isFile: false, writable: writable, isCurrent: isCurrent)
     }
 

@@ -251,9 +251,12 @@ class EmbyEncoding(EncodingFixture, BRANDING["EmbyBrandingFixture"]):
 class EmbyTemporaryTranscodingFolder(EmbyEncoding):
     start = "/emby/cache"
     selected = "/emby/cache/working + scratch"
+    read_only = "/emby/cache/read-only"
     directories = {
-        start: [{"Name": "Writable Local Cache", "Path": selected, "Type": "Directory"}],
+        start: [{"Name": "Read-Only Local Cache", "Path": read_only, "Type": "Directory"},
+                {"Name": "Writable Local Cache", "Path": selected, "Type": "Directory"}],
         selected: [],
+        read_only: [],
     }
     encoding = {
         **EmbyEncoding.encoding,
@@ -262,6 +265,7 @@ class EmbyTemporaryTranscodingFolder(EmbyEncoding):
     }
     directory_reads = []
     validations = []
+    write_probe_failures = []
 
     def do_GET(self):
         target = urlsplit(self.path)
@@ -288,11 +292,18 @@ class EmbyTemporaryTranscodingFolder(EmbyEncoding):
                 self.encoding_rejections.append("Unexpected Emby path validation")
                 return self.reply({}, 403)
             value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            expected = {"Path": self.selected, "ValidateWriteable": True, "IsFile": False}
-            if value != expected or value.get("ValidateWriteable") is not True or value.get("IsFile") is not False:
+            path = value.get("Path")
+            directory = {"Path": path, "ValidateWriteable": False, "IsFile": False}
+            write_probe = {"Path": path, "ValidateWriteable": True}
+            legacy = {**write_probe, "IsFile": False}
+            if path not in {self.selected, self.read_only} or value not in (directory, write_probe, legacy):
                 self.encoding_rejections.append("Unexpected Emby path validation fields")
                 return self.reply({}, 400)
             self.validations.append(value)
+            # Stock Emby checks the type and returns early when IsFile is supplied.
+            if value == write_probe and path == self.read_only:
+                self.write_probe_failures.append(path)
+                return self.reply({}, 500)
             self.send_response(204)
             self.end_headers()
 
@@ -302,7 +313,7 @@ class EmbyTemporaryTranscodingFolder(EmbyEncoding):
         with self.lock:
             return self.reply({"reads": self.encoding_reads, "posts": self.encoding_posts,
                                "folderReads": self.directory_reads, "validations": self.validations,
-                               "rejected": self.encoding_rejections + self.rejected, "otherWrites": self.writes})
+                               "writeProbeFailures": self.write_probe_failures, "rejected": self.encoding_rejections + self.rejected, "otherWrites": self.writes})
 
     def change_other_field(self):
         super().change_other_field()

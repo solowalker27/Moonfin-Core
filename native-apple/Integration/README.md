@@ -571,7 +571,7 @@ Run the encoding fixture with `--streaming` for `AdministrationMediaSummaryUITes
 
 Run the encoding fixture with `--paths` for `AdministrationMediaSummaryUITests/testJellyfinTranscodingPathsUseServerFoldersAndSaveExplicitly`. It checks the read-only FFmpeg path, the server folder browser’s writable temporary folder and readable font folder, an explicit Save that preserves concurrent settings, and revoked administrator access. Run the same test with a fresh `--emby` fixture for provider isolation.
 
-Run the encoding fixture with `--emby-temp` for `AdministrationMediaSummaryUITests/testEmbyTranscodingUsesItsWritableTemporaryFolder`. It covers Emby’s writable temporary folder, an explicit Save preserving concurrent encoder settings, and denied folder discovery after administrator revocation.
+Run the encoding fixture with `--emby-temp` for `AdministrationMediaSummaryUITests/testEmbyTranscodingUsesItsWritableTemporaryFolder`. It covers Emby’s directory-type check followed by its writable probe, rejection of a read-only folder, an explicit Save preserving concurrent encoder settings, and denied folder discovery after administrator revocation. The client sends IsFile:false with ValidateWriteable:false for the type check and omits IsFile when probing writability.
 
 Run the encoding fixture with `--emby-tonemap` or `--emby-hardware-tonemap` for `AdministrationMediaSummaryUITests/testEmbyToneMappingUsesAdvertisedControlsAndExplicitPremiereChoice`. The cases exercise the advertised software or hardware toggle, an inactive Premiere prompt, a single explicit configuration Save, and revoked administrator access. Run the same test with the default Jellyfin fixture for provider isolation.
 

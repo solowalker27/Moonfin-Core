@@ -4706,21 +4706,27 @@ final class ServerAdministrationTests: XCTestCase {
         XCTAssertEqual(updated.text(.transcodingTempPath), selected)
         XCTAssertEqual(updated.text(.downmixBoost), "1.25")
         let posts = await trace.posts
-        XCTAssertEqual(posts.count, 2)
+        guard posts.count == 3 else {
+            return XCTFail("Emby should validate the directory, probe writable access, and then save the encoding configuration.")
+        }
         let documents = try posts.map { try XCTUnwrap(JSONSerialization.jsonObject(with: $0) as? [String: Any]) }
         XCTAssertEqual(Set(documents[0].keys), ["Path", "ValidateWriteable", "IsFile"])
         XCTAssertEqual(documents[0]["Path"] as? String, selected)
-        XCTAssertEqual(documents[0]["ValidateWriteable"] as? Bool, true)
+        XCTAssertEqual(documents[0]["ValidateWriteable"] as? Bool, false)
         XCTAssertEqual(documents[0]["IsFile"] as? Bool, false)
-        XCTAssertEqual(documents[1]["TranscodingTempPath"] as? String, selected)
-        XCTAssertEqual(documents[1]["FallbackFontPath"] as? String, "/future/font")
-        XCTAssertEqual(documents[1]["HardwareAccelerationMode"] as? Int, 1)
-        XCTAssertEqual((documents[1]["CodecConfigurations"] as? [[String: Any]])?.first?["Priority"] as? Int, 2)
-        XCTAssertEqual((documents[1]["Unknown"] as? [Any])?.last as? Int, 2)
+        XCTAssertEqual(Set(documents[1].keys), ["Path", "ValidateWriteable"])
+        XCTAssertEqual(documents[1]["Path"] as? String, selected)
+        XCTAssertEqual(documents[1]["ValidateWriteable"] as? Bool, true)
+        XCTAssertEqual(documents[2]["TranscodingTempPath"] as? String, selected)
+        XCTAssertEqual(documents[2]["FallbackFontPath"] as? String, "/future/font")
+        XCTAssertEqual(documents[2]["HardwareAccelerationMode"] as? Int, 1)
+        XCTAssertEqual((documents[2]["CodecConfigurations"] as? [[String: Any]])?.first?["Priority"] as? Int, 2)
+        XCTAssertEqual((documents[2]["Unknown"] as? [Any])?.last as? Int, 2)
         let requests = await trace.paths
         XCTAssertEqual(requests, [
             "GET /media/Users/current", "GET \(path)",
             "GET /media/Users/current", "GET \(directories)",
+            "GET /media/Users/current", "POST \(validation)",
             "GET /media/Users/current", "POST \(validation)",
             "GET /media/Users/current", "GET \(path)",
             "GET /media/Users/current", "POST \(path)",
@@ -4730,7 +4736,7 @@ final class ServerAdministrationTests: XCTestCase {
     func testEmbyTranscodingTempPathRejectsUnavailableFoldersRetiredScopesAndConflicts() async throws {
         let path = "/media/System/Configuration/encoding"
         let validation = "/media/Environment/ValidatePath"
-        for scenario in ["notWritable", "role", "retired", "conflict", "clear"] {
+        for scenario in ["notWritable", "notDirectory", "role", "roleAfterType", "retired", "conflict", "clear"] {
             let trace = EncodingConfigurationTrace()
             let scope = await MainActor.run { MediaSummaryScope() }
             let client = makeClient(kind: .emby) { request in
@@ -4738,7 +4744,9 @@ final class ServerAdministrationTests: XCTestCase {
                 let reads = requests.filter { $0 == "GET \(path)" }.count
                 switch (request.url?.path, request.httpMethod) {
                 case ("/media/Users/current", "GET"):
-                    if scenario == "role", reads > 0 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    if (scenario == "role" && reads > 0) || (scenario == "roleAfterType" && requests.contains("POST \(validation)")) {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
                     return Self.adminPolicy
                 case (path, "GET"):
                     if scenario == "conflict", reads == 2 {
@@ -4746,7 +4754,14 @@ final class ServerAdministrationTests: XCTestCase {
                     }
                     return Data(#"{"TranscodingTempPath":"/source","CodecConfigurations":null}"#.utf8)
                 case (validation, "POST"):
-                    if scenario == "notWritable" { throw MediaServerError.http(400) }
+                    let count = requests.filter { $0 == "POST \(validation)" }.count
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+                    XCTAssertEqual(body["Path"] as? String, "/requested")
+                    XCTAssertEqual(body["ValidateWriteable"] as? Bool, count == 2)
+                    if count == 1 { XCTAssertEqual(body["IsFile"] as? Bool, false) }
+                    else { XCTAssertNil(body["IsFile"]) }
+                    if scenario == "notDirectory" { throw MediaServerError.http(404) }
+                    if scenario == "notWritable", count == 2 { throw MediaServerError.http(500) }
                     if scenario == "retired" { await scope.retire() }
                     return Data()
                 case (path, "POST"):
@@ -4760,10 +4775,12 @@ final class ServerAdministrationTests: XCTestCase {
                 _ = try await client.saveEncodingConfiguration([.transcodingTempPath: .string(scenario == "clear" ? "" : "/requested")],
                                                                 from: original, for: .emby, isCurrent: { scope.current })
                 XCTAssertEqual(scenario, "clear")
-            } catch MediaServerError.http(400) {
+            } catch MediaServerError.http(404) {
+                XCTAssertEqual(scenario, "notDirectory")
+            } catch MediaServerError.http(500) {
                 XCTAssertEqual(scenario, "notWritable")
             } catch MediaServerError.http(403) {
-                XCTAssertEqual(scenario, "role")
+                XCTAssertTrue(["role", "roleAfterType"].contains(scenario))
             } catch is CancellationError {
                 XCTAssertEqual(scenario, "retired")
             } catch AdministrationConfigurationError.changed {
@@ -4771,7 +4788,8 @@ final class ServerAdministrationTests: XCTestCase {
             }
             let requests = await trace.paths
             let posts = await trace.posts
-            XCTAssertEqual(requests.contains("POST \(validation)"), !["role", "clear"].contains(scenario))
+            let phaseCount = ["role", "clear"].contains(scenario) ? 0 : (["roleAfterType", "retired", "notDirectory"].contains(scenario) ? 1 : 2)
+            XCTAssertEqual(requests.filter { $0 == "POST \(validation)" }.count, phaseCount)
             XCTAssertEqual(requests.filter { $0 == "GET \(path)" }.count, ["conflict", "clear"].contains(scenario) ? 2 : 1)
             if scenario == "clear" {
                 XCTAssertEqual(requests.last, "POST \(path)")

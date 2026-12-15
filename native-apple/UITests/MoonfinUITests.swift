@@ -4633,7 +4633,7 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
             struct Validation: Decodable, Equatable {
                 let path: String
                 let writable: Bool
-                let isFile: Bool
+                let isFile: Bool?
                 enum CodingKeys: String, CodingKey {
                     case path = "Path", writable = "ValidateWriteable", isFile = "IsFile"
                 }
@@ -4659,6 +4659,7 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
             let posts: [Payload]
             let folderReads: [String]
             let validations: [Validation]
+            let writeProbeFailures: [String]
             let rejected: [String]
             let otherWrites: [Receipt.Write]
         }
@@ -4699,6 +4700,11 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         }
         let start = "/emby/cache"
         let selected = "/emby/cache/working + scratch"
+        let readOnly = "/emby/cache/read-only"
+        func expectedChecks(for path: String) -> [TempReceipt.Validation] {
+            [TempReceipt.Validation(path: path, writable: false, isFile: false),
+             TempReceipt.Validation(path: path, writable: true, isFile: nil)]
+        }
         XCTAssertEqual(temp.value as? String, start)
         XCTAssertFalse(app.textFields["admin.encoding.field.TranscodingTempPath"].exists)
         XCTAssertFalse(app.textFields["admin.emby.encoding.field.FallbackFontPath"].exists)
@@ -4709,6 +4715,23 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         tap(browse, in: app)
         let sheet = app.navigationBars["Server Folder"]
         XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        tap(app.buttons["Read-Only Local Cache"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["No folders to display."].waitForExistence(timeout: 10))
+        tap(app.buttons["Use This Folder"].firstMatch, in: app)
+        guard app.staticTexts["The server returned HTTP 500."].waitForExistence(timeout: 10), sheet.exists else {
+            return XCTFail("Emby must keep a read-only directory out of the writable temporary-folder field.")
+        }
+        let rejectedPath = try await state()
+        XCTAssertEqual(rejectedPath.validations, expectedChecks(for: readOnly))
+        XCTAssertEqual(rejectedPath.writeProbeFailures, [readOnly])
+        XCTAssertTrue(rejectedPath.posts.isEmpty && rejectedPath.rejected.isEmpty)
+        tap(app.buttons["Cancel"].firstMatch, in: app)
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(temp.value as? String, start)
+        XCTAssertFalse(save.isEnabled)
+
+        tap(browse, in: app)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
         tap(app.buttons["Writable Local Cache"].firstMatch, in: app)
         XCTAssertTrue(app.staticTexts["No folders to display."].waitForExistence(timeout: 10))
         tap(app.buttons["Use This Folder"].firstMatch, in: app)
@@ -4717,10 +4740,10 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         XCTAssertTrue(save.isEnabled)
 
         let draft = try await state()
-        let expected = TempReceipt.Validation(path: selected, writable: true, isFile: false)
         XCTAssertEqual(draft.reads, 1)
-        XCTAssertEqual(draft.folderReads, [start, selected])
-        XCTAssertEqual(draft.validations, [expected])
+        XCTAssertEqual(draft.folderReads, [start, readOnly, start, selected])
+        XCTAssertEqual(draft.validations, expectedChecks(for: readOnly) + expectedChecks(for: selected))
+        XCTAssertEqual(draft.writeProbeFailures, [readOnly])
         XCTAssertTrue(draft.posts.isEmpty && draft.rejected.isEmpty && draft.otherWrites.isEmpty)
         _ = try await call("concurrent")
         tap(save, in: app)
@@ -4731,7 +4754,8 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         XCTAssertFalse(save.isEnabled)
         XCTAssertEqual(saved.reads, 2)
         XCTAssertEqual(saved.posts.count, 1)
-        XCTAssertEqual(saved.validations, [expected, expected])
+        XCTAssertEqual(saved.validations, expectedChecks(for: readOnly) + expectedChecks(for: selected) + expectedChecks(for: selected))
+        XCTAssertEqual(saved.writeProbeFailures, [readOnly])
         let payload = try XCTUnwrap(saved.posts.first)
         XCTAssertEqual(payload.temp, selected)
         XCTAssertEqual(payload.boost, 1.25)
