@@ -994,20 +994,20 @@ struct LiveTVGuideView: View {
     #if os(tvOS)
     private static let tvGuideGenreOptions: [LiveTVGuideFilter] = [.sports, .news, .kids, .premiere]
 
-    private var offersTVGuideGenres: Bool {
-        currentChannelID == nil && client.session.kind == .jellyfin
-    }
-
     private var tvGuideFilterOptions: [LiveTVGuideFilter] {
-        guard offersTVGuideGenres else { return [.all, .favorites] }
-        return [.all, .favorites, .movies, .series] + Self.tvGuideGenreOptions
+        guard currentChannelID == nil else { return [.all, .favorites] }
+        switch client.session.kind {
+        case .jellyfin: return [.all, .favorites, .movies, .series] + Self.tvGuideGenreOptions
+        case .emby: return [.all, .favorites, .movies]
+        case .plex: return [.all, .favorites]
+        }
     }
 
     @ViewBuilder
     private func tvGuideWindowControls(authorized: @escaping () -> Bool) -> some View {
         let rail = tvFilterRail(authorized: authorized).padding(.leading)
         let windowControls = PickerRow(window: $window)
-        if offersTVGuideGenres {
+        if tvGuideFilterOptions.count > 2 {
             let singleLineRail = rail.fixedSize(horizontal: true, vertical: false)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 0) {
