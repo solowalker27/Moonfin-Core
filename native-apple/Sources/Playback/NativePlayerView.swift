@@ -89,7 +89,8 @@ struct NativePlayerView: View {
             && !session.request.isLive && session.request.cinemaPreroll == nil && !isPresentingNextUp
             && !session.isLoading && !session.isFinished && session.prompt == nil
             && session.liveRecoveryAttempt == nil && channelSwitch == nil
-            && session.subtitleError == nil && session.streamingQualityError == nil && !showsPrimarySubtitleDelay
+            && session.subtitleError == nil && session.audioTrackError == nil
+            && session.streamingQualityError == nil && !showsPrimarySubtitleDelay
             && !VideoPlaybackTimePreferences(data: videoTimelineData).layout(for: session.request.accountID).isEnabled
         #else
         false
@@ -306,7 +307,8 @@ struct NativePlayerView: View {
                         #endif
                     }
                 }
-                if session.audioTracks.count > 1, !session.isFinished, session.prompt == nil {
+                if session.audioTracks.count > 1 || !session.cappedPlexAudioChoices.isEmpty,
+                   !session.isFinished, session.prompt == nil {
                     NativeAudioTrackMenu(session: session, onInteraction: revealPlayerActions)
                 }
                 if !session.isFinished, session.prompt == nil,
@@ -651,6 +653,14 @@ struct NativePlayerView: View {
         } message: { error in
             Text(error)
         }
+        .alert("Audio Track Unavailable", isPresented: Binding(
+            get: { session.audioTrackError != nil },
+            set: { if !$0 { session.audioTrackError = nil } }
+        ), presenting: session.audioTrackError) { _ in
+            Button("OK") { session.audioTrackError = nil }
+        } message: { error in
+            Text(error)
+        }
         .alert("Subtitles Unavailable", isPresented: Binding(
             get: { session.subtitleError != nil },
             set: { if !$0 { session.subtitleError = nil } }
@@ -885,7 +895,8 @@ struct NativePlayerView: View {
     #if os(iOS)
     private var keepsPlayerActionsVisible: Bool {
         (!usesPictureInPictureSurface && !hasCompatibilityPlayback) || voiceOverEnabled || session.isLoading || session.isFinished
-            || session.prompt != nil || session.subtitleError != nil || session.liveRecoveryAttempt != nil
+            || session.prompt != nil || session.subtitleError != nil || session.audioTrackError != nil
+            || session.liveRecoveryAttempt != nil
             || showsNavigation || showsPlaybackInformation || showsPrimarySubtitleDelay || showsLiveChannels
             || showsLiveGuide || subtitleDownload != nil || channelSwitch != nil || channelError != nil
             || isPresentingNextUp || session.request.cinemaPreroll != nil
@@ -999,7 +1010,8 @@ struct NativePlayerView: View {
     private var keyboardAvailable: Bool {
         castReceiver == nil && allowsKeyboardInput && !voiceOverEnabled && !showsNavigation && !showsPlaybackInformation && !showsAudiobookControls
             && !showsLiveChannels && !showsLiveGuide && channelSwitch == nil && channelError == nil
-            && session.prompt == nil && session.subtitleError == nil && syncPlay?.coordinator.error == nil
+            && session.prompt == nil && session.subtitleError == nil && session.audioTrackError == nil
+            && syncPlay?.coordinator.error == nil
     }
 
     private func handleKeyboard(_ key: KeyPress) -> KeyPress.Result {

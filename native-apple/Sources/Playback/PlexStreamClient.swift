@@ -402,7 +402,8 @@ struct PlexStreamClient {
                      localSubtitleChoice: PlaybackSubtitleChoice? = nil,
                      preferredAudio: PlexPreplayAudio.Choice? = nil,
                      embeddedSubtitle: PlexPreplayCaptions.Choice? = nil,
-                     splitSidecar: PlexPreplayCaptions.Choice? = nil) async throws -> PlaybackServer.Stream {
+                     splitSidecar: PlexPreplayCaptions.Choice? = nil,
+                     requiresVerifiedCappedAudio: Bool = false) async throws -> PlaybackServer.Stream {
         guard media.parts.indices.contains(index) else {
             throw PlaybackFailure("Plex did not provide the selected media part.")
         }
@@ -438,7 +439,7 @@ struct PlexStreamClient {
         }
         // Each transcoder can stop independently while Plex keeps one movie timeline.
         let encoderID = replacementEncoderID ?? (transcode && multipart ? UUID().uuidString : nil)
-        let requiresCappedNextUp = transcode && playback.requiredPlexNextUpFile != nil
+        let requiresCappedEpisode = transcode && (playback.requiredPlexNextUpFile != nil || requiresVerifiedCappedAudio)
         var verifiedNextUpBitrate: Int?
         let url: URL
         if transcode {
@@ -449,16 +450,19 @@ struct PlexStreamClient {
                                        burnSubtitle: encoderCaption != nil || activeSubtitle?.canBurn == true)
             do {
                 let decision = try await send(PlexCatalog.Route(path: prefix + "/decision", query: query))
-                let cappedFailure = String(localized: "Plex couldn’t confirm capped playback for this episode. Reopen the episode to play it.")
-                if let bitrate = playback.maxStreamingBitrate, bitrate > 0, playback.isEpisode, !playback.isAudio, !playback.isLive,
-                   playback.trackSelection?.isExplicit != true, encoderID == nil,
-                   let file = PlexDirectEpisodeFile(media: verifiedMedia),
+                let verifiesCappedEpisode = requiresVerifiedCappedAudio
+                    || (playback.trackSelection?.isExplicit != true && encoderID == nil)
+                if verifiesCappedEpisode, let bitrate = playback.maxStreamingBitrate, bitrate > 0, playback.isEpisode,
+                   !playback.isAudio, !playback.isLive, let file = PlexDirectEpisodeFile(media: verifiedMedia),
                    Self.confirmsCappedEpisodeDecision(decision, itemID: playback.itemID, file: file,
-                                                     sessionID: logicalSessionID, bitrate: bitrate, savedAudioID: part.selectedAudioID) {
+                                                     sessionID: encoderID ?? logicalSessionID, bitrate: bitrate,
+                                                     savedAudioID: verifiedMedia.parts[index].selectedAudioID) {
                     verifiedNextUpBitrate = bitrate
                 }
-                if requiresCappedNextUp, verifiedNextUpBitrate == nil {
-                    throw PlaybackFailure(cappedFailure)
+                if requiresCappedEpisode, verifiedNextUpBitrate == nil {
+                    throw PlaybackFailure(requiresVerifiedCappedAudio
+                        ? String(localized: "Plex couldn’t verify the selected audio for this file.")
+                        : String(localized: "Plex couldn’t confirm capped playback for this episode. Reopen the episode to play it."))
                 }
                 if replacementEncoderID != nil || localSubtitleChoice != nil || verifiesSavedTracks, let partID = part.id {
                     if verifiesSavedTracks {
@@ -479,7 +483,7 @@ struct PlexStreamClient {
                 }
                 url = try PlexCatalog.url(base: baseURL, path: prefix + "/start.m3u8", query: query, token: token)
             } catch {
-                if localSubtitleChoice != nil || verifiesSavedTracks || requiresCappedNextUp {
+                if localSubtitleChoice != nil || verifiesSavedTracks || requiresCappedEpisode {
                     await stopEncoder(encoderID ?? logicalSessionID, isAudio: false)
                 }
                 try Task.checkCancellation()
@@ -500,6 +504,41 @@ struct PlexStreamClient {
                                      preferredPlexEmbeddedSubtitle: transcode ? nil : embeddedSubtitle,
                                      plexMedia: verifiedMedia, partIndex: index, encoderSessionID: encoderID,
                                      verifiedPlexNextUpBitrate: verifiedNextUpBitrate)
+    }
+
+    func replacingCappedAudio(_ choice: PlexPreplayAudio.Choice, in stream: PlaybackServer.Stream,
+                              playback: PlaybackRequest) async throws -> PlaybackServer.Stream {
+        let failure = PlaybackFailure(String(localized: "Plex couldn’t verify the selected audio for this file."))
+        guard playback.serverKind == .plex, playback.serverURL == baseURL, playback.deviceID == deviceID,
+              playback.accessToken == token, !token.isEmpty, playback.localURL == nil,
+              playback.isEpisode, !playback.isAudio, !playback.isLive,
+              let cap = stream.verifiedPlexNextUpBitrate, cap == playback.maxStreamingBitrate,
+              stream.cappedPlexAudioChoices.contains(choice), let previous = stream.plexMedia,
+              let original = stream.plexPart, choice.id != original.selectedAudioID,
+              let file = PlexDirectEpisodeFile(media: previous), stream.sourceID == file.sourceID,
+              let session = stream.sessionID, UUID(uuidString: session) != nil else { throw failure }
+
+        return try await withTrackPreference(partID: file.part.partID) {
+            let data = try await send(PlexCatalog.route(for: .detail(playback.itemID)))
+            try Task.checkCancellation()
+            let media = try PlexCatalog.decodePlayback(data, preferredID: file.sourceID, preplayItemID: playback.itemID,
+                                                       episodeSeriesID: playback.episodeContext?.seriesID)
+            guard PlexDirectEpisodeFile(media: media) == file, media.runtime == previous.runtime,
+                  let part = media.parts.first, part.preplayAudio?.choices.contains(choice) == true,
+                  part.subtitles.filter(\.selected).map(\.serverID) == original.subtitles.filter(\.selected).map(\.serverID) else {
+                throw failure
+            }
+            do {
+                return try await resolvePart(0, of: media, playback: playback, logicalSessionID: session,
+                                             transcode: true, replacementEncoderID: UUID().uuidString,
+                                             preferredAudio: choice, requiresVerifiedCappedAudio: true)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                throw failure
+            }
+        }
     }
 
     func replacingBurnedSubtitle(_ id: Int?, in stream: PlaybackServer.Stream,

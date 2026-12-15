@@ -198,6 +198,82 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
         }
     }
 
+    func testCappedPlexAudioSwitchVerifiesOneFileWriteAndPinsTheNewEncoderToTheOldTimeline() async throws {
+        for mode in [HLSAudioFixture.Mode.applied, .lostReceipt, .alreadySelected] {
+            let fixture = HLSAudioFixture(mode, capped: true)
+            let client = makeHLSAudioClient(fixture)
+            let request = cappedAudioRequest()
+            let original = try await client.resolve(request, forceTranscoding: true)
+            XCTAssertEqual(original.verifiedPlexNextUpBitrate, 4_000_000)
+            XCTAssertEqual(original.plexPart?.selectedAudioID, 81)
+            XCTAssertEqual(original.preferredExternalSubtitle, 3)
+            let chosen = try XCTUnwrap(original.plexPart?.preplayAudio?.choices.first { $0.id == 82 })
+            if mode == .alreadySelected { await fixture.selectAudioBeforeSwitch() }
+            let replacement = try await client.replacingCappedAudio(chosen, in: original, playback: request)
+            XCTAssertEqual(replacement.verifiedPlexNextUpBitrate, 4_000_000)
+            XCTAssertEqual(replacement.plexPart?.id, original.plexPart?.id)
+            XCTAssertEqual(replacement.sourceID, original.sourceID)
+            XCTAssertEqual(replacement.plexPart?.selectedAudioID, 82)
+            XCTAssertEqual(replacement.preferredExternalSubtitle, original.preferredExternalSubtitle)
+            XCTAssertEqual(replacement.sessionID, original.sessionID)
+            XCTAssertNotEqual(replacement.encoderSessionID, original.sessionID)
+            let query = Self.query(replacement.url)
+            XCTAssertEqual(query["session"], replacement.encoderSessionID)
+            XCTAssertEqual(query["maxVideoBitrate"], "4000")
+            XCTAssertEqual(query["mediaIndex"], "1")
+            XCTAssertEqual(query["partIndex"], "0")
+            XCTAssertEqual(query["subtitles"], "none")
+            let calls = await fixture.calls
+            let writes = calls.filter { $0.method == "PUT" }
+            XCTAssertEqual(writes.count, mode == .alreadySelected ? 0 : 1)
+            XCTAssertEqual(calls.map(\.method), mode == .alreadySelected ? ["GET", "GET", "GET", "GET"]
+                           : ["GET", "GET", "GET", "PUT", "GET", "GET"])
+            XCTAssertFalse(calls.contains { $0.path.hasSuffix("/stop") })
+            XCTAssertTrue(calls.allSatisfy(\.authenticated))
+        }
+    }
+
+    func testCappedPlexAudioRefusesStaleScopeAndReleasesOnlyAnIncorrectCandidateEncoder() async throws {
+        for mode in [HLSAudioFixture.Mode.unconfirmed, .changedCaption, .wrongDecision, .wrongPart] {
+            let fixture = HLSAudioFixture(mode, capped: true)
+            let client = makeHLSAudioClient(fixture)
+            let request = cappedAudioRequest()
+            let original = try await client.resolve(request, forceTranscoding: true)
+            let chosen = try XCTUnwrap(original.plexPart?.preplayAudio?.choices.first { $0.id == 82 })
+            var wrongDevice = request
+            wrongDevice.deviceID = "unrelated-device"
+            do {
+                _ = try await client.replacingCappedAudio(chosen, in: original, playback: wrongDevice)
+                XCTFail("An unrelated device may not change the active file.")
+            } catch is PlaybackFailure { }
+            let scopeCalls = await fixture.calls
+            XCTAssertEqual(scopeCalls.map(\.method), ["GET", "GET"])
+            do {
+                _ = try await client.replacingCappedAudio(chosen, in: original, playback: request)
+                XCTFail("An unconfirmed part, track, or caption cannot replace the active encoder.")
+            } catch let failure as PlaybackFailure {
+                XCTAssertEqual(failure.message, "Plex couldn’t verify the selected audio for this file.")
+            }
+            let calls = await fixture.calls
+            XCTAssertEqual(calls.filter { $0.method == "PUT" }.count, 1)
+            let decisions = calls.filter { $0.path.hasSuffix("/decision") }
+            let stops = calls.filter { $0.path.hasSuffix("/stop") }
+            let attemptedEncoder = mode == .wrongDecision || mode == .wrongPart
+            XCTAssertEqual(decisions.count, attemptedEncoder ? 2 : 1)
+            XCTAssertEqual(stops.count, attemptedEncoder ? 1 : 0)
+            if let stop = stops.first {
+                XCTAssertEqual(stop.query["session"], decisions.last?.query["session"])
+                XCTAssertNotEqual(stop.query["session"], original.sessionID)
+            }
+        }
+    }
+
+    private func cappedAudioRequest() -> PlaybackRequest {
+        PlaybackRequest(title: "Fixture", itemID: "42", serverURL: baseURL, userID: "viewer", authorization: "",
+                        accessToken: "fixture-token", usesJellyfinEDL: false, mediaSourceID: "17", isEpisode: true,
+                        deviceID: "moonfin-plex-test", maxStreamingBitrate: 4_000_000, serverKind: .plex)
+    }
+
     private func makeHLSAudioClient(_ fixture: HLSAudioFixture) -> PlexStreamClient {
         PlexStreamClient(baseURL: baseURL, deviceID: "moonfin-plex-test", token: "fixture-token",
                          transport: { try await fixture.send($0) })
@@ -733,15 +809,19 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
     private actor HLSAudioFixture {
         enum Mode { case applied, alreadySelected, lostReceipt, unconfirmed, changedCaption, wrongDecision, wrongPart }
         private let mode: Mode
+        private let capped: Bool
         private var selectionApplied: Bool
         private var missesReadback: Bool
         private(set) var calls: [Fixture.Call] = []
 
-        init(_ mode: Mode) {
+        init(_ mode: Mode, capped: Bool = false) {
             self.mode = mode
-            selectionApplied = mode == .alreadySelected
+            self.capped = capped
+            selectionApplied = mode == .alreadySelected && !capped
             missesReadback = mode == .unconfirmed
         }
+
+        func selectAudioBeforeSwitch() { selectionApplied = true }
 
         func send(_ request: URLRequest) throws -> Data {
             let url = try XCTUnwrap(request.url)
@@ -757,7 +837,11 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
                     missesReadback = false
                     throw URLError(.networkConnectionLost)
                 }
-                let original = String(decoding: PlexBurnedSubtitleSwitchTests.preplayMetadata(), as: UTF8.self)
+                var original = String(decoding: PlexBurnedSubtitleSwitchTests.preplayMetadata(), as: UTF8.self)
+                if capped {
+                    original = original.replacingOccurrences(of: "\"id\":71,\"codec\"",
+                                                              with: "\"id\":71,\"key\":\"/library/streams/71\",\"codec\"")
+                }
                 let savedAudio = selectionApplied ? 82 : 81
                 let active = original.replacingOccurrences(of: "\"id\":\(savedAudio),\"languageCode\"",
                     with: "\"id\":\(savedAudio),\"selected\":true,\"languageCode\"")
@@ -777,13 +861,17 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
             }
             if url.path.hasSuffix("/stop") { return Data() }
             XCTAssertTrue(url.path.hasSuffix("/decision"))
-            XCTAssertTrue(selectionApplied)
-            let audio: [String: Any] = ["id": mode == .wrongDecision ? "81" : "82", "streamType": 2,
-                                       "selected": true, "decision": "copy"]
-            let part: [String: Any] = ["id": mode == .wrongPart ? "103" : "102", "decision": "transcode", "Stream": [audio]]
-            let media: [String: Any] = ["id": "17", "Part": [part]]
+            if !capped { XCTAssertTrue(selectionApplied) }
+            let audio: [String: Any] = ["id": !selectionApplied || mode == .wrongDecision ? "81" : "82",
+                                       "streamType": 2, "selected": true, "decision": "copy"]
+            var streams = [audio]
+            if capped { streams.append(["streamType": 1, "bitrate": 2400, "decision": "transcode"]) }
+            let part: [String: Any] = ["id": selectionApplied && mode == .wrongPart ? "103" : "102",
+                                       "decision": "transcode", "selected": true, "Stream": streams]
+            let media: [String: Any] = ["id": "17", "protocol": "hls", "Part": [part]]
             let item: [String: Any] = ["ratingKey": "42", "Media": [media]]
-            return try JSONSerialization.data(withJSONObject: ["MediaContainer": ["Metadata": [item]]])
+            let session = try XCTUnwrap(query["session"])
+            return try JSONSerialization.data(withJSONObject: ["MediaContainer": ["Metadata": [item], "resourceSession": session]])
         }
     }
 

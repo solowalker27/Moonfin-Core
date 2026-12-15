@@ -30,6 +30,14 @@ struct PlaybackServer {
 
         var partOffset: Double { plexPart?.offset ?? 0 }
 
+        var cappedPlexAudioChoices: [PlexPreplayAudio.Choice] {
+            guard method == "Transcode", verifiedPlexNextUpBitrate != nil, partIndex == 0,
+                  let media = plexMedia, PlexDirectEpisodeFile(media: media) != nil,
+                  let part = plexPart, let tracks = part.preplayAudio, tracks.choices.count > 1,
+                  tracks.choices.contains(where: { $0.id == part.selectedAudioID }) else { return [] }
+            return tracks.choices
+        }
+
         var burnedSubtitleTracks: [PlexBurnedSubtitleTrack] {
             guard method == "Transcode", let plexPart, plexPart.id.map({ $0 > 0 }) == true else { return [] }
             var seen: Set<Int> = []
@@ -331,6 +339,11 @@ struct PlaybackServer {
     func resolvePart(_ index: Int, of stream: Stream) async throws -> Stream {
         guard let plex else { throw PlaybackFailure("The server did not provide the selected media part.") }
         return try await plex.resolvePart(index, of: stream, playback: request)
+    }
+
+    func replacingCappedPlexAudio(_ choice: PlexPreplayAudio.Choice, in stream: Stream) async throws -> Stream {
+        guard let plex else { throw PlaybackFailure(String(localized: "Plex couldn’t verify the selected audio for this file.")) }
+        return try await plex.replacingCappedAudio(choice, in: stream, playback: request)
     }
 
     func replacingBurnedSubtitle(_ id: Int?, in stream: Stream) async throws -> Stream {

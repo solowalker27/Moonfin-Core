@@ -6,17 +6,31 @@ struct NativeAudioTrackMenu: View {
 
     var body: some View {
         Menu {
-            Picker("Audio Track", selection: Binding(
-                get: { session.selectedAudioTrack },
-                set: { id in
-                    guard let id else { return }
-                    onInteraction()
-                    session.selectAudioTrack(id)
+            if session.cappedPlexAudioChoices.isEmpty {
+                Picker("Audio Track", selection: Binding(
+                    get: { session.selectedAudioTrack },
+                    set: { id in
+                        guard let id else { return }
+                        onInteraction()
+                        session.selectAudioTrack(id)
+                    }
+                )) {
+                    ForEach(session.audioTracks) { track in Text(track.title).tag(Optional(track.id)) }
                 }
-            )) {
-                ForEach(session.audioTracks) { track in Text(track.title).tag(Optional(track.id)) }
+                .pickerStyle(.inline)
+            } else {
+                Picker("Audio Track", selection: Binding(
+                    get: { session.selectedCappedPlexAudio },
+                    set: { id in
+                        guard let id else { return }
+                        onInteraction()
+                        Task { await session.switchCappedPlexAudio(id) }
+                    }
+                )) {
+                    ForEach(session.cappedPlexAudioChoices) { track in Text(track.title).tag(Optional(track.id)) }
+                }
+                .pickerStyle(.inline)
             }
-            .pickerStyle(.inline)
         } label: {
             Label("Audio Track", systemImage: "waveform")
         }
@@ -24,10 +38,12 @@ struct NativeAudioTrackMenu: View {
         .buttonStyle(.glass)
         .accessibilityValue(Text(selectedTitle ?? String(localized: "Automatic")))
         .accessibilityIdentifier("playback.audioTracks")
+        .disabled(session.isSwitchingCappedPlexAudio)
     }
 
     private var selectedTitle: String? {
-        session.audioTracks.first { $0.id == session.selectedAudioTrack }?.title
+        session.cappedPlexAudioChoices.first { $0.id == session.selectedCappedPlexAudio }?.title
+            ?? session.audioTracks.first { $0.id == session.selectedAudioTrack }?.title
     }
 }
 

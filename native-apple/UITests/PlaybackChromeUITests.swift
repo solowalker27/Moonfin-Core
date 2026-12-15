@@ -42,7 +42,7 @@ final class PlaybackChromeUITests: XCTestCase {
         let pause = transport.matching(NSPredicate(format: "label == %@", "Pause")).firstMatch
         let play = transport.matching(NSPredicate(format: "label == %@", "Play")).firstMatch
         if !pause.exists { tapVideo(in: app) }
-        tapNativeTransport(pause, until: play, in: app)
+        Self.tapNativeTransport(pause, until: play, in: app)
         XCTAssertTrue(play.isHittable, app.debugDescription)
         try await Task.sleep(for: .seconds(6))
         XCTAssertTrue(play.isHittable, app.debugDescription)
@@ -102,7 +102,7 @@ final class PlaybackChromeUITests: XCTestCase {
         let clock = app.staticTexts["playback.videoTimeline.aboveCenter"]
         let endsAt = app.staticTexts["playback.videoTimeline.aboveRight"]
         let remaining = app.staticTexts["playback.videoTimeline.belowRight"]
-        tapNativeTransport(nativePause, until: nativePlay, in: app)
+        Self.tapNativeTransport(nativePause, until: nativePlay, in: app)
 
         func verifyLayout(_ orientation: String) {
             XCTAssertTrue(slider.waitForExistence(timeout: 4), app.debugDescription)
@@ -166,7 +166,7 @@ final class PlaybackChromeUITests: XCTestCase {
             return seconds < 6
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [stockSeek], timeout: 5), .completed, app.debugDescription)
-        tapNativeTransport(nativePlay, until: nativePause, in: app)
+        Self.tapNativeTransport(nativePlay, until: nativePause, in: app)
 
         let idle = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             !slider.exists && !nativePause.exists
@@ -200,13 +200,13 @@ final class PlaybackChromeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["playback.information.open"].waitForExistence(timeout: 5), app.debugDescription)
     }
 
-    private func tapNativeTransport(_ control: XCUIElement, until changed: XCUIElement, in app: XCUIApplication) {
+    static func tapNativeTransport(_ control: XCUIElement, until changed: XCUIElement, in app: XCUIApplication) {
         let viewport = app.frame
         let origin = app.coordinate(withNormalizedOffset: .zero)
         for _ in 0..<3 {
             if changed.exists && changed.isHittable { return }
             if !control.exists {
-                tapVideo(in: app)
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.41)).tap()
                 if changed.exists && changed.isHittable { return }
             }
             guard control.exists else { continue }

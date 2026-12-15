@@ -130,6 +130,19 @@ final class NativePlayerSession {
     private(set) var secondarySubtitleText: String?
     private(set) var secondarySubtitleDelay: Double = 0
     var subtitleError: String?
+    var audioTrackError: String?
+    private(set) var isSwitchingCappedPlexAudio = false
+
+    var cappedPlexAudioChoices: [PlexPreplayAudio.Choice] {
+        #if os(iOS)
+        guard !startsPaused, !isFinished, !isLoading, prompt == nil else { return [] }
+        return stream?.cappedPlexAudioChoices ?? []
+        #else
+        return []
+        #endif
+    }
+
+    var selectedCappedPlexAudio: Int? { stream?.plexPart?.selectedAudioID }
 
     var audioTracks: [NativeMediaTrack] { mediaTracks.audioTracks }
     var embeddedSubtitleTracks: [NativeMediaTrack] { mediaTracks.embeddedSubtitleTracks }
@@ -1392,6 +1405,8 @@ final class NativePlayerSession {
         burnedSubtitleTracks = []
         selectedBurnedSubtitleID = nil
         isSwitchingBurnedSubtitle = false
+        isSwitchingCappedPlexAudio = false
+        audioTrackError = nil
         isChangingStreamingQuality = false
         streamingQualityError = nil
         markerTask?.cancel()
@@ -1916,8 +1931,52 @@ final class NativePlayerSession {
         selectedBurnedSubtitleID = stream.selectedBurnedSubtitleID
     }
 
+    func switchCappedPlexAudio(_ id: Int) async {
+        guard !isSwitchingCappedPlexAudio, !isSwitchingBurnedSubtitle, !seeking, id != selectedCappedPlexAudio,
+              let choice = cappedPlexAudioChoices.first(where: { $0.id == id }),
+              let previous = stream, let server, let previousItem = player.currentItem else { return }
+        let attempt = generation
+        isSwitchingCappedPlexAudio = true
+        audioTrackError = nil
+        defer { if generation == attempt { isSwitchingCappedPlexAudio = false } }
+        do {
+            let replacement = try await server.replacingCappedPlexAudio(choice, in: previous)
+            let prepared: PreparedItem
+            do {
+                prepared = try await prepareItem(for: replacement)
+                guard try await prepared.playerItem.asset.load(.isPlayable) else {
+                    throw PlaybackFailure(String(localized: "Plex couldn’t verify the selected audio for this file."))
+                }
+                guard generation == attempt, player.currentItem === previousItem, !isFinished, !Task.isCancelled else {
+                    throw CancellationError()
+                }
+                guard !seeking else {
+                    throw PlaybackFailure(String(localized: "Wait for the current seek to finish before changing audio."))
+                }
+            } catch {
+                await server.release(replacement)
+                throw error
+            }
+
+            let position = currentMediaTime
+            let autoplay = player.timeControlStatus != .paused
+            let rate = player.rate > 0 ? player.rate : player.defaultRate
+            seeking = true
+            isLoading = true
+            removeItemObservers()
+            player.pause()
+            await installPlexReplacement(replacement, replacing: previous, from: server, prepared: prepared,
+                                        position: position, autoplay: autoplay, rate: rate, attempt: attempt)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard generation == attempt, player.currentItem === previousItem, !isFinished else { return }
+            audioTrackError = (error as? PlaybackFailure)?.message ?? String(localized: "Plex couldn’t verify the selected audio for this file.")
+        }
+    }
+
     func switchBurnedSubtitle(_ id: Int?) async throws {
-        guard !isSwitchingBurnedSubtitle, !isLoading, !isFinished, !startsPaused, prompt == nil,
+        guard !isSwitchingBurnedSubtitle, !isSwitchingCappedPlexAudio, !isLoading, !isFinished, !startsPaused, prompt == nil,
               let previous = stream, let server, let previousItem = player.currentItem,
               !burnedSubtitleTracks.isEmpty, id != selectedBurnedSubtitleID else { return }
         let attempt = generation
