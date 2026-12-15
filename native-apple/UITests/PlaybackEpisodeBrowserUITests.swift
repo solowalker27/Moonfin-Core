@@ -337,41 +337,64 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
     }
 
     func testStockPlexDirectSplitEpisodePickerWaitsForStopAndResumesThePickedOriginal() async throws {
-        try await verifyStockPlexDirectSplitEpisodePicker(refusesStop: false)
+        try await verifyStockPlexDirectEpisodePicker(.splitToSplit, refusesStop: false)
     }
 
     func testStockPlexDirectSplitEpisodePickerKeepsTheChosenEpisodeUnopenedWhenStopIsRefused() async throws {
-        try await verifyStockPlexDirectSplitEpisodePicker(refusesStop: true)
+        try await verifyStockPlexDirectEpisodePicker(.splitToSplit, refusesStop: true)
     }
 
-    private func verifyStockPlexDirectSplitEpisodePicker(refusesStop: Bool) async throws {
-        let address = try fixture("MOONFIN_STOCK_PLEX_DIRECT_SPLIT_NEXT_UP_URL")
+    func testStockPlexDirectEpisodePickerSingleToSplitWaitsForStopAndUsesTheSavedBookmark() async throws {
+        try await verifyStockPlexDirectEpisodePicker(.singleToSplit, refusesStop: false)
+    }
+
+    func testStockPlexDirectEpisodePickerSingleToSplitKeepsTheChosenEpisodeUnopenedWhenStopIsRefused() async throws {
+        try await verifyStockPlexDirectEpisodePicker(.singleToSplit, refusesStop: true)
+    }
+
+    func testStockPlexDirectEpisodePickerSplitToSingleWaitsForStopAndUsesTheSavedBookmark() async throws {
+        try await verifyStockPlexDirectEpisodePicker(.splitToSingle, refusesStop: false)
+    }
+
+    func testStockPlexDirectEpisodePickerSplitToSingleKeepsTheChosenEpisodeUnopenedWhenStopIsRefused() async throws {
+        try await verifyStockPlexDirectEpisodePicker(.splitToSingle, refusesStop: true)
+    }
+
+    private enum StockDirectEpisodeShapes {
+        case splitToSplit, singleToSplit, splitToSingle
+    }
+
+    private func verifyStockPlexDirectEpisodePicker(_ shapes: StockDirectEpisodeShapes, refusesStop: Bool) async throws {
+        let address = try fixture(shapes == .splitToSplit
+                                  ? "MOONFIN_STOCK_PLEX_DIRECT_SPLIT_NEXT_UP_URL"
+                                  : "MOONFIN_STOCK_PLEX_MANUAL_DIRECT_MIXED_URL")
         let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         let stock = try JSONDecoder().decode(StockPlexEpisodeAudio.self, from: data)
         XCTAssertEqual(stock.episodes.count, 2)
         let first = try XCTUnwrap(stock.episodes.first)
         let next = try XCTUnwrap(stock.episodes.last)
-        let originalFiles = try XCTUnwrap(first.splitParts)
-        let successorFiles = try XCTUnwrap(next.splitParts)
-        let originalFile = try XCTUnwrap(originalFiles.last)
-        let selectedFile = try XCTUnwrap(successorFiles.last)
-        let successorIDs = Set(successorFiles.map(\.part))
+        XCTAssertEqual(first.splitParts?.count, shapes == .singleToSplit ? nil : 2)
+        XCTAssertEqual(next.splitParts?.count, shapes == .splitToSingle ? nil : 2)
+        XCTAssertEqual(next.bookmark, 65_000)
+        let originalPart = first.splitParts?.last?.part ?? first.part
+        let selectedPart = next.splitParts?.last?.part ?? next.part
+        let successorIDs = Set(next.splitParts?.map { $0.part } ?? [next.part])
         let app = openStockPlexEpisode(at: address, stock: stock, episode: first,
                                        playbackArguments: ["-autoplayNextEpisode", "NO", "-playback.nextUpDisplay", "disabled"])
         defer { app.terminate() }
-        try await captureSplitDirectPicture(channel: 2, name: "Old Direct file two before Episodes selection")
+        try await captureSplitDirectPicture(channel: 2, name: "Original Direct picture before Episodes selection")
         let pause = app.buttons["Pause"].firstMatch
         if !pause.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60)).tap() }
         tap(pause)
         let playing = try await stockNextUpState(at: address) { rows in
-            rows.contains { $0.event == "part" && $0.item == originalFile.part }
+            rows.contains { $0.event == "part" && $0.item == originalPart }
                 && rows.contains { $0.event == "paused" && $0.item == first.id }
         }
         let old = try XCTUnwrap(playing.first { $0.event == "playing" && $0.item == first.id })
         let parked = try XCTUnwrap(playing.last { $0.event == "paused" && $0.item == first.id }?.time.flatMap(Double.init))
         XCTAssertEqual(old.time, "62000")
-        XCTAssertEqual(Set(playing.filter { $0.event == "part" }.map(\.item)), [originalFile.part])
+        XCTAssertEqual(Set(playing.filter { $0.event == "part" }.map(\.item)), [originalPart])
 
         openEpisodesSheet(in: app)
         let browser = app.navigationBars["Episodes"]
@@ -416,20 +439,21 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try await markStockNextUp(at: address, path: "fixture/next-up-release-stop")
         let launched = try await stockNextUpState(at: address) { rows in
             rows.contains { $0.event == "playing" && $0.item == next.id }
-                && rows.contains { $0.event == "part" && $0.item == selectedFile.part }
+                && rows.contains { $0.event == "part" && $0.item == selectedPart }
         }
         let stopped = try XCTUnwrap(launched.first { $0.event == "stopped" && $0.session == old.session })
         let firstRead = try XCTUnwrap(launched.first { $0.event == "part" && successorIDs.contains($0.item) })
-        XCTAssertEqual(firstRead.item, selectedFile.part)
+        XCTAssertEqual(firstRead.item, selectedPart)
         XCTAssertLessThan(try XCTUnwrap(stopped.recordedAt), try XCTUnwrap(firstRead.recordedAt))
         XCTAssertEqual(launched.filter { $0.event == "stop-requested" && $0.item == first.id }.count, 1)
         XCTAssertEqual(launched.filter { $0.event == "stopped" && $0.item == first.id }.count, 1)
         let successor = try XCTUnwrap(launched.first { $0.event == "playing" && $0.item == next.id })
         XCTAssertEqual(successor.time, "65000")
         XCTAssertNotEqual(successor.session, old.session)
-        XCTAssertEqual(Set(launched.filter { $0.event == "part" && successorIDs.contains($0.item) }.map(\.item)), [selectedFile.part])
+        XCTAssertEqual(Set(launched.filter { $0.event == "part" && successorIDs.contains($0.item) }.map(\.item)), [selectedPart])
         XCTAssertFalse(launched.contains { $0.event.contains("encoder") || $0.event.contains("preference-write") })
-        try await captureSplitDirectPicture(channel: 1, name: "Picked Direct file two at the saved bookmark")
+        try await captureSplitDirectPicture(channel: shapes == .splitToSingle ? 0 : 1,
+                                            name: "Picked Direct original at the saved bookmark")
         tap(app.revealPlayerCloseControl())
     }
 

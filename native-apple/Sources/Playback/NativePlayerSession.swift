@@ -1554,8 +1554,8 @@ final class NativePlayerSession {
         _ = await reportTask?.value
     }
 
-    func stopForEpisodeSwitch(requiringDirectSplit directSplit: PlexSplitEpisode?) async -> PlaybackEpisodeStop.Result {
-        if let directSplit { return await stopForDirectSplitEpisodeSwitch(directSplit) }
+    func stopForEpisodeSwitch(requiringDirectOriginal directOriginal: PlexEpisodeOriginal?) async -> PlaybackEpisodeStop.Result {
+        if let directOriginal { return await stopForDirectEpisodeSwitch(directOriginal) }
         let finished = finishedReport
         if let bitrate = request.maxStreamingBitrate, bitrate > 0, let split = request.plexSplitEpisode,
            request.serverKind == .plex, request.trackSelection?.isExplicit != true, permitsEpisodeTrackScope, !isFinished {
@@ -1578,22 +1578,26 @@ final class NativePlayerSession {
         return .capped(bitrate: bitrate, tracks: PlaybackEpisodeTrackSelection(audio: audio, subtitle: subtitle))
     }
 
-    private func stopForDirectSplitEpisodeSwitch(_ split: PlexSplitEpisode) async -> PlaybackEpisodeStop.Result {
-        guard request.serverKind == .plex, permitsEpisodeTrackScope, request.plexSplitEpisode == split,
-              request.maxStreamingBitrate == nil, request.trackSelection?.isExplicit != true else { return .unconfirmedPlexStop }
+    private func stopForDirectEpisodeSwitch(_ original: PlexEpisodeOriginal) async -> PlaybackEpisodeStop.Result {
+        guard permitsEpisodeTrackScope, PlexEpisodeOriginal(direct: request) == original else { return .unconfirmedPlexStop }
+        let finished = finishedReport
+        guard finished != nil || (startedReporting && !isLoading && !seeking && prompt == nil) else { return .unconfirmedPlexStop }
+        switch original {
+        case .file(let file):
+            guard verifiedPlexNextUpFile == file else { return .unconfirmedPlexStop }
+        case .split(let split):
+            let verified = isFinished ? finished?.plexSplitChild : stream?.verifiedSplitChild
+            guard let verified, verified.rendition == split, !verified.isCapped else { return .unconfirmedPlexStop }
+        }
         let report: Task<Bool, Never>?
         if isFinished {
-            guard let finished = finishedReport, let child = finished.plexSplitChild,
-                  child.rendition == split, !child.isCapped else { return .unconfirmedPlexStop }
-            report = finished.stop
+            report = finished?.stop
         } else {
-            guard startedReporting, !isLoading, !seeking, prompt == nil, let child = stream?.verifiedSplitChild,
-                  child.rendition == split, !child.isCapped else { return .unconfirmedPlexStop }
             stop()
             report = reportTask
         }
         guard await report?.value == true else { return .unconfirmedPlexStop }
-        return .directSplit
+        return .directOriginal
     }
 
     var hasExplicitPlexTracks: Bool { hasExplicitPlexAudio || hasExplicitPlexEmbeddedSubtitle }

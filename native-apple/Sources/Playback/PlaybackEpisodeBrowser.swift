@@ -24,11 +24,11 @@ struct PlaybackEpisodeStop {
         case ordinary(PlaybackEpisodeTrackSelection)
         case capped(bitrate: Int, tracks: PlaybackEpisodeTrackSelection)
         case cappedSplit(bitrate: Int)
-        case directSplit
+        case directOriginal
         case unconfirmedPlexStop
     }
 
-    let perform: @MainActor (PlexSplitEpisode?) async -> Result
+    let perform: @MainActor (PlexEpisodeOriginal?) async -> Result
 }
 
 struct PlaybackEpisodeSelection {
@@ -74,16 +74,23 @@ struct PlaybackEpisodeBrowserRequest {
         return split
     }
 
-    func directPlexSplitEpisode(for playback: PlaybackRequest) -> PlexSplitEpisode? {
+    func directPlexOriginal(for playback: PlaybackRequest) -> PlexEpisodeOriginal? {
         #if os(iOS)
-        guard profile.kind == .plex, playback.maxStreamingBitrate == nil, playback.trackSelection?.isExplicit != true,
-              let authorized = Self(playback: playback, session: profile), authorized.context.seriesID == context.seriesID,
-              let split = playback.plexSplitEpisode, split.supportsNativeTracks,
-              playback.mediaSourceID == nil || playback.mediaSourceID == split.sourceID else { return nil }
-        return split
+        guard profile.kind == .plex, let authorized = Self(playback: playback, session: profile),
+              authorized.context.seriesID == context.seriesID else { return nil }
+        return PlexEpisodeOriginal(direct: playback)
         #else
         return nil
         #endif
+    }
+
+    func directPlexEpisodeHandoff(from current: PlaybackRequest, to picked: PlaybackRequest)
+        -> (previous: PlexEpisodeOriginal, selected: PlexEpisodeOriginal)? {
+        guard current.itemID == currentID, picked.itemID != currentID,
+              let previous = directPlexOriginal(for: current), let selected = directPlexOriginal(for: picked),
+              previous.sourceID != selected.sourceID else { return nil }
+        if case .file = previous, case .file = selected { return nil }
+        return (previous, selected)
     }
 
     func seasons(_ items: [MediaItem]) -> [MediaItem] {
