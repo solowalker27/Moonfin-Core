@@ -84,6 +84,10 @@ struct LiveTVGuideProgramPage {
     var window: LiveTVGuideWindow { identity.window }
     var isComplete: Bool { cells.count == authorizedIDs.count }
 
+    func favoriteChannelIDs(orderedBy sort: LiveTVChannelSort) -> [String] {
+        sort.ordered(channels.filter(\.isFavorite)).map(\.id)
+    }
+
     func nextBatch(in orderedIDs: [String], limit: Int? = nil) -> Batch? {
         var seen = Set<String>()
         let toLoad = orderedIDs.filter { authorizedIDs.contains($0) && cells[$0] == nil && seen.insert($0).inserted }
@@ -635,20 +639,48 @@ struct LiveTVGuideView: View {
         LiveTVChannelSortPreferences(data: channelSortData).order(for: client.session.accountID)
     }
 
+    private enum ProgramRead: Hashable {
+        case all(LiveTVChannelSort)
+        case favorites(LiveTVChannelSort)
+        case complete
+
+        var firstPageSort: LiveTVChannelSort? {
+            if case .all(let sort) = self { return sort }
+            return nil
+        }
+
+        var batchLimit: Int? {
+            if case .favorites = self { return LiveTVGuideProgramPage.batchSize }
+            return nil
+        }
+
+        func channelIDs(in page: LiveTVGuideProgramPage) -> [String] {
+            switch self {
+            case .all(let sort) where page.channels.count > LiveTVGuideProgramPage.batchSize:
+                sort.ordered(page.channels).prefix(LiveTVGuideProgramPage.batchSize).map(\.id)
+            case .favorites(let sort):
+                page.favoriteChannelIDs(orderedBy: sort)
+            case .all, .complete:
+                page.channels.map(\.id)
+            }
+        }
+    }
+
     private struct LoadIdentity: Hashable {
         let page: LiveTVGuideProgramPage.Identity
-        let firstPageSort: LiveTVChannelSort?
+        let read: ProgramRead
     }
 
     private var loadIdentity: LoadIdentity {
         let identity = LiveTVGuideProgramPage.Identity(accountID: client.session.accountID, window: window,
                                                        recordingRevision: recordingRevision, lineupRevision: lineupRevision)
         #if os(iOS)
-        let firstPageSort = currentChannelID == nil && filteredChannelAuthorization != nil && filter == .all ? channelSort : nil
-        #else
-        let firstPageSort: LiveTVChannelSort? = nil
+        if currentChannelID == nil, filteredChannelAuthorization != nil {
+            if filter == .all { return LoadIdentity(page: identity, read: .all(channelSort)) }
+            if filter == .favorites { return LoadIdentity(page: identity, read: .favorites(channelSort)) }
+        }
         #endif
-        return LoadIdentity(page: identity, firstPageSort: firstPageSort)
+        return LoadIdentity(page: identity, read: .complete)
     }
 
     private struct ChannelWatch: Equatable {
@@ -663,9 +695,15 @@ struct LiveTVGuideView: View {
     private var allowsGuideRead: Bool { filteredChannelAuthorization?() != false }
 
     private var visiblePage: LiveTVGuideProgramPage? {
-        guard let page, page.window == window,
-              filter == .all || (page.isComplete && loadedLineupRevision == lineupRevision) else { return nil }
-        return page
+        guard let page, page.window == window else { return nil }
+        if filter == .all {
+            return page.isComplete || error == nil ? page : nil
+        }
+        guard loadedLineupRevision == lineupRevision else { return nil }
+        if case .favorites(let sort) = loadIdentity.read {
+            return page.favoriteChannelIDs(orderedBy: sort).allSatisfy { page.cells[$0] != nil } ? page : nil
+        }
+        return page.isComplete ? page : nil
     }
 
     #if os(tvOS)
@@ -838,12 +876,22 @@ struct LiveTVGuideView: View {
     private func schedule(_ page: LiveTVGuideProgramPage, showsNowNext: Bool = false) -> some View {
         let ordered = LiveTVChannelLineup.visible(channelSort.ordered(page.channels),
                                                   query: "", favoritesOnly: filter == .favorites)
-        let channels = filter.filtersPrograms ? ordered.filter { channel in
-            page.cells[channel.id]?.contains { $0.program.map(filter.includes) == true } == true
-        } : ordered.filter { page.cells[$0.id] != nil }
+        let channels: [LiveTVItem] = if filter.filtersPrograms {
+            ordered.filter { channel in
+                page.cells[channel.id]?.contains { $0.program.map(filter.includes) == true } == true
+            }
+        } else if filter == .all {
+            Array(ordered.prefix { page.cells[$0.id] != nil })
+        } else {
+            ordered
+        }
         if channels.isEmpty {
-            ContentUnavailableView(filter == .favorites && !page.channels.isEmpty ? "No Favorite Channels" : "No Live TV Channels",
-                                   systemImage: "tv")
+            if filter == .all, !ordered.isEmpty {
+                ProgressView("Loading Guide")
+            } else {
+                ContentUnavailableView(filter == .favorites && !page.channels.isEmpty ? "No Favorite Channels" : "No Live TV Channels",
+                                       systemImage: "tv")
+            }
         } else {
             #if os(iOS)
             if showsNowNext {
@@ -913,7 +961,7 @@ struct LiveTVGuideView: View {
     #endif
 
     private func prefetchChannelIDs(_ page: LiveTVGuideProgramPage, channels: [LiveTVItem]) -> Set<String> {
-        guard loadIdentity.firstPageSort != nil, loadIdentity.page == page.identity, !page.isComplete else { return [] }
+        guard loadIdentity.read.firstPageSort != nil, loadIdentity.page == page.identity, !page.isComplete else { return [] }
         return Set(channels.suffix(LiveTVGuideProgramPage.prefetchRows).map(\.id))
     }
 
@@ -1089,19 +1137,14 @@ struct LiveTVGuideView: View {
 
             var loaded: LiveTVGuideProgramPage
             if let page, !refreshChannels, page.identity == identity.page,
-               page.isComplete || identity.firstPageSort != nil {
+               page.isComplete || identity.read != .complete {
                 loaded = page
             } else {
                 loaded = LiveTVGuideProgramPage(identity: identity.page, channels: channels)
             }
 
-            let firstIDs: [String]
-            if let sort = identity.firstPageSort, loaded.channels.count > LiveTVGuideProgramPage.batchSize {
-                firstIDs = sort.ordered(loaded.channels).prefix(LiveTVGuideProgramPage.batchSize).map(\.id)
-            } else {
-                firstIDs = loaded.channels.map(\.id)
-            }
-            if let batch = loaded.nextBatch(in: firstIDs) {
+            let requestedIDs = identity.read.channelIDs(in: loaded)
+            while let batch = loaded.nextBatch(in: requestedIDs, limit: identity.read.batchLimit) {
                 let programs = try await client.guide(channelIDs: batch.channelIDs, in: requested)
                 try Task.checkCancellation()
                 guard loadingPage == token, loadIdentity == identity, allowsGuideRead,
@@ -1119,12 +1162,12 @@ struct LiveTVGuideView: View {
 
     private func requestNextBatch(_ visiblePage: LiveTVGuideProgramPage, near channelID: String? = nil) {
         let identity = loadIdentity
-        guard let sort = identity.firstPageSort, let page, page.id == visiblePage.id,
+        guard let sort = identity.read.firstPageSort, let page, page.id == visiblePage.id,
               identity.page == page.identity, allowsGuideRead,
               loadingPage == nil, nextBatch == nil, continuationError == nil else { return }
         let orderedIDs = sort.ordered(page.channels).map(\.id)
         if let channelID {
-            let loadedIDs = orderedIDs.filter { page.cells[$0] != nil }
+            let loadedIDs = orderedIDs.prefix { page.cells[$0] != nil }
             guard loadedIDs.suffix(LiveTVGuideProgramPage.prefetchRows).contains(channelID) else { return }
         }
         nextBatch = page.nextBatch(in: orderedIDs, limit: LiveTVGuideProgramPage.batchSize)
@@ -1132,7 +1175,7 @@ struct LiveTVGuideView: View {
 
     private func loadNextBatch(_ batch: LiveTVGuideProgramPage.Batch?) async {
         let identity = loadIdentity
-        guard let batch, identity.firstPageSort != nil, identity.page == batch.identity,
+        guard let batch, identity.read.firstPageSort != nil, identity.page == batch.identity,
               nextBatch == batch, loadingPage == nil, allowsGuideRead else { return }
         defer {
             if nextBatch == batch { nextBatch = nil }

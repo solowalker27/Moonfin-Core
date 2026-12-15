@@ -404,6 +404,7 @@ def main():
     parser.add_argument("--guide-now-next-profile", choices=["first", "second"])
     parser.add_argument("--guide-date", action="store_true")
     parser.add_argument("--guide-paging", action="store_true")
+    parser.add_argument("--guide-favorites-paging", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-channel-picker-") as temp:
         folder = Path(temp)
@@ -421,7 +422,7 @@ def main():
             server.guide_focus = args.guide_focus
             server.guide_now_next_profile = args.guide_now_next_profile
             server.guide_date = args.guide_date
-            server.guide_paging = args.guide_paging
+            server.guide_paging = args.guide_paging or args.guide_favorites_paging
             server.gap_beta_replaced = False
             server.arm_favorite_readback_hold = False
             server.favorite_readback_held = False
@@ -430,7 +431,7 @@ def main():
             server.media = {segment: (folder / segment).read_bytes() for _, segment in segments}
             server.lock = Lock()
             server.channels = CHANNELS
-            if args.guide_paging:
+            if server.guide_paging:
                 server.channels = tuple({
                     "Id": f"guide-{number:03d}", "Name": f"Guide Channel {number:03d}", "ChannelNumber": str(number),
                 } for number in range(1, 106))
@@ -441,7 +442,9 @@ def main():
                     dict(CHANNELS[0], Name="Later Alpha Channel", ChannelNumber="10.10"),
                     dict(CHANNELS[1], Name="Earlier Beta Channel", ChannelNumber="10.2"),
                 )
-            if args.guide_paging:
+            if args.guide_favorites_paging:
+                server.favorites = {"guide-007", "guide-103"}
+            elif args.guide_paging:
                 server.favorites = {"guide-103"}
             else:
                 server.favorites = {"alpha", "beta"} if args.player_order == "tvos" else {"alpha"}

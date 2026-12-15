@@ -6,6 +6,59 @@ import XCTest
 final class LiveTVPlayerGuideTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 21_600)
 
+    func testGuideFavoritesSelectsOnlyConfirmedMissingChannelIDsWithoutDiscardingTheFirstPage() throws {
+        let ids = (1...105).map { String(format: "guide-%03d", $0) }
+        let channels = try ids.map { id in
+            var item = try onNowChannel(id)
+            if id == "guide-007" || id == "guide-103" || id == "guide-104" {
+                item.userData = .init()
+                item.userData?.isFavorite = id != "guide-104"
+            }
+            return item
+        }
+        let identity = LiveTVGuideProgramPage.Identity(accountID: "profileA", window: .init(start: now),
+                                                       recordingRevision: 0, lineupRevision: 0)
+        var page = LiveTVGuideProgramPage(identity: identity, channels: channels)
+        let first = try XCTUnwrap(page.nextBatch(in: ids, limit: 50))
+        XCTAssertTrue(page.merge([], from: first))
+        let favorites = page.favoriteChannelIDs(orderedBy: .number)
+        XCTAssertEqual(favorites, ["guide-007", "guide-103"])
+        let missing = try XCTUnwrap(page.nextBatch(in: favorites, limit: 50))
+        XCTAssertEqual(missing.channelIDs, ["guide-103"])
+        XCTAssertTrue(page.merge([], from: missing))
+        XCTAssertNil(page.nextBatch(in: favorites, limit: 50))
+        XCTAssertTrue(first.channelIDs.allSatisfy { page.cells[$0] != nil })
+        XCTAssertNotNil(page.cells["guide-103"])
+        XCTAssertNil(page.cells["guide-104"])
+        let nextAll = try XCTUnwrap(page.nextBatch(in: ids, limit: 50))
+        XCTAssertEqual(nextAll.channelIDs, Array(ids[50..<100]))
+    }
+
+    func testGuideFavoritesUseBoundedBatchesAndUnknownFlagsNeedNoProgramRead() throws {
+        let ids = (1...51).map { String(format: "favorite-%03d", $0) }
+        let identity = LiveTVGuideProgramPage.Identity(accountID: "profileA", window: .init(start: now),
+                                                       recordingRevision: 0, lineupRevision: 0)
+        let unknown = try ids.map { try onNowChannel($0) }
+        let noFavorites = LiveTVGuideProgramPage(identity: identity, channels: unknown)
+        XCTAssertNil(noFavorites.nextBatch(in: noFavorites.favoriteChannelIDs(orderedBy: .number), limit: 50))
+
+        let confirmed = unknown.map { channel in
+            var item = channel
+            item.userData = .init()
+            item.userData?.isFavorite = true
+            return item
+        }
+        var page = LiveTVGuideProgramPage(identity: identity, channels: confirmed)
+        let requested = page.favoriteChannelIDs(orderedBy: .number)
+        let first = try XCTUnwrap(page.nextBatch(in: requested, limit: 50))
+        XCTAssertEqual(first.channelIDs, Array(ids.prefix(50)))
+        XCTAssertTrue(page.merge([], from: first))
+        let last = try XCTUnwrap(page.nextBatch(in: requested, limit: 50))
+        XCTAssertEqual(last.channelIDs, Array(ids.suffix(1)))
+        XCTAssertTrue(page.merge([], from: last))
+        XCTAssertNil(page.nextBatch(in: requested, limit: 50))
+    }
+
     func testAllGuideProgramPagesUseFiftyAuthorizedIDsAndNeverReissueCommittedRows() throws {
         let ids = (1...105).map { String(format: "guide-%03d", $0) }
         let channels = try ids.map { try onNowChannel($0) }

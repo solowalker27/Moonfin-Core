@@ -1261,6 +1261,75 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
+    func testStandaloneGuideFavoritesLoadsOnlyTheMissingConfirmedOffPageChannel() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_LIVE_GUIDE_FAVORITES_PAGING_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated off-page Favorites guide fixture.")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchHome(provider: "Jellyfin", address: address)
+        openLiveTV(in: app)
+        tap(app.buttons["Program Guide"])
+        let grid = environment["MOONFIN_LIVE_GUIDE_PAGING_MODE"] == "grid"
+        if grid { chooseStandaloneGuideGrid(in: app) }
+        let schedule = app.scrollViews[grid ? "liveGuide.standalone.schedule" : "liveGuide.standalone.nowNext"]
+        let channel = grid ? "liveGuide.channel." : "liveGuide.nowNext."
+        let ordinary = schedule.buttons[channel + "guide-001"]
+        let firstFavorite = schedule.buttons[channel + "guide-007"]
+        let offPageFavorite = schedule.buttons[channel + "guide-103"]
+        let filter = "liveGuide.standalone.filter"
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 12), app.debugDescription)
+        let initial = try await state(url)
+        let start = try XCTUnwrap(initial.guideWindows)
+        let firstPage = (1...50).map { String(format: "guide-%03d", $0) }
+        XCTAssertEqual(start.map(\.channels), [firstPage])
+        XCTAssertFalse(offPageFavorite.exists)
+        XCTAssertTrue(initial.lifecycle.isEmpty)
+
+        selectGuideFilter("Favorites", identifier: filter, in: app)
+        XCTAssertTrue(firstFavorite.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(offPageFavorite.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(ordinary.exists)
+        if grid {
+            XCTAssertTrue(schedule.buttons["Programme 007, Guide Channel 007"].exists)
+            XCTAssertTrue(schedule.buttons["Programme 103, Guide Channel 103"].exists)
+        } else {
+            XCTAssertTrue(firstFavorite.label.contains("Programme 007"), firstFavorite.debugDescription)
+            XCTAssertTrue(offPageFavorite.label.contains("Programme 103"), offPageFavorite.debugDescription)
+        }
+        let favoriteState = try await state(url)
+        let windows = try XCTUnwrap(favoriteState.guideWindows)
+        XCTAssertEqual(windows.map(\.channels), [firstPage, ["guide-103"]],
+                       "Favorited 007 is already cached; the only missing authorized favourite is 103.")
+        XCTAssertEqual(windows.map(\.start), [start[0].start, start[0].start])
+        XCTAssertEqual(windows.map(\.end), [start[0].end, start[0].end])
+        XCTAssertTrue(favoriteState.lifecycle.isEmpty)
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "The authorized off-page favorite and the already loaded favorite"
+        capture.lifetime = .keepAlways
+        add(capture)
+
+        selectGuideFilter("All", identifier: filter, in: app)
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(offPageFavorite.exists, "Returning to All must not put a sparse favorite before the unrequested rows.")
+        let restored = try await state(url)
+        XCTAssertEqual(restored.guideWindows, windows)
+
+        selectGuideFilter("Favorites", identifier: filter, in: app)
+        XCTAssertTrue(firstFavorite.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(offPageFavorite.waitForExistence(timeout: 8), app.debugDescription)
+        let returned = try await state(url)
+        XCTAssertEqual(returned.guideWindows, windows)
+        XCTAssertTrue(returned.lifecycle.isEmpty)
+        XCTAssertTrue(returned.media.values.allSatisfy { $0 == 0 })
+        XCTAssertTrue(returned.favoriteChanges.isEmpty)
+        XCTAssertEqual(returned.recordingWrites, 0)
+        XCTAssertEqual(returned.invalidRequests, 0)
+    }
+
+    @MainActor
     func testEmptyGuideCellWatchesOnlyItsExactAuthorizedChannel() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_GAP_URL"],
               let url = URL(string: address), url.host() == "127.0.0.1" else {
