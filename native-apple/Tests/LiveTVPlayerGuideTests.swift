@@ -343,7 +343,6 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         XCTAssertThrowsError(try LiveTVGuideRecording.validate(selected, against: [selected], at: now.addingTimeInterval(30), series: false))
     }
 
-    #if os(iOS)
     @MainActor
     func testLiveGuidePreviewFollowsOnlyTheAlreadyPlayingItemAndLeavesRenderingAttached() throws {
         let player = AVPlayer()
@@ -376,7 +375,6 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         XCTAssertTrue(player.currentItem === second)
         XCTAssertEqual(player.rate, 0)
     }
-    #endif
 
     private func program(_ id: String, channel: String = "alpha", from: TimeInterval, to: TimeInterval,
                          timer: String? = nil) throws -> LiveTVProgram {

@@ -12,6 +12,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var onOpenChapters: (() -> Void)?
     var liveChannels: LiveChannels? = nil
     var onOpenLiveChannels: (() -> Void)? = nil
+    var onOpenLiveGuide: (() -> Void)? = nil
     var onSelectLiveChannel: ((LiveTVItem) -> Void)? = nil
 
     struct LiveChannels: Equatable {
@@ -35,12 +36,14 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         coordinator.onOpenEpisodes = onOpenEpisodes
         coordinator.onOpenChapters = onOpenChapters
         coordinator.onOpenLiveChannels = onOpenLiveChannels
+        coordinator.onOpenLiveGuide = onOpenLiveGuide
         coordinator.onSelectLiveChannel = onSelectLiveChannel
         coordinator.onSelectSpeed = onSelectSpeed
         configureLiveOverlay(controller, coordinator: coordinator)
         let configuration = MenuConfiguration(speeds: speeds, selectedSpeed: selectedSpeed,
                                               showsEpisodes: onOpenEpisodes != nil, showsChapters: onOpenChapters != nil,
-                                              showsLiveChannels: onOpenLiveChannels != nil)
+                                              showsLiveChannels: onOpenLiveChannels != nil,
+                                              showsLiveGuide: onOpenLiveGuide != nil)
         guard coordinator.configuration != configuration else { return }
         coordinator.configuration = configuration
 
@@ -61,6 +64,12 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
             items.append(UIAction(title: String(localized: "Channels"), image: UIImage(systemName: "list.bullet.rectangle"),
                                   identifier: UIAction.Identifier("playback.tvLiveChannels")) { [weak coordinator] _ in
                 coordinator?.onOpenLiveChannels?()
+            })
+        }
+        if configuration.showsLiveGuide {
+            items.append(UIAction(title: String(localized: "Program Guide"), image: UIImage(systemName: "rectangle.split.3x3"),
+                                  identifier: UIAction.Identifier("playback.tvLiveGuide")) { [weak coordinator] _ in
+                coordinator?.onOpenLiveGuide?()
             })
         }
         if configuration.speeds.count > 1 {
@@ -104,6 +113,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let showsEpisodes: Bool
         let showsChapters: Bool
         let showsLiveChannels: Bool
+        let showsLiveGuide: Bool
     }
 
     @MainActor
@@ -113,6 +123,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var onOpenEpisodes: (() -> Void)?
         var onOpenChapters: (() -> Void)?
         var onOpenLiveChannels: (() -> Void)?
+        var onOpenLiveGuide: (() -> Void)?
         var onSelectLiveChannel: ((LiveTVItem) -> Void)?
         var onSelectSpeed: ((PlaybackVideoSpeed) -> Void)?
     }

@@ -276,11 +276,13 @@ struct NativePlayerView: View {
                             .buttonStyle(.glass)
                             .disabled(!session.canSwitchLiveChannel || channelSwitch != nil)
                             .accessibilityIdentifier("playback.liveChannels")
+                        #if os(iOS)
                         Button("Program Guide", systemImage: "rectangle.split.3x3") { showsLiveGuide = true }
                             .labelStyle(.iconOnly)
                             .buttonStyle(.glass)
                             .disabled(channelSwitch != nil)
                             .accessibilityIdentifier("playback.liveGuide")
+                        #endif
                     }
                 }
                 if session.audioTracks.count > 1, !session.isFinished, session.prompt == nil {
@@ -512,14 +514,11 @@ struct NativePlayerView: View {
         }
         .sheet(isPresented: $showsLiveGuide, onDismiss: switchToSelectedLiveChannel) {
             if let liveTVSession {
-                #if os(iOS)
                 LiveTVPlayerGuideView(client: LiveTVClient(session: liveTVSession), channelID: session.request.itemID,
                                       previewPlayer: session.player, selectChannel: selectLiveGuideChannel)
+                    #if os(iOS)
                     .presentationDetents([.fraction(0.8), .large])
-                #else
-                LiveTVPlayerGuideView(client: LiveTVClient(session: liveTVSession), channelID: session.request.itemID,
-                                      selectChannel: selectLiveGuideChannel)
-                #endif
+                    #endif
             }
         }
         .alert("Live TV Channel", isPresented: Binding(
@@ -790,6 +789,8 @@ struct NativePlayerView: View {
         }
         #else
         let liveChannels = tvLiveChannels
+        let canOpenGuide = liveChannels != nil && !session.isLoading && !session.isFinished
+            && session.prompt == nil && channelSwitch == nil
         if !synchronized, !session.request.isAudio, !session.request.isLive || liveChannels != nil {
             TVVideoPlaybackSurface(player: session.player, speeds: session.request.isLive ? [] : session.videoPlaybackSpeedOptions,
                                    selectedSpeed: session.videoPlaybackSpeed, onSelectSpeed: session.setVideoPlaybackSpeed,
@@ -797,6 +798,7 @@ struct NativePlayerView: View {
                                    liveChannels: liveChannels,
                                    onOpenLiveChannels: liveChannels != nil && session.canSwitchLiveChannel && channelSwitch == nil
                                      ? { showsLiveChannels = true } : nil,
+                                   onOpenLiveGuide: canOpenGuide ? { showsLiveGuide = true } : nil,
                                    onSelectLiveChannel: liveChannels != nil ? switchToLiveChannel : nil)
         } else {
             VideoPlayer(player: session.player)

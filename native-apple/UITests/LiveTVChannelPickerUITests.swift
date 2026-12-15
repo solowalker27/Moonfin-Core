@@ -2,6 +2,27 @@ import CoreGraphics
 import Foundation
 import XCTest
 
+@MainActor
+private func livePreviewSample(_ screenshot: XCUIScreenshot) throws -> (rgb: [UInt8], colored: Int) {
+    let image = try XCTUnwrap(screenshot.image.cgImage)
+    let clip = CGRect(x: CGFloat(image.width) * 0.18, y: CGFloat(image.height) * 0.18,
+                      width: CGFloat(image.width) * 0.64, height: CGFloat(image.height) * 0.64).integral
+    let picture = try XCTUnwrap(image.cropping(to: clip))
+    let width = 24
+    let height = 14
+    var bytes = [UInt8](repeating: 0, count: width * height * 4)
+    try bytes.withUnsafeMutableBytes { storage in
+        let context = try XCTUnwrap(CGContext(data: storage.baseAddress, width: width, height: height,
+                                              bitsPerComponent: 8, bytesPerRow: width * 4,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
+    }
+    let samples = stride(from: 0, to: bytes.count, by: 4).map { Array(bytes[$0..<$0 + 3]) }
+    let colored = samples.filter { ($0.max() ?? 0) - ($0.min() ?? 0) > 24 }.count
+    return (samples.flatMap { $0 }, colored)
+}
+
 #if os(iOS)
 final class LiveTVChannelPickerUITests: XCTestCase {
     @MainActor
@@ -159,12 +180,12 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let preview = app.buttons["playback.guide.preview"]
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Live video"), object: preview)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed, app.debugDescription)
-        let firstFrame = try livePreviewSample(preview)
+        let firstFrame = try livePreviewSample(preview.screenshot())
         XCTAssertGreaterThan(firstFrame.colored, 10)
         var changedFrame = false
         for _ in 0..<14 {
             try await Task.sleep(for: .milliseconds(220))
-            let frame = try livePreviewSample(preview)
+            let frame = try livePreviewSample(preview.screenshot())
             if zip(firstFrame.rgb, frame.rgb).contains(where: { abs(Int($0.0) - Int($0.1)) > 25 }) {
                 changedFrame = true
                 break
@@ -212,7 +233,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(current.label.contains("Beta Program"))
         let tunedPreview = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Live video"), object: preview)
         XCTAssertEqual(XCTWaiter.wait(for: [tunedPreview], timeout: 10), .completed, app.debugDescription)
-        XCTAssertGreaterThan(try livePreviewSample(preview).colored, 10)
+        XCTAssertGreaterThan(try livePreviewSample(preview.screenshot()).colored, 10)
         tap(app.buttons["playback.guide.close"])
         tap(app.buttons["playback-close"])
 
@@ -533,27 +554,6 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
-    private func livePreviewSample(_ preview: XCUIElement) throws -> (rgb: [UInt8], colored: Int) {
-        let image = try XCTUnwrap(preview.screenshot().image.cgImage)
-        let clip = CGRect(x: CGFloat(image.width) * 0.18, y: CGFloat(image.height) * 0.18,
-                          width: CGFloat(image.width) * 0.64, height: CGFloat(image.height) * 0.64).integral
-        let picture = try XCTUnwrap(image.cropping(to: clip))
-        let width = 24
-        let height = 14
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        try bytes.withUnsafeMutableBytes { storage in
-            let context = try XCTUnwrap(CGContext(data: storage.baseAddress, width: width, height: height,
-                                                  bitsPerComponent: 8, bytesPerRow: width * 4,
-                                                  space: CGColorSpaceCreateDeviceRGB(),
-                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-            context.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
-        }
-        let samples = stride(from: 0, to: bytes.count, by: 4).map { Array(bytes[$0..<$0 + 3]) }
-        let colored = samples.filter { ($0.max() ?? 0) - ($0.min() ?? 0) > 24 }.count
-        return (samples.flatMap { $0 }, colored)
-    }
-
-    @MainActor
     private func launchHome(provider: String, address: String, extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"] + extraArguments
@@ -819,6 +819,114 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(final.invalidRequests, 0)
     }
 
+    func testSiriRemoteGuideShowsMovingVideoAndKeepsOneTunerUntilRetune() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_PLAYER_GUIDE_TV_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the seeded Apple TV rolling program guide fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openAlpha(in: app, with: remote)
+        openProgramGuide(in: app, with: remote)
+
+        let preview = app.buttons["playback.guide.preview"]
+        let current = app.buttons["playback.guide.current"]
+        let beta = app.buttons["liveGuide.channel.beta"]
+        XCTAssertTrue(beta.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(current.waitForExistence(timeout: 8))
+        XCTAssertTrue(current.label.contains("Alpha Program"), current.debugDescription)
+        try await assertMovingPreview(preview, in: app, name: "Alpha guide live video")
+        XCTAssertTrue(preview.wait(for: \.hasFocus, toEqual: true, timeout: 5), app.debugDescription)
+
+        let alphaTuner = ["prepare:alpha", "start:alpha"]
+        let initial = try await state(url)
+        XCTAssertEqual(initial.lifecycle, alphaTuner)
+        XCTAssertGreaterThan(initial.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(initial.media["beta"], 0)
+
+        remote.press(.select)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+        openProgramGuide(in: app, with: remote)
+        XCTAssertTrue(preview.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+        let returned = try await state(url)
+        XCTAssertEqual(returned.lifecycle, alphaTuner)
+
+        openProgramGuide(in: app, with: remote)
+        XCTAssertTrue(preview.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        for _ in 0..<7 where !hasFocus(beta) { remote.press(.down) }
+        if !hasFocus(beta) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(beta), app.debugDescription)
+        let browsing = try await state(url)
+        XCTAssertEqual(browsing.lifecycle, alphaTuner)
+        XCTAssertEqual(browsing.media["beta"], 0)
+        remote.press(.select)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+
+        let retuned = alphaTuner + ["stop:alpha", "close:alpha", "prepare:beta", "start:beta"]
+        var tuned = try await state(url)
+        for _ in 0..<60 where tuned.lifecycle != retuned || (tuned.media["beta"] ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            tuned = try await state(url)
+        }
+        XCTAssertEqual(tuned.lifecycle, retuned)
+        XCTAssertGreaterThan(tuned.media["beta"] ?? 0, 0)
+
+        openProgramGuide(in: app, with: remote)
+        XCTAssertTrue(current.waitForExistence(timeout: 8))
+        XCTAssertTrue(current.label.contains("Beta Program"), current.debugDescription)
+        try await assertMovingPreview(preview, in: app, name: "Beta guide live video")
+        remote.press(.menu)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        var final = try await state(url)
+        for _ in 0..<50 where final.lifecycle.last != "close:beta" {
+            try await Task.sleep(for: .milliseconds(100))
+            final = try await state(url)
+        }
+        XCTAssertEqual(final.lifecycle, retuned + ["stop:beta", "close:beta"])
+        XCTAssertEqual(final.invalidRequests, 0)
+        XCTAssertEqual(final.recordingWrites, 0)
+    }
+
+    private func assertMovingPreview(_ preview: XCUIElement, in app: XCUIApplication, name: String) async throws {
+        let live = NSPredicate(format: "value == %@", "Live video")
+        let readiness = XCTNSPredicateExpectation(predicate: live, object: preview)
+        XCTAssertEqual(XCTWaiter.wait(for: [readiness], timeout: 12), .completed,
+                       "The guide should show the playing tuner's video beside its schedule. \(app.debugDescription)")
+        let firstScreenshot = preview.screenshot()
+        let first = try livePreviewSample(firstScreenshot)
+        XCTAssertGreaterThan(first.colored, 40, "The preview must contain a visible HLS picture.")
+        for _ in 0..<12 {
+            try await Task.sleep(for: .milliseconds(200))
+            let nextScreenshot = preview.screenshot()
+            let next = try livePreviewSample(nextScreenshot)
+            let changedChannels = zip(first.rgb, next.rgb).filter { abs(Int($0.0) - Int($0.1)) > 25 }.count
+            if next.colored > 40, changedChannels > 24 {
+                for (label, image) in [("first", firstScreenshot), ("later", nextScreenshot)] {
+                    let attachment = XCTAttachment(screenshot: image)
+                    attachment.name = "\(name) \(label)"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                }
+                return
+            }
+        }
+        XCTFail("Changing color pixels inside the miniature distinguish live HLS from static artwork.")
+    }
+
+    private func openProgramGuide(in app: XCUIApplication, with remote: XCUIRemote) {
+        let guide = app.cells["Program Guide"].firstMatch
+        if !hasFocus(guide) { remote.press(.up) }
+        XCTAssertTrue(guide.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<8 where !hasFocus(guide) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(guide), app.debugDescription)
+        remote.press(.select)
+    }
+
     private func openAlpha(in app: XCUIApplication, with remote: XCUIRemote) {
         let home = element("Home", in: app)
         let libraries = element("Libraries", in: app)
@@ -878,6 +986,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let media: [String: Int]
         let artwork: [String: Int]?
         let invalidRequests: Int
+        let recordingWrites: Int
     }
 
     private func state(_ url: URL) async throws -> FixtureState {

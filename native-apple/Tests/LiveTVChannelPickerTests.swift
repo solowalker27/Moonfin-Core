@@ -27,6 +27,17 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVPlayerGuideAccount() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_LIVE_PLAYER_GUIDE_TV_SEED"] == "1",
+              let endpoint = environment["MOONFIN_LIVE_PLAYER_GUIDE_TV_URL"].flatMap(URL.init(string:)),
+              endpoint.host == "127.0.0.1" else {
+            throw XCTSkip("Seed only the disposable Apple TV program guide fixture.")
+        }
+        try seedCarouselAccount(endpoint)
+    }
+
+    @MainActor
     private func seedCarouselAccount(_ endpoint: URL, sort: LiveTVChannelSort? = nil) throws {
         let server = ServerSession(baseURL: endpoint, serverName: "Native DVR Fixture", kind: .jellyfin,
                                    userID: "viewer", userName: "Viewer", token: "native-dvr-fixture-token",

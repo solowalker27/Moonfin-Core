@@ -1,9 +1,7 @@
-import SwiftUI
-#if os(iOS)
 import AVFoundation
 import CoreImage
 import QuartzCore
-#endif
+import SwiftUI
 
 struct LiveTVOnNowSchedule {
     let current: LiveTVProgram?
@@ -30,13 +28,14 @@ struct LiveTVOnNowSchedule {
 struct LiveTVPlayerGuideView: View {
     let client: LiveTVClient
     let channelID: String
-    #if os(iOS)
-    var previewPlayer: AVPlayer? = nil
-    #endif
+    let previewPlayer: AVPlayer
     let selectChannel: (LiveTVItem) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var schedule: LiveTVOnNowSchedule?
+    #if os(tvOS)
+    @FocusState private var previewFocused: Bool
+    #endif
 
     var body: some View {
         NavigationStack {
@@ -52,23 +51,24 @@ struct LiveTVPlayerGuideView: View {
                 }
             }
             .task(id: channelID) { await loadPrograms() }
+            #if os(tvOS)
+            .defaultFocus($previewFocused, true)
+            #endif
         }
     }
 
-    @ViewBuilder private var guideHeader: some View {
-        #if os(iOS)
-        if let previewPlayer {
-            HStack(spacing: 14) {
-                LiveTVGuideMiniPlayer(player: previewPlayer) { dismiss() }
-                programSchedule
-            }
-            .padding(.horizontal)
-            .padding(.bottom, 8)
-        } else {
-            programSchedule.padding(.horizontal).padding(.bottom, 8)
+    private var guideHeader: some View {
+        HStack(spacing: 14) {
+            LiveTVGuideMiniPlayer(player: previewPlayer) { dismiss() }
+                #if os(tvOS)
+                .focused($previewFocused)
+                #endif
+            programSchedule
         }
-        #else
-        programSchedule.padding(.horizontal).padding(.bottom, 8)
+        .padding(.horizontal)
+        .padding(.bottom, 8)
+        #if os(tvOS)
+        .focusSection()
         #endif
     }
 
@@ -136,7 +136,6 @@ struct LiveTVPlayerGuideView: View {
     }
 }
 
-#if os(iOS)
 private struct LiveTVGuideMiniPlayer: View {
     private struct Sampling: Equatable {
         let scene: ScenePhase
@@ -147,7 +146,9 @@ private struct LiveTVGuideMiniPlayer: View {
     let showLiveTV: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
     @State private var frame: CGImage?
 
     var body: some View {
@@ -165,8 +166,13 @@ private struct LiveTVGuideMiniPlayer: View {
                 }
                 .clipShape(.rect(cornerRadius: 12))
         }
+        #if os(tvOS)
+        .buttonStyle(.borderless)
+        .frame(width: 320)
+        #else
         .buttonStyle(.plain)
         .frame(width: horizontalSizeClass == .regular ? 176 : 128)
+        #endif
         .accessibilityLabel("Return to Live TV")
         .accessibilityValue(previewStatus)
         .accessibilityIdentifier("playback.guide.preview")
@@ -242,4 +248,3 @@ final class LiveTVGuideVideoMirror {
         output = nil
     }
 }
-#endif

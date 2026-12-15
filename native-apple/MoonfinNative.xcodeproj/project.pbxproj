@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0EE7E5E7F9C03D12CDFD7757 /* LiveTVPlayerGuideTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10312F7ED1A05168926CF7E3 /* LiveTVPlayerGuideTests.swift */; };
 		006DCEE77F0968D7F9597C29 /* LibriVoxDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D7CC10E2702DB2B142997D6 /* LibriVoxDetailView.swift */; };
 		00B15DA16F0202A0DA811E11 /* Literata-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 883EED3B021D782621E6AC5A /* Literata-Regular.ttf */; };
 		00F0C951F7D26C02FFF15E00 /* SeerrCompany.swift in Sources */ = {isa = PBXBuildFile; fileRef = 946DF69E4B5E0567108C6E4F /* SeerrCompany.swift */; };
@@ -5352,6 +5353,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				E5795B914BD378B9293A992F /* LiveTVChannelPickerTests.swift in Sources */,
+				0EE7E5E7F9C03D12CDFD7757 /* LiveTVPlayerGuideTests.swift in Sources */,
 				1FF69838F80A4484DB15B9D1 /* NativeGameControllerPresetTests.swift in Sources */,
 				B43A81DE7E5B41E8FF6A580A /* NativeGameControllerStartTests.swift in Sources */,
 				CB55C93E9022DE63830780F4 /* ScreensaverTests.swift in Sources */,
