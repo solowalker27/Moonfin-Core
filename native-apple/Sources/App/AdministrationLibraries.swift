@@ -16,6 +16,25 @@ enum AdministrationLibraryScanningField: String, CaseIterable, Sendable {
     case previewThumbnailInterval = "ThumbnailImagesIntervalSeconds"
     case savePreviewThumbnailsWithMedia = "SaveLocalThumbnailSets"
     case saveSubtitlesWithMedia = "SaveSubtitlesWithMedia"
+    case requirePerfectSubtitleMatch = "RequirePerfectSubtitleMatch"
+    case skipSubtitlesIfAudioTrackMatches = "SkipSubtitlesIfAudioTrackMatches"
+    case skipSubtitlesIfEmbeddedSubtitlesPresent = "SkipSubtitlesIfEmbeddedSubtitlesPresent"
+    case forcedSubtitlesOnly = "ForcedSubtitlesOnly"
+
+    static let subtitleRuleFields: [Self] = [
+        .requirePerfectSubtitleMatch, .skipSubtitlesIfAudioTrackMatches,
+        .skipSubtitlesIfEmbeddedSubtitlesPresent, .forcedSubtitlesOnly,
+    ]
+
+    var subtitleRuleTitle: LocalizedStringResource? {
+        switch self {
+        case .requirePerfectSubtitleMatch: LocalizedStringResource("Require a perfect subtitle match")
+        case .skipSubtitlesIfAudioTrackMatches: LocalizedStringResource("Skip download if the audio track matches the download language")
+        case .skipSubtitlesIfEmbeddedSubtitlesPresent: LocalizedStringResource("Skip download if embedded subtitles are present")
+        case .forcedSubtitlesOnly: LocalizedStringResource("Download forced subtitles only")
+        default: nil
+        }
+    }
 }
 
 struct AdministrationLibraryScanningSettings: Sendable {
@@ -24,6 +43,7 @@ struct AdministrationLibraryScanningSettings: Sendable {
     let library: AdministrationLibrary
     fileprivate let accountID: String
     fileprivate let fields: [AdministrationLibraryScanningField: Data]
+    fileprivate let subtitleFetchers: Set<Data>
     private let provider: ServerKind
 
     var monitor: Bool? { value(.monitor) }
@@ -41,13 +61,23 @@ struct AdministrationLibraryScanningSettings: Sendable {
         default: nil
         }
     }
+    var subtitleRules: [AdministrationLibraryScanningField: Bool] {
+        guard !subtitleFetchers.isEmpty else { return [:] }
+        return Dictionary(uniqueKeysWithValues: AdministrationLibraryScanningField.subtitleRuleFields.compactMap { field in
+            guard let enabled: Bool = value(field) else { return nil }
+            return (field, enabled)
+        })
+    }
+
     var previewThumbnailIntervals: [Int] {
         guard let stored = previewThumbnailInterval else { return [] }
         let presets = [10, -1]
         return presets.contains(stored) ? presets : presets + [stored]
     }
 
-    var hasEditableSettings: Bool { monitor != nil || refreshDays != nil || hasImageSettings || saveSubtitlesWithMedia != nil }
+    var hasEditableSettings: Bool {
+        monitor != nil || refreshDays != nil || hasImageSettings || saveSubtitlesWithMedia != nil || !subtitleRules.isEmpty
+    }
     var hasImageSettings: Bool {
         extractChapterImages != nil || extractChapterImagesDuringScan != nil
             || extractTrickplayImages != nil || extractTrickplayImagesDuringScan != nil || saveTrickplayWithMedia != nil
@@ -64,10 +94,12 @@ struct AdministrationLibraryScanningSettings: Sendable {
         }
     }
 
-    fileprivate init(_ library: AdministrationLibrary, accountID: String, provider: ServerKind, options: [String: Any]) throws {
+    fileprivate init(_ library: AdministrationLibrary, accountID: String, provider: ServerKind, options: [String: Any],
+                     subtitleFetchers: Set<Data>) throws {
         self.library = library
         self.accountID = accountID
         self.provider = provider
+        self.subtitleFetchers = subtitleFetchers
         fields = try AdministrationConfigurationDocument.fragments(AdministrationLibraryScanningField.allCases, in: options)
     }
 
@@ -586,8 +618,9 @@ extension ServerAdministrationClient {
     func libraryScanningSettings(for library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
         -> AdministrationLibraryScanningSettings {
         let document = try await readLibraryOptionsDocument(for: library, isCurrent: isCurrent)
+        let fetchers = try await librarySubtitleFetchers(for: document.library, options: document.options, isCurrent: isCurrent)
         return try AdministrationLibraryScanningSettings(document.library, accountID: currentAccountID,
-                                                         provider: providerKind, options: document.options)
+                                                         provider: providerKind, options: document.options, subtitleFetchers: fetchers)
     }
 
     func saveLibraryScanningSettings(_ edits: [AdministrationLibraryScanningField: AdministrationConfigurationEdit],
@@ -615,6 +648,8 @@ extension ServerAdministrationClient {
                 return previous.savePreviewThumbnailsWithMedia != nil
             case (.saveSubtitlesWithMedia, .bool):
                 return previous.saveSubtitlesWithMedia != nil
+            case (let rule, .bool) where AdministrationLibraryScanningField.subtitleRuleFields.contains(rule):
+                return previous.subtitleRules[rule] != nil
             case (.refreshDays, .integer(let days)):
                 return previous.refreshDays != nil && (AdministrationLibraryScanningSettings.refreshPresets.contains(days)
                     || previous.refreshDays == days)
@@ -625,10 +660,15 @@ extension ServerAdministrationClient {
         guard !edits.isEmpty else { return previous }
 
         let current = try await readLibraryOptionsDocument(for: previous.library, isCurrent: isCurrent)
+        if edits.keys.contains(where: AdministrationLibraryScanningField.subtitleRuleFields.contains) {
+            let fetchers = try await librarySubtitleFetchers(for: current.library, options: current.options, isCurrent: isCurrent)
+            guard fetchers == previous.subtitleFetchers else { throw AdministrationConfigurationError.changed }
+        }
         var merged = current.options
         guard try AdministrationConfigurationDocument.merge(edits, baseline: previous.fields, into: &merged) else {
             return try AdministrationLibraryScanningSettings(current.library, accountID: currentAccountID,
-                                                             provider: providerKind, options: current.options)
+                                                             provider: providerKind, options: current.options,
+                                                             subtitleFetchers: previous.subtitleFetchers)
         }
         let requested = try AdministrationConfigurationDocument.fragments(Array(edits.keys), in: merged)
         try await submitLibraryOptions(merged, for: current.library, isCurrent: isCurrent)
@@ -1324,10 +1364,32 @@ extension ServerAdministrationClient {
         return query
     }
 
+    private func librarySubtitleFetchers(for library: AdministrationLibrary, options: [String: Any],
+                                         isCurrent: @escaping CurrentScope) async throws -> Set<Data> {
+        guard isEmby, let type = library.collectionType.flatMap(AdministrationLibraryKind.init(rawValue:)),
+              [.movies, .shows, .musicVideos, .mixed].contains(type),
+              AdministrationLibraryScanningField.subtitleRuleFields.contains(where: { options[$0.rawValue] != nil }) else { return [] }
+        do {
+            let available = try await availableLibraryOptions(type: type, isCurrent: isCurrent,
+                                                               cacheControl: "no-store", includeMixedType: true)
+            guard let offers = available["SubtitleFetchers"] as? [[String: Any]] else { return [] }
+            let names: Set<Data> = Set(offers.compactMap { offer in
+                guard let name = offer["Name"] as? String, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                return Data(name.utf8)
+            })
+            return names.count == offers.count ? names : []
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if administrationLiveTVAccessDenied(error) { throw error }
+            return []
+        }
+    }
+
     private func availableLibraryOptions(type: AdministrationLibraryKind, isCurrent: CurrentScope? = nil,
-                                         cacheControl: String? = nil) async throws -> [String: Any] {
+                                         cacheControl: String? = nil, includeMixedType: Bool = false) async throws -> [String: Any] {
         var query = [URLQueryItem(name: isEmby ? "IsNewLibrary" : "isNewLibrary", value: "false")]
-        if type != .mixed {
+        if type != .mixed || includeMixedType {
             query.append(URLQueryItem(name: isEmby ? "LibraryContentType" : "libraryContentType", value: type.rawValue))
         }
         do {

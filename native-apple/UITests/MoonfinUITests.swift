@@ -5399,6 +5399,138 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyLibrarySubtitleRulesUseExactAdvertisementAndFreshSave() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let raw = environment["MOONFIN_ADMIN_LIBRARY_SUBTITLE_RULES_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable subtitle matching rules fixture.")
+        }
+        let emby = environment["MOONFIN_ADMIN_LIBRARY_SUBTITLE_RULES_PROVIDER"] == "emby"
+        func request(_ action: String) async throws -> [String: Any] {
+            let route = fixture.appendingPathComponent("library-subtitle-rules-fixture/\(action)")
+            let (data, response) = try await URLSession.shared.data(from: route)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 where !address.exists || !address.isHittable { app.swipeUp(velocity: .fast) }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["Manage Libraries"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
+
+        let storage = app.switches["admin.library.scanning.subtitleStorage"].firstMatch
+        let rulePrefix = "admin.library.scanning.subtitleRule."
+        let perfect = app.switches[rulePrefix + "RequirePerfectSubtitleMatch"].firstMatch
+        let skipAudio = app.switches[rulePrefix + "SkipSubtitlesIfAudioTrackMatches"].firstMatch
+        let skipEmbedded = app.switches[rulePrefix + "SkipSubtitlesIfEmbeddedSubtitlesPresent"].firstMatch
+        let forced = app.switches[rulePrefix + "ForcedSubtitlesOnly"].firstMatch
+        let rules = [perfect, skipAudio, skipEmbedded, forced]
+        let screen = app.navigationBars["Library Scanning"]
+        let save = app.buttons["admin.library.scanning.save"].firstMatch
+        let discard = app.buttons["admin.library.scanning.discard"].firstMatch
+
+        @MainActor func openLibrary(_ name: String) {
+            tap(app.buttons.containing(.staticText, identifier: name).firstMatch, in: app)
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 10))
+            tap(app.buttons["admin.library.scanning"].firstMatch, in: app)
+            XCTAssertTrue(screen.waitForExistence(timeout: 10))
+            for _ in 0..<3 where !storage.exists || !storage.isHittable { app.swipeUp() }
+            XCTAssertTrue(storage.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertEqual(storage.value as? String, "1")
+        }
+
+        @MainActor func set(_ rule: XCUIElement, to enabled: Bool) async throws {
+            let value = enabled ? "1" : "0"
+            guard rule.value as? String != value else { return }
+            for _ in 0..<3 where !rule.isHittable { app.swipeUp() }
+            XCTAssertTrue(rule.isEnabled && rule.isHittable)
+            let width = rule.frame.width
+            rule.coordinate(withNormalizedOffset: CGVector(dx: width > 100 ? (width - 48) / width : 0.5, dy: 0.5)).tap()
+            for _ in 0..<20 {
+                if rule.value as? String == value { return }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTAssertEqual(rule.value as? String, value)
+        }
+
+        let initial = try await request("state")
+        let initialLibraries = try XCTUnwrap(initial["libraries"] as? [NSDictionary])
+        if emby {
+            openLibrary("Fixture Music Videos")
+            XCTAssertTrue(rules.allSatisfy { !$0.exists })
+            tap(screen.buttons["BackButton"].firstMatch, in: app)
+            tap(app.navigationBars["Fixture Music Videos"].buttons["BackButton"].firstMatch, in: app)
+        }
+        openLibrary("Fixture Mixed")
+        if !emby {
+            XCTAssertTrue(rules.allSatisfy { !$0.exists })
+            let denied = try await request("state")
+            XCTAssertEqual(denied["catalogTypes"] as? [String], [])
+            XCTAssertEqual((denied["posts"] as? [NSDictionary])?.count, 0)
+            XCTAssertEqual(denied["libraries"] as? [NSDictionary], initialLibraries)
+            return
+        }
+
+        for _ in 0..<3 where !forced.exists || !forced.isHittable { app.swipeUp() }
+        guard perfect.waitForExistence(timeout: 5) else {
+            return XCTFail("An explicitly advertised Emby subtitle fetcher should offer the matching rules on Mixed.")
+        }
+        XCTAssertTrue(rules.allSatisfy { $0.exists })
+        XCTAssertEqual(perfect.value as? String, "1")
+        XCTAssertEqual(skipAudio.value as? String, "0")
+        XCTAssertEqual(skipEmbedded.value as? String, "0")
+        XCTAssertEqual(forced.value as? String, "0")
+        XCTAssertFalse(save.isEnabled)
+
+        try await set(skipAudio, to: true)
+        tap(discard, in: app)
+        XCTAssertEqual(skipAudio.value as? String, "0")
+        let discarded = try await request("state")
+        XCTAssertEqual((discarded["posts"] as? [NSDictionary])?.count, 0)
+
+        try await set(perfect, to: false)
+        try await set(forced, to: true)
+        _ = try await request("concurrent")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Library Scanning Settings Saved"].waitForExistence(timeout: 10))
+        let saved = try await request("state")
+        let changes = try XCTUnwrap(saved["posts"] as? [NSDictionary])
+        XCTAssertEqual(changes.count, 1)
+        let post = try XCTUnwrap(changes.first)
+        XCTAssertEqual(post["Id"] as? String, initialLibraries.first?["ItemId"] as? String)
+        let options = try XCTUnwrap(post["LibraryOptions"] as? NSDictionary)
+        XCTAssertEqual(options["RequirePerfectSubtitleMatch"] as? Bool, false)
+        XCTAssertEqual(options["ForcedSubtitlesOnly"] as? Bool, true)
+        XCTAssertEqual(options["SaveSubtitlesWithMedia"] as? Bool, true)
+        XCTAssertEqual(options["SubtitleDownloadLanguages"] as? [String], ["eng", "legacy", "deu"])
+        XCTAssertEqual(options["SubtitleFetcherOrder"] as? [String], ["Open Subtitles", "Legacy"])
+        XCTAssertEqual(options["DisabledSubtitleFetchers"] as? [String], ["Legacy"])
+        let savedLibraries = try XCTUnwrap(saved["libraries"] as? [NSDictionary])
+        XCTAssertEqual(Array(savedLibraries.dropFirst()), Array(initialLibraries.dropFirst()))
+
+        try await set(skipEmbedded, to: true)
+        _ = try await request("withdraw")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Library Scanning Settings Changed on the Server"].waitForExistence(timeout: 10))
+        tap(app.buttons["Reload Settings"].firstMatch, in: app)
+        XCTAssertTrue(storage.waitForExistence(timeout: 10))
+        XCTAssertTrue(rules.allSatisfy { !$0.exists })
+        let after = try await request("state")
+        XCTAssertEqual(after["posts"] as? [NSDictionary], changes)
+        XCTAssertEqual(after["rejected"] as? [String], [])
+        XCTAssertEqual((after["otherWrites"] as? [NSDictionary])?.count, 0)
+        let catalogTypes = try XCTUnwrap(after["catalogTypes"] as? [String])
+        XCTAssertEqual(Set(catalogTypes), Set(["mixed", "musicvideos"]))
+    }
+
+    @MainActor
     func testLibrarySubtitleStorageRequiresExplicitSaveAndFreshScope() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let raw = environment["MOONFIN_ADMIN_LIBRARY_SUBTITLE_STORAGE_FIXTURE_URL"],

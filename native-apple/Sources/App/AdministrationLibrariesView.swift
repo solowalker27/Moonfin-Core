@@ -475,6 +475,7 @@ private struct AdministrationLibraryScanningView: View {
     @State private var previewThumbnailInterval = -1
     @State private var savePreviewThumbnailsWithMedia = false
     @State private var saveSubtitlesWithMedia = false
+    @State private var subtitleRules: [AdministrationLibraryScanningField: Bool] = [:]
     @State private var saved = false
     @State private var issue: Issue?
     @State private var revision = 0
@@ -508,6 +509,9 @@ private struct AdministrationLibraryScanningView: View {
         }
         if let old = original.saveSubtitlesWithMedia, saveSubtitlesWithMedia != old {
             changes[.saveSubtitlesWithMedia] = .bool(saveSubtitlesWithMedia)
+        }
+        for (rule, old) in original.subtitleRules {
+            if let enabled = subtitleRules[rule], enabled != old { changes[rule] = .bool(enabled) }
         }
         return changes
     }
@@ -556,10 +560,21 @@ private struct AdministrationLibraryScanningView: View {
                     if original.hasImageSettings {
                         imagesSection(original)
                     }
-                    if original.saveSubtitlesWithMedia != nil {
+                    let offeredRules = original.subtitleRules
+                    if original.saveSubtitlesWithMedia != nil || !offeredRules.isEmpty {
                         Section("Subtitles") {
-                            Toggle("Save subtitles into media folders", isOn: $saveSubtitlesWithMedia)
-                                .accessibilityIdentifier("admin.library.scanning.subtitleStorage")
+                            ForEach(AdministrationLibraryScanningField.subtitleRuleFields, id: \.self) { rule in
+                                if let stored = offeredRules[rule], let title = rule.subtitleRuleTitle {
+                                    Toggle(isOn: Binding(get: { subtitleRules[rule] ?? stored }, set: { subtitleRules[rule] = $0 })) {
+                                        Text(title)
+                                    }
+                                    .accessibilityIdentifier("admin.library.scanning.subtitleRule.\(rule.rawValue)")
+                                }
+                            }
+                            if original.saveSubtitlesWithMedia != nil {
+                                Toggle("Save subtitles into media folders", isOn: $saveSubtitlesWithMedia)
+                                    .accessibilityIdentifier("admin.library.scanning.subtitleStorage")
+                            }
                         }
                         .disabled(saving != nil || issue != nil)
                     }
@@ -641,6 +656,7 @@ private struct AdministrationLibraryScanningView: View {
         previewThumbnailInterval = settings.previewThumbnailInterval ?? -1
         savePreviewThumbnailsWithMedia = settings.savePreviewThumbnailsWithMedia ?? false
         saveSubtitlesWithMedia = settings.saveSubtitlesWithMedia ?? false
+        subtitleRules = settings.subtitleRules
         saved = false
     }
 

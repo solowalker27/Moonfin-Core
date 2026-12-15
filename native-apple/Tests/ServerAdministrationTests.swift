@@ -4474,6 +4474,116 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testEmbySubtitleRulesConfirmExactMixedOptionsAndPreserveUnavailableForcedField() async throws {
+        let perfect = try XCTUnwrap(AdministrationLibraryScanningField(rawValue: "RequirePerfectSubtitleMatch"))
+        let forced = try XCTUnwrap(AdministrationLibraryScanningField(rawValue: "ForcedSubtitlesOnly"))
+        let inventory = "/media/Library/VirtualFolders/Query"
+        let catalog = "/media/Libraries/AvailableOptions"
+        let write = "/media/Library/VirtualFolders/LibraryOptions"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .emby) { request in
+            let calls = await trace.record(request)
+            let reads = calls.filter { $0 == "GET \(inventory)" }.count
+            let posted = calls.contains("POST \(write)")
+            let options: [String: Any] = [
+                "PathInfos": [["Path": "/srv/mixed", "NetworkPath": reads > 2 ? "/fresh" : "/old"]],
+                "RequirePerfectSubtitleMatch": !posted,
+                "SkipSubtitlesIfAudioTrackMatches": false,
+                "SkipSubtitlesIfEmbeddedSubtitlesPresent": true,
+                "SaveSubtitlesWithMedia": false,
+                "SubtitleDownloadLanguages": reads > 2 ? ["eng", "opaque", "deu"] : ["eng", "opaque"],
+                "SubtitleFetcherOrder": ["Open Subtitles", "legacy"],
+                "DisabledSubtitleFetchers": ["legacy"],
+                "OtherSettings": ["order": [true, "opaque", NSNull()]],
+            ]
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/current"): return Self.adminPolicy
+            case ("GET", catalog):
+                let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+                XCTAssertEqual(Set(query), [URLQueryItem(name: "LibraryContentType", value: "mixed"),
+                                            URLQueryItem(name: "IsNewLibrary", value: "false")])
+                XCTAssertEqual(query.count, 2)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                return Data(#"{"SubtitleFetchers":[{"Name":"Open Subtitles","DefaultEnabled":true,"Features":["RequiredSetup"]}]}"#.utf8)
+            case ("GET", inventory):
+                let selected: [String: Any] = ["ItemId": "mixed-exact", "Name": "Mixed", "CollectionType": "mixed",
+                                              "Locations": ["/srv/mixed"], "LibraryOptions": options]
+                return try JSONSerialization.data(withJSONObject: ["Items": [selected], "TotalRecordCount": 1])
+            case ("POST", write):
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                XCTAssertNil(request.url?.query)
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary)
+                XCTAssertEqual(body, ["Id": "mixed-exact", "LibraryOptions": options] as NSDictionary)
+                throw URLError(.timedOut)
+            default:
+                throw MediaServerError.invalidResponse
+            }
+        }
+        let libraries = try await client.managedLibraries()
+        let original = try await client.libraryScanningSettings(for: XCTUnwrap(libraries.first), isCurrent: { true })
+        do {
+            _ = try await client.saveLibraryScanningSettings([forced: .bool(true)], from: original, isCurrent: { true })
+            XCTFail("The absent forced-subtitle rule cannot be enabled.")
+        } catch AdministrationConfigurationError.unsupported {}
+        let saved = try await client.saveLibraryScanningSettings([perfect: .bool(false)], from: original, isCurrent: { true })
+        XCTAssertEqual(saved.library.serverID, "mixed-exact")
+        XCTAssertEqual(saved.saveSubtitlesWithMedia, false)
+        let relevant = await trace.paths.filter { !$0.hasSuffix("/media/Users/current") }
+        XCTAssertEqual(relevant, ["GET \(inventory)", "GET \(inventory)", "GET \(catalog)", "GET \(inventory)",
+                                  "GET \(catalog)", "POST \(write)", "GET \(inventory)", "GET \(catalog)"])
+    }
+
+    func testLibrarySubtitleRulesRefuseMissingAndRetiredAdvertisementsBeforeWrite() async throws {
+        let perfect = try XCTUnwrap(AdministrationLibraryScanningField(rawValue: "RequirePerfectSubtitleMatch"))
+        for scenario in ["no offer", "malformed offer", "withdrawn", "renamed", "jellyfin", "music"] {
+            let emby = scenario != "jellyfin"
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let catalog = "/media/Libraries/AvailableOptions"
+            let admin = emby ? "/media/Users/current" : "/media/Users/Me"
+            let collection = scenario == "music" ? "music" : "musicvideos"
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: emby ? .emby : .jellyfin) { request in
+                let calls = await trace.record(request)
+                XCTAssertEqual(request.httpMethod, "GET", scenario)
+                switch request.url?.path {
+                case admin: return Self.adminPolicy
+                case inventory:
+                    let options: [String: Any] = ["PathInfos": [["Path": "/srv/options"]],
+                                                  "RequirePerfectSubtitleMatch": true, "SaveSubtitlesWithMedia": true]
+                    let item: [String: Any] = ["ItemId": "library", "Name": "Library", "CollectionType": collection,
+                                              "Locations": ["/srv/options"], "LibraryOptions": options]
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": [item], "TotalRecordCount": 1] as Any : [item])
+                case catalog:
+                    XCTAssertTrue(emby && collection == "musicvideos", scenario)
+                    let count = calls.filter { $0 == "GET \(catalog)" }.count
+                    if scenario == "no offer" || (scenario == "withdrawn" && count > 1) {
+                        return Data(#"{"SubtitleFetchers":[]}"#.utf8)
+                    }
+                    if scenario == "malformed offer" { return Data(#"{"SubtitleFetchers":[{"Name":null}]}"#.utf8) }
+                    let name = scenario == "renamed" && count > 1 ? "Another provider" : "Open Subtitles"
+                    return try JSONSerialization.data(withJSONObject: ["SubtitleFetchers": [["Name": name]]])
+                default:
+                    throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.managedLibraries()
+            let original = try await client.libraryScanningSettings(for: XCTUnwrap(libraries.first), isCurrent: { true })
+            do {
+                _ = try await client.saveLibraryScanningSettings([perfect: .bool(false)], from: original, isCurrent: { true })
+                XCTFail("The subtitle rule must not change for \(scenario).")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["withdrawn", "renamed"].contains(scenario), scenario)
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertFalse(["withdrawn", "renamed"].contains(scenario), scenario)
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") }, scenario)
+            if scenario == "jellyfin" || scenario == "music" {
+                XCTAssertFalse(calls.contains("GET \(catalog)"), scenario)
+            }
+        }
+    }
+
     func testLibrarySubtitleStorageOffersExactTypesAndExplicitBooleans() async throws {
         let scenarios: [(type: String?, storage: Any?, offered: Bool)] = [
             ("movies", false, true), ("tvshows", true, true), ("musicvideos", false, true), ("mixed", true, true),
@@ -4526,6 +4636,7 @@ final class ServerAdministrationTests: XCTestCase {
             let emby = provider == .emby
             let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
             let admin = emby ? "/media/Users/current" : "/media/Users/Me"
+            let catalog = "/media/Libraries/AvailableOptions"
             let write = "/media/Library/VirtualFolders/LibraryOptions"
             let trace = EncodingConfigurationTrace()
             let client = makeClient(kind: provider) { request in
@@ -4546,6 +4657,13 @@ final class ServerAdministrationTests: XCTestCase {
                 else { options["AllowEmbeddedSubtitles"] = "AllowImage" }
                 switch (request.httpMethod, request.url?.path) {
                 case ("GET", admin): return Self.adminPolicy
+                case ("GET", catalog) where emby:
+                    let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+                    XCTAssertEqual(Set(query), [URLQueryItem(name: "LibraryContentType", value: "movies"),
+                                                URLQueryItem(name: "IsNewLibrary", value: "false")])
+                    XCTAssertEqual(query.count, 2)
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    return Data(#"{"SubtitleFetchers":[]}"#.utf8)
                 case ("GET", inventory):
                     let rows: [[String: Any]] = [
                         ["ItemId": "exact-movies", "Name": "Movies", "CollectionType": "movies",
@@ -4573,7 +4691,9 @@ final class ServerAdministrationTests: XCTestCase {
                 return XCTFail("Subtitle storage roundtrip failed for \(provider) after \(calls): \(error)")
             }
             let calls = await trace.paths.filter { !$0.hasSuffix(admin) }
-            XCTAssertEqual(calls, ["GET \(inventory)", "GET \(inventory)", "GET \(inventory)", "POST \(write)", "GET \(inventory)"])
+            let optionalRuleCatalog = emby ? ["GET \(catalog)"] : []
+            XCTAssertEqual(calls, ["GET \(inventory)", "GET \(inventory)"] + optionalRuleCatalog
+                           + ["GET \(inventory)", "POST \(write)", "GET \(inventory)"] + optionalRuleCatalog)
         }
     }
 
