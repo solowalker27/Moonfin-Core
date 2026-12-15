@@ -140,6 +140,11 @@ struct PlaybackQueue {
         request.requiredPlexNextUpFile = plexNextUpPlayback?.file
         request.requiredPlexNextUpAudio = request.maxStreamingBitrate != nil ? plexNextUpPlayback?.tracks?.audio : nil
         request.requiredPlexNextUpSubtitleOff = request.maxStreamingBitrate != nil && plexNextUpPlayback?.tracks?.subtitle == .off
+        if request.maxStreamingBitrate != nil, case let .track(identity) = plexNextUpPlayback?.tracks?.subtitle, !identity.isForced {
+            request.requiredPlexNextUpSidecar = identity
+        } else {
+            request.requiredPlexNextUpSidecar = nil
+        }
         return request
     }
 

@@ -33,6 +33,7 @@ struct PlaybackRequest: Identifiable {
     var requiredPlexNextUpFile: PlexDirectEpisodeFile? = nil
     var requiredPlexNextUpAudio: PlaybackEpisodeTrackIdentity? = nil
     var requiredPlexNextUpSubtitleOff = false
+    var requiredPlexNextUpSidecar: PlaybackEpisodeTrackIdentity?
 
     var id: String { (serverURL?.absoluteString ?? "") + "#" + itemID }
 

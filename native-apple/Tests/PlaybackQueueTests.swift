@@ -204,6 +204,17 @@ final class PlaybackQueueTests: XCTestCase {
         XCTAssertTrue(cappedQueue.finish(playbackID: cappedQueue.playbackID))
         var dismissed = cappedQueue
         dismissed.dismissNextUp()
+        let named = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "ja", title: "Japanese"))
+        var cappedNamedQueue = cappedQueue
+        let namedTracks = PlaybackEpisodeTrackSelection(audio: audio, subtitle: .track(named))
+        XCTAssertFalse(dismissed.advance(cappedOffer, requiring: candidate, carryingPlexTracks: namedTracks))
+        XCTAssertNil(dismissed.current.requiredPlexNextUpSidecar)
+        XCTAssertTrue(cappedNamedQueue.advance(cappedOffer, requiring: candidate, carryingPlexTracks: namedTracks))
+        XCTAssertEqual(cappedNamedQueue.current.requiredPlexNextUpSidecar, named)
+        XCTAssertFalse(cappedNamedQueue.current.requiredPlexNextUpSubtitleOff)
+        XCTAssertEqual(cappedNamedQueue.current.requiredPlexNextUpAudio, audio)
+        cappedNamedQueue.restartCurrent()
+        XCTAssertNil(cappedNamedQueue.current.requiredPlexNextUpSidecar)
         let tracks = PlaybackEpisodeTrackSelection(audio: audio, subtitle: .off)
         XCTAssertFalse(dismissed.advance(cappedOffer, requiring: candidate, carryingPlexTracks: tracks))
         XCTAssertNil(dismissed.current.requiredPlexNextUpAudio)

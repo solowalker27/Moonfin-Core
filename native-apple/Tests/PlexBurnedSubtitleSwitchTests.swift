@@ -404,6 +404,59 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
         XCTAssertEqual(calls.last?.query["subtitles"], "burn")
     }
 
+    func testCappedPlexNextUpLocallyMatchesTheFullNamedSRTWithoutWritingSubtitlePreferences() async throws {
+        for audioLanguage in [nil, "ja"] {
+            let fixture = HLSAudioFixture(.applied, capped: true, nextUp: true, subtitleDecision: "ignore", namedSidecar: .unique)
+            let client = makeHLSAudioClient(fixture)
+            var request = try cappedAudioNextUpRequest(language: audioLanguage)
+            request.requiredPlexNextUpSidecar = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "ja", title: "Japanese"))
+            let successor = try await client.resolve(request, forceTranscoding: true)
+            XCTAssertEqual(successor.nextUpPlexExternalSubtitle?.plexSource?.path, "/library/streams/120")
+            XCTAssertEqual(successor.preferredExternalSubtitle, 3)
+            XCTAssertEqual(successor.plexPart?.selectedAudioID, audioLanguage == nil ? 81 : 82)
+            XCTAssertTrue(successor.allowsCappedPlexSubtitleOff)
+            XCTAssertEqual(successor.verifiedPlexNextUpBitrate, 4_000_000)
+            let calls = await fixture.calls
+            XCTAssertEqual(calls.map(\.method), audioLanguage == nil ? ["GET", "GET"] : ["GET", "PUT", "GET", "GET"])
+            let writes = calls.filter { $0.method == "PUT" }
+            if let write = writes.first {
+                XCTAssertEqual(write.query, ["audioStreamID": "82", "allParts": "0"])
+            }
+            XCTAssertTrue(calls.allSatisfy(\.authenticated))
+            XCTAssertEqual(Self.query(successor.url)["subtitles"], "none")
+            XCTAssertNil(Self.query(successor.url)["subtitleStreamID"])
+        }
+    }
+
+    func testCappedPlexNextUpNamedSRTKeepsTheSavedCaptionWhenItsLocalDeliveryIsUnproven() async throws {
+        for (sidecar, decision) in [(HLSAudioFixture.NamedSidecar.ambiguous, "ignore"), (.forcedOnly, "ignore"),
+                                    (.remote, "ignore"), (.unique, "burn"), (.unique, "copy")] {
+            let fixture = HLSAudioFixture(.applied, capped: true, nextUp: true, subtitleDecision: decision, namedSidecar: sidecar)
+            let client = makeHLSAudioClient(fixture)
+            var request = try cappedAudioNextUpRequest(language: nil)
+            request.requiredPlexNextUpSidecar = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "ja", title: "Japanese"))
+            let successor = try await client.resolve(request, forceTranscoding: true)
+            XCTAssertNil(successor.nextUpPlexExternalSubtitle)
+            XCTAssertEqual(successor.preferredExternalSubtitle, 3)
+            let calls = await fixture.calls
+            XCTAssertEqual(calls.map(\.method), ["GET", "GET"])
+            XCTAssertTrue(calls.allSatisfy(\.authenticated))
+        }
+    }
+
+    func testCappedPlexNextUpNamedSRTRequiresTheExactAuthorizedScopeBeforeReadingMetadata() async throws {
+        let fixture = HLSAudioFixture(.applied, capped: true, nextUp: true, subtitleDecision: "ignore", namedSidecar: .unique)
+        var request = try cappedAudioNextUpRequest(language: nil)
+        request.requiredPlexNextUpSidecar = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "ja", title: "Japanese"))
+        request.deviceID = "different-device"
+        do {
+            _ = try await makeHLSAudioClient(fixture).resolve(request, forceTranscoding: true)
+            XCTFail("Carried viewing preferences are scoped to the authorized Plex playback device.")
+        } catch is PlaybackFailure { }
+        let calls = await fixture.calls
+        XCTAssertTrue(calls.isEmpty)
+    }
+
     private func cappedAudioNextUpRequest(language: String?) throws -> PlaybackRequest {
         var request = cappedAudioRequest()
         request.accountID = "fixture-account"
@@ -958,18 +1011,22 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
         private let capped: Bool
         private let nextUp: Bool
         private let subtitleDecision: String?
+        enum NamedSidecar { case unique, ambiguous, forcedOnly, remote }
+
         private let compatibleSidecar: Bool
+        private let namedSidecar: NamedSidecar?
         private var selectionApplied: Bool
         private var missesReadback: Bool
         private(set) var calls: [Fixture.Call] = []
 
         init(_ mode: Mode, capped: Bool = false, nextUp: Bool = false, subtitleDecision: String? = nil,
-             compatibleSidecar: Bool = true) {
+             compatibleSidecar: Bool = true, namedSidecar: NamedSidecar? = nil) {
             self.mode = mode
             self.capped = capped
             self.nextUp = nextUp
             self.subtitleDecision = subtitleDecision
             self.compatibleSidecar = compatibleSidecar
+            self.namedSidecar = namedSidecar
             selectionApplied = mode == .alreadySelected && !capped
             missesReadback = mode == .unconfirmed
         }
@@ -999,6 +1056,23 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
                 if nextUp {
                     original = original.replacingOccurrences(of: "\"type\":\"movie\"",
                                                               with: "\"type\":\"episode\",\"grandparentRatingKey\":\"series\"")
+                }
+                if let namedSidecar {
+                    let named = "{\"streamType\":3,\"index\":13,\"id\":120,\"key\":\"/library/streams/120\",\"codec\":\"srt\",\"languageCode\":\"jpn\",\"displayTitle\":\"Japanese\"}"
+                    var candidates = ["""
+                    {"streamType":3,"index":12,"id":119,"key":"/library/streams/119","codec":"srt","languageCode":"jpn","displayTitle":"Japanese","forced":true}
+                    """]
+                    switch namedSidecar {
+                    case .unique: candidates.append(named)
+                    case .ambiguous:
+                        candidates += [named, named.replacingOccurrences(of: "120", with: "121")
+                            .replacingOccurrences(of: "\"index\":13", with: "\"index\":14")]
+                    case .forcedOnly: break
+                    case .remote:
+                        candidates.append(named.replacingOccurrences(of: "/library/streams/120", with: "https://other.example/library/streams/120"))
+                    }
+                    original = original.replacingOccurrences(of: "{\"streamType\":3,\"index\":3,\"id\":71",
+                        with: candidates.joined(separator: ",") + ",{\"streamType\":3,\"index\":3,\"id\":71")
                 }
                 let savedAudio = selectionApplied ? 82 : 81
                 let active = original.replacingOccurrences(of: "\"id\":\(savedAudio),\"languageCode\"",

@@ -19,6 +19,7 @@ struct PlaybackServer {
         var encoderSessionID: String?
         var verifiedPlexNextUpBitrate: Int?
         var allowsCappedPlexSubtitleOff = false
+        var nextUpPlexExternalSubtitle: PlaybackSubtitleTrack?
         var usesServerEncoder = false
         var allowsLegacyVideoFallback = false
 

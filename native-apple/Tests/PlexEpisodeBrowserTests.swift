@@ -175,6 +175,7 @@ final class PlexEpisodeBrowserTests: XCTestCase {
                           "MOONFIN_STOCK_PLEX_NEXT_UP_CAPPED_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_CAPPED_RELEASE_REJECTED_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_AUDIO_SWITCH_URL", "MOONFIN_STOCK_PLEX_CAPPED_AUDIO_SWITCH_REJECTED_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AUDIO_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AMBIGUOUS_AUDIO_URL",
+                          "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_NAMED_SRT_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AMBIGUOUS_SRT_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AUDIO_RELEASE_REJECTED_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AUDIO_PREFERENCE_REJECTED_URL"]
         let name = candidates.first { ProcessInfo.processInfo.environment[$0] != nil } ?? "MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL"
@@ -393,6 +394,61 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         await player.stopAndWaitForReporting()
         XCTAssertTrue(player.player.appliesMediaSelectionCriteriaAutomatically)
     }
+
+    #if os(iOS)
+    func testStockPlexCappedAudioReplacementRetainsAnAlreadySelectedNamedSRT() async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_NAMED_SRT_URL")
+        let stock = try await stockAudioReceipt(at: address)
+        let original = try XCTUnwrap(stock.episodes.first)
+        let chosen = try XCTUnwrap(original.alternates?.first { !$0.forced })
+        let chosenCue = try XCTUnwrap(chosen.cue)
+        let resume = Int64(try XCTUnwrap(original.bookmark)) * 10_000
+        let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")
+        let page = try await MediaServer(session: viewer).page(.detail(original.id))
+        var request = try playback(XCTUnwrap(page.items.first), account: viewer, resumeTicks: resume)
+        request.maxStreamingBitrate = 4_000_000
+        let player = NativePlayerSession(request: request)
+        defer { player.stop() }
+        player.player.appliesMediaSelectionCriteriaAutomatically = true
+        await player.start()
+        try await wait("The capped episode did not deliver its saved cue at the bookmark.") {
+            player.navigationPosition > Double(resume) / 10_000_000 && player.subtitleText == original.cue
+        }
+
+        let track = try XCTUnwrap(player.externalSubtitleTracks.first { $0.plexSource?.path == chosen.route })
+        player.selectExternalSubtitle(track.id, explicitly: true)
+        try await wait("The original full sidecar should render before changing audio.") { player.subtitleText == chosenCue }
+        let originalItem = try XCTUnwrap(player.player.currentItem)
+        let position = player.navigationPosition
+        let before = try XCTUnwrap(player.selectedCappedPlexAudio)
+        let alternate = try XCTUnwrap(player.cappedPlexAudioChoices.first { $0.id != before })
+        await player.switchCappedPlexAudio(alternate.id)
+        try await wait("The replacement encoder must retain the already selected full sidecar.") {
+            player.player.currentItem !== originalItem && player.subtitleText == chosenCue && player.selectedEmbeddedSubtitle == nil
+        }
+        XCTAssertEqual(player.selectedCappedPlexAudio, alternate.id)
+        XCTAssertEqual(player.navigationPosition, position, accuracy: 2)
+        let replacement = try XCTUnwrap(player.player.currentItem)
+        if let group = try await replacement.asset.loadMediaSelectionGroup(for: .legible) {
+            XCTAssertNil(replacement.currentMediaSelection.selectedMediaOption(in: group))
+        }
+        XCTAssertNil(player.selectedEmbeddedSubtitle)
+        XCTAssertFalse(player.player.appliesMediaSelectionCriteriaAutomatically)
+        let events = try await stockAudioReceipt(at: address).events
+        XCTAssertEqual(events.filter { $0.event == "caption" && $0.item == chosen.route }.count, 2)
+        XCTAssertEqual(events.filter { $0.event == "preference-write" }.map(\.item), [original.part])
+        XCTAssertFalse(events.contains { $0.event == "unexpected-preference-write" })
+        for barrier in ["fixture/next-up-release-stop", "fixture/next-up-release-encoder"] {
+            var release = URLRequest(url: address.appending(path: barrier))
+            release.httpMethod = "POST"
+            PlexLinkClient.configure(&release, deviceID: viewer.deviceID, token: viewer.token)
+            let (_, receipt) = try await URLSession.shared.data(for: release)
+            XCTAssertEqual((receipt as? HTTPURLResponse)?.statusCode, 204)
+        }
+        await player.stopAndWaitForReporting()
+        XCTAssertTrue(player.player.appliesMediaSelectionCriteriaAutomatically)
+    }
+    #endif
 
     func testStockPlexNextUpKeepsPrimarySubtitlesOffAndDecodesTheChosenAudio() async throws {
         try await verifyStockNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_NEXT_UP_SUBTITLE_OFF_URL", selectsJapanese: true,

@@ -795,6 +795,16 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
                                              carriesAudio: true, carriesSubtitleOff: true)
     }
 
+    func testStockPlexCappedNextUpRendersTheNamedSRTAndPreservesTheSavedCaptionForReopen() async throws {
+        try await verifyStockCappedNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_NAMED_SRT_URL",
+                                             carriesAudio: true, namedSubtitle: .chosen)
+    }
+
+    func testStockPlexCappedNextUpUsesTheSavedSRTWhenNamedFullCaptionsAreAmbiguous() async throws {
+        try await verifyStockCappedNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AMBIGUOUS_SRT_URL",
+                                             carriesAudio: true, namedSubtitle: .ambiguous)
+    }
+
     func testStockPlexCappedNextUpAmbiguousAudioKeepsTheSavedAudioAndCaption() async throws {
         try await verifyStockCappedNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AMBIGUOUS_AUDIO_URL")
     }
@@ -809,7 +819,12 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
                                              rejectsPreference: true)
     }
 
+    private enum StockCappedNextUpNamedSubtitle {
+        case chosen, ambiguous
+    }
+
     private func verifyStockCappedNextUpAudio(fixture name: String, carriesAudio: Bool = false, carriesSubtitleOff: Bool = false,
+                                            namedSubtitle: StockCappedNextUpNamedSubtitle? = nil,
                                             rejectsRelease: Bool = false, rejectsPreference: Bool = false) async throws {
         let address = try fixture(name)
         let (app, first, next) = try await startStockPlexNextUp(at: address, maximumBitrate: 4_000_000) { [self] app, first in
@@ -831,6 +846,16 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             if carriesSubtitleOff {
                 expectValue("Off", on: subtitles)
                 XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists)
+            }
+            if namedSubtitle != nil {
+                let saved = try XCTUnwrap(first.cue)
+                expectCaption(saved, in: app)
+                try await expectNativeCaption(saved)
+                let named = try XCTUnwrap(first.alternates?.first { !$0.forced })
+                let cue = try XCTUnwrap(named.cue)
+                chooseNativeCaption(named.title, on: subtitles, in: app)
+                expectCaption(cue, in: app)
+                try await expectNativeCaption(cue)
             }
             chooseStockPlexSpeed("1.5×", in: app)
         }
@@ -912,10 +937,37 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             if !subtitles.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60)).tap() }
             expectValue("Off", on: subtitles)
             XCTAssertFalse(progressing.contains { $0.event == "caption" && $0.item == next.caption })
+        } else if namedSubtitle == .chosen {
+            let full = try XCTUnwrap(next.alternates?.filter { !$0.forced })
+            let forcedCaptions = try XCTUnwrap(next.alternates?.filter(\.forced))
+            XCTAssertEqual(full.count, 1)
+            XCTAssertEqual(forcedCaptions.count, 1)
+            let named = try XCTUnwrap(full.first)
+            let forced = try XCTUnwrap(forcedCaptions.first)
+            let previous = try XCTUnwrap(first.alternates?.first { !$0.forced })
+            XCTAssertEqual(named.title, previous.title)
+            XCTAssertNotEqual(named.route, previous.route)
+            let chosenCue = try XCTUnwrap(named.cue)
+            expectCaption(chosenCue, in: app)
+            try await expectNativeCaption(chosenCue)
+            expectValue(named.title, on: app.buttons["playback.externalSubtitles"])
+            let requests = try await stockNextUpState(at: address)
+            XCTAssertTrue(requests.contains { $0.event == "caption" && $0.item == named.route })
+            XCTAssertFalse(requests.contains { $0.event == "caption" && ($0.item == next.caption || $0.item == forced.route) })
         } else {
             XCTAssertTrue(started.contains { $0.event == "caption" && $0.item == next.caption })
             expectCaption(cue, in: app)
             try await expectNativeCaption(cue)
+            if namedSubtitle == .ambiguous {
+                let alternates = try XCTUnwrap(next.alternates)
+                let full = alternates.filter { !$0.forced }
+                XCTAssertEqual(full.count, 2)
+                XCTAssertEqual(Set(full.map(\.title)).count, 1)
+                XCTAssertEqual(alternates.filter(\.forced).count, 1)
+                let requestRoutes = Set(alternates.map(\.route))
+                let latest = try await stockNextUpState(at: address)
+                XCTAssertFalse(latest.contains { $0.event == "caption" && requestRoutes.contains($0.item) })
+            }
         }
         XCTAssertFalse(started.contains { $0.event == "unexpected-preference-write" })
 
@@ -932,7 +984,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             XCTAssertLessThan(write, readback)
             XCTAssertLessThan(readback, decision)
         }
-        if carriesSubtitleOff {
+        if carriesSubtitleOff || namedSubtitle == .chosen {
             let successorSession = try XCTUnwrap(plays.first?.session)
             tap(app.revealPlayerCloseControl())
             let beforeReopen = try await stockNextUpState(at: address) { events in
