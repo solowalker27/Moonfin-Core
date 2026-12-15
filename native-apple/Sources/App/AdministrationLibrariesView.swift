@@ -198,6 +198,17 @@ private struct AdministrationLibraryDetail: View {
                     }
                     .disabled(library.serverID == nil || busy || !isCurrent())
                     .accessibilityIdentifier("admin.library.scanning")
+
+                    NavigationLink {
+                        AdministrationLibraryMetadataView(client: client, library: library, isCurrent: isCurrent) { updated in
+                            library = updated
+                            foldersChanged(updated)
+                        }
+                    } label: {
+                        Label("Library Metadata", systemImage: "text.bubble")
+                    }
+                    .disabled(library.serverID == nil || busy || !isCurrent())
+                    .accessibilityIdentifier("admin.library.metadata")
                 }
                 Button("Scan Library", systemImage: "arrow.clockwise") { scanning = true }
                     .disabled(library.serverID == nil || busy)
@@ -541,6 +552,167 @@ private struct AdministrationLibraryScanningView: View {
             defer { saving = nil }
             do {
                 let confirmed = try await client.saveLibraryScanningSettings(changes, from: original, isCurrent: isCurrent)
+                guard !Task.isCancelled, isCurrent() else { return }
+                present(confirmed)
+                updated(confirmed.library)
+                saved = true
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                issue = Issue(error)
+            }
+        }
+    }
+}
+
+private struct AdministrationLibraryMetadataView: View {
+    private typealias Field = AdministrationLibraryMetadataField
+
+    private enum Issue {
+        case permission, changed, unconfirmed, unavailable, failed
+
+        init(_ error: any Error) {
+            if administrationLiveTVAccessDenied(error) { self = .permission }
+            else if case AdministrationConfigurationError.changed = error { self = .changed }
+            else if case AdministrationLibraryError.libraryChanged = error { self = .changed }
+            else if case AdministrationLibraryError.metadataOptionsUnconfirmed = error { self = .unconfirmed }
+            else if case AdministrationConfigurationError.unsupported = error { self = .unavailable }
+            else { self = .failed }
+        }
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .permission: "Administrator Access Required"
+            case .changed: "Library Metadata Settings Changed on the Server"
+            case .unconfirmed: "The server did not confirm the library metadata settings."
+            case .unavailable: "Library Metadata Settings Are Unavailable"
+            case .failed: "Couldn’t Load Library Metadata Settings"
+            }
+        }
+    }
+
+    let client: ServerAdministrationClient
+    let library: AdministrationLibrary
+    let isCurrent: ServerAdministrationClient.CurrentScope
+    let updated: (AdministrationLibrary) -> Void
+
+    @State private var original: AdministrationLibraryMetadataSettings?
+    @State private var selection: [Field: String] = [:]
+    @State private var saved = false
+    @State private var issue: Issue?
+    @State private var revision = 0
+    @State private var saving: Task<Void, Never>?
+
+    private var edits: [Field: String] {
+        guard let original else { return [:] }
+        return selection.filter { field, value in
+            guard let stored = original.text(field) else { return false }
+            return !stored.utf8.elementsEqual(value.utf8)
+        }
+    }
+
+    var body: some View {
+        Form {
+            if !isCurrent() {
+                Label("Administrator Access Required", systemImage: "lock")
+            } else {
+                if let issue {
+                    Section {
+                        Label(issue.title, systemImage: issue == .permission ? "lock" : "exclamationmark.triangle")
+                        if issue != .permission {
+                            Button("Reload Settings") { revision += 1 }
+                        }
+                    }
+                }
+                if saved && edits.isEmpty { Label("Library Metadata Settings Saved", systemImage: "checkmark.circle") }
+                if let original, issue != .permission {
+                    Section {
+                        picker(.language, title: LocalizedStringResource("Preferred metadata language"), identifier: "admin.library.metadata.language", original)
+                        picker(.country, title: LocalizedStringResource("Metadata country code"), identifier: "admin.library.metadata.country", original)
+                    }
+                    .disabled(saving != nil || issue != nil)
+
+                    if !edits.isEmpty {
+                        Button("Discard Changes", role: .destructive) { present(original) }
+                            .accessibilityIdentifier("admin.library.metadata.discard")
+                            .disabled(saving != nil || issue != nil)
+                    }
+                } else if issue == nil {
+                    ProgressView("Loading Settings…")
+                }
+            }
+        }
+        .navigationTitle("Library Metadata")
+        .toolbar {
+            if original != nil, isCurrent(), issue != .permission {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: save)
+                        .accessibilityIdentifier("admin.library.metadata.save")
+                        .disabled(saving != nil || issue != nil || edits.isEmpty)
+                }
+            }
+        }
+        .task(id: revision) { await load() }
+        .onDisappear { saving?.cancel() }
+    }
+
+    @ViewBuilder private func picker(_ field: Field, title: LocalizedStringResource, identifier: String,
+                                     _ settings: AdministrationLibraryMetadataSettings) -> some View {
+        if let stored = settings.text(field) {
+            let options = settings.choices[field, default: []]
+            let binding = Binding(get: { selection[field, default: stored] }, set: { selection[field] = $0 })
+            Picker(selection: binding) {
+                Text("Default").tag("")
+                ForEach(options) { Text($0.title).tag($0.code) }
+                if !stored.isEmpty, !options.contains(where: { $0.code == stored }) {
+                    Text(stored).tag(stored)
+                }
+            } label: {
+                Text(title)
+            }
+            #if os(iOS)
+            .pickerStyle(.menu)
+            #endif
+            .accessibilityIdentifier(identifier)
+        }
+    }
+
+    private func present(_ settings: AdministrationLibraryMetadataSettings) {
+        original = settings
+        selection = [:]
+        saved = false
+    }
+
+    private func load() async {
+        guard isCurrent() else { return }
+        issue = nil
+        original = nil
+        saved = false
+        do {
+            let loaded = try await client.libraryMetadataSettings(for: library, isCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent() else { return }
+            guard Field.allCases.contains(where: { loaded.text($0) != nil }) else {
+                throw AdministrationConfigurationError.unsupported
+            }
+            present(loaded)
+            updated(loaded.library)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, isCurrent() else { return }
+            issue = Issue(error)
+        }
+    }
+
+    private func save() {
+        let changes = edits
+        guard let original, isCurrent(), saving == nil, issue == nil, !changes.isEmpty else { return }
+        saved = false
+        saving = Task {
+            defer { saving = nil }
+            do {
+                let confirmed = try await client.saveLibraryMetadataSettings(changes, from: original, isCurrent: isCurrent)
                 guard !Task.isCancelled, isCurrent() else { return }
                 present(confirmed)
                 updated(confirmed.library)

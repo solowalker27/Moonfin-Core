@@ -21,6 +21,7 @@ TRANSLATION_KEYS = {
     "Remove Folder": "adminRemovePath",
     "Remove Server Folder": "adminRemovePath",
     "No server folders configured": "adminNoMediaPaths",
+    "Library Metadata": "adminMetadataSettings",
     "Create Group": "chatCreate",
     "New Group": "chatNewGroup",
     "Start Fresh": "startOver",

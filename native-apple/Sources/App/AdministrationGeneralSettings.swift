@@ -65,10 +65,8 @@ extension ServerAdministrationClient {
         let fields = try await generalFields(in: values, isCurrent: isCurrent)
         let configuration = try AdministrationGeneralConfiguration(accountID: currentAccountID, fields: fields, values: values)
         async let display = generalOptions("Options", codeKeys: ["Value"], titleKeys: ["Name", "Value"], isCurrent: isCurrent)
-        async let languages = generalOptions("Cultures", codeKeys: ["TwoLetterISOLanguageName", "ThreeLetterISOLanguageName"],
-                                             titleKeys: ["DisplayName", "Name"], isCurrent: isCurrent)
-        async let countries = generalOptions("Countries", codeKeys: ["TwoLetterISORegionName", "Name"],
-                                             titleKeys: ["DisplayName", "Name"], isCurrent: isCurrent)
+        async let languages = metadataLanguageOptions(isCurrent: isCurrent)
+        async let countries = metadataCountryOptions(isCurrent: isCurrent)
         let (displayChoices, languageChoices, countryChoices) = try await (display, languages, countries)
         guard !Task.isCancelled, await isCurrent() else { throw CancellationError() }
         return AdministrationGeneralSettings(configuration: configuration,
@@ -108,9 +106,19 @@ extension ServerAdministrationClient {
         return fields
     }
 
-    private func generalOptions(_ section: String, codeKeys: [String], titleKeys: [String],
-                                isCurrent: @escaping CurrentScope) async throws -> [AdministrationGeneralOption] {
-        guard let data = try await optionalGeneralData(["Localization", section], isCurrent: isCurrent),
+    func metadataLanguageOptions(isCurrent: @escaping CurrentScope, cacheControl: String? = nil) async throws -> [AdministrationGeneralOption] {
+        try await generalOptions("Cultures", codeKeys: ["TwoLetterISOLanguageName", "ThreeLetterISOLanguageName"],
+                                 titleKeys: ["DisplayName", "Name"], isCurrent: isCurrent, cacheControl: cacheControl)
+    }
+
+    func metadataCountryOptions(isCurrent: @escaping CurrentScope, cacheControl: String? = nil) async throws -> [AdministrationGeneralOption] {
+        try await generalOptions("Countries", codeKeys: ["TwoLetterISORegionName", "Name"],
+                                 titleKeys: ["DisplayName", "Name"], isCurrent: isCurrent, cacheControl: cacheControl)
+    }
+
+    private func generalOptions(_ section: String, codeKeys: [String], titleKeys: [String], isCurrent: @escaping CurrentScope,
+                                cacheControl: String? = nil) async throws -> [AdministrationGeneralOption] {
+        guard let data = try await optionalGeneralData(["Localization", section], isCurrent: isCurrent, cacheControl: cacheControl),
               let entries = try? JSONSerialization.jsonObject(with: data) as? [Any] else { return [] }
         var used: Set<String> = []
         return entries.compactMap { entry in
@@ -122,9 +130,9 @@ extension ServerAdministrationClient {
         }
     }
 
-    private func optionalGeneralData(_ path: [String], isCurrent: @escaping CurrentScope) async throws -> Data? {
+    private func optionalGeneralData(_ path: [String], isCurrent: @escaping CurrentScope, cacheControl: String? = nil) async throws -> Data? {
         do {
-            return try await administrationRequest(path: path, isCurrent: isCurrent)
+            return try await administrationRequest(path: path, isCurrent: isCurrent, cacheControl: cacheControl)
         } catch MediaServerError.http(let status) where status == 401 || status == 403 {
             throw MediaServerError.http(status)
         } catch is CancellationError {

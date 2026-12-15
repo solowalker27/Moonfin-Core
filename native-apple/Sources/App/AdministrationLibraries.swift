@@ -32,6 +32,35 @@ struct AdministrationLibraryScanningSettings: Sendable {
     }
 }
 
+enum AdministrationLibraryMetadataField: String, CaseIterable, Sendable {
+    case language = "PreferredMetadataLanguage"
+    case country = "MetadataCountryCode"
+}
+
+struct AdministrationLibraryMetadataSettings: Sendable {
+    let library: AdministrationLibrary
+    let choices: [AdministrationLibraryMetadataField: [AdministrationGeneralOption]]
+    fileprivate let accountID: String
+    fileprivate let fields: [AdministrationLibraryMetadataField: Data]
+
+    fileprivate init(_ library: AdministrationLibrary, accountID: String, options: [String: Any],
+                     choices: [AdministrationLibraryMetadataField: [AdministrationGeneralOption]]) throws {
+        self.library = library
+        self.accountID = accountID
+        self.choices = choices
+        fields = try AdministrationConfigurationDocument.fragments(AdministrationLibraryMetadataField.allCases, in: options)
+    }
+
+    func text(_ field: AdministrationLibraryMetadataField) -> String? {
+        guard let fragment = fields[field], fragment != Data("null".utf8) else { return "" }
+        return try? JSONDecoder().decode(String.self, from: fragment)
+    }
+
+    fileprivate func advertised(_ code: String, for field: AdministrationLibraryMetadataField) -> Bool {
+        choices[field, default: []].contains { $0.code.utf8.elementsEqual(code.utf8) }
+    }
+}
+
 extension ServerAdministrationClient {
     private var managedLibraryRoute: [String] {
         isEmby ? ["Library", "VirtualFolders", "Query"] : ["Library", "VirtualFolders"]
@@ -153,7 +182,7 @@ extension ServerAdministrationClient {
 
     func libraryScanningSettings(for library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
         -> AdministrationLibraryScanningSettings {
-        let document = try await readLibraryScanningDocument(for: library, isCurrent: isCurrent)
+        let document = try await readLibraryOptionsDocument(for: library, isCurrent: isCurrent)
         return try AdministrationLibraryScanningSettings(document.library, accountID: currentAccountID, options: document.options)
     }
 
@@ -175,23 +204,13 @@ extension ServerAdministrationClient {
         }) else { throw AdministrationConfigurationError.unsupported }
         guard !edits.isEmpty else { return previous }
 
-        let current = try await readLibraryScanningDocument(for: previous.library, isCurrent: isCurrent)
-        guard let id = current.library.serverID else { throw AdministrationLibraryError.libraryChanged }
+        let current = try await readLibraryOptionsDocument(for: previous.library, isCurrent: isCurrent)
         var merged = current.options
         guard try AdministrationConfigurationDocument.merge(edits, baseline: previous.fields, into: &merged) else {
             return try AdministrationLibraryScanningSettings(current.library, accountID: currentAccountID, options: current.options)
         }
         let requested = try AdministrationConfigurationDocument.fragments(Array(edits.keys), in: merged)
-        let body = try JSONSerialization.data(withJSONObject: ["Id": id, "LibraryOptions": merged])
-        do {
-            _ = try await administrationRequest(path: ["Library", "VirtualFolders", "LibraryOptions"], method: "POST", body: body,
-                                                 contentType: "application/json", isCurrent: isCurrent, cacheControl: "no-store")
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            if administrationLiveTVAccessDenied(error) { throw error }
-            // The server may have saved the options before losing its response.
-        }
+        try await submitLibraryOptions(merged, for: current.library, isCurrent: isCurrent)
         do {
             let confirmed = try await libraryScanningSettings(for: current.library, isCurrent: isCurrent)
             guard requested.allSatisfy({ confirmed.fields[$0.key] == $0.value }) else {
@@ -206,7 +225,88 @@ extension ServerAdministrationClient {
         }
     }
 
-    private func readLibraryScanningDocument(for library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
+    func libraryMetadataSettings(for library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
+        -> AdministrationLibraryMetadataSettings {
+        let document = try await readLibraryOptionsDocument(for: library, isCurrent: isCurrent)
+        async let languages = libraryMetadataChoices(for: .language, isCurrent: isCurrent)
+        async let countries = libraryMetadataChoices(for: .country, isCurrent: isCurrent)
+        let (languageChoices, countryChoices) = try await (languages, countries)
+        guard !Task.isCancelled, await isCurrent() else { throw CancellationError() }
+        return try AdministrationLibraryMetadataSettings(document.library, accountID: currentAccountID, options: document.options,
+                                                         choices: [.language: languageChoices, .country: countryChoices])
+    }
+
+    func saveLibraryMetadataSettings(_ selections: [AdministrationLibraryMetadataField: String],
+                                     from previous: AdministrationLibraryMetadataSettings,
+                                     isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryMetadataSettings {
+        guard isEmby || providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
+        guard previous.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
+        var edits: [AdministrationLibraryMetadataField: AdministrationConfigurationEdit] = [:]
+        for (field, code) in selections {
+            guard let stored = previous.text(field) else { throw AdministrationConfigurationError.unsupported }
+            if stored.utf8.elementsEqual(code.utf8) { continue }
+            guard code.isEmpty || previous.advertised(code, for: field) else { throw AdministrationConfigurationError.unsupported }
+            edits[field] = .string(code)
+        }
+        guard !edits.isEmpty else { return previous }
+        var choices = previous.choices
+        for field in AdministrationLibraryMetadataField.allCases {
+            guard edits[field] != nil, let code = selections[field], !code.isEmpty else { continue }
+            let advertised = try await libraryMetadataChoices(for: field, isCurrent: isCurrent)
+            guard advertised.contains(where: { $0.code.utf8.elementsEqual(code.utf8) }) else {
+                throw AdministrationConfigurationError.changed
+            }
+            choices[field] = advertised
+        }
+
+        let current = try await readLibraryOptionsDocument(for: previous.library, isCurrent: isCurrent)
+        var merged = current.options
+        guard try AdministrationConfigurationDocument.merge(edits, baseline: previous.fields, into: &merged) else {
+            return try AdministrationLibraryMetadataSettings(current.library, accountID: currentAccountID, options: current.options,
+                                                             choices: choices)
+        }
+        let requested = try AdministrationConfigurationDocument.fragments(Array(edits.keys), in: merged)
+        try await submitLibraryOptions(merged, for: current.library, isCurrent: isCurrent)
+        do {
+            let document = try await readLibraryOptionsDocument(for: current.library, isCurrent: isCurrent)
+            let confirmed = try AdministrationLibraryMetadataSettings(document.library, accountID: currentAccountID, options: document.options,
+                                                                       choices: choices)
+            guard requested.allSatisfy({ confirmed.fields[$0.key] == $0.value }) else {
+                throw AdministrationLibraryError.metadataOptionsUnconfirmed
+            }
+            return confirmed
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if administrationLiveTVAccessDenied(error) { throw error }
+            throw AdministrationLibraryError.metadataOptionsUnconfirmed
+        }
+    }
+
+    private func libraryMetadataChoices(for field: AdministrationLibraryMetadataField,
+                                        isCurrent: @escaping CurrentScope) async throws -> [AdministrationGeneralOption] {
+        switch field {
+        case .language: try await metadataLanguageOptions(isCurrent: isCurrent, cacheControl: "no-store")
+        case .country: try await metadataCountryOptions(isCurrent: isCurrent, cacheControl: "no-store")
+        }
+    }
+
+    private func submitLibraryOptions(_ options: [String: Any], for library: AdministrationLibrary,
+                                      isCurrent: @escaping CurrentScope) async throws {
+        guard let id = library.serverID else { throw AdministrationLibraryError.libraryChanged }
+        let body = try JSONSerialization.data(withJSONObject: ["Id": id, "LibraryOptions": options])
+        do {
+            _ = try await administrationRequest(path: ["Library", "VirtualFolders", "LibraryOptions"], method: "POST", body: body,
+                                                 contentType: "application/json", isCurrent: isCurrent, cacheControl: "no-store")
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if administrationLiveTVAccessDenied(error) { throw error }
+            // Confirm the server state once if the save acknowledgement is lost.
+        }
+    }
+
+    private func readLibraryOptionsDocument(for library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
         -> (library: AdministrationLibrary, options: [String: Any]) {
         guard isEmby || providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
         guard let id = library.serverID, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -468,6 +568,7 @@ enum AdministrationLibraryError: LocalizedError {
     case folderAddUnconfirmed
     case folderRemovalUnconfirmed
     case scanningOptionsUnconfirmed
+    case metadataOptionsUnconfirmed
     case scanUnavailable
 
     var errorDescription: String? {
@@ -480,6 +581,7 @@ enum AdministrationLibraryError: LocalizedError {
         case .folderAddUnconfirmed: "The server did not confirm the folder addition. Refresh the folders before trying again."
         case .folderRemovalUnconfirmed: "The server did not confirm the folder removal. Refresh the folders before trying again."
         case .scanningOptionsUnconfirmed: "The server did not confirm the library scanning settings."
+        case .metadataOptionsUnconfirmed: "The server did not confirm the library metadata settings."
         case .scanUnavailable: "The server did not provide a library scan task."
         }
     }

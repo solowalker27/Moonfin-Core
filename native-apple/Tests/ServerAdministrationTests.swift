@@ -1713,6 +1713,201 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testLibraryMetadataChoicesPersistExactCodesAndAnAbsentPeerFieldAcrossScopedSaves() async throws {
+        for kind in [ServerKind.emby, .jellyfin] {
+            let emby = kind == .emby
+            let user = emby ? "/media/Users/current" : "/media/Users/Me"
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let write = "/media/Library/VirtualFolders/LibraryOptions"
+            let cultures = "/media/Localization/Cultures"
+            let countries = "/media/Localization/Countries"
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: kind) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                let writes = calls.filter { $0 == "POST \(write)" }.count
+                let paths: [[String: Any]] = reads > 2
+                    ? [["Path": "/srv/films", "NetworkPath": "/latest"], ["Path": "/srv/new, folder", "Future": ["a": 1]]]
+                    : [["Path": "/srv/films", "NetworkPath": "/initial"]]
+                let locations = paths.compactMap { $0["Path"] as? String }
+                var options: [String: Any] = ["PathInfos": paths, "Future": ["raw": [NSNull(), true, "value"]],
+                                              "AutomaticRefreshIntervalDays": 17]
+                if writes > 0 { options["MetadataCountryCode"] = "CA" }
+                if writes > 1 { options["PreferredMetadataLanguage"] = "jpn" }
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", user): return Self.adminPolicy
+                case ("GET", cultures), ("GET", countries):
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    XCTAssertNil(request.url?.query)
+                    if request.url?.path == cultures {
+                        // The preferred short code wins. A missing short code uses Flutter's three-letter fallback.
+                        return Data(#"[{"TwoLetterISOLanguageName":"fr","ThreeLetterISOLanguageName":"fre","DisplayName":"French","Name":"Other"},{"TwoLetterISOLanguageName":"fr","Name":"Duplicate"},{"ThreeLetterISOLanguageName":"jpn","Name":"Japanese"},{"TwoLetterISOLanguageName":"","ThreeLetterISOLanguageName":"zzq","Name":"Ignore"},false]"#.utf8)
+                    }
+                    return Data(#"[{"TwoLetterISORegionName":"CA","DisplayName":"Canada","Name":"Canada name"},{"Name":"AU","DisplayName":"Australia"},{"Name":"CA","DisplayName":"Duplicate"}]"#.utf8)
+                case ("GET", inventory):
+                    let selected: [String: Any] = ["ItemId": "library+exact", "Name": "Films", "CollectionType": "movies",
+                                                  "Locations": locations, "LibraryOptions": options]
+                    let peer: [String: Any] = ["ItemId": "archive", "Name": "Films Archive", "CollectionType": "movies",
+                                              "Locations": ["/srv/other"], "LibraryOptions": ["MetadataCountryCode": "AU"]]
+                    let rows = [selected, peer]
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": rows, "TotalRecordCount": 2] as Any : rows)
+                case ("POST", write):
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                    XCTAssertNil(request.url?.query)
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary)
+                    XCTAssertEqual(body, ["Id": "library+exact", "LibraryOptions": options] as NSDictionary)
+                    if writes == 1 { throw URLError(.timedOut) }
+                    return Data()
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.managedLibraries()
+            let original = try await client.libraryMetadataSettings(for: XCTUnwrap(libraries.first), isCurrent: { true })
+            XCTAssertEqual(original.text(.language), "")
+            XCTAssertEqual(original.text(.country), "")
+            XCTAssertEqual(original.choices[.language], [
+                .init(code: "fr", title: "French"), .init(code: "jpn", title: "Japanese"),
+            ])
+            XCTAssertEqual(original.choices[.country], [
+                .init(code: "CA", title: "Canada"), .init(code: "AU", title: "Australia"),
+            ])
+
+            let unchanged = try await client.saveLibraryMetadataSettings([.language: ""], from: original, isCurrent: { true })
+            XCTAssertEqual(unchanged.text(.language), "")
+            let countrySaved = try await client.saveLibraryMetadataSettings([.country: "CA"], from: original, isCurrent: { true })
+            XCTAssertEqual(countrySaved.text(.language), "")
+            XCTAssertEqual(countrySaved.text(.country), "CA")
+            XCTAssertEqual(countrySaved.library.locations, ["/srv/films", "/srv/new, folder"])
+            let languageSaved = try await client.saveLibraryMetadataSettings([.language: "jpn"], from: countrySaved, isCurrent: { true })
+            XCTAssertEqual(languageSaved.text(.language), "jpn")
+            XCTAssertEqual(languageSaved.text(.country), "CA")
+            let calls = await trace.paths.filter { !$0.hasSuffix(user) }
+            XCTAssertEqual(Array(calls.prefix(2)), ["GET \(inventory)", "GET \(inventory)"])
+            XCTAssertEqual(Set(calls.dropFirst(2).prefix(2)), ["GET \(cultures)", "GET \(countries)"])
+            XCTAssertEqual(Array(calls.dropFirst(4)), [
+                "GET \(countries)", "GET \(inventory)", "POST \(write)", "GET \(inventory)",
+                "GET \(cultures)", "GET \(inventory)", "POST \(write)", "GET \(inventory)",
+            ])
+        }
+    }
+
+    func testLibraryMetadataChoicesDeclineChangedAuthorityLegacyMalformedAndRetiredEdits() async throws {
+        let user = "/media/Users/current"
+        let inventory = "/media/Library/VirtualFolders/Query"
+        let cultures = "/media/Localization/Cultures"
+        let countries = "/media/Localization/Countries"
+        for scenario in ["stale", "case-changed ID", "catalog retired", "catalog unavailable", "wrong code",
+                         "malformed stored", "already desired", "revoked", "retired scope", "wrong account"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                let languageReads = calls.filter { $0 == "GET \(cultures)" }.count
+                XCTAssertEqual(request.httpMethod, "GET", scenario)
+                switch request.url?.path {
+                case user:
+                    if scenario == "revoked" && calls.filter({ $0 == "GET \(user)" }).count > 4 {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case cultures:
+                    if scenario == "catalog unavailable" { throw MediaServerError.http(404) }
+                    if scenario == "catalog retired" && languageReads > 1 { return Data("[]".utf8) }
+                    return Data(#"[{"TwoLetterISOLanguageName":"fr","Name":"French"}]"#.utf8)
+                case countries: return Data("[]".utf8)
+                case inventory:
+                    let language: Any = switch scenario {
+                    case "malformed stored": ["unrelated": true]
+                    case "stale" where reads > 2: "de"
+                    case "already desired" where reads > 2: "fr"
+                    default: "qaa"
+                    }
+                    let id = scenario == "case-changed ID" && reads > 2 ? "EXACT" : "exact"
+                    let row: [String: Any] = ["ItemId": id, "Name": "Films", "CollectionType": "movies", "Locations": ["/srv/main"],
+                        "LibraryOptions": ["PreferredMetadataLanguage": language, "PathInfos": [["Path": "/srv/main"]]]]
+                    return try JSONSerialization.data(withJSONObject: ["Items": [row], "TotalRecordCount": 1])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let list = try await client.managedLibraries()
+            let original = try await client.libraryMetadataSettings(for: XCTUnwrap(list.first), isCurrent: { true })
+            XCTAssertEqual(original.text(.language), scenario == "malformed stored" ? nil : "qaa")
+            if scenario == "catalog unavailable" { XCTAssertEqual(original.choices[.language], []) }
+            let proposed = scenario == "wrong code" ? "French" : "fr"
+            let sender = scenario == "wrong account" ? ServerAdministrationClient(session: ServerSession(
+                baseURL: URL(string: "https://example.test/media")!, serverName: "Other", kind: .emby,
+                userID: "other", userName: "Other", token: "other-token", deviceID: "test-device"
+            )) { _ in
+                XCTFail("A different profile must never transmit an existing draft.")
+                throw MediaServerError.invalidResponse
+            } : client
+            do {
+                let verified = try await sender.saveLibraryMetadataSettings([.language: proposed], from: original,
+                                                                         isCurrent: { scenario != "retired scope" })
+                XCTAssertEqual(scenario, "already desired")
+                XCTAssertEqual(verified.text(.language), "fr")
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertTrue(["catalog unavailable", "wrong code", "malformed stored"].contains(scenario), scenario)
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["stale", "catalog retired"].contains(scenario), scenario)
+            } catch AdministrationLibraryError.libraryChanged {
+                XCTAssertEqual(scenario, "case-changed ID")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch is CancellationError {
+                XCTAssertTrue(["retired scope", "wrong account"].contains(scenario), scenario)
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") }, scenario)
+        }
+    }
+
+    func testLibraryMetadataSettingsRequireAnExactReadbackAfterUncertainSave() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let write = inventory + "/LibraryOptions"
+        for scenario in ["retained", "readback unavailable", "readback permission revoked"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let posted = calls.contains("POST \(write)")
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if posted && scenario == "readback permission revoked" {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", "/media/Localization/Cultures"), ("GET", "/media/Localization/Countries"): return Data("[]".utf8)
+                case ("GET", inventory):
+                    if posted && scenario == "readback unavailable" { throw MediaServerError.http(503) }
+                    return Data(#"[{"ItemId":"exact","Name":"Films","Locations":["/srv/main"],"LibraryOptions":{"PathInfos":[{"Path":"/srv/main"}],"PreferredMetadataLanguage":"qaa","MetadataCountryCode":null}}]"#.utf8)
+                case ("POST", write):
+                    let data = try XCTUnwrap(request.httpBody)
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                    let options = try XCTUnwrap(body["LibraryOptions"] as? [String: Any])
+                    XCTAssertEqual(options["PreferredMetadataLanguage"] as? String, "")
+                    XCTAssertTrue(options["MetadataCountryCode"] is NSNull)
+                    throw URLError(.timedOut)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let list = try await client.managedLibraries()
+            let original = try await client.libraryMetadataSettings(for: XCTUnwrap(list.first), isCurrent: { true })
+            XCTAssertEqual(original.text(.country), "")
+            do {
+                _ = try await client.saveLibraryMetadataSettings([.language: ""], from: original, isCurrent: { true })
+                XCTFail("The retired or unchanged readback must not report success: \(scenario).")
+            } catch AdministrationLibraryError.metadataOptionsUnconfirmed {
+                XCTAssertNotEqual(scenario, "readback permission revoked")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "readback permission revoked")
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "POST \(write)" }.count, 1, scenario)
+            XCTAssertEqual(calls.filter { $0 == "GET \(inventory)" }.count, scenario == "readback permission revoked" ? 3 : 4, scenario)
+        }
+    }
+
     func testLibraryScanningSettingsKeepFreshNestedPathsAndLegacyIntervalAfterUncertainMonitoringSave() async throws {
         for kind in [ServerKind.emby, .jellyfin] {
             let emby = kind == .emby

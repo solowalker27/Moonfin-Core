@@ -2150,6 +2150,188 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testLibraryMetadataChoicesSaveExplicitlyAndPreserveFreshLibraryOptions() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let raw = environment["MOONFIN_ADMIN_LIBRARY_METADATA_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable library metadata settings fixture.")
+        }
+        let emby = environment["MOONFIN_ADMIN_LIBRARY_METADATA_PROVIDER"] == "emby"
+        struct Options: Decodable, Equatable {
+            struct Folder: Decodable, Equatable {
+                let path: String
+                let network: String?
+                enum CodingKeys: String, CodingKey { case path = "Path", network = "NetworkPath" }
+            }
+            struct Future: Decodable, Equatable { let revision: Int }
+            let language: String?
+            let country: String?
+            let days: Int
+            let paths: [Folder]
+            let future: Future
+            enum CodingKeys: String, CodingKey {
+                case language = "PreferredMetadataLanguage", country = "MetadataCountryCode"
+                case days = "AutomaticRefreshIntervalDays", paths = "PathInfos", future = "FutureOptions"
+            }
+        }
+        struct Change: Decodable {
+            let id: String
+            let options: Options
+            enum CodingKeys: String, CodingKey { case id = "Id", options = "LibraryOptions" }
+        }
+        struct Library: Decodable, Equatable {
+            let id: String
+            let locations: [String]
+            let options: Options
+            enum CodingKeys: String, CodingKey { case id = "ItemId", locations = "Locations", options = "LibraryOptions" }
+        }
+        struct MetadataReceipt: Decodable {
+            let events: [String]
+            let posts: [Change]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+            let libraries: [Library]
+        }
+        func request(_ action: String) async throws -> Data {
+            let route = fixture.appendingPathComponent("library-metadata-fixture/\(action)")
+            let (data, response) = try await URLSession.shared.data(from: route)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> MetadataReceipt {
+            try JSONDecoder().decode(MetadataReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["Manage Libraries"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
+        tap(app.buttons.containing(.staticText, identifier: "Fixture Movies").firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Fixture Movies"].waitForExistence(timeout: 10))
+        let entry = app.buttons["admin.library.metadata"].firstMatch
+        guard entry.waitForExistence(timeout: 10) else { return XCTFail("An existing library should expose its metadata settings.") }
+        tap(entry, in: app)
+        XCTAssertTrue(app.navigationBars["Library Metadata"].waitForExistence(timeout: 10))
+        let language = app.buttons["admin.library.metadata.language"].firstMatch
+        let country = app.buttons["admin.library.metadata.country"].firstMatch
+        let save = app.buttons["admin.library.metadata.save"].firstMatch
+        let discard = app.buttons["admin.library.metadata.discard"].firstMatch
+        let saved = app.staticTexts["Library Metadata Settings Saved"]
+        let changed = app.staticTexts["Library Metadata Settings Changed on the Server"]
+        XCTAssertTrue(language.waitForExistence(timeout: 10))
+        XCTAssertTrue(country.exists && save.exists)
+        XCTAssertFalse(save.isEnabled)
+
+        @MainActor func shows(_ choice: String, in control: XCUIElement) -> Bool {
+            control.label.contains(choice) || (control.value as? String)?.contains(choice) == true
+                || control.staticTexts[choice].exists
+        }
+
+        @MainActor func choose(_ choice: String, in control: XCUIElement) {
+            tap(control, in: app)
+            tap(app.buttons[choice].firstMatch, in: app)
+        }
+
+        XCTAssertTrue(shows("Default", in: language))
+        XCTAssertTrue(shows("ZZ-MOONFIN", in: country))
+        let initial = try await state()
+        XCTAssertNil(initial.libraries.first?.options.language)
+        XCTAssertEqual(initial.libraries.first?.options.country, "ZZ-MOONFIN")
+        XCTAssertEqual(Set(initial.events), ["read", "/Localization/Cultures", "/Localization/Countries"])
+        XCTAssertEqual(initial.events.count, 3)
+
+        tap(country, in: app)
+        XCTAssertTrue(app.buttons["Canada"].exists && app.buttons["Australia"].exists)
+        tap(app.buttons["Canada"].firstMatch, in: app)
+        XCTAssertTrue(save.isEnabled)
+        tap(discard, in: app)
+        XCTAssertTrue(shows("ZZ-MOONFIN", in: country))
+        XCTAssertFalse(save.isEnabled)
+        let canceled = try await state()
+        XCTAssertEqual(canceled.events, initial.events)
+        XCTAssertTrue(canceled.posts.isEmpty)
+
+        tap(language, in: app)
+        XCTAssertTrue(app.buttons["Japanese"].exists)
+        XCTAssertFalse(app.buttons["Duplicate French"].exists)
+        XCTAssertFalse(app.buttons["Invalid"].exists)
+        tap(app.buttons["French"].firstMatch, in: app)
+        _ = try await request("concurrent")
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertTrue(shows("French", in: language) && shows("ZZ-MOONFIN", in: country))
+        let first = try await state()
+        XCTAssertEqual(first.events, canceled.events + ["/Localization/Cultures", "read", "post", "read"])
+        XCTAssertEqual(first.posts.count, 1)
+        XCTAssertEqual(first.posts.first?.id, "fixture+movies")
+        XCTAssertEqual(first.posts.first?.options.language, "fr")
+        XCTAssertEqual(first.posts.first?.options.country, "ZZ-MOONFIN")
+        XCTAssertEqual(first.posts.first?.options.days, 17)
+        XCTAssertEqual(first.posts.first?.options.future.revision, 2)
+        XCTAssertEqual(first.posts.first?.options.paths.first?.network, "/fixtures/fresh")
+        XCTAssertEqual(first.libraries.first?.locations, ["/fixture-media/Original", "/new/nested"])
+        XCTAssertEqual(first.libraries.last, initial.libraries.last)
+
+        choose("Default", in: country)
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertTrue(shows("Default", in: country))
+        let second = try await state()
+        XCTAssertEqual(second.events, first.events + ["read", "post", "read"])
+        XCTAssertEqual(second.posts.count, 2)
+        XCTAssertEqual(second.posts.last?.options.country, "")
+        XCTAssertEqual(second.posts.last?.options.language, "fr")
+
+        choose("Japanese", in: language)
+        _ = try await request("retire")
+        tap(save, in: app)
+        XCTAssertTrue(changed.waitForExistence(timeout: 10))
+        let retired = try await state()
+        XCTAssertEqual(retired.events, second.events + ["/Localization/Cultures"])
+        XCTAssertEqual(retired.posts.count, 2)
+        _ = try await request("restore")
+        tap(app.buttons["Reload Settings"].firstMatch, in: app)
+        XCTAssertTrue(language.waitForExistence(timeout: 10))
+        XCTAssertTrue(shows("French", in: language))
+
+        choose("Japanese", in: language)
+        let beforeStale = try await state()
+        _ = try await request("stale")
+        tap(save, in: app)
+        XCTAssertTrue(changed.waitForExistence(timeout: 10))
+        let stale = try await state()
+        XCTAssertEqual(stale.events, beforeStale.events + ["/Localization/Cultures", "read"])
+        XCTAssertEqual(stale.posts.count, 2)
+        XCTAssertEqual(stale.libraries.first?.options.language, "qaa")
+
+        tap(app.buttons["Reload Settings"].firstMatch, in: app)
+        XCTAssertTrue(language.waitForExistence(timeout: 10))
+        XCTAssertTrue(shows("qaa", in: language))
+        choose("Canada", in: country)
+        let beforeDenial = try await state()
+        _ = try await request("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(language.exists)
+        let denied = try await state()
+        XCTAssertEqual(denied.events, beforeDenial.events)
+        XCTAssertEqual(denied.posts.count, 2)
+        XCTAssertEqual(denied.libraries.last, initial.libraries.last)
+        XCTAssertTrue(denied.rejected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+
+    @MainActor
     func testLibraryScanningOptionsSaveExplicitlyAndPreserveTheFreshLibraryOptions() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let raw = environment["MOONFIN_ADMIN_LIBRARY_SCANNING_FIXTURE_URL"],
