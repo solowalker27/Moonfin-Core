@@ -433,6 +433,7 @@ def main():
     parser.add_argument("--guide-cancel", action="store_true")
     parser.add_argument("--guide-favorite", action="store_true")
     parser.add_argument("--guide-filter", action="store_true")
+    parser.add_argument("--guide-tv-favorites", action="store_true")
     parser.add_argument("--guide-categories", action="store_true")
     parser.add_argument("--guide-extra-categories", action="store_true")
     parser.add_argument("--guide-gaps", action="store_true")
@@ -448,18 +449,18 @@ def main():
     with TemporaryDirectory(prefix="moonfin-channel-picker-") as temp:
         folder = Path(temp)
         # A real rolling stream must outlast native Picker accessibility transitions.
-        duration = 600 if args.guide_extra_categories or args.guide_premiere_paging or args.guide_sort else 180
+        duration = 600 if args.guide_extra_categories or args.guide_premiere_paging or args.guide_sort or args.guide_tv_favorites else 180
         segments = generate_segments(folder, duration=duration)
         with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
             server.provider = args.provider
             server.guide_cancel = args.guide_cancel
             server.guide_favorite = args.guide_favorite or args.guide_filter
-            server.guide_filter = args.guide_filter
+            server.guide_filter = args.guide_filter or args.guide_tv_favorites
             server.guide_categories = args.guide_categories
             server.guide_extra_categories = args.guide_extra_categories
             server.guide_gaps = args.guide_gaps or args.standalone_guide_gap
             server.standalone_guide_gap = args.standalone_guide_gap
-            server.guide_focus = args.guide_focus or args.guide_sort
+            server.guide_focus = args.guide_focus or args.guide_sort or args.guide_tv_favorites
             server.guide_now_next_profile = args.guide_now_next_profile
             server.guide_date = args.guide_date
             server.guide_paging = args.guide_paging or args.guide_favorites_paging
@@ -494,7 +495,9 @@ def main():
                     dict(CHANNELS[0], Name="Later Alpha Channel"),
                     dict(CHANNELS[1], Name="Earlier Beta Channel"),
                 )
-            if args.guide_favorites_paging:
+            if args.guide_tv_favorites:
+                server.favorites = {"beta"}
+            elif args.guide_favorites_paging:
                 server.favorites = {"guide-007", "guide-103"}
             elif args.guide_paging:
                 server.favorites = {"guide-103"}

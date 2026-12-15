@@ -977,6 +977,8 @@ For Apple TV, run the same fixture and use `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUID
 
 For the Apple TV guide Sort control, add `--guide-sort` and run `testSiriRemoteGuideShowsFullSortCaptionAndSortsWithoutRetuning` after the same hosted seed. Its channel names and numbers produce distinct orders. The test recognizes the full visible Sort caption, drives the native menu with the Siri Remote, confirms the order when reopening the guide, and checks the single authorized retune from Alpha to Beta.
 
+For Apple TV in-player All/Favorites, use `--guide-tv-favorites` and run `testSiriRemoteGuideFiltersConfirmedFavoritesAndKeepsThePlayingChannel` after the same hosted seed. Only Beta is a favorite, so the fixture can verify Alpha stays playing while its row is hidden, test revocation of Beta, and allow one explicit restored Beta retune. To verify selective loading on standalone Apple TV, use `--guide-favorites-paging` with the same seed and `testSiriRemoteStandaloneFavoritesLoadsOnlyTheConfirmedOffPageChannel`. Channel 007 is cached from All and 103 is an authorized off-page favorite. Siri Remote focus then continues to channel 051 in All after loading the next authorized page.
+
 For the Apple TV focus header, run the same Jellyfin fixture with `--guide-focus` and the guide TV URL and seed variables above. Run `testSiriRemoteGuideShowsTheFocusedChannelAndAiringWithoutTuning` to check the visible title, local time, episode and overview separately from the still-playing miniature and tuner lifecycle.
 
 ## Live TV bitrate

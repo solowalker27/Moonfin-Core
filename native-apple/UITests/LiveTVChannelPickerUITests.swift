@@ -3010,6 +3010,251 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(final.recordingWrites, 0)
     }
 
+    func testSiriRemoteGuideFiltersConfirmedFavoritesAndKeepsThePlayingChannel() async throws {
+        let url = try guideFavoritesFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openAlpha(in: app, with: remote)
+        openProgramGuide(in: app, with: remote)
+
+        let preview = app.buttons["playback.guide.preview"]
+        let current = app.buttons["playback.guide.current"]
+        let alpha = app.buttons["liveGuide.channel.alpha"]
+        let beta = app.buttons["liveGuide.channel.beta"]
+        let all = app.buttons["liveGuide.tvFilter.all"]
+        let favorites = app.buttons["liveGuide.tvFilter.favorites"]
+        let alphaTuner = ["prepare:alpha", "start:alpha"]
+        XCTAssertTrue(preview.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(current.waitForExistence(timeout: 8))
+        XCTAssertTrue(current.label.contains("Alpha Program"))
+        XCTAssertTrue(alpha.isSelected)
+        XCTAssertTrue(beta.waitForExistence(timeout: 8))
+        let initial = try await state(url)
+        let guideWindow = try XCTUnwrap(initial.guideWindows?.first)
+        XCTAssertEqual(guideWindow.channels, ["alpha", "beta"])
+        XCTAssertEqual(initial.lifecycle, alphaTuner)
+        XCTAssertTrue(all.waitForExistence(timeout: 8),
+                      "The Apple TV guide must expose All and Favorites as separate remote actions.")
+        XCTAssertTrue(favorites.exists)
+        XCTAssertTrue(all.isSelected)
+
+        focusGuideFilters(all: all, favorites: favorites, in: app, with: remote)
+        if !hasFocus(favorites) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(favorites), app.debugDescription)
+        XCTAssertTrue(all.isSelected, "Directional focus must leave the current filter selected until Select.")
+        remote.press(.select)
+        XCTAssertTrue(favorites.wait(for: \.isSelected, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(alpha.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(beta.exists)
+        XCTAssertTrue(current.waitForExistence(timeout: 8))
+        XCTAssertTrue(current.label.contains("Alpha Program"))
+        try await assertMovingPreview(preview, in: app, name: "Alpha keeps playing while Favorites excludes its row")
+
+        remote.press(.left)
+        XCTAssertTrue(hasFocus(all), app.debugDescription)
+        XCTAssertTrue(favorites.isSelected)
+        remote.press(.select)
+        XCTAssertTrue(all.wait(for: \.isSelected, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(alpha.waitForExistence(timeout: 8))
+        XCTAssertTrue(alpha.isSelected)
+        XCTAssertTrue(beta.exists)
+        let browsing = try await state(url)
+        XCTAssertEqual(browsing.guideWindows, [guideWindow])
+        XCTAssertEqual(browsing.lifecycle, alphaTuner)
+        XCTAssertEqual(browsing.media["beta"], 0)
+
+        remote.press(.right)
+        XCTAssertTrue(hasFocus(favorites), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(favorites.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        focusGuideChannel(beta, in: app, with: remote)
+        XCTAssertTrue(favorites.isSelected)
+        let focused = app.staticTexts["playback.guide.focus.title"]
+        XCTAssertTrue(focused.wait(for: \.label, toEqual: "Beta Program", timeout: 8), app.debugDescription)
+        try await changeFavoriteGuideFixture("revoke-beta", at: url)
+        remote.press(.select)
+        let denial = app.alerts["Live TV Channel"]
+        XCTAssertTrue(denial.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(denial.staticTexts["This channel is no longer available."].exists)
+        let revoked = try await state(url)
+        XCTAssertEqual(revoked.lifecycle, alphaTuner)
+        XCTAssertEqual(revoked.media["beta"], 0)
+        XCTAssertEqual(revoked.guideWindows?.last?.channels, ["alpha"])
+        XCTAssertEqual(revoked.guideWindows?.last?.start, guideWindow.start)
+        XCTAssertEqual(revoked.guideWindows?.last?.end, guideWindow.end)
+        remote.press(.select)
+        XCTAssertTrue(denial.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["No Favorite Channels"].waitForExistence(timeout: 8), app.debugDescription)
+
+        try await changeFavoriteGuideFixture("restore-beta", at: url)
+        remote.press(.menu)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+        openProgramGuide(in: app, with: remote)
+        XCTAssertTrue(preview.wait(for: \.hasFocus, toEqual: true, timeout: 8))
+        XCTAssertTrue(all.waitForExistence(timeout: 8))
+        focusGuideFilters(all: all, favorites: favorites, in: app, with: remote)
+        if !hasFocus(favorites) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(favorites), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(favorites.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
+        let confirmed = XCTAttachment(screenshot: app.screenshot())
+        confirmed.name = "Authorized Favorites on Apple TV while Alpha remains playing"
+        confirmed.lifetime = .keepAlways
+        add(confirmed)
+        focusGuideChannel(beta, in: app, with: remote)
+        XCTAssertTrue(favorites.isSelected)
+        remote.press(.select)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+
+        let betaTuner = alphaTuner + ["stop:alpha", "close:alpha", "prepare:beta", "start:beta"]
+        var tuned = try await state(url)
+        for _ in 0..<60 where tuned.lifecycle != betaTuner || (tuned.media["beta"] ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            tuned = try await state(url)
+        }
+        XCTAssertEqual(tuned.lifecycle, betaTuner)
+        XCTAssertGreaterThan(tuned.media["beta"] ?? 0, 0)
+        remote.press(.menu)
+        var closed = try await state(url)
+        for _ in 0..<50 where closed.lifecycle.last != "close:beta" {
+            try await Task.sleep(for: .milliseconds(100))
+            closed = try await state(url)
+        }
+        XCTAssertEqual(closed.lifecycle, betaTuner + ["stop:beta", "close:beta"])
+        XCTAssertEqual(closed.favoriteChanges, [])
+        XCTAssertEqual(closed.invalidRequests, 0)
+        XCTAssertEqual(closed.recordingWrites, 0)
+    }
+
+    func testSiriRemoteStandaloneFavoritesLoadsOnlyTheConfirmedOffPageChannel() async throws {
+        let url = try guideFavoritesFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openLiveTVLibrary(in: app, with: remote)
+        let guideLink = app.cells["Program Guide"].firstMatch
+        XCTAssertTrue(guideLink.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<4 where !hasFocus(guideLink) { remote.press(.down) }
+        if !hasFocus(guideLink) { remote.press(.up) }
+        XCTAssertTrue(hasFocus(guideLink), app.debugDescription)
+        remote.press(.select)
+
+        let schedule = app.scrollViews["liveGuide.standalone.schedule"]
+        let all = app.buttons["liveGuide.tvFilter.all"]
+        let favorites = app.buttons["liveGuide.tvFilter.favorites"]
+        let ordinary = schedule.buttons["liveGuide.channel.guide-001"]
+        let firstFavorite = schedule.buttons["liveGuide.channel.guide-007"]
+        let offPageFavorite = schedule.buttons["liveGuide.channel.guide-103"]
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(all.waitForExistence(timeout: 8), app.debugDescription)
+        let initial = try await state(url)
+        let initialWindows = try XCTUnwrap(initial.guideWindows)
+        let firstPage = (1...50).map { String(format: "guide-%03d", $0) }
+        XCTAssertEqual(initialWindows.map(\.channels), [firstPage])
+        XCTAssertFalse(offPageFavorite.exists)
+
+        focusGuideFilters(all: all, favorites: favorites, in: app, with: remote)
+        if !hasFocus(favorites) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(favorites), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(favorites.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        XCTAssertTrue(firstFavorite.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(offPageFavorite.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(ordinary.exists)
+        XCTAssertTrue(schedule.buttons["Programme 103, Guide Channel 103"].exists)
+        let window = try XCTUnwrap(initialWindows.first)
+        let filtered = try await state(url)
+        XCTAssertEqual(filtered.guideWindows?.map(\.channels), [firstPage, ["guide-103"]])
+        XCTAssertEqual(filtered.guideWindows?.map(\.start), [window.start, window.start])
+        XCTAssertEqual(filtered.guideWindows?.map(\.end), [window.end, window.end])
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "Apple TV authorized cached and off-page Favorites"
+        capture.lifetime = .keepAlways
+        add(capture)
+
+        remote.press(.left)
+        XCTAssertTrue(hasFocus(all), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 8))
+        XCTAssertFalse(offPageFavorite.exists)
+        remote.press(.right)
+        XCTAssertTrue(hasFocus(favorites), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(offPageFavorite.waitForExistence(timeout: 8))
+        let restored = try await state(url)
+        XCTAssertEqual(restored.guideWindows, filtered.guideWindows)
+        XCTAssertTrue(restored.lifecycle.isEmpty)
+        XCTAssertTrue(restored.media.values.allSatisfy { $0 == 0 })
+        XCTAssertTrue(restored.favoriteChanges.isEmpty)
+        XCTAssertEqual(restored.recordingWrites, 0)
+        XCTAssertEqual(restored.invalidRequests, 0)
+
+        remote.press(.left)
+        XCTAssertTrue(hasFocus(all), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(all.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 8))
+        let nextChannel = schedule.buttons["liveGuide.channel.guide-051"]
+        XCTAssertFalse(nextChannel.exists)
+        let beforeScroll = try await state(url)
+        XCTAssertEqual(beforeScroll.guideWindows, filtered.guideWindows)
+        remote.press(.down)
+        XCTAssertTrue(hasFocus(ordinary), app.debugDescription)
+        for _ in 0..<60 where !hasFocus(nextChannel) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(nextChannel), app.debugDescription)
+        let continued = try await state(url)
+        let secondPage = (51...100).map { String(format: "guide-%03d", $0) }
+        XCTAssertEqual(continued.guideWindows?.map(\.channels), [firstPage, ["guide-103"], secondPage])
+        XCTAssertEqual(continued.guideWindows?.map(\.start), Array(repeating: window.start, count: 3))
+        XCTAssertEqual(continued.guideWindows?.map(\.end), Array(repeating: window.end, count: 3))
+        XCTAssertTrue(continued.lifecycle.isEmpty)
+        XCTAssertTrue(continued.media.values.allSatisfy { $0 == 0 })
+        XCTAssertTrue(continued.favoriteChanges.isEmpty)
+        XCTAssertEqual(continued.recordingWrites, 0)
+        XCTAssertEqual(continued.invalidRequests, 0)
+        let continuedCapture = XCTAttachment(screenshot: app.screenshot())
+        continuedCapture.name = "Siri Remote focus reached channel 051 after the next All page"
+        continuedCapture.lifetime = .keepAlways
+        add(continuedCapture)
+    }
+
+    private func guideFavoritesFixture() throws -> URL {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_PLAYER_GUIDE_TV_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the seeded Apple TV guide Favorites fixture.")
+        }
+        return url
+    }
+
+    private func focusGuideFilters(all: XCUIElement, favorites: XCUIElement,
+                                   in app: XCUIApplication, with remote: XCUIRemote) {
+        if !hasFocus(all) && !hasFocus(favorites) { remote.press(.down) }
+        for _ in 0..<6 where !hasFocus(all) && !hasFocus(favorites) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(all) || hasFocus(favorites), app.debugDescription)
+    }
+
+    private func focusGuideChannel(_ channel: XCUIElement, in app: XCUIApplication, with remote: XCUIRemote) {
+        let all = app.buttons["liveGuide.tvFilter.all"]
+        let favorites = app.buttons["liveGuide.tvFilter.favorites"]
+        focusGuideFilters(all: all, favorites: favorites, in: app, with: remote)
+        // Enter above the channel names so the focus engine does not pan toward the program columns.
+        if hasFocus(favorites) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(all), app.debugDescription)
+        for _ in 0..<6 where !hasFocus(channel) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(channel), app.debugDescription)
+    }
+
+    private func changeFavoriteGuideFixture(_ action: String, at url: URL) async throws {
+        var request = URLRequest(url: url.appending(path: "fixture/" + action))
+        request.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+    }
+
     func testSiriRemoteGuideShowsFullSortCaptionAndSortsWithoutRetuning() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_PLAYER_GUIDE_TV_URL"],
               let url = URL(string: address), url.host() == "127.0.0.1" else {
@@ -3074,9 +3319,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(current.waitForExistence(timeout: 8))
         XCTAssertTrue(current.label.contains("Alpha Program"))
         XCTAssertLessThan(beta.frame.midY, alpha.frame.midY)
-        for _ in 0..<7 where !hasFocus(beta) { remote.press(.down) }
-        if !hasFocus(beta) { remote.press(.left) }
-        XCTAssertTrue(hasFocus(beta), app.debugDescription)
+        focusGuideChannel(beta, in: app, with: remote)
         XCTAssertTrue(alpha.isSelected)
         let focused = app.staticTexts["playback.guide.focus.title"]
         XCTAssertTrue(focused.wait(for: \.label, toEqual: "Beta Program", timeout: 8), app.debugDescription)
@@ -3291,7 +3534,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         remote.press(.select)
     }
 
-    private func openAlpha(in app: XCUIApplication, with remote: XCUIRemote) {
+    private func openLiveTVLibrary(in app: XCUIApplication, with remote: XCUIRemote) {
         let home = element("Home", in: app)
         let libraries = element("Libraries", in: app)
         XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
@@ -3306,7 +3549,10 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         for _ in 0..<3 where !hasFocus(live) { remote.press(.left) }
         XCTAssertTrue(hasFocus(live), app.debugDescription)
         remote.press(.select)
+    }
 
+    private func openAlpha(in app: XCUIApplication, with remote: XCUIRemote) {
+        openLiveTVLibrary(in: app, with: remote)
         let alpha = app.cells.matching(NSPredicate(format: "label CONTAINS %@", "Alpha Channel")).firstMatch
         XCTAssertTrue(alpha.waitForExistence(timeout: 12), app.debugDescription)
         for _ in 0..<8 where !hasFocus(alpha) { remote.press(.down) }
@@ -3353,6 +3599,13 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let invalidRequests: Int
         let recordingWrites: Int
         let focusSchedule: FocusSchedule?
+        let guideWindows: [GuideWindowReceipt]?
+    }
+
+    private struct GuideWindowReceipt: Decodable, Equatable {
+        let channels: [String]
+        let start: String
+        let end: String
     }
 
     private func state(_ url: URL) async throws -> FixtureState {

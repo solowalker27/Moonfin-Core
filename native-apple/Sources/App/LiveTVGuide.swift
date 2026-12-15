@@ -764,10 +764,10 @@ struct LiveTVGuideView: View {
     private var loadIdentity: LoadIdentity {
         let identity = LiveTVGuideProgramPage.Identity(accountID: client.session.accountID, window: window,
                                                        recordingRevision: recordingRevision, lineupRevision: lineupRevision)
-        #if os(iOS)
         if currentChannelID == nil, filteredChannelAuthorization != nil {
             if filter == .all { return LoadIdentity(page: identity, read: .all(channelSort)) }
             if filter == .favorites { return LoadIdentity(page: identity, read: .favorites(channelSort)) }
+            #if os(iOS)
             if client.supportsGuideCategories, filter == .premiere {
                 return LoadIdentity(page: identity, read: .category(filter, channelSort))
             }
@@ -775,8 +775,8 @@ struct LiveTVGuideView: View {
                unsupportedCategoryScopes[category] != identity {
                 return LoadIdentity(page: identity, read: .category(filter, channelSort))
             }
+            #endif
         }
-        #endif
         return LoadIdentity(page: identity, read: .complete)
     }
 
@@ -790,6 +790,14 @@ struct LiveTVGuideView: View {
     }
 
     private var allowsGuideRead: Bool { filteredChannelAuthorization?() != false }
+
+    private var revalidatesFavoriteChannel: Bool {
+        #if os(tvOS)
+        filteredChannelAuthorization != nil
+        #else
+        authorizesChannelWatch != nil
+        #endif
+    }
 
     private var visiblePage: LiveTVGuideProgramPage? {
         guard let page, page.window == window else { return nil }
@@ -942,6 +950,14 @@ struct LiveTVGuideView: View {
                 .padding(.horizontal)
                 .padding(.bottom, 8)
             }
+            #elseif os(tvOS)
+            HStack(spacing: 0) {
+                if let authorized = filteredChannelAuthorization, authorized() {
+                    tvFilterRail(authorized: authorized)
+                        .padding(.leading)
+                }
+                PickerRow(window: $window)
+            }
             #else
             PickerRow(window: $window)
             #endif
@@ -970,6 +986,29 @@ struct LiveTVGuideView: View {
     }
 
     #if os(tvOS)
+    private func tvFilterRail(authorized: @escaping () -> Bool) -> some View {
+        HStack(spacing: 8) {
+            ForEach([LiveTVGuideFilter.all, .favorites], id: \.self) { option in
+                Button {
+                    guard authorized() else { return }
+                    filter = option
+                } label: {
+                    Label {
+                        Text(option.title)
+                    } icon: {
+                        Image(systemName: filter == option ? "checkmark.circle.fill" : "circle")
+                    }
+                }
+                .accessibilityLabel(Text(option.title))
+                .accessibilityAddTraits(filter == option ? .isSelected : [])
+                .accessibilityIdentifier(option == .all ? "liveGuide.tvFilter.all" : "liveGuide.tvFilter.favorites")
+            }
+        }
+        .buttonStyle(.bordered)
+        .disabled(channelWatch != nil)
+        .focusSection()
+    }
+
     private var focusRefreshDates: [Date] {
         let now = Date.now
         guard let page, page.window == window, case .channel(let channelID) = focusedTarget else {
@@ -1041,11 +1080,9 @@ struct LiveTVGuideView: View {
         let rows = Group {
             ForEach(channels) { channel in
                 channelRow(channel, cells: page.cells[channel.id] ?? [], rail: rail)
-                #if os(iOS)
                     .onScrollVisibilityChange(threshold: 0.25) { visible in
                         if visible && prefetchIDs.contains(channel.id) { requestNextBatch(page, near: channel.id) }
                     }
-                #endif
             }
             if !prefetchIDs.isEmpty { continuationFooter(page) }
         }
@@ -1163,7 +1200,7 @@ struct LiveTVGuideView: View {
     private func channelRow(_ channel: LiveTVItem, cells: [LiveTVGuideCell], rail: LiveTVGuideChannelRail) -> some View {
         HStack(spacing: 0) {
             Button {
-                if (filter == .favorites && authorizesChannelWatch != nil)
+                if (filter == .favorites && revalidatesFavoriteChannel)
                     || (filter.filtersPrograms && filteredChannelAuthorization != nil) {
                     channelWatch = ChannelWatch(channelID: channel.id, refreshIfUnavailable: true)
                 } else {
