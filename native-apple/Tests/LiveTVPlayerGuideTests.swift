@@ -6,6 +6,60 @@ import XCTest
 final class LiveTVPlayerGuideTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 21_600)
 
+    func testAllGuideProgramPagesUseFiftyAuthorizedIDsAndNeverReissueCommittedRows() throws {
+        let ids = (1...105).map { String(format: "guide-%03d", $0) }
+        let channels = try ids.map { try onNowChannel($0) }
+        let identity = LiveTVGuideProgramPage.Identity(accountID: "profileA", window: .init(start: now),
+                                                       recordingRevision: 0, lineupRevision: 0)
+        var page = LiveTVGuideProgramPage(identity: identity, channels: channels)
+        let first = try XCTUnwrap(page.nextBatch(in: ids, limit: LiveTVGuideProgramPage.batchSize))
+        XCTAssertEqual(first.channelIDs, Array(ids.prefix(50)))
+        XCTAssertEqual(page.nextBatch(in: ids, limit: 50), first, "A failed batch leaves its exact cursor pending.")
+        let allowed = try program("one", channel: ids[0], from: 10, to: 30)
+        let foreign = try program("outside", channel: ids[50], from: 10, to: 30)
+        XCTAssertTrue(page.merge([foreign, allowed], from: first))
+        XCTAssertFalse(page.merge([allowed], from: first))
+        XCTAssertEqual(page.cells[ids[0]]?.compactMap(\.program).map(\.id), ["one"])
+        XCTAssertTrue(page.cells[ids[1]]?.allSatisfy { $0.program == nil } == true)
+        XCTAssertNil(page.cells[ids[50]])
+        XCTAssertFalse(page.isComplete)
+
+        let second = try XCTUnwrap(page.nextBatch(in: ids + ["not-authorized"], limit: 50))
+        XCTAssertEqual(second.channelIDs, Array(ids[50..<100]))
+        XCTAssertTrue(page.merge([], from: second))
+        let last = try XCTUnwrap(page.nextBatch(in: [ids[100], ids[100]] + ids, limit: 50))
+        XCTAssertEqual(last.channelIDs, Array(ids.suffix(5)))
+        XCTAssertTrue(page.merge([], from: last))
+        XCTAssertTrue(page.isComplete)
+        XCTAssertNil(page.nextBatch(in: ids, limit: 50))
+    }
+
+    func testAllGuideProgramContinuationRejectsOtherWindowsLineupsProfilesAndReloads() throws {
+        let channels = try [onNowChannel("alpha"), onNowChannel("beta")]
+        let window = LiveTVGuideWindow(start: now)
+        let identity = LiveTVGuideProgramPage.Identity(accountID: "profileA", window: window,
+                                                       recordingRevision: 0, lineupRevision: 0)
+        var page = LiveTVGuideProgramPage(identity: identity, channels: channels)
+        let first = try XCTUnwrap(page.nextBatch(in: ["alpha"], limit: 50))
+        XCTAssertTrue(page.merge([], from: first))
+        let pending = try XCTUnwrap(page.nextBatch(in: ["alpha", "beta"], limit: 50))
+        let airing = try program("old", channel: "beta", from: 50, to: 100)
+        let replacements: [LiveTVGuideProgramPage.Identity] = [
+            .init(accountID: "profileA", window: window.shifted(by: 1), recordingRevision: 0, lineupRevision: 0),
+            .init(accountID: "profileA", window: window, recordingRevision: 0, lineupRevision: 1),
+            .init(accountID: "profileA", window: window, recordingRevision: 1, lineupRevision: 0),
+            .init(accountID: "profileB", window: window, recordingRevision: 0, lineupRevision: 0),
+            identity,
+        ]
+        for replacement in replacements {
+            var changed = LiveTVGuideProgramPage(identity: replacement, channels: channels)
+            XCTAssertFalse(changed.merge([airing], from: pending))
+            XCTAssertTrue(changed.cells.isEmpty)
+        }
+        XCTAssertTrue(page.merge([airing], from: pending))
+        XCTAssertEqual(page.cells["beta"]?.compactMap(\.program).map(\.id), ["old"])
+    }
+
     func testGuideCalendarIncludesSevenPastAndFourteenUpcomingDaysAndKeepsLocalHour() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))

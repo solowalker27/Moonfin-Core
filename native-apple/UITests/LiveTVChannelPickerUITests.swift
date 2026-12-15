@@ -1188,6 +1188,79 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
+    func testStandaloneAllGuideLoadsOnlyTheAuthorizedPrefixAndPagesAsYouScroll() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_LIVE_GUIDE_PAGING_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authorized guide paging fixture.")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchHome(provider: "Jellyfin", address: address)
+        openLiveTV(in: app)
+        tap(app.buttons["Program Guide"])
+        let grid = environment["MOONFIN_LIVE_GUIDE_PAGING_MODE"] == "grid"
+        if grid { chooseStandaloneGuideGrid(in: app) }
+        let scheduleID = grid ? "liveGuide.standalone.schedule" : "liveGuide.standalone.nowNext"
+        let channelPrefix = grid ? "liveGuide.channel." : "liveGuide.nowNext."
+        let schedule = app.scrollViews[scheduleID]
+        let firstRow = schedule.buttons[channelPrefix + "guide-001"]
+        let continuationRow = schedule.buttons[channelPrefix + "guide-051"]
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 12), app.debugDescription)
+
+        let firstBatch = (1...50).map { String(format: "guide-%03d", $0) }
+        let nextBatch = (51...100).map { String(format: "guide-%03d", $0) }
+        let initial = try await state(url)
+        let initialWindows = try XCTUnwrap(initial.guideWindows)
+        XCTAssertEqual(initialWindows.map(\.channels), [firstBatch],
+                       "Opening All must request only the first 50 authorized channel programmes.")
+        XCTAssertTrue(initial.lifecycle.isEmpty)
+        XCTAssertEqual(initial.invalidRequests, 0)
+
+        var scrolled = initial
+        for _ in 0..<20 where (scrolled.guideWindows?.count ?? 0) < 2 {
+            schedule.swipeUp(velocity: .slow)
+            scrolled = try await state(url)
+        }
+        for _ in 0..<5 where !continuationRow.exists { schedule.swipeUp(velocity: .slow) }
+        XCTAssertTrue(continuationRow.waitForExistence(timeout: 8), app.debugDescription)
+        let afterScroll = try await state(url)
+        let pageWindows = try XCTUnwrap(afterScroll.guideWindows)
+        XCTAssertEqual(pageWindows.map(\.channels), [firstBatch, nextBatch])
+        XCTAssertEqual(pageWindows.map(\.start), [initialWindows[0].start, initialWindows[0].start])
+        XCTAssertEqual(pageWindows.map(\.end), [initialWindows[0].end, initialWindows[0].end])
+        XCTAssertTrue(afterScroll.lifecycle.isEmpty)
+        let secondPage = XCTAttachment(screenshot: app.screenshot())
+        secondPage.name = "The guide at the second authorized programme page"
+        secondPage.lifetime = .keepAlways
+        add(secondPage)
+
+        tap(app.buttons["Later"])
+        let future = grid ? schedule.buttons["Later Programme 001, Guide Channel 001"] : firstRow
+        XCTAssertTrue(future.waitForExistence(timeout: 12), app.debugDescription)
+        if !grid {
+            let replaced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Later Programme 001"),
+                                                      object: future)
+            XCTAssertEqual(XCTWaiter.wait(for: [replaced], timeout: 12), .completed, app.debugDescription)
+        }
+        let shifted = try await state(url)
+        let shiftedWindows = try XCTUnwrap(shifted.guideWindows)
+        XCTAssertEqual(shiftedWindows.map(\.channels), [firstBatch, nextBatch, firstBatch])
+        let dateFormat = ISO8601DateFormatter()
+        let previousStart = try XCTUnwrap(dateFormat.date(from: initialWindows[0].start))
+        let previousEnd = try XCTUnwrap(dateFormat.date(from: initialWindows[0].end))
+        let requested = try XCTUnwrap(shiftedWindows.last)
+        XCTAssertEqual(dateFormat.date(from: requested.start), previousStart.addingTimeInterval(3 * 60 * 60))
+        XCTAssertEqual(dateFormat.date(from: requested.end), previousEnd.addingTimeInterval(3 * 60 * 60))
+        XCTAssertFalse(continuationRow.exists)
+        XCTAssertTrue(shifted.lifecycle.isEmpty)
+        XCTAssertTrue(shifted.media.values.allSatisfy { $0 == 0 })
+        XCTAssertTrue(shifted.favoriteChanges.isEmpty)
+        XCTAssertEqual(shifted.recordingWrites, 0)
+        XCTAssertEqual(shifted.invalidRequests, 0)
+    }
+
+    @MainActor
     func testEmptyGuideCellWatchesOnlyItsExactAuthorizedChannel() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_GAP_URL"],
               let url = URL(string: address), url.host() == "127.0.0.1" else {

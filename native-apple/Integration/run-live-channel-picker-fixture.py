@@ -117,7 +117,7 @@ class Fixture(DVR["Fixture"]):
                 return self.reply(200, {"Items": rows})
             if route.path == "/LiveTv/Programs":
                 channels = query.get("ChannelIds", [""])[0].split(",")
-                known_channels = {"alpha", "beta"}
+                known_channels = {channel["Id"] for channel in self.server.channels} if self.server.guide_paging else {"alpha", "beta"}
                 if self.server.guide_gaps:
                     known_channels.add("beta-replacement")
                 if any(channel not in known_channels for channel in channels):
@@ -161,6 +161,15 @@ class Fixture(DVR["Fixture"]):
                             "StartDate": (start_time + timedelta(minutes=5)).isoformat(),
                             "EndDate": (start_time + timedelta(minutes=45)).isoformat(),
                         } for channel in channels]
+                    elif self.server.guide_paging and start_time and duration == timedelta(hours=3):
+                        rows = [{
+                            "Id": channel + "-window-program",
+                            "Name": ("Later Programme " if start_time > datetime.now(timezone.utc) + timedelta(hours=1)
+                                     else "Programme ") + channel.removeprefix("guide-"),
+                            "ChannelId": channel,
+                            "StartDate": (start_time + timedelta(minutes=2)).isoformat(),
+                            "EndDate": (start_time + timedelta(minutes=45)).isoformat(),
+                        } for channel in channels if channel != "guide-052"]
                     else:
                         rows = [
                             program for channel in channels for program in self.programs(channel)
@@ -394,6 +403,7 @@ def main():
     parser.add_argument("--guide-focus", action="store_true")
     parser.add_argument("--guide-now-next-profile", choices=["first", "second"])
     parser.add_argument("--guide-date", action="store_true")
+    parser.add_argument("--guide-paging", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-channel-picker-") as temp:
         folder = Path(temp)
@@ -411,6 +421,7 @@ def main():
             server.guide_focus = args.guide_focus
             server.guide_now_next_profile = args.guide_now_next_profile
             server.guide_date = args.guide_date
+            server.guide_paging = args.guide_paging
             server.gap_beta_replaced = False
             server.arm_favorite_readback_hold = False
             server.favorite_readback_held = False
@@ -419,6 +430,10 @@ def main():
             server.media = {segment: (folder / segment).read_bytes() for _, segment in segments}
             server.lock = Lock()
             server.channels = CHANNELS
+            if args.guide_paging:
+                server.channels = tuple({
+                    "Id": f"guide-{number:03d}", "Name": f"Guide Channel {number:03d}", "ChannelNumber": str(number),
+                } for number in range(1, 106))
             if args.guide_now_next_profile == "second":
                 server.channels = (CHANNELS[0], dict(CHANNELS[1], Name="Independent Beta Channel"))
             if args.player_order:
@@ -426,7 +441,10 @@ def main():
                     dict(CHANNELS[0], Name="Later Alpha Channel", ChannelNumber="10.10"),
                     dict(CHANNELS[1], Name="Earlier Beta Channel", ChannelNumber="10.2"),
                 )
-            server.favorites = {"alpha", "beta"} if args.player_order == "tvos" else {"alpha"}
+            if args.guide_paging:
+                server.favorites = {"guide-103"}
+            else:
+                server.favorites = {"alpha", "beta"} if args.player_order == "tvos" else {"alpha"}
             server.active = None
             server.clock = time.monotonic()
             now = datetime.now(timezone.utc)
@@ -445,7 +463,7 @@ def main():
             if server.guide_favorite:
                 server.state["favoriteReadbackFailures"] = 0
             if (server.guide_filter or server.guide_categories or server.guide_extra_categories
-                    or server.guide_now_next_profile or server.guide_date):
+                    or server.guide_now_next_profile or server.guide_date or server.guide_paging):
                 server.state["guideWindows"] = []
             if args.guide_cancel:
                 server.state["guideCancellation"] = dict(
