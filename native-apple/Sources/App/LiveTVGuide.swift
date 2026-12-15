@@ -776,6 +776,9 @@ struct LiveTVGuideView: View {
                 return LoadIdentity(page: identity, read: .category(filter, channelSort))
             }
             #elseif os(tvOS)
+            if filter == .premiere, tvGuideFilterOptions.contains(.premiere) {
+                return LoadIdentity(page: identity, read: .category(filter, channelSort))
+            }
             if tvGuideFilterOptions.contains(filter), let category = filter.serverCategory,
                unsupportedCategoryScopes[category] != identity {
                 return LoadIdentity(page: identity, read: .category(filter, channelSort))
@@ -989,7 +992,7 @@ struct LiveTVGuideView: View {
     }
 
     #if os(tvOS)
-    private static let tvGuideGenreOptions: [LiveTVGuideFilter] = [.sports, .news, .kids]
+    private static let tvGuideGenreOptions: [LiveTVGuideFilter] = [.sports, .news, .kids, .premiere]
 
     private var offersTVGuideGenres: Bool {
         currentChannelID == nil && client.session.kind == .jellyfin

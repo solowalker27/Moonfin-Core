@@ -201,8 +201,12 @@ class Fixture(DVR["Fixture"]):
         number = 61 if channel == "alpha" else int(channel.removeprefix("guide-"))
         ordinary = {
             "Id": channel + "-premiere-ordinary", "Name": f"Premiere Marathon on {number:03d}", "ChannelId": channel,
-            "StartDate": start.isoformat(), "EndDate": (start + timedelta(minutes=15)).isoformat(), "IsPremiere": False,
+            "StartDate": start.isoformat(), "EndDate": (start + timedelta(minutes=15)).isoformat(),
+            "IsPremiere": False, "IsRepeat": True,
         }
+        if number == 54:
+            ordinary.pop("IsPremiere")
+            ordinary["IsRepeat"] = False
         if number not in range(61, 91) and number not in range(111, 141):
             return [ordinary]
         premiere = {

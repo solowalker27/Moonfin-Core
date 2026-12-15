@@ -999,6 +999,8 @@ For standalone Apple TV Jellyfin Series, add `--category-matrix` to the same spa
 
 For standalone Apple TV Jellyfin Genres, use the same hosted seed and `run-live-guide-movies-fixture.py --category-matrix` with `testSiriRemoteStandaloneGenresUseExactJellyfinFlagsAndPreserveTheGuide`. It checks native menu focus, three exact flags, raw matched schedules and the selected caption while the guide has focus. For an isolated Sports permission denial, add `--denied-filter IsSports`, set `TEST_RUNNER_MOONFIN_LIVE_GUIDE_TV_GENRES_DENIED=1`, and run `testSiriRemoteStandaloneGenresKeepAuthorizationFailureScopedToSports`. For the signed exact News slot tune, use `--guide-extra-categories` with the rolling channel-picker HLS fixture, set `TEST_RUNNER_MOONFIN_LIVE_GUIDE_TV_GENRES_HLS=1`, and run `testSiriRemoteStandaloneGenresOnlyTunesTheExplicitlySelectedNewsCell`.
 
+For standalone Apple TV Jellyfin Premiere, use the rolling channel-picker fixture with `--guide-premiere-paging`, the standard Apple TV hosted seed, and `testSiriRemoteStandalonePremierePagesRawRowsAndTunesOnlyTheConfirmedChannel`. The fixture rejects typed guide requests for this route. The test checks the 50-channel raw pages, explicit provider premiere and repeat fields, actual guide gaps, denied tuner access after Alpha is revoked, and real Alpha HLS after the exact channel is restored and selected.
+
 For the Apple TV focus header, run the same Jellyfin fixture with `--guide-focus` and the guide TV URL and seed variables above. Run `testSiriRemoteGuideShowsTheFocusedChannelAndAiringWithoutTuning` to check the visible title, local time, episode and overview separately from the still-playing miniature and tuner lifecycle.
 
 ## Live TV bitrate
