@@ -230,6 +230,20 @@ struct PlexSubtitleStream: Decodable {
         return track
     }
 
+    static func matchingEpisodeEmbedded(_ identity: PlaybackEpisodeTrackIdentity, in part: PlexCatalog.Playable.Part)
+        -> PlaybackEpisodeTrackIdentity? {
+        guard PlexCatalog.supportsNativeTracks(in: part.key) else { return nil }
+        let streams = part.subtitles
+        let candidates = streams.compactMap { stream -> (id: Int, track: PlaybackEpisodeTrackIdentity)? in
+            // A known embedded identity without a burn-only format represents local MOV_TEXT or TX3G.
+            guard stream.canBurn, stream.serverRenderedFormat == nil, let id = stream.serverID,
+                  let identity = stream.trackIdentity else { return nil }
+            return (id, identity)
+        }
+        guard let id = identity.match(in: candidates), streams.filter({ $0.serverID == id }).count == 1 else { return nil }
+        return candidates.first { $0.id == id }?.track
+    }
+
     static func verifiedEpisodeSRT(id: Int, in streams: [PlexSubtitleStream]) -> PlaybackSubtitleTrack? {
         guard let track = preplayTrack(id: id, streams: streams), track.plexSource?.format == .subrip,
               track.episodeIdentity != nil else { return nil }

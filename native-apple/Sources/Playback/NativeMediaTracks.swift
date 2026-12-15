@@ -65,18 +65,19 @@ final class NativeMediaTracks {
     var embeddedSubtitleTracks: [NativeMediaTrack] { embeddedSubtitles?.tracks ?? [] }
     var canTurnSubtitlesOff: Bool { embeddedSubtitles?.selection.allowsEmptySelection ?? true }
 
-    struct EpisodeAudioMatch {
+    struct EpisodeTrackMatch {
         let group: AVMediaSelectionGroup
         let option: AVMediaSelectionOption
         let identity: PlaybackEpisodeTrackIdentity
     }
 
-    static func matchingEpisodeAudio(_ identity: PlaybackEpisodeTrackIdentity, in asset: AVAsset) async -> EpisodeAudioMatch? {
-        guard let audio = await Group.load(from: asset, kind: .audible) else { return nil }
-        let candidates = audio.tracks.compactMap { track in track.episodeIdentity.map { (id: track.id, track: $0) } }
-        guard let id = identity.match(in: candidates), let option = audio.option(for: id),
+    static func matchingEpisodeTrack(_ identity: PlaybackEpisodeTrackIdentity, kind: AVMediaCharacteristic,
+                                     in asset: AVAsset) async -> EpisodeTrackMatch? {
+        guard let group = await Group.load(from: asset, kind: kind) else { return nil }
+        let candidates = group.tracks.compactMap { track in track.episodeIdentity.map { (id: track.id, track: $0) } }
+        guard let id = identity.match(in: candidates), let option = group.option(for: id),
               let match = candidates.first(where: { $0.id == id })?.track else { return nil }
-        return EpisodeAudioMatch(group: audio.selection, option: option, identity: match)
+        return EpisodeTrackMatch(group: group.selection, option: option, identity: match)
     }
 
     func load(for item: AVPlayerItem, onLoaded: @escaping () -> Void) {

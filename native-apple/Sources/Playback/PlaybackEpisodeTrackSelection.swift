@@ -4,6 +4,7 @@ struct PlaybackEpisodeTrackSelection: Equatable {
     enum Subtitle: Equatable {
         case off
         case track(PlaybackEpisodeTrackIdentity)
+        case plexEmbedded(PlaybackEpisodeTrackIdentity)
     }
 
     var audio: PlaybackEpisodeTrackIdentity?

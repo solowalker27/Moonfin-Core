@@ -164,9 +164,9 @@ final class PlexEpisodeBrowserTests: XCTestCase {
     }
 
     func testSeedStockPlexEpisodeAudioProfile() throws {
-        let candidates = ["MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_CARRY_URL", "MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_OFF_URL",
-                          "MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL"]
-        let name = candidates.first { ProcessInfo.processInfo.environment[$0] != nil } ?? candidates[2]
+        let candidates = ["MOONFIN_STOCK_PLEX_EPISODE_EMBEDDED_CARRY_URL", "MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_CARRY_URL",
+                          "MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_OFF_URL", "MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL"]
+        let name = candidates.first { ProcessInfo.processInfo.environment[$0] != nil } ?? "MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL"
         let address = try fixture(name)
         let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")
         let defaults = UserDefaults.standard
@@ -242,10 +242,56 @@ final class PlexEpisodeBrowserTests: XCTestCase {
                                              destinationLanguage: "ja", destinationTracks: 3, captionCarry: .unavailable)
     }
 
+    func testStockPlexDirectEpisodeRendersItsDefaultEmbeddedCaptionAtTheOriginalBookmark() async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_EPISODE_EMBEDDED_CARRY_URL")
+        let receipt = try await stockAudioReceipt(at: address)
+        let to = try XCTUnwrap(receipt.episodes.last)
+        let media = try XCTUnwrap(to.embedded)
+        let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")
+        let page = try await MediaServer(session: viewer).page(.detail(to.id))
+        let incoming = try XCTUnwrap(page.items.first)
+        let rendition = try verifyStockEmbeddedRendition(incoming, expected: to)
+        let bookmark = try XCTUnwrap(incoming.userData?.positionTicks)
+        let expectedBookmark = try XCTUnwrap(to.bookmark)
+        XCTAssertEqual(bookmark, Int64(expectedBookmark) * 10_000)
+        let request = try playback(incoming, account: viewer, resumeTicks: bookmark, rendition: rendition)
+        let session = NativePlayerSession(request: request)
+        preferStockEmbeddedEnglish(in: session)
+        defer { session.stop() }
+        await session.start()
+        try await wait("The bookmarked file did not begin playback with its native tracks.") { session.audioTracks.count == 3 }
+        let japanese = try XCTUnwrap(session.audioTracks.first { $0.episodeIdentity?.language == "ja" })
+        session.selectAudioTrack(japanese.id)
+        let meter = try await observeStockEmbeddedCaptions(in: session, selectsStockDefault: true)
+        try await wait("The saved full English MOV_TEXT track did not emit its authored native caption.") {
+            session.navigationPosition > Double(expectedBookmark) / 1_000 + 0.1 && meter.contains(media.defaultCue)
+        }
+        XCTAssertEqual(embeddedSelection(in: session)?.language, "en")
+        XCTAssertEqual(embeddedSelection(in: session)?.isForced, false)
+        XCTAssertNil(session.episodeTrackSelection.subtitle)
+        let events = try await stockAudioReceipt(at: address).events
+        XCTAssertTrue(events.contains { $0.event == "part" && $0.item == to.part })
+        XCTAssertEqual(events.first { $0.event == "playing" && $0.item == to.id }?.time, String(expectedBookmark))
+        XCTAssertFalse(events.contains { $0.event == "caption" || $0.event == "preference-write" })
+        await session.stopAndWaitForReporting()
+    }
+
+    func testStockPlexDirectEpisodesCarryTheChosenNativeEmbeddedCaption() async throws {
+        try await verifyStockPlexEpisodeAudio(fixture: "MOONFIN_STOCK_PLEX_EPISODE_EMBEDDED_CARRY_URL",
+                                             destinationLanguage: "ja", destinationTracks: 3, embeddedCarry: .chosen)
+    }
+
+    func testStockPlexDirectEpisodesKeepDefaultForAmbiguousNativeEmbeddedCaptions() async throws {
+        try await verifyStockPlexEpisodeAudio(fixture: "MOONFIN_STOCK_PLEX_EPISODE_EMBEDDED_AMBIGUOUS_URL",
+                                             destinationLanguage: "ja", destinationTracks: 3, embeddedCarry: .ambiguous)
+    }
+
     private enum CaptionCarry { case chosen, ambiguous, unavailable }
+    private enum EmbeddedCarry { case chosen, ambiguous }
 
     private func verifyStockPlexEpisodeAudio(fixture name: String, destinationLanguage: String, destinationTracks: Int,
-                                            carriesPrimaryOff: Bool = false, captionCarry: CaptionCarry? = nil) async throws {
+                                            carriesPrimaryOff: Bool = false, captionCarry: CaptionCarry? = nil,
+                                            embeddedCarry: EmbeddedCarry? = nil) async throws {
         let address = try fixture(name)
         let initial = try await stockAudioReceipt(at: address)
         XCTAssertEqual(initial.episodes.count, 2)
@@ -255,8 +301,11 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         let to = initial.episodes[1]
         let initialDetails = try await catalog.page(.detail(from.id))
         let oldEpisode = try XCTUnwrap(initialDetails.items.first)
-        let oldRequest = try playback(oldEpisode, account: viewer)
+        let originalRendition = embeddedCarry == nil ? nil : try verifyStockEmbeddedRendition(oldEpisode, expected: from)
+        let oldRequest = try playback(oldEpisode, account: viewer, rendition: originalRendition)
         let original = NativePlayerSession(request: oldRequest)
+        let originalAutomaticPolicy = original.player.appliesMediaSelectionCriteriaAutomatically
+        if embeddedCarry != nil { preferStockEmbeddedEnglish(in: original) }
         defer { original.stop() }
         await original.start()
         try await wait("The original English Direct Play did not start.") {
@@ -292,6 +341,18 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         }
         original.selectAudioTrack(japanese.id)
         XCTAssertEqual(audioLanguage(in: original), "ja")
+        if embeddedCarry != nil {
+            try await wait("The original file did not expose its native subtitle options.") { !original.embeddedSubtitleTracks.isEmpty }
+            let french = try XCTUnwrap(original.embeddedSubtitleTracks.first {
+                $0.episodeIdentity?.language == "fr" && $0.episodeIdentity?.isForced == false
+            })
+            original.selectEmbeddedSubtitle(french.id)
+            XCTAssertEqual(embeddedSelection(in: original)?.language, "fr")
+            XCTAssertEqual(embeddedSelection(in: original)?.isForced, false)
+            let identity = try XCTUnwrap(french.episodeIdentity)
+            XCTAssertEqual(original.episodeTrackSelection.subtitle, .plexEmbedded(identity))
+            XCTAssertFalse(original.player.appliesMediaSelectionCriteriaAutomatically)
+        }
 
         let scope = try XCTUnwrap(PlaybackEpisodeBrowserRequest(playback: oldRequest, session: viewer))
         let browser = PlaybackEpisodeBrowser(request: scope, policy: KidsModePolicy(enabled: false), isCurrent: { true })
@@ -306,14 +367,19 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         }
         let selection = try await browser.confirmEpisode(to.id)
         let incoming = selection.episodes[selection.index]
-        let newRequest = try playback(incoming, account: viewer, resumeTicks: incoming.userData?.positionTicks ?? 0)
+        let destinationRendition = embeddedCarry == nil ? nil : try verifyStockEmbeddedRendition(incoming, expected: to)
+        let newRequest = try playback(incoming, account: viewer, resumeTicks: incoming.userData?.positionTicks ?? 0,
+                                      rendition: destinationRendition)
         let carried = scope.permitsTrackCarry(to: newRequest) ? original.episodeTrackSelection : nil
         XCTAssertEqual(carried?.audio, japanese.episodeIdentity)
         if carriesPrimaryOff { XCTAssertEqual(carried?.subtitle, .off) }
         let stoppedID = try XCTUnwrap(original.resolvedPlaySessionID)
         await original.stopAndWaitForReporting()
+        if embeddedCarry != nil { XCTAssertEqual(original.player.appliesMediaSelectionCriteriaAutomatically, originalAutomaticPolicy) }
 
         let next = NativePlayerSession(request: newRequest, episodeTrackSelection: carried)
+        let nextAutomaticPolicy = next.player.appliesMediaSelectionCriteriaAutomatically
+        if embeddedCarry != nil { preferStockEmbeddedEnglish(in: next) }
         defer { next.stop() }
         await next.start()
         try await wait("The fresh stock Plex file did not play from its original bookmark.") {
@@ -322,6 +388,7 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         if captionCarry != nil {
             try await wait("The new file did not render either its chosen SRT or its stock default.") { next.subtitleText != nil }
         }
+        let legibleMeter = embeddedCarry == nil ? nil : try await observeStockEmbeddedCaptions(in: next)
         let item = try XCTUnwrap(next.player.currentItem)
         let group = try await item.asset.loadMediaSelectionGroup(for: .audible)
         let audio = try XCTUnwrap(group)
@@ -357,6 +424,26 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         XCTAssertEqual(events[stop].session, stoppedID)
         XCTAssertEqual(events.filter { $0.event == "stopped" && $0.item == from.id }.count, 1)
         XCTAssertFalse(events.contains { $0.event == "preference-write" })
+        if let embeddedCarry {
+            let media = try XCTUnwrap(to.embedded)
+            let meter = try XCTUnwrap(legibleMeter)
+            XCTAssertEqual(events.first { $0.event == "playing" && $0.item == to.id }?.time, "65000")
+            if embeddedCarry == .chosen {
+                XCTAssertTrue(meter.contains(media.chosenCue), "Expected the replacement French cue, got \(meter.cues)")
+                XCTAssertEqual(embeddedSelection(in: next)?.language, "fr")
+                XCTAssertEqual(embeddedSelection(in: next)?.isForced, false)
+                let identity = try XCTUnwrap(embeddedSelection(in: next))
+                XCTAssertEqual(next.episodeTrackSelection.subtitle, .plexEmbedded(identity))
+                XCTAssertFalse(next.player.appliesMediaSelectionCriteriaAutomatically)
+            } else {
+                XCTAssertFalse(meter.contains(media.chosenCue))
+                XCTAssertEqual(embeddedSelection(in: next)?.language, "en")
+                XCTAssertEqual(embeddedSelection(in: next)?.isForced, true)
+                XCTAssertNil(next.episodeTrackSelection.subtitle)
+                XCTAssertEqual(next.player.appliesMediaSelectionCriteriaAutomatically, nextAutomaticPolicy)
+            }
+            XCTAssertFalse(events.contains { $0.event == "caption" })
+        }
         if carriesPrimaryOff {
             XCTAssertNil(next.selectedExternalSubtitle)
             XCTAssertNil(next.selectedEmbeddedSubtitle)
@@ -395,6 +482,56 @@ final class PlexEpisodeBrowserTests: XCTestCase {
             XCTAssertNil(next.subtitleError)
         }
         await next.stopAndWaitForReporting()
+        if embeddedCarry != nil { XCTAssertEqual(next.player.appliesMediaSelectionCriteriaAutomatically, nextAutomaticPolicy) }
+    }
+
+    private func verifyStockEmbeddedRendition(_ item: MediaItem, expected: StockAudioReceipt.Episode) throws -> String {
+        let rendition = try XCTUnwrap(expected.rendition)
+        let media = try XCTUnwrap(expected.embedded)
+        let source = try XCTUnwrap(item.mediaSources?.first)
+        XCTAssertEqual(item.mediaSources?.map(\.id), [rendition])
+        let captions = try XCTUnwrap(source.plexPreplayCaptions)
+        XCTAssertEqual(String(captions.partID), expected.part)
+        XCTAssertTrue(captions.choices.contains { $0.id == media.defaultID && $0.embeddedIdentity?.language == "en" })
+        if media.fullIDs.count == 1 {
+            XCTAssertTrue(captions.choices.contains { $0.id == media.fullIDs[0] && $0.embeddedIdentity?.language == "fr" })
+        } else {
+            XCTAssertFalse(captions.choices.contains { media.fullIDs.contains($0.id) })
+        }
+        return rendition
+    }
+
+    private func preferStockEmbeddedEnglish(in session: NativePlayerSession) {
+        let criteria = AVPlayerMediaSelectionCriteria(preferredLanguages: ["en"], preferredMediaCharacteristics: [])
+        session.player.setMediaSelectionCriteria(criteria, forMediaCharacteristic: .legible)
+    }
+
+    private func observeStockEmbeddedCaptions(in session: NativePlayerSession,
+                                              selectsStockDefault: Bool = false) async throws -> PlexEpisodeLegibleMeter {
+        let item = try XCTUnwrap(session.player.currentItem)
+        let group = try await item.asset.loadMediaSelectionGroup(for: .legible)
+        let legible = try XCTUnwrap(group)
+        let labels = legible.options.map(\.displayName)
+        let selected = item.currentMediaSelection.selectedMediaOption(in: legible)?.displayName
+        print("Stock MOV_TEXT native options \(labels), default \(legible.defaultOption?.displayName ?? "none"), selected \(selected ?? "none").")
+        let meter = PlexEpisodeLegibleMeter()
+        meter.observe(item)
+        if selectsStockDefault {
+            // AVFoundation exposes a forced-only option alongside the actual saved full English track.
+            let english = legible.options.filter { option in
+                guard let tag = option.extendedLanguageTag ?? option.locale?.identifier else { return false }
+                return Locale.Language(identifier: tag).languageCode?.identifier == "en"
+                    && !option.hasMediaCharacteristic(.containsOnlyForcedSubtitles)
+            }
+            XCTAssertEqual(english.count, 1)
+            item.select(try XCTUnwrap(english.first), in: legible)
+            print("Stock saved full option selected: \(item.currentMediaSelection.selectedMediaOption(in: legible)?.displayName ?? "none").")
+        }
+        return meter
+    }
+
+    private func embeddedSelection(in session: NativePlayerSession) -> PlaybackEpisodeTrackIdentity? {
+        session.embeddedSubtitleTracks.first { $0.id == session.selectedEmbeddedSubtitle }?.episodeIdentity
     }
 
     private func audioLanguage(in session: NativePlayerSession) -> String? {
@@ -415,10 +552,11 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         return item
     }
 
-    private func playback(_ item: MediaItem, account: ServerSession, resumeTicks: Int64 = 0) throws -> PlaybackRequest {
+    private func playback(_ item: MediaItem, account: ServerSession, resumeTicks: Int64 = 0,
+                          rendition: String? = nil) throws -> PlaybackRequest {
         PlaybackRequest(title: item.name, itemID: item.id, serverURL: account.baseURL, userID: account.userID,
                         authorization: account.authorization, accessToken: account.token, usesJellyfinEDL: false,
-                        resumeTicks: resumeTicks, mediaSourceID: item.preferredMediaSourceID, runtimeTicks: item.runtimeTicks,
+                        resumeTicks: resumeTicks, mediaSourceID: rendition ?? item.preferredMediaSourceID, runtimeTicks: item.runtimeTicks,
                         isEpisode: true, deviceID: account.deviceID, serverKind: .plex, accountID: account.accountID,
                         episodeContext: try XCTUnwrap(PlaybackEpisodeContext(item: item)))
     }
@@ -475,12 +613,23 @@ final class PlexEpisodeBrowserTests: XCTestCase {
             let caption: String?
             let cue: String?
             let alternates: [Caption]?
+            let rendition: String?
+            let bookmark: Int?
+            let embedded: Embedded?
+
+            struct Embedded: Decodable {
+                let defaultCue: String
+                let chosenCue: String
+                let defaultID: Int
+                let fullIDs: [Int]
+            }
         }
 
         struct Event: Decodable {
             let event: String
             let item: String
             let session: String?
+            let time: String?
         }
 
         let episodes: [Episode]
@@ -496,6 +645,30 @@ final class PlexEpisodeBrowserTests: XCTestCase {
             let oldStopped: Bool?
         }
         let events: [Event]
+    }
+}
+
+private final class PlexEpisodeLegibleMeter: NSObject, AVPlayerItemLegibleOutputPushDelegate, @unchecked Sendable {
+    private let samples = Mutex<Set<String>>([])
+    private let output = AVPlayerItemLegibleOutput()
+
+    var cues: Set<String> { samples.withLock { $0 } }
+
+    func contains(_ text: String) -> Bool { samples.withLock { $0.contains(text) } }
+
+    func observe(_ item: AVPlayerItem) {
+        output.setDelegate(self, queue: .main)
+        item.add(output)
+    }
+
+    func legibleOutput(_ output: AVPlayerItemLegibleOutput, didOutputAttributedStrings strings: [NSAttributedString],
+                       nativeSampleBuffers: [Any], forItemTime itemTime: CMTime) {
+        samples.withLock { seen in
+            for string in strings {
+                let text = string.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty, seen.insert(text).inserted { print("Rendered native stock cue at \(itemTime.seconds)s: \(text)") }
+            }
+        }
     }
 }
 

@@ -1,4 +1,5 @@
 #if os(iOS)
+import Vision
 import XCTest
 
 @MainActor
@@ -297,8 +298,12 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try await verifyStockPlexEpisodePicker(fixture: "MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_CARRY_URL", selectsNamedCaption: true)
     }
 
+    func testStockPlexEpisodePickerRendersTheChosenNativeEmbeddedCaptionOnTheReplacementFile() async throws {
+        try await verifyStockPlexEpisodePicker(fixture: "MOONFIN_STOCK_PLEX_EPISODE_EMBEDDED_CARRY_URL", selectsEmbeddedCaption: true)
+    }
+
     private func verifyStockPlexEpisodePicker(fixture name: String, selectsPrimaryOff: Bool = false,
-                                             selectsNamedCaption: Bool = false) async throws {
+                                             selectsNamedCaption: Bool = false, selectsEmbeddedCaption: Bool = false) async throws {
         let address = try fixture(name)
         func stockState() async throws -> StockPlexEpisodeAudio {
             let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
@@ -354,6 +359,21 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             tap(choice)
             expectValue(chosen.title, on: subtitles)
             expectCaption(try XCTUnwrap(chosen.cue), in: app)
+        } else if selectsEmbeddedCaption {
+            let embedded = try XCTUnwrap(first.embedded)
+            chooseNativeCaption("English", on: subtitles, in: app)
+            let before = try await stockState().events.last { $0.event == "playing" && $0.item == first.id }
+            let beforeTime = Int(try XCTUnwrap(before?.time)) ?? 0
+            let deadline = ContinuousClock.now + .seconds(15)
+            var currentTime = beforeTime
+            while currentTime <= beforeTime, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+                let receipt = try await stockState()
+                currentTime = Int(receipt.events.last { $0.event == "playing" && $0.item == first.id }?.time ?? "") ?? 0
+            }
+            XCTAssertGreaterThan(currentTime, beforeTime, "The original file should keep playing after the first local caption choice.")
+            chooseNativeCaption("French", on: subtitles, in: app)
+            try await expectNativeCaption(embedded.chosenCue)
         }
 
         openEpisodesSheet(in: app)
@@ -373,6 +393,9 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertLessThan(stopped, replacement)
         let originalSession = try XCTUnwrap(current.events.first { $0.event == "playing" && $0.item == first.id }?.session)
         XCTAssertEqual(current.events[stopped].session, originalSession)
+        if selectsEmbeddedCaption {
+            XCTAssertEqual(current.events.first { $0.event == "playing" && $0.item == first.id }?.time, "62000")
+        }
         XCTAssertEqual(current.events.filter { $0.event == "stopped" && $0.item == first.id }.count, 1)
         let resumed = try XCTUnwrap(current.events.first { $0.event == "playing" && $0.item == second.id })
         XCTAssertNotEqual(resumed.session, originalSession)
@@ -390,6 +413,12 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             current = try await stockState()
             XCTAssertEqual(current.events.filter { $0.event == "caption" }.map(\.item),
                            [try XCTUnwrap(first.caption), try XCTUnwrap(first.alternates?.first { !$0.forced }).route, chosen.route])
+        } else if selectsEmbeddedCaption {
+            let embedded = try XCTUnwrap(second.embedded)
+            let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "French"), object: subtitles)
+            XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 8), .completed, subtitles.debugDescription)
+            try await expectNativeCaption(embedded.chosenCue)
+            XCTAssertFalse(current.events.contains { $0.event == "caption" })
         }
         XCTAssertFalse(current.events.contains { $0.event == "preference-write" })
         tap(app.buttons["playback-close"])
@@ -410,6 +439,12 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             let caption: String?
             let cue: String?
             let alternates: [Caption]?
+            let embedded: Embedded?
+
+            struct Embedded: Decodable {
+                let defaultCue: String
+                let chosenCue: String
+            }
         }
 
         struct Event: Decodable {
@@ -1096,6 +1131,40 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             if destination.waitForExistence(timeout: 2) { break }
         }
         XCTAssertTrue(destination.exists, app.debugDescription)
+    }
+
+    private func chooseNativeCaption(_ label: String, on control: XCUIElement, in app: XCUIApplication) {
+        let choice = app.buttons[label].firstMatch
+        for x in [0.28, 0.73, 0.50] {
+            openPlayerControl(control, revealing: choice, in: app)
+            choice.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)).tap()
+            let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", label), object: control)
+            if XCTWaiter.wait(for: [selected], timeout: 2) == .completed, !choice.exists { return }
+        }
+        XCTAssertEqual(control.value as? String, label)
+        XCTAssertFalse(choice.exists, "The native caption menu did not commit the selected row.")
+    }
+
+    private func expectNativeCaption(_ cue: String) async throws {
+        let deadline = ContinuousClock.now + .seconds(8)
+        var lastText: [String] = []
+        repeat {
+            let screenshot = XCUIScreen.main.screenshot()
+            let image = try XCTUnwrap(screenshot.image.cgImage)
+            let recognition = VNRecognizeTextRequest()
+            recognition.recognitionLanguages = ["en-US", "fr-FR"]
+            try VNImageRequestHandler(cgImage: image).perform([recognition])
+            lastText = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            if lastText.joined(separator: " ").localizedCaseInsensitiveContains(cue) {
+                let proof = XCTAttachment(screenshot: screenshot)
+                proof.name = cue
+                proof.lifetime = .keepAlways
+                add(proof)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        } while ContinuousClock.now < deadline
+        XCTFail("Missing rendered native caption \(cue). Visible text: \(lastText)")
     }
 
     private func expectCaption(_ cue: String, in app: XCUIApplication) {

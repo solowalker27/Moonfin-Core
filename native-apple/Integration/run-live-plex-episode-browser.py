@@ -21,17 +21,19 @@ TITLE = "Moonfin Plex Episode Fixture"
 TEST_TOKEN = "stock-plex-synthetic-viewer"
 EPISODE_CUES = {1: "Default caption from the original episode", 2: "Default caption from the picked episode"}
 CHOSEN_CUES = {1: "Chosen Japanese caption from the original episode", 2: "Chosen Japanese caption from the picked episode"}
+EMBEDDED_DEFAULT_CUES = {1: "English default original episode", 2: "English default picked episode"}
+EMBEDDED_CHOSEN_CUES = {1: "Bonjour Original", 2: "Bonjour Replacement"}
 
 
 def command(*arguments):
     return subprocess.check_output(arguments, stderr=subprocess.PIPE, text=True).strip()
 
 
-def timeline_seed(upstream, episode):
-    parameters = {"ratingKey": episode, "key": f"/library/metadata/{episode}", "duration": "120000",
+def timeline_seed(upstream, episode, position=65000, duration=120_000):
+    parameters = {"ratingKey": episode, "key": f"/library/metadata/{episode}", "duration": duration,
                   "identifier": "com.plexapp.plugins.library", "X-Plex-Session-Identifier": "episode-fixture-seed"}
-    for state, position in [("playing", "64000"), ("playing", "65000"), ("stopped", "65000")]:
-        upstream("/:/timeline?" + urlencode({**parameters, "state": state, "time": position}))
+    for state, time_ms in [("playing", position - 1000), ("playing", position), ("stopped", position)]:
+        upstream("/:/timeline?" + urlencode({**parameters, "state": state, "time": time_ms}))
         time.sleep(0.4)
 
 
@@ -118,17 +120,68 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
                     pass
 
 
-def create_episode_audio(output, color, tracks):
+def create_episode_audio(output, color, tracks, embedded=(), duration=120):
     arguments = ["ffmpeg", "-nostdin", "-v", "error", "-filter_threads", "1",
                  "-f", "lavfi", "-i", f"color=c={color}:s=320x180:r=12"]
     for _, frequency in tracks:
         arguments.extend(("-f", "lavfi", "-i", f"sine=frequency={frequency}:sample_rate=44100"))
-    arguments.extend(("-map", "0:v", "-t", "120", "-c:v", "libx264", "-threads", "1",
+    for _, path in embedded:
+        arguments.extend(("-i", str(path)))
+    arguments.extend(("-map", "0:v", "-t", str(duration), "-c:v", "libx264", "-threads", "1",
                       "-preset", "ultrafast", "-c:a", "aac", "-movflags", "+faststart"))
     for index, (language, _) in enumerate(tracks):
         arguments.extend(("-map", f"{index + 1}:a", f"-metadata:s:a:{index}", f"language={language}",
                           f"-disposition:a:{index}", "default" if index == 0 else "0"))
+    if embedded:
+        arguments.extend(("-c:s", "mov_text"))
+        for index, (language, _) in enumerate(embedded):
+            title = "Default English" if language == "eng" else "Chosen French"
+            arguments.extend(("-map", f"{len(tracks) + index + 1}:s", "-metadata:s:s:" + str(index), f"language={language}",
+                              "-metadata:s:s:" + str(index), f"handler_name={title}",
+                              "-disposition:s:" + str(index), "default" if language == "eng" else "0"))
     command(*arguments, str(output))
+
+
+def write_embedded_cue(path, text):
+    def timestamp(milliseconds):
+        seconds, remaining = divmod(milliseconds, 1000)
+        minutes, seconds = divmod(seconds, 60)
+        return f"00:{minutes:02d}:{seconds:02d},{remaining:03d}"
+
+    times = range(100, 178_000, 2_000)
+    path.write_text("\n\n".join(f"{index}\n{timestamp(start)} --> {timestamp(start + 1_850)}\n{text}"
+                                    for index, start in enumerate(times, 1)) + "\n")
+
+
+def embedded_fixture_tracks(upstream, episode, part, season, mode):
+    def read_part():
+        detail = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
+        media = detail["Media"][0]
+        return media["id"], media["Part"][0]
+
+    expected = 2 if mode == "ambiguous" and season == 2 else 1
+    for _ in range(18):
+        rendition, current = read_part()
+        captions = [row for row in current.get("Stream", []) if row.get("streamType") == 3
+                    and not row.get("key") and row.get("codec") in {"mov_text", "tx3g"}]
+        english = [row for row in captions if row.get("languageCode") in {"en", "eng"}]
+        french = [row for row in captions if row.get("languageCode") in {"fr", "fra", "fre"}]
+        if len(english) == 1 and len(french) == expected:
+            break
+        time.sleep(0.4)
+    else:
+        raise RuntimeError(f"Plex did not index the expected native caption streams on file {part['id']}: {captions}")
+    default = english[0]
+    upstream(f"/library/parts/{part['id']}?" + urlencode({"subtitleStreamID": default["id"], "allParts": "0"}), "PUT")
+    verified_rendition, fresh = read_part()
+    selected = [row["id"] for row in fresh.get("Stream", []) if row.get("streamType") == 3 and row.get("selected") == 1]
+    if fresh["id"] != part["id"] or verified_rendition != rendition or selected != [default["id"]]:
+        raise RuntimeError("Plex did not confirm the chosen embedded default on the original fixture rendition and part.")
+    if expected == 2 and french[0]["displayTitle"] != french[1]["displayTitle"]:
+        raise RuntimeError("The stock ambiguous embedded choices must have the same advertised title.")
+    return {"rendition": str(rendition), "embedded": {"defaultCue": EMBEDDED_DEFAULT_CUES[season],
+             "chosenCue": EMBEDDED_CHOSEN_CUES[season], "defaultID": default["id"],
+             "fullIDs": [row["id"] for row in french]}}
 
 
 def fixture_captions(upstream, episode, part, season, carry_mode=None):
@@ -189,8 +242,10 @@ def main():
     tracks.add_argument("--subtitle-off", action="store_true", help="Seed an approved SRT default on both stock episodes.")
     tracks.add_argument("--carry-subtitles", choices=("chosen", "ambiguous", "unavailable"),
                         help="Generate explicit Japanese SRT choices alongside the saved English defaults.")
+    tracks.add_argument("--carry-embedded", choices=("chosen", "ambiguous"),
+                        help="Generate native English defaults and exact local French MOV_TEXT tracks.")
     args = parser.parse_args()
-    uses_episode_tracks = args.carry_audio or args.ambiguous_audio or args.subtitle_off or args.carry_subtitles
+    uses_episode_tracks = args.carry_audio or args.ambiguous_audio or args.subtitle_off or args.carry_subtitles or args.carry_embedded
     with tempfile.TemporaryDirectory(prefix="moonfin-plex-episode-stock-") as temp:
         root = Path(temp)
         config = root / "config"
@@ -209,7 +264,18 @@ def main():
                 tracks = [("eng", 440), ("jpn", 660)] if season == 1 else [("eng", 490), ("fra", 550), ("jpn", 990)]
                 if args.ambiguous_audio and season == 2:
                     tracks.append(("jpn", 1100))
-                create_episode_audio(output, color, tracks)
+                embedded = []
+                if args.carry_embedded:
+                    captions = [("eng", EMBEDDED_DEFAULT_CUES[season]), ("fra", EMBEDDED_CHOSEN_CUES[season])]
+                    if args.carry_embedded == "ambiguous" and season == 2:
+                        captions.append(("fra", "Bonjour Duplicate"))
+                    if season == 2:
+                        captions.reverse()
+                    for index, (language, cue) in enumerate(captions):
+                        subtitle = root / f"embedding-{season}-{index}.srt"
+                        write_embedded_cue(subtitle, cue)
+                        embedded.append((language, subtitle))
+                create_episode_audio(output, color, tracks, embedded, duration=180 if args.carry_embedded else 120)
                 captions = {}
                 if args.subtitle_off or args.carry_subtitles:
                     captions["en"] = EPISODE_CUES[season]
@@ -263,7 +329,7 @@ def main():
                         second = next(row["ratingKey"] for row in children if row["index"] == 2)
                         episodes = json.loads(upstream(f"/library/metadata/{second}/children"))["MediaContainer"].get("Metadata", [])
                         if episodes:
-                            timeline_seed(upstream, episodes[0]["ratingKey"])
+                            timeline_seed(upstream, episodes[0]["ratingKey"], duration=180_000 if args.carry_embedded else 120_000)
                             break
                 time.sleep(1)
             else:
@@ -286,6 +352,15 @@ def main():
                         record.update(fixture_captions(upstream, episode, part, season["index"], args.carry_subtitles))
                         if season["index"] == 2 and args.carry_subtitles == "unavailable":
                             unavailable_caption = next(track["route"] for track in record["alternates"] if not track["forced"])
+                    if args.carry_embedded:
+                        record.update(embedded_fixture_tracks(upstream, episode, part, season["index"], args.carry_embedded))
+                        bookmark = 62_000 if season["index"] == 1 else 65_000
+                        if season["index"] == 1:
+                            timeline_seed(upstream, episode, position=bookmark, duration=180_000)
+                        verified = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
+                        if verified.get("viewOffset") != bookmark:
+                            raise RuntimeError(f"Plex did not confirm the configured source bookmark for {episode}.")
+                        record["bookmark"] = bookmark
                     records.append(record)
                 episode_tracks = {"library": str(section), "series": str(series), "episodes": records}
             with ThreadingHTTPServer(("127.0.0.1", args.port), AuthenticatedLoopback) as proxy:

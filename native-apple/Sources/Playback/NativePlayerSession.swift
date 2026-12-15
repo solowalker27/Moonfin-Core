@@ -284,7 +284,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var secondarySubtitleLoad: Task<Void, Never>?
     @ObservationIgnored private var secondarySubtitleCues: PlaybackSubtitleCues?
     @ObservationIgnored private var nativeSubtitleSelection: (AVMediaSelectionGroup, AVMediaSelectionOption?)?
-    @ObservationIgnored private var automaticMediaSelectionBeforePlexPreplay: Bool?
+    @ObservationIgnored private var automaticMediaSelectionBeforeExplicitPlexSelection: Bool?
     @ObservationIgnored private var previousKeyboardSubtitle: Int?
     @ObservationIgnored private var recordedEpisodeTracks = PlaybackEpisodeTrackSelection()
     @ObservationIgnored private var pendingEpisodeTracks: PlaybackEpisodeTrackSelection?
@@ -305,16 +305,16 @@ final class NativePlayerSession {
             && stream?.method == "DirectPlay" && stream?.plexMedia?.parts.count == 1 && (stream?.plexPart?.id ?? 0) > 0
     }
 
-    private func plexEpisodeSubtitles(in stream: PlaybackServer.Stream?) -> [PlexSubtitleStream]? {
+    private func plexEpisodeSubtitlePart(in stream: PlaybackServer.Stream?) -> PlexCatalog.Playable.Part? {
         guard permitsPlexEpisodeTracks(for: stream), let stream, let sourceID = stream.sourceID,
               stream.plexMedia?.sourceID == sourceID else { return nil }
-        return stream.plexPart?.subtitles
+        return stream.plexPart
     }
 
     private func plexEpisodeIdentity(of track: PlaybackSubtitleTrack) -> PlaybackEpisodeTrackIdentity? {
-        guard let subtitles = plexEpisodeSubtitles(in: stream),
-              let id = subtitles.first(where: { $0.track == track })?.serverID,
-              PlexSubtitleStream.verifiedEpisodeSRT(id: id, in: subtitles) == track else { return nil }
+        guard let part = plexEpisodeSubtitlePart(in: stream),
+              let id = part.subtitles.first(where: { $0.track == track })?.serverID,
+              PlexSubtitleStream.verifiedEpisodeSRT(id: id, in: part.subtitles) == track else { return nil }
         return track.episodeIdentity
     }
 
@@ -332,6 +332,10 @@ final class NativePlayerSession {
         } else if case let .track(identity) = recordedEpisodeTracks.subtitle, subtitleCues != nil,
                   externalSubtitleTracks.first(where: { $0.id == selectedExternalSubtitle })?.episodeIdentity == identity {
             carried.subtitle = .track(identity)
+        } else if case let .plexEmbedded(identity) = recordedEpisodeTracks.subtitle,
+                  selectedExternalSubtitle == nil, selectedBurnedSubtitleID == nil,
+                  embeddedSubtitleTracks.first(where: { $0.id == selectedEmbeddedSubtitle })?.episodeIdentity == identity {
+            carried.subtitle = .plexEmbedded(identity)
         }
         return carried
     }
@@ -938,7 +942,17 @@ final class NativePlayerSession {
             rememberEpisodeSubtitle(.off)
         }
         selectExternalSubtitle(nil)
-        mediaTracks.selectEmbeddedSubtitle(id)
+        if let id, let part = plexEpisodeSubtitlePart(in: stream),
+           let identity = embeddedSubtitleTracks.first(where: { $0.id == id })?.episodeIdentity,
+           PlexSubtitleStream.matchingEpisodeEmbedded(identity, in: part) != nil {
+            let applied = applyExplicitPlexEmbeddedSelection {
+                mediaTracks.selectEmbeddedSubtitle(id)
+                return selectedEmbeddedSubtitle == id
+            }
+            if applied { recordedEpisodeTracks.subtitle = .plexEmbedded(identity) }
+        } else {
+            mediaTracks.selectEmbeddedSubtitle(id)
+        }
         onActivity?()
     }
 
@@ -1149,7 +1163,7 @@ final class NativePlayerSession {
                 if selectedExternalSubtitle != id { selectExternalSubtitle(id) }
             case nil: break
             }
-        case nil: break
+        case .plexEmbedded, nil: break
         }
     }
 
@@ -1463,10 +1477,7 @@ final class NativePlayerSession {
         certificatePlayback = item?.certificate
         protectedHLS = item?.hls
         player.allowsExternalPlayback = certificatePlayback == nil && protectedHLS == nil
-        if let previous = automaticMediaSelectionBeforePlexPreplay {
-            player.appliesMediaSelectionCriteriaAutomatically = previous
-            automaticMediaSelectionBeforePlexPreplay = nil
-        }
+        restoreAutomaticPlexMediaSelection()
         player.replaceCurrentItem(with: item?.playerItem)
         previous?.cancelRequests()
         previousHLS?.close()
@@ -1486,7 +1497,8 @@ final class NativePlayerSession {
         let prepared: PreparedItem
         let preplaySubtitle: PlexSubtitleSelection?
         let preplayAudio: PlexAudioSelection?
-        let carriedAudio: NativeMediaTracks.EpisodeAudioMatch?
+        let carriedAudio: NativeMediaTracks.EpisodeTrackMatch?
+        let carriedEmbedded: NativeMediaTracks.EpisodeTrackMatch?
         let carriedSubtitleOff: PlexEpisodeSubtitleOff?
         let plexEpisodeTracks = permitsPlexEpisodeTracks(for: stream) ? pendingPlexEpisodeTracks : nil
         do {
@@ -1495,9 +1507,15 @@ final class NativePlayerSession {
             preplaySubtitle = try await preferredPlexSubtitle(for: stream, in: prepared.playerItem.asset)
             preplayAudio = try await preferredPlexAudio(stream.preferredPlexAudio, in: prepared.playerItem.asset)
             if let audio = plexEpisodeTracks?.audio {
-                carriedAudio = await NativeMediaTracks.matchingEpisodeAudio(audio, in: prepared.playerItem.asset)
+                carriedAudio = await NativeMediaTracks.matchingEpisodeTrack(audio, kind: .audible, in: prepared.playerItem.asset)
             } else {
                 carriedAudio = nil
+            }
+            if case let .plexEmbedded(identity) = plexEpisodeTracks?.subtitle, let part = plexEpisodeSubtitlePart(in: stream),
+               let local = PlexSubtitleStream.matchingEpisodeEmbedded(identity, in: part) {
+                carriedEmbedded = await NativeMediaTracks.matchingEpisodeTrack(local, kind: .legible, in: prepared.playerItem.asset)
+            } else {
+                carriedEmbedded = nil
             }
             carriedSubtitleOff = plexEpisodeTracks?.subtitle == .off
                 ? await PlexEpisodeSubtitleOff(asset: prepared.playerItem.asset) : nil
@@ -1518,10 +1536,11 @@ final class NativePlayerSession {
         }
         externalSubtitleTracks = stream.externalSubtitles
         updateBurnedSubtitleControls(for: stream)
-        if case let .track(identity) = plexEpisodeTracks?.subtitle, let subtitles = plexEpisodeSubtitles(in: stream),
-           let chosen = PlexSubtitleStream.matchingEpisodeSRT(identity, in: subtitles), externalSubtitleTracks.contains(chosen) {
+        if case let .track(identity) = plexEpisodeTracks?.subtitle, let part = plexEpisodeSubtitlePart(in: stream),
+           let chosen = PlexSubtitleStream.matchingEpisodeSRT(identity, in: part.subtitles), externalSubtitleTracks.contains(chosen) {
             selectExternalSubtitle(chosen.id, mode: .plexEpisode(fallback: stream.preferredExternalSubtitle))
-        } else if carriedSubtitleOff == nil, !stream.usesPlexPreplaySubtitle, let preferred = stream.preferredExternalSubtitle {
+        } else if carriedSubtitleOff == nil, carriedEmbedded == nil, !stream.usesPlexPreplaySubtitle,
+                  let preferred = stream.preferredExternalSubtitle {
             selectExternalSubtitle(preferred)
         }
         loadPlaybackInformation(from: item, stream: stream, attempt: attempt)
@@ -1529,7 +1548,7 @@ final class NativePlayerSession {
         watchLiveStream(stream, autoplay: shouldPlay)
 
         let hasPreplayTracks = stream.usesPlexPreplaySubtitle || preplayAudio != nil
-        let appliesStartupTracks = hasPreplayTracks || carriedAudio != nil || carriedSubtitleOff != nil
+        let appliesStartupTracks = hasPreplayTracks || carriedAudio != nil || carriedEmbedded != nil || carriedSubtitleOff != nil
         if position.playerTime > 0 || appliesStartupTracks {
             await seek(to: position, autoplay: shouldPlay && !appliesStartupTracks)
             guard attempt == generation, !Task.isCancelled else { return }
@@ -1564,6 +1583,18 @@ final class NativePlayerSession {
             }
             mediaTracks.synchronizeSelection(for: item)
         }
+        if let carriedEmbedded {
+            let applied = applyExplicitPlexEmbeddedSelection {
+                item.select(carriedEmbedded.option, in: carriedEmbedded.group)
+                return item.currentMediaSelection.selectedMediaOption(in: carriedEmbedded.group) == carriedEmbedded.option
+            }
+            if applied {
+                recordedEpisodeTracks.subtitle = .plexEmbedded(carriedEmbedded.identity)
+                mediaTracks.synchronizeSelection(for: item)
+            } else if let preferred = stream.preferredExternalSubtitle {
+                selectExternalSubtitle(preferred)
+            }
+        }
         if shouldPlay && appliesStartupTracks { player.play() }
         isLoading = false
         if request.isLive { refreshLiveTVTimeShift() }
@@ -1572,9 +1603,24 @@ final class NativePlayerSession {
         loadNavigation(for: item.asset, stream: stream, attempt: attempt)
     }
 
+    private func applyExplicitPlexEmbeddedSelection(_ select: () -> Bool) -> Bool {
+        let alreadyExplicit = automaticMediaSelectionBeforeExplicitPlexSelection != nil
+        // AVKit can reapply its automatic legible choice as playback starts.
+        useExplicitPlexMediaSelection()
+        if select() { return true }
+        if !alreadyExplicit { restoreAutomaticPlexMediaSelection() }
+        return false
+    }
+
+    private func restoreAutomaticPlexMediaSelection() {
+        guard let previous = automaticMediaSelectionBeforeExplicitPlexSelection else { return }
+        player.appliesMediaSelectionCriteriaAutomatically = previous
+        automaticMediaSelectionBeforeExplicitPlexSelection = nil
+    }
+
     private func useExplicitPlexMediaSelection() {
-        guard automaticMediaSelectionBeforePlexPreplay == nil else { return }
-        automaticMediaSelectionBeforePlexPreplay = player.appliesMediaSelectionCriteriaAutomatically
+        guard automaticMediaSelectionBeforeExplicitPlexSelection == nil else { return }
+        automaticMediaSelectionBeforeExplicitPlexSelection = player.appliesMediaSelectionCriteriaAutomatically
         player.appliesMediaSelectionCriteriaAutomatically = false
     }
 
