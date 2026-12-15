@@ -3038,6 +3038,105 @@ final class ServerAdministrationTests: XCTestCase {
         XCTAssertTrue(embyCalls.isEmpty)
     }
 
+    func testEmbyGuideInventoryReadsNamedConfigurationAndExactAdvertisedTypesOnly() async throws {
+        let configuration = "/media/System/Configuration/livetv"
+        let available = "/media/LiveTv/ListingProviders/Available"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .emby) { request in
+            _ = await trace.record(request)
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertNil(request.httpBody)
+            XCTAssertNil(request.url?.query)
+            switch request.url?.path {
+            case "/media/Users/current": return Self.adminPolicy
+            case configuration:
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                return Data(#"""
+                {"TunerHosts":[{"Id":"unrelated"}],"ListingProviders":[
+                  {"Id":"xmltv-config","Type":"XMLTV","Path":"https://user:password@guide.invalid/schedule.xml?key=secret#private"},
+                  {"Id":"guide-config","Type":"embygn","Path":"","ListingsId":"Fixture Lineup"},
+                  {"Id":"custom-config","Type":"custom-guide","Path":"/srv/guide.xml"},
+                  {"Type":"unidentified"},
+                  false
+                ]}
+                """#.utf8)
+            case available:
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                return Data(#"""
+                [
+                  {"Name":"Emby Guide Data","Id":"embygn","SetupUrl":"configurationpage?name=secret"},
+                  {"Name":"XmlTV","Id":"xmltv","SetupUrl":"configurationpage?name=xmltv"},
+                  {"Name":"Repeated","Id":"xmltv"},
+                  {"Name":"Unknown","Id":"unsupported"},
+                  {"Name":"Unknown"}
+                ]
+                """#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let inventory = try await client.embyGuideInventory()
+        XCTAssertEqual(inventory.configured.map(\.id), ["xmltv-config", "guide-config", "custom-config"])
+        XCTAssertEqual(inventory.configured.map(\.type), ["XMLTV", "embygn", "custom-guide"])
+        XCTAssertEqual(inventory.configured.map(\.displaySource), ["https://guide.invalid/schedule.xml", "Fixture Lineup", "/srv/guide.xml"])
+        XCTAssertEqual(inventory.advertised, [.embyGuideData, .xmltv])
+        let calls = await trace.paths
+        XCTAssertEqual(calls, ["GET /media/Users/current", "GET \(configuration)", "GET /media/Users/current", "GET \(available)"])
+    }
+
+    func testEmbyGuideInventoryDistinguishesEmptyMalformedRetiredAndRevokedReads() async throws {
+        let configuration = "/media/System/Configuration/livetv"
+        let available = "/media/LiveTv/ListingProviders/Available"
+        for scenario in ["empty", "missing", "null", "malformed configuration", "malformed availability", "retired", "revoked"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                XCTAssertEqual(request.httpMethod, "GET")
+                switch request.url?.path {
+                case "/media/Users/current":
+                    if scenario == "revoked", calls.contains("GET \(configuration)") {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case configuration:
+                    switch scenario {
+                    case "missing": return Data("{}".utf8)
+                    case "null": return Data(#"{"ListingProviders":null}"#.utf8)
+                    case "malformed configuration": return Data(#"{"ListingProviders":{"Id":"ambiguous"}}"#.utf8)
+                    default: return Data(#"{"ListingProviders":[]}"#.utf8)
+                    }
+                case available:
+                    return Data((scenario == "malformed availability" ? #"{"Items":[]}"# : "[]").utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            do {
+                let inventory = try await client.embyGuideInventory(isCurrent: { scenario != "retired" })
+                XCTAssertTrue(["empty", "missing", "null"].contains(scenario), scenario)
+                XCTAssertTrue(inventory.configured.isEmpty && inventory.advertised.isEmpty)
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch MediaServerError.invalidResponse {
+                XCTAssertTrue(["malformed configuration", "malformed availability"].contains(scenario), scenario)
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains { !$0.hasPrefix("GET ") }, scenario)
+            XCTAssertEqual(calls.contains("GET \(available)"),
+                           !["malformed configuration", "retired", "revoked"].contains(scenario), scenario)
+            if scenario == "retired" { XCTAssertTrue(calls.isEmpty) }
+        }
+
+        let jellyfin = makeClient(kind: .jellyfin) { _ in
+            XCTFail("An Emby guide inventory call must reject Jellyfin before a request.")
+            throw MediaServerError.invalidResponse
+        }
+        do {
+            _ = try await jellyfin.embyGuideInventory()
+            XCTFail("Expected Emby-only guide inventory authority.")
+        } catch AdministrationConfigurationError.unsupported {}
+    }
+
     func testEmbyRecordingDefaultsReadBackOmittedAutomaticAndMergeOnlyDirtySettings() async throws {
         let path = "/media/System/Configuration/livetv"
         let trace = EncodingConfigurationTrace()

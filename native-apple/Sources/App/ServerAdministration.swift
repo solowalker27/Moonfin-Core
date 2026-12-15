@@ -791,6 +791,12 @@ struct ServerAdministrationView: View {
                             Label("Live TV", systemImage: "tv")
                         }
                         .accessibilityIdentifier("admin.emby.livetv.tuners")
+                        NavigationLink { [isCurrent] in
+                            AdministrationEmbyGuideInventoryView(client: client, isCurrent: isCurrent)
+                        } label: {
+                            Label("Guide Data Providers", systemImage: "calendar")
+                        }
+                        .accessibilityIdentifier("admin.emby.livetv.guide")
                     }
                     if (session.kind == .jellyfin || session.kind == .emby), isCurrent() {
                         NavigationLink { [isCurrent] in

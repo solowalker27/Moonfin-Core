@@ -3659,6 +3659,93 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyGuideInventoryReadsConfiguredAndAdvertisedSourcesWithoutWrites() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_EMBY_GUIDE_INVENTORY_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable guide provider inventory fixture.")
+        }
+        struct GuideReceipt: Decodable {
+            let reads: [String]
+            let unexpected: [String]
+            let guideWrites: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("emby-guide-inventory-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> GuideReceipt {
+            try JSONDecoder().decode(GuideReceipt.self, from: try await request("state"))
+        }
+
+        let emby = fixture.path.hasSuffix("/emby")
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let route = app.buttons["admin.emby.livetv.guide"].firstMatch
+        let jellyfinRoute = app.buttons["admin.livetv.guide"].firstMatch
+        if !emby {
+            for _ in 0..<5 where !jellyfinRoute.exists { app.swipeUp() }
+            XCTAssertTrue(jellyfinRoute.waitForExistence(timeout: 10))
+            XCTAssertFalse(route.exists)
+            let isolated = try await state()
+            XCTAssertTrue(isolated.reads.isEmpty && isolated.unexpected.isEmpty &&
+                          isolated.guideWrites.isEmpty && isolated.otherWrites.isEmpty)
+            return
+        }
+        for _ in 0..<5 where !route.exists || !route.isHittable { app.swipeUp() }
+        guard route.waitForExistence(timeout: 10) else {
+            return XCTFail("Emby administrators should be able to open the native guide provider inventory.")
+        }
+        XCTAssertFalse(jellyfinRoute.exists)
+        let unopened = try await state()
+        XCTAssertTrue(unopened.reads.isEmpty && unopened.guideWrites.isEmpty)
+        tap(route, in: app)
+        XCTAssertTrue(app.navigationBars["Guide Data Providers"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["https://guide.invalid/schedule.xml"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Fixture Lineup"].exists)
+        XCTAssertTrue(app.staticTexts["custom-guide"].exists)
+        for hidden in ["Unidentified guide provider", "Unrecognized Type", "Duplicate XMLTV", "private-setup", "fixture-secret"] {
+            XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", hidden)).firstMatch.exists)
+        }
+        let xmltv = app.staticTexts["admin.emby.livetv.guide.type.xmltv"].firstMatch
+        let embyGuide = app.staticTexts["admin.emby.livetv.guide.type.embygn"].firstMatch
+        for _ in 0..<4 where !xmltv.exists || !embyGuide.exists { app.swipeUp() }
+        XCTAssertTrue(xmltv.waitForExistence(timeout: 10))
+        XCTAssertTrue(embyGuide.exists)
+        let expected = ["/System/Configuration/livetv", "/LiveTv/ListingProviders/Available"]
+        let populated = try await state()
+        XCTAssertEqual(populated.reads, expected)
+        XCTAssertTrue(populated.unexpected.isEmpty && populated.guideWrites.isEmpty && populated.otherWrites.isEmpty)
+
+        _ = try await request("empty")
+        tap(app.buttons["admin.emby.livetv.guide.refresh"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["No listing providers configured"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["No guide provider types advertised"].exists)
+        XCTAssertFalse(embyGuide.exists)
+        let emptied = try await state()
+        XCTAssertEqual(emptied.reads, expected + expected)
+        XCTAssertTrue(emptied.guideWrites.isEmpty)
+
+        _ = try await request("revoke")
+        tap(app.buttons["admin.emby.livetv.guide.refresh"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.reads, emptied.reads)
+        XCTAssertTrue(denied.unexpected.isEmpty && denied.guideWrites.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testEmbyTunerInventoryShowsConfiguredRowsAndOnlyReadsAdvertisedTypesOnRequest() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_EMBY_TUNER_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
