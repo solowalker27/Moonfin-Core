@@ -127,6 +127,7 @@ class Fixture(DVR["Fixture"]):
                     or query.get("Fields") != ["Overview"]
                 ):
                     return self.reject()
+                start_time = None
                 with self.server.lock:
                     if "guideWindows" in self.server.state and "EnableTotalRecordCount" not in query:
                         start = query.get("MinEndDate", [""])[0]
@@ -150,6 +151,16 @@ class Fixture(DVR["Fixture"]):
                             if "beta" in channels and self.server.beta_in_lineup and not self.server.gap_beta_replaced
                             else []
                         )
+                    elif self.server.guide_date and start_time and (
+                        duration == timedelta(hours=3) and start_time > datetime.now(timezone.utc) + timedelta(hours=12)
+                    ):
+                        rows = [{
+                            "Id": channel + "-calendar-program",
+                            "Name": channel.capitalize() + " Calendar Program",
+                            "ChannelId": channel,
+                            "StartDate": (start_time + timedelta(minutes=5)).isoformat(),
+                            "EndDate": (start_time + timedelta(minutes=45)).isoformat(),
+                        } for channel in channels]
                     else:
                         rows = [
                             program for channel in channels for program in self.programs(channel)
@@ -382,6 +393,7 @@ def main():
     parser.add_argument("--guide-gaps", action="store_true")
     parser.add_argument("--guide-focus", action="store_true")
     parser.add_argument("--guide-now-next-profile", choices=["first", "second"])
+    parser.add_argument("--guide-date", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-channel-picker-") as temp:
         folder = Path(temp)
@@ -398,6 +410,7 @@ def main():
             server.guide_gaps = args.guide_gaps
             server.guide_focus = args.guide_focus
             server.guide_now_next_profile = args.guide_now_next_profile
+            server.guide_date = args.guide_date
             server.gap_beta_replaced = False
             server.arm_favorite_readback_hold = False
             server.favorite_readback_held = False
@@ -431,7 +444,8 @@ def main():
                 )
             if server.guide_favorite:
                 server.state["favoriteReadbackFailures"] = 0
-            if server.guide_filter or server.guide_categories or server.guide_extra_categories or server.guide_now_next_profile:
+            if (server.guide_filter or server.guide_categories or server.guide_extra_categories
+                    or server.guide_now_next_profile or server.guide_date):
                 server.state["guideWindows"] = []
             if args.guide_cancel:
                 server.state["guideCancellation"] = dict(

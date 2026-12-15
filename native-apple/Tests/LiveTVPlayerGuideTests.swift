@@ -6,6 +6,43 @@ import XCTest
 final class LiveTVPlayerGuideTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 21_600)
 
+    func testGuideCalendarIncludesSevenPastAndFourteenUpcomingDaysAndKeepsLocalHour() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let reference = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 14, minute: 30)))
+        let selection = LiveTVGuideDateSelection(window: .init(start: reference), now: reference, calendar: calendar)
+        let today = calendar.startOfDay(for: reference)
+        let sevenPast = try XCTUnwrap(calendar.date(byAdding: .day, value: -7, to: today))
+        let fourteenAhead = try XCTUnwrap(calendar.date(byAdding: .day, value: 14, to: today))
+        XCTAssertEqual(selection.allowedDays, sevenPast...fourteenAhead)
+        XCTAssertEqual(selection.initialDay, today)
+        XCTAssertNil(selection.window(on: try XCTUnwrap(calendar.date(byAdding: .day, value: -8, to: today))))
+        XCTAssertNil(selection.window(on: try XCTUnwrap(calendar.date(byAdding: .day, value: 15, to: today))))
+        let future = try XCTUnwrap(selection.window(on: fourteenAhead.addingTimeInterval(660)))
+        XCTAssertEqual(calendar.component(.hour, from: future.start), 14)
+        XCTAssertEqual(calendar.component(.minute, from: future.start), 0)
+        XCTAssertEqual(calendar.startOfDay(for: future.start), fourteenAhead)
+        XCTAssertEqual(future.end.timeIntervalSince(future.start), 3 * 60 * 60)
+        XCTAssertNotNil(selection.window(on: sevenPast))
+
+        let beyond = LiveTVGuideDateSelection(window: .init(start: fourteenAhead.addingTimeInterval(86_400 + 720)),
+                                             now: reference, calendar: calendar)
+        XCTAssertEqual(beyond.initialDay, fourteenAhead, "Opening an out-of-range relative window clamps only the draft date.")
+    }
+
+    func testGuideCalendarUsesLocalCalendarAcrossSpringForward() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Chicago"))
+        let prior = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 3, day: 7, hour: 2, minute: 30)))
+        let springForward = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 3, day: 8)))
+        let selection = LiveTVGuideDateSelection(window: .init(start: prior), now: prior, calendar: calendar)
+        let future = try XCTUnwrap(selection.window(on: springForward))
+        XCTAssertEqual(calendar.startOfDay(for: future.start), springForward)
+        XCTAssertEqual(calendar.component(.hour, from: future.start), 3)
+        XCTAssertEqual(calendar.component(.minute, from: future.start), 0)
+        XCTAssertEqual(future.end.timeIntervalSince(future.start), 3 * 60 * 60)
+    }
+
     func testGuideMobileLayoutUsesThePinnedDefaultAndPersistsOnlyTheProfileChoice() {
         let saved = LiveTVGuideLayoutPreferences(data: Data(#"{"profileA":"grid","profileB":"unknown"}"#.utf8))
         XCTAssertEqual(LiveTVGuideLayout.defaultValue, .list)

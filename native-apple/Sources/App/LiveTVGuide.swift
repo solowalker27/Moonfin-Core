@@ -90,6 +90,74 @@ enum LiveTVGuideFilter: Hashable {
 }
 
 #if os(iOS)
+struct LiveTVGuideDateSelection: Identifiable {
+    let id = UUID()
+    let allowedDays: ClosedRange<Date>
+    let initialDay: Date
+    private let hour: Int
+    private let calendar: Calendar
+
+    init(window: LiveTVGuideWindow, now: Date, calendar: Calendar) {
+        self.calendar = calendar
+        let today = calendar.startOfDay(for: now)
+        let earliest = calendar.date(byAdding: .day, value: -7, to: today) ?? today
+        let latest = calendar.date(byAdding: .day, value: 14, to: today) ?? today
+        allowedDays = earliest...latest
+        initialDay = min(latest, max(earliest, calendar.startOfDay(for: window.start)))
+        hour = calendar.component(.hour, from: window.start)
+    }
+
+    func window(on selectedDay: Date) -> LiveTVGuideWindow? {
+        let day = calendar.startOfDay(for: selectedDay)
+        guard allowedDays.contains(day),
+              let start = calendar.date(bySettingHour: hour, minute: 0, second: 0, of: day,
+                                        matchingPolicy: .nextTime, repeatedTimePolicy: .first),
+              calendar.isDate(start, inSameDayAs: day) else { return nil }
+        return LiveTVGuideWindow(start: start)
+    }
+}
+
+private struct LiveTVGuideCalendarSheet: View {
+    let selection: LiveTVGuideDateSelection
+    let select: (LiveTVGuideWindow) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var day: Date
+
+    init(selection: LiveTVGuideDateSelection, select: @escaping (LiveTVGuideWindow) -> Void) {
+        self.selection = selection
+        self.select = select
+        _day = State(initialValue: selection.initialDay)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                DatePicker("Calendar", selection: $day, in: selection.allowedDays, displayedComponents: .date)
+                    .datePickerStyle(.graphical)
+                    .labelsHidden()
+                    .frame(maxWidth: 520)
+                    .padding()
+                    .frame(maxWidth: .infinity)
+            }
+            .navigationTitle("Calendar")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", role: .cancel) { dismiss() }
+                        .accessibilityIdentifier("liveGuide.date.cancel")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        if let window = selection.window(on: day) { select(window) }
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("liveGuide.date.done")
+                }
+            }
+        }
+    }
+}
+
 enum LiveTVGuideLayout: String {
     case list, grid
 
@@ -492,9 +560,19 @@ struct LiveTVGuideView: View {
     @AppStorage(LiveTVChannelSortPreferences.storageKey) private var channelSortData = Data()
     #if os(iOS)
     @AppStorage(LiveTVGuideLayoutPreferences.storageKey) private var guideLayoutData = Data()
+    @Environment(\.calendar) private var calendar
+    @State private var dateSelection: LiveTVGuideDateSelection?
 
     private var guideLayout: LiveTVGuideLayout {
         LiveTVGuideLayoutPreferences(data: guideLayoutData).layout(for: client.session.accountID)
+    }
+
+    private var openCalendar: (() -> Void)? {
+        guard currentChannelID == nil, let authorized = filteredChannelAuthorization, authorized() else { return nil }
+        return {
+            guard authorized() else { return }
+            dateSelection = LiveTVGuideDateSelection(window: window, now: .now, calendar: calendar)
+        }
     }
     #endif
 
@@ -603,6 +681,14 @@ struct LiveTVGuideView: View {
         )) {
             Button("OK", role: .cancel) { watchError = nil }
         } message: { Text(watchError ?? "") }
+        #if os(iOS)
+        .sheet(item: $dateSelection) { selection in
+            LiveTVGuideCalendarSheet(selection: selection) { requested in
+                guard filteredChannelAuthorization?() == true else { return }
+                window = requested
+            }
+        }
+        #endif
         #if os(tvOS)
         .background {
             if let onFocusedDetailsChanged {
@@ -620,8 +706,8 @@ struct LiveTVGuideView: View {
 
     private func guideContents(offersLayout: Bool = false) -> some View {
         VStack(spacing: 0) {
-            PickerRow(window: $window)
             #if os(iOS)
+            PickerRow(window: $window, openCalendar: openCalendar)
             if allowsGuideRead {
                 HStack {
                     LiveTVGuideFilterPicker(selection: $filter, options: LiveTVGuideFilter.available(for: client.session.kind),
@@ -643,6 +729,8 @@ struct LiveTVGuideView: View {
                 .padding(.horizontal)
                 .padding(.bottom, 8)
             }
+            #else
+            PickerRow(window: $window)
             #endif
             if !allowsGuideRead {
                 ContentUnavailableView("Guide Unavailable", systemImage: "tv")
@@ -914,19 +1002,39 @@ struct LiveTVGuideView: View {
 
 private struct PickerRow: View {
     @Binding var window: LiveTVGuideWindow
+    var openCalendar: (() -> Void)? = nil
 
     var body: some View {
         HStack {
             Button("Earlier", systemImage: "chevron.left") { window = window.shifted(by: -1) }
                 .labelStyle(.iconOnly)
-            Text(window.start, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day())
-                .font(.headline)
-                .frame(maxWidth: .infinity)
+            Group {
+                if let openCalendar {
+                    Button(action: openCalendar) {
+                        Label {
+                            date
+                        } icon: {
+                            Image(systemName: "calendar")
+                        }
+                    }
+                    .accessibilityLabel("Calendar")
+                    .accessibilityValue(date)
+                    .accessibilityIdentifier("liveGuide.standalone.date")
+                } else {
+                    date
+                }
+            }
+            .frame(maxWidth: .infinity)
             Button("Now") { window = LiveTVGuideWindow(containing: .now) }
             Button("Later", systemImage: "chevron.right") { window = window.shifted(by: 1) }
                 .labelStyle(.iconOnly)
         }
         .buttonStyle(.bordered)
         .padding()
+    }
+
+    private var date: Text {
+        Text(window.start, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day())
+            .font(.headline)
     }
 }

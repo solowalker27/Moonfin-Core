@@ -1085,6 +1085,109 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
+    func testStandaloneGuideCalendarConfirmsOneExactWindowAndCancellationDoesNotTune() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_DATE_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authorized date-selectable HLS guide fixture.")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchHome(provider: "Jellyfin", address: address)
+        openLiveTV(in: app)
+        tap(app.buttons["Program Guide"])
+        chooseStandaloneGuideGrid(in: app)
+        let dateButton = app.buttons["liveGuide.standalone.date"]
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        XCTAssertTrue(dateButton.waitForExistence(timeout: 8),
+                      "The full guide should offer direct calendar date selection. \(app.debugDescription)")
+        XCTAssertTrue(grid.buttons["Alpha Program, Alpha Channel"].exists, app.debugDescription)
+        let initial = try await state(url)
+        let windows = try XCTUnwrap(initial.guideWindows)
+        XCTAssertEqual(windows.map(\.channels), [["alpha", "beta"]])
+        XCTAssertTrue(initial.lifecycle.isEmpty)
+        let format = ISO8601DateFormatter()
+        let initialStart = try XCTUnwrap(format.date(from: XCTUnwrap(windows.first).start))
+        let calendar = Calendar.current
+        let tomorrow = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: initialStart))
+        let tomorrowStart = try XCTUnwrap(calendar.date(bySettingHour: calendar.component(.hour, from: initialStart),
+                                                        minute: 0, second: 0, of: tomorrow))
+        let affirm = app.buttons["liveGuide.date.done"]
+        let cancel = app.buttons["liveGuide.date.cancel"]
+
+        func chooseTomorrow() {
+            tap(dateButton)
+            XCTAssertTrue(affirm.waitForExistence(timeout: 8), app.debugDescription)
+            let style = Date.FormatStyle().weekday(.wide).month(.wide).day().locale(Locale(identifier: "en_US"))
+            let label = tomorrow.formatted(style)
+            let day = app.buttons.matching(NSPredicate(format: "label CONTAINS[cd] %@", label)).firstMatch
+            if calendar.component(.month, from: tomorrow) != calendar.component(.month, from: initialStart) {
+                tap(app.buttons["Next Month"])
+            }
+            XCTAssertTrue(day.waitForExistence(timeout: 8), "Could not find \(label). \(app.debugDescription)")
+            tap(day)
+        }
+
+        chooseTomorrow()
+        tap(cancel)
+        XCTAssertTrue(affirm.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(grid.buttons["Alpha Program, Alpha Channel"].exists)
+        let canceled = try await state(url)
+        XCTAssertEqual(canceled.guideWindows, windows)
+        XCTAssertTrue(canceled.lifecycle.isEmpty)
+
+        chooseTomorrow()
+        let calendarCapture = XCTAttachment(screenshot: app.screenshot())
+        calendarCapture.name = "Native guide calendar before confirming the selected day"
+        calendarCapture.lifetime = .keepAlways
+        add(calendarCapture)
+        tap(affirm)
+        XCTAssertTrue(grid.buttons["Alpha Calendar Program, Alpha Channel"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(grid.buttons["Alpha Program, Alpha Channel"].exists)
+        let confirmed = try await state(url)
+        XCTAssertEqual(confirmed.guideWindows?.count, 2)
+        let selected = try XCTUnwrap(confirmed.guideWindows?.last)
+        XCTAssertEqual(selected.channels, ["alpha", "beta"])
+        XCTAssertEqual(format.date(from: selected.start), tomorrowStart)
+        XCTAssertEqual(format.date(from: selected.end), tomorrowStart.addingTimeInterval(3 * 60 * 60))
+        XCTAssertTrue(confirmed.lifecycle.isEmpty)
+        XCTAssertTrue(confirmed.favoriteChanges.isEmpty)
+        XCTAssertEqual(confirmed.recordingWrites, 0)
+        XCTAssertEqual(confirmed.invalidRequests, 0)
+
+        tap(app.buttons["Now"])
+        XCTAssertTrue(grid.buttons["Alpha Program, Alpha Channel"].waitForExistence(timeout: 8), app.debugDescription)
+        let restored = try await state(url)
+        XCTAssertEqual(restored.guideWindows?.count, 3)
+        XCTAssertEqual(restored.guideWindows?.last?.channels, ["alpha", "beta"])
+        XCTAssertTrue(restored.lifecycle.isEmpty)
+
+        tap(app.navigationBars["Program Guide"].buttons["BackButton"])
+        watchAlpha(in: app)
+        tapVisibleLivePlaybackButton("playback.liveGuide", in: app)
+        XCTAssertTrue(app.scrollViews["liveGuide.schedule"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(dateButton.isHittable, app.debugDescription)
+        let tuner = ["prepare:alpha", "start:alpha"]
+        var playing = try await state(url)
+        for _ in 0..<50 where playing.lifecycle != tuner || (playing.media["alpha"] ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            playing = try await state(url)
+        }
+        XCTAssertEqual(playing.lifecycle, tuner)
+        XCTAssertGreaterThan(playing.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(playing.media["beta"], 0)
+        tap(app.buttons["playback.guide.close"])
+        tapVisibleLivePlaybackButton("playback-close", in: app)
+        var closed = try await state(url)
+        for _ in 0..<50 where closed.lifecycle.last != "close:alpha" {
+            try await Task.sleep(for: .milliseconds(100))
+            closed = try await state(url)
+        }
+        XCTAssertEqual(closed.lifecycle, tuner + ["stop:alpha", "close:alpha"])
+        XCTAssertEqual(closed.invalidRequests, 0)
+        XCTAssertEqual(closed.recordingWrites, 0)
+    }
+
+    @MainActor
     func testEmptyGuideCellWatchesOnlyItsExactAuthorizedChannel() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_GAP_URL"],
               let url = URL(string: address), url.host() == "127.0.0.1" else {
