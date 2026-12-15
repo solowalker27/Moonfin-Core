@@ -36,6 +36,11 @@ struct PlaybackServer {
         var partOffset: Double { plexPart?.offset ?? 0 }
 
         var verifiedFinalSplitChild: PlexSplitNextUpChild? {
+            guard let child = verifiedSplitChild, partIndex == child.rendition.files.count - 1 else { return nil }
+            return child
+        }
+
+        var verifiedSplitChild: PlexSplitNextUpChild? {
             guard let sessionID, let logicalSession = UUID(uuidString: sessionID) else { return nil }
             let child: PlexSplitNextUpChild
             if method == "DirectPlay", let split = verifiedDirectSplitEpisode, encoderSessionID == nil {
@@ -48,7 +53,7 @@ struct PlaybackServer {
             }
             let split = child.rendition
             guard let media = plexMedia, sourceID == split.sourceID, media.sourceID == split.sourceID,
-                  partIndex == split.files.count - 1, media.parts.count == split.files.count,
+                  split.files.indices.contains(partIndex), media.parts.count == split.files.count,
                   zip(media.parts, split.files).allSatisfy({ $0.id == $1.partID && $0.key == $1.key }) else { return nil }
             return child
         }

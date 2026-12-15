@@ -356,12 +356,19 @@ struct QueuePlayerView: View {
         requests[choice.index].resumeTicks = max(0, choice.episodes[choice.index].userData?.positionTicks ?? 0)
         let picked = requests[choice.index]
         guard picked.id != queue.current.id else { return }
+        let pickedDirectSplit = browser.directPlexSplitEpisode(for: picked)
+        let directSplitToStop: PlexSplitEpisode? = if let original = browser.directPlexSplitEpisode(for: queue.current),
+                                                     let pickedDirectSplit, original.sourceID != pickedDirectSplit.sourceID {
+            original
+        } else {
+            nil
+        }
         showsEpisodes = false
         episodeBrowser?.close()
         episodeTransition = Task {
             defer { episodeTransition = nil }
             guard !Task.isCancelled, !isClosing, episodeBrowserAccess(), queue.playbackID == current else { return }
-            let result = await stop.perform()
+            let result = await stop.perform(directSplitToStop)
             guard !Task.isCancelled, !isClosing, episodeBrowserAccess(), queue.playbackID == current else { return }
             switch result {
             case .ordinary(let tracks):
@@ -378,7 +385,11 @@ struct QueuePlayerView: View {
                 guard queue.replaceSeason(with: requests, startingAt: choice.index, requiringCappedPlexFile: file,
                                           requiringCappedPlexSplit: split) else { return }
                 pickedEpisodeTracks = nil
-            case .unconfirmedCappedStop:
+            case .directSplit:
+                guard let pickedDirectSplit, queue.replaceSeason(with: requests, startingAt: choice.index,
+                                                                 requiringDirectPlexSplit: pickedDirectSplit) else { return }
+                pickedEpisodeTracks = nil
+            case .unconfirmedPlexStop:
                 episodeStopUnconfirmed = true
                 return
             }

@@ -152,11 +152,18 @@ struct PlaybackQueue {
     mutating func replaceSeason(with requests: [PlaybackRequest], startingAt index: Int,
                                 requiringCappedPlexFile file: PlexDirectEpisodeFile? = nil,
                                 requiringCappedPlexSplit split: PlexSplitEpisode? = nil,
+                                requiringDirectPlexSplit directSplit: PlexSplitEpisode? = nil,
                                 carryingPlexTracks tracks: PlaybackEpisodeTrackSelection? = nil) -> Bool {
         guard requests.indices.contains(index),
               file == nil || (requests[index].plexDirectEpisodeFile == file && (requests[index].maxStreamingBitrate ?? 0) > 0),
               split == nil || (file == nil && requests[index].plexSplitEpisode == split && (requests[index].maxStreamingBitrate ?? 0) > 0)
         else { return false }
+        if let directSplit {
+            let picked = requests[index]
+            guard file == nil, split == nil, picked.plexSplitEpisode == directSplit, directSplit.supportsNativeTracks,
+                  picked.maxStreamingBitrate == nil, picked.trackSelection?.isExplicit != true,
+                  picked.mediaSourceID == nil || picked.mediaSourceID == directSplit.sourceID else { return false }
+        }
         items = requests.map(Entry.init(request:))
         position = index
         playbackID = UUID()
@@ -170,7 +177,7 @@ struct PlaybackQueue {
         }
         plexEpisodePlayback = file.map { ($0, PlaybackEpisodeTrackSelection(audio: tracks?.audio, subtitle: subtitle)) }
         plexCappedSplitEpisode = split
-        plexDirectSplitEpisode = nil
+        plexDirectSplitEpisode = directSplit
         return true
     }
 

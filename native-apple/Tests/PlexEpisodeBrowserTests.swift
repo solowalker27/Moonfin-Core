@@ -135,6 +135,62 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         XCTAssertNil(queue.current.requiredPlexNextUpEmbedded)
     }
 
+    #if os(iOS)
+    func testManualDirectSplitSelectionPinsOnlyAuthorizedOriginalsAtTheSavedBookmark() throws {
+        let address = try XCTUnwrap(URL(string: "https://media.example.invalid/plex"))
+        let viewer = profile(at: address)
+        let oldFiles = try [44, 45].map { (id: Int) in
+            try XCTUnwrap(PlexPreplayFile(partID: id, key: "/library/parts/\(id)/original.mp4"))
+        }
+        let oldSplit = try XCTUnwrap(PlexSplitEpisode(sourceID: "24", files: oldFiles))
+        var original = try playback(originalEpisode(), account: viewer, rendition: oldSplit.sourceID)
+        original.plexSplitEpisode = oldSplit
+        let browser = try XCTUnwrap(PlaybackEpisodeBrowserRequest(playback: original, session: viewer))
+        XCTAssertEqual(browser.directPlexSplitEpisode(for: original), oldSplit)
+
+        let next = MediaItem(id: "92", name: "Station Echo", type: "Episode", seriesID: browser.context.seriesID, seasonID: "72")
+        let first = try XCTUnwrap(PlexPreplayFile(partID: 41, key: "/library/parts/41/first.mp4"))
+        let second = try XCTUnwrap(PlexPreplayFile(partID: 42, key: "/library/parts/42/second.mp4"))
+        let split = try XCTUnwrap(PlexSplitEpisode(sourceID: "25", files: [first, second]))
+        let reordered = try XCTUnwrap(PlexSplitEpisode(sourceID: "25", files: [second, first]))
+        let bookmark: Int64 = 650_000_000
+        var chosen = try playback(next, account: viewer, resumeTicks: bookmark, rendition: split.sourceID)
+        chosen.plexSplitEpisode = split
+        XCTAssertEqual(browser.directPlexSplitEpisode(for: chosen), split)
+
+        var stale = try playback(next, account: profile(at: address, token: "another-profile"), rendition: split.sourceID)
+        stale.plexSplitEpisode = split
+        var wrongVersion = chosen
+        wrongVersion.mediaSourceID = "26"
+        var wrongSeries = chosen
+        wrongSeries.episodeContext = PlaybackEpisodeContext(item: MediaItem(id: next.id, name: next.name, type: "Episode", seriesID: "foreign"))
+        var capped = chosen
+        capped.maxStreamingBitrate = 4_000_000
+        var explicit = chosen
+        var tracks = PlaybackTrackSelection()
+        tracks.audioIndex = 7
+        explicit.trackSelection = tracks
+        for request in [stale, wrongVersion, wrongSeries, capped, explicit] {
+            XCTAssertNil(browser.directPlexSplitEpisode(for: request))
+        }
+
+        let following = try playback(MediaItem(id: "93", name: "Next", type: "Episode", seriesID: browser.context.seriesID), account: viewer)
+        var queue = PlaybackQueue(request: original)
+        XCTAssertFalse(queue.replaceSeason(with: [chosen], startingAt: 0, requiringDirectPlexSplit: reordered))
+        XCTAssertFalse(queue.replaceSeason(with: [capped], startingAt: 0, requiringDirectPlexSplit: split))
+        XCTAssertFalse(queue.replaceSeason(with: [explicit], startingAt: 0, requiringDirectPlexSplit: split))
+        XCTAssertTrue(queue.replaceSeason(with: [chosen, following], startingAt: 0, requiringDirectPlexSplit: split))
+        XCTAssertEqual(queue.current.itemID, next.id)
+        XCTAssertEqual(queue.current.resumeTicks, bookmark)
+        XCTAssertEqual(queue.current.requiredPlexDirectSplitEpisode, split)
+        XCTAssertNil(queue.current.requiredPlexCappedSplitEpisode)
+        XCTAssertNil(queue.current.requiredPlexNextUpFile)
+        XCTAssertNil(queue.current.trackSelection)
+        XCTAssertTrue(queue.playUpcoming(at: 0))
+        XCTAssertNil(queue.current.requiredPlexDirectSplitEpisode)
+    }
+    #endif
+
     func testManualCappedSplitEpisodePinsOnlyTheFreshSameProfileRenditionAndBookmark() throws {
         let address = try XCTUnwrap(URL(string: "https://media.example.invalid/plex"))
         let viewer = profile(at: address)

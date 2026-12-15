@@ -24,10 +24,11 @@ struct PlaybackEpisodeStop {
         case ordinary(PlaybackEpisodeTrackSelection)
         case capped(bitrate: Int, tracks: PlaybackEpisodeTrackSelection)
         case cappedSplit(bitrate: Int)
-        case unconfirmedCappedStop
+        case directSplit
+        case unconfirmedPlexStop
     }
 
-    let perform: @MainActor () async -> Result
+    let perform: @MainActor (PlexSplitEpisode?) async -> Result
 }
 
 struct PlaybackEpisodeSelection {
@@ -71,6 +72,18 @@ struct PlaybackEpisodeBrowserRequest {
               permitsTrackCarry(to: playback), let split = playback.plexSplitEpisode,
               playback.mediaSourceID == nil || playback.mediaSourceID == split.sourceID else { return nil }
         return split
+    }
+
+    func directPlexSplitEpisode(for playback: PlaybackRequest) -> PlexSplitEpisode? {
+        #if os(iOS)
+        guard profile.kind == .plex, playback.maxStreamingBitrate == nil, playback.trackSelection?.isExplicit != true,
+              let authorized = Self(playback: playback, session: profile), authorized.context.seriesID == context.seriesID,
+              let split = playback.plexSplitEpisode, split.supportsNativeTracks,
+              playback.mediaSourceID == nil || playback.mediaSourceID == split.sourceID else { return nil }
+        return split
+        #else
+        return nil
+        #endif
     }
 
     func seasons(_ items: [MediaItem]) -> [MediaItem] {
