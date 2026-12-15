@@ -336,6 +336,170 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try await verifyStockCappedEpisodeAudio(.stopRefused)
     }
 
+    func testStockPlexCappedSplitEpisodePickerWaitsForTheActiveChildAndResumesFileTwo() async throws {
+        try await verifyStockCappedSplitEpisode(.confirmed)
+    }
+
+    func testStockPlexCappedSplitEpisodePickerLeavesSuccessorClosedWhenOldTimelineIsRefused() async throws {
+        try await verifyStockCappedSplitEpisode(.timelineRefused)
+    }
+
+    func testStockPlexCappedSplitEpisodePickerLeavesSuccessorClosedWhenOldChildReleaseIsRefused() async throws {
+        try await verifyStockCappedSplitEpisode(.releaseRefused)
+    }
+
+    func testStockPlexCappedSplitEpisodePickerVerifiesTheReplacementChildAfterASameFileBurnChange() async throws {
+        try await verifyStockCappedSplitEpisode(.replacement)
+    }
+
+    private enum StockCappedSplitEpisode {
+        case confirmed, replacement, timelineRefused, releaseRefused
+
+        var expectsSuccess: Bool { self == .confirmed || self == .replacement }
+    }
+
+    private func verifyStockCappedSplitEpisode(_ mode: StockCappedSplitEpisode) async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_MANUAL_CAPPED_SPLIT_URL")
+        let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let stock = try JSONDecoder().decode(StockPlexEpisodeAudio.self, from: data)
+        XCTAssertEqual(stock.episodes.count, 2)
+        let first = try XCTUnwrap(stock.episodes.first)
+        let next = try XCTUnwrap(stock.episodes.last)
+        let firstFiles = try XCTUnwrap(first.splitParts)
+        let nextFiles = try XCTUnwrap(next.splitParts)
+        XCTAssertEqual(firstFiles.count, 2)
+        XCTAssertEqual(nextFiles.count, 2)
+        XCTAssertEqual(firstFiles.first?.duration, 32_000)
+        XCTAssertEqual(nextFiles.first?.duration, 42_000)
+        let originalFile = try XCTUnwrap(firstFiles.last)
+        let destinationFile = try XCTUnwrap(nextFiles.last)
+        let app = openStockPlexEpisode(at: address, stock: stock, episode: first, maximumBitrate: 4_000_000,
+                                       playbackArguments: ["-autoplayNextEpisode", "NO", "-playback.nextUpDisplay", "disabled"])
+        defer { app.terminate() }
+
+        try await expectNativeCaption(originalFile.cue, capture: "Split original file two")
+        let openings = try await stockNextUpState(at: address) { rows in
+            rows.contains { $0.event == "encoder-started" && $0.item == first.id }
+        }
+        let initial = try XCTUnwrap(openings.first { $0.event == "encoder-started" && $0.item == first.id })
+        let expectedOldCaption: Int
+        if mode == .replacement {
+            let alternate = try XCTUnwrap(originalFile.alternateSubtitleTitle)
+            expectedOldCaption = try XCTUnwrap(originalFile.alternateSubtitleID)
+            chooseNativeCaption(alternate, on: app.buttons["playback.externalSubtitles"], in: app)
+            try await expectNativeCaption(try XCTUnwrap(originalFile.alternateCue), capture: "Split replacement burn")
+        } else {
+            expectedOldCaption = originalFile.savedSubtitleID
+        }
+        let pause = app.buttons["Pause"].firstMatch
+        if !pause.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60)).tap() }
+        tap(pause)
+        let playing = try await stockNextUpState(at: address) { rows in
+            rows.contains { $0.event == "paused" && $0.item == first.id }
+                && rows.contains { $0.event == "encoder-first-segment" && $0.item == first.id }
+        }
+        let logical = try XCTUnwrap(playing.first { $0.event == "playing" && $0.item == first.id })
+        let old = try XCTUnwrap(playing.last { $0.event == "encoder-started" && $0.item == first.id })
+        let playingPosition = try XCTUnwrap(playing.last { $0.event == "paused" && $0.item == first.id }?.time.flatMap(Int.init))
+        XCTAssertEqual(logical.time, "62000")
+        XCTAssertNotEqual(old.session, logical.session)
+        XCTAssertTrue(playing.contains { $0.event == "encoder-selected-part" && $0.session == old.session && $0.time == originalFile.part })
+        XCTAssertTrue(playing.contains { $0.event == "encoder-audio-confirmed" && $0.session == old.session && $0.time == String(originalFile.defaultAudioID) })
+        XCTAssertTrue(playing.contains { $0.event == "encoder-split-caption-confirmed" && $0.session == old.session && $0.time == String(expectedOldCaption) })
+        if mode == .replacement {
+            XCTAssertNotEqual(old.session, initial.session)
+            XCTAssertTrue(playing.contains { $0.event == "split-caption-verified-readback" && $0.item == first.id && $0.time == String(expectedOldCaption) })
+            XCTAssertEqual(playing.filter { $0.event == "encoder-release-requested" && $0.item == first.id }.map(\.session),
+                           [initial.session])
+            XCTAssertFalse(playing.contains { $0.event == "stopped" })
+        }
+
+        openEpisodesSheet(in: app)
+        let episodeBrowser = app.navigationBars["Episodes"]
+        if mode == .confirmed {
+            tap(app.buttons["playback.episodes.item.\(first.id)"])
+            XCTAssertTrue(episodeBrowser.waitForNonExistence(timeout: 8))
+            openEpisodesSheet(in: app)
+            tap(app.buttons["playback.episodes.season.\(next.season)"])
+            XCTAssertTrue(app.buttons["playback.episodes.item.\(next.id)"].waitForExistence(timeout: 8))
+            tap(episodeBrowser.buttons["Done"])
+            XCTAssertTrue(episodeBrowser.waitForNonExistence(timeout: 8))
+            let unchanged = try await stockNextUpState(at: address)
+            XCTAssertFalse(unchanged.contains { $0.event == "stop-requested" || $0.item == next.id })
+            openEpisodesSheet(in: app)
+        }
+        let target = app.buttons["playback.episodes.item.\(next.id)"]
+        if !target.exists { tap(app.buttons["playback.episodes.season.\(next.season)"]) }
+        tap(target)
+        XCTAssertTrue(episodeBrowser.waitForNonExistence(timeout: 8))
+
+        let requested = try await stockNextUpState(at: address) { rows in
+            rows.contains { $0.event == "stop-requested" && $0.item == first.id }
+        }
+        let stopRequest = try XCTUnwrap(requested.first { $0.event == "stop-requested" && $0.item == first.id })
+        XCTAssertEqual(stopRequest.session, logical.session)
+        XCTAssertEqual(try XCTUnwrap(stopRequest.time.flatMap(Double.init)), Double(playingPosition), accuracy: 750)
+        XCTAssertFalse(requested.contains { $0.item == next.id })
+        if mode != .timelineRefused {
+            try await markStockNextUp(at: address, path: "fixture/next-up-release-stop")
+        }
+        let releasing = try await stockNextUpState(at: address) { rows in
+            rows.contains { $0.event == "encoder-release-requested" && $0.session == old.session }
+        }
+        XCTAssertEqual(releasing.filter { $0.event == "encoder-release-requested" && $0.session == old.session }.count, 1)
+        if mode.expectsSuccess {
+            XCTAssertEqual(releasing.filter { $0.event == "stopped" && $0.session == logical.session }.count, 1)
+            XCTAssertFalse(releasing.contains { $0.item == next.id })
+        }
+        if mode != .releaseRefused {
+            try await markStockNextUp(at: address, path: "fixture/next-up-release-encoder")
+        }
+
+        if !mode.expectsSuccess {
+            let unavailable = app.alerts["Playback Unavailable"]
+            XCTAssertTrue(unavailable.waitForExistence(timeout: 10), unavailable.debugDescription)
+            XCTAssertTrue(unavailable.staticTexts["Plex couldn’t confirm that the previous episode stopped."].exists)
+            let refused = try await stockNextUpState(at: address)
+            let reason = mode == .timelineRefused ? "stop-rejected" : "encoder-release-rejected"
+            XCTAssertTrue(refused.contains { $0.event == reason && $0.item == first.id })
+            XCTAssertEqual(refused.filter { $0.event == "stop-requested" }.count, 1)
+            XCTAssertEqual(refused.filter { $0.event == "encoder-release-requested" }.count, 1)
+            XCTAssertFalse(refused.contains { $0.item == next.id || $0.event.contains("preference-write") })
+            return
+        }
+
+        let resumed = try await stockNextUpState(at: address) { rows in
+            rows.contains { $0.event == "playing" && $0.item == next.id }
+                && rows.contains { $0.event == "encoder-first-segment" && $0.item == next.id }
+        }
+        let playback = try XCTUnwrap(resumed.first { $0.event == "playing" && $0.item == next.id })
+        let freshEncoder = try XCTUnwrap(resumed.first { $0.event == "encoder-started" && $0.item == next.id })
+        XCTAssertEqual(playback.time, "65000")
+        XCTAssertNotEqual(playback.session, logical.session)
+        XCTAssertNotEqual(freshEncoder.session, old.session)
+        XCTAssertNotEqual(freshEncoder.session, playback.session)
+        try await expectNativeCaption("2 file 2", capture: "Split selected file two")
+        XCTAssertTrue(resumed.contains { $0.event == "encoder-selected-part" && $0.session == freshEncoder.session && $0.time == destinationFile.part })
+        XCTAssertTrue(resumed.contains { $0.event == "encoder-audio-confirmed" && $0.session == freshEncoder.session && $0.time == String(destinationFile.defaultAudioID) })
+        XCTAssertTrue(resumed.contains { $0.event == "encoder-split-caption-confirmed" && $0.session == freshEncoder.session && $0.time == String(destinationFile.savedSubtitleID) })
+        let release = try XCTUnwrap(resumed.firstIndex { $0.event == "encoder-release-receipt" && $0.session == old.session })
+        let file = try XCTUnwrap(resumed.firstIndex { $0.event == "encoder-decision-requested" && $0.item == next.id })
+        let absence = try XCTUnwrap(resumed.firstIndex { $0.event == "encoder-authenticated-playlist" && $0.session == old.session && $0.time == "404" })
+        XCTAssertLessThan(release, absence)
+        XCTAssertLessThan(absence, file)
+        let writes = resumed.filter { $0.event.contains("preference-write") }
+        XCTAssertEqual(writes.map(\.item), mode == .replacement ? [originalFile.part] : [])
+        XCTAssertEqual(writes.map(\.time), mode == .replacement ? [String(expectedOldCaption)] : [])
+        tap(app.revealPlayerCloseControl())
+        let finished = try await stockNextUpState(at: address) { rows in
+            rows.contains { $0.event == "stopped" && $0.session == playback.session }
+        }
+        XCTAssertEqual(finished.filter { $0.event == "stopped" && $0.session == logical.session }.count, 1)
+        let oldReleases = finished.filter { $0.event == "encoder-release-requested" && $0.item == first.id }
+        XCTAssertEqual(oldReleases.map(\.session), mode == .replacement ? [initial.session, old.session] : [old.session])
+    }
+
     private enum StockCappedEpisodeAudio {
         case chosen, ambiguous, untouched, preferenceRefused, releaseRefused, stopRefused
     }
@@ -2115,6 +2279,19 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             let cue: String?
             let alternates: [Caption]?
             let embedded: Embedded?
+
+            let splitParts: [SplitPart]?
+
+            struct SplitPart: Decodable {
+                let part: String
+                let duration: Int
+                let defaultAudioID: Int
+                let savedSubtitleID: Int
+                let cue: String
+                let alternateSubtitleID: Int?
+                let alternateSubtitleTitle: String?
+                let alternateCue: String?
+            }
 
             struct Embedded: Decodable {
                 let defaultCue: String

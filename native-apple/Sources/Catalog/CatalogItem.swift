@@ -46,6 +46,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         var plexPreplayCaptions: PlexPreplayCaptions? = nil
         var plexPreplayAudio: PlexPreplayAudio? = nil
         var plexDirectEpisodeFile: PlexDirectEpisodeFile? = nil
+        var plexSplitEpisode: PlexSplitEpisode? = nil
 
         enum CodingKeys: String, CodingKey {
             case id = "Id", name = "Name", container = "Container", runtimeTicks = "RunTimeTicks"

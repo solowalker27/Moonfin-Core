@@ -18,6 +18,7 @@ struct PlaybackServer {
         var partIndex = 0
         var encoderSessionID: String?
         var verifiedPlexNextUpBitrate: Int?
+        var verifiedCappedSplitEpisode: PlexSplitEpisode?
         var allowsCappedPlexSubtitleOff = false
         var nextUpPlexExternalSubtitle: PlaybackSubtitleTrack?
         var verifiedCappedPlexEmbeddedSubtitle: PlaybackEpisodeTrackIdentity?

@@ -31,6 +31,8 @@ struct PlaybackRequest: Identifiable {
     var nextUpArtworkURL: URL? = nil
     var plexDirectEpisodeFile: PlexDirectEpisodeFile? = nil
     var requiredPlexNextUpFile: PlexDirectEpisodeFile? = nil
+    var plexSplitEpisode: PlexSplitEpisode? = nil
+    var requiredPlexCappedSplitEpisode: PlexSplitEpisode? = nil
     var requiredPlexNextUpAudio: PlaybackEpisodeTrackIdentity? = nil
     var requiredPlexNextUpSubtitleOff = false
     var requiredPlexNextUpSidecar: PlaybackEpisodeTrackIdentity?

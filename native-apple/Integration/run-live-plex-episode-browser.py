@@ -22,6 +22,12 @@ TEST_TOKEN = "stock-plex-synthetic-viewer"
 HLS = "/video/:/transcode/universal"
 ENCODER = r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
 CAPPED_KBPS = "4000"
+SPLIT_EPISODES = (
+    ((32, "teal", 350), (93, "blue", 440)),
+    ((42, "maroon", 520), (86, "lime", 990)),
+)
+SPLIT_BOOKMARKS = (62_000, 65_000)
+SPLIT_REPLACEMENT_CUE = "Bonjour Split"
 EPISODE_CUES = {1: "Default caption from the original episode", 2: "Default caption from the picked episode"}
 CHOSEN_CUES = {1: "Chosen Japanese caption from the original episode", 2: "Chosen Japanese caption from the picked episode"}
 EMBEDDED_DEFAULT_CUES = {1: "English default original episode", 2: "English default picked episode"}
@@ -79,6 +85,9 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
         if self.server.episode_tracks and re.fullmatch(r"/library/parts/\d+", route.path):
             query = parse_qs(route.query)
             if self.is_fixture_viewer(query):
+                if self.server.split_caption_replacement:
+                    self.switch_split_caption(route.path, query)
+                    return
                 if self.server.capped_embedded_carry:
                     self.switch_capped_embedded(route.path, query)
                     return
@@ -87,6 +96,43 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
                     return
                 self.record("preference-write", route.path.rsplit("/", 1)[-1])
         self.send_error(405)
+
+    def switch_split_caption(self, path, query):
+        original = self.server.episode_tracks["episodes"][0]
+        part = original["splitParts"][1]
+        alternate = part["alternateSubtitleID"]
+        if path != f"/library/parts/{part['part']}" or query != {"subtitleStreamID": [str(alternate)], "allParts": ["0"]}:
+            self.record("unexpected-preference-write", path)
+            self.send_error(400)
+            return
+        self.record("caption-preference-write", part["part"], position=str(alternate))
+        headers = {"X-Plex-Client-Identifier": "plex-episode-browser", "X-Plex-Product": "Moonfin", "Accept": "application/json"}
+        request = Request(self.server.upstream + path + "?" + urlencode(query, doseq=True), method="PUT", headers=headers)
+        try:
+            with urlopen(request, timeout=15) as response:
+                body = response.read()
+                info = Request(f"{self.server.upstream}/library/metadata/{original['id']}", headers=headers)
+                with urlopen(info, timeout=15) as readback:
+                    item = json.load(readback)["MediaContainer"]["Metadata"][0]
+                rendition = item["Media"][0]
+                first, second = rendition["Part"]
+                for actual, expected in zip((first, second), original["splitParts"]):
+                    caption = alternate if expected["part"] == part["part"] else expected["savedSubtitleID"]
+                    selected = [(row["streamType"], row["id"]) for row in actual["Stream"] if row.get("selected")]
+                    if (str(item["ratingKey"]) != original["id"] or str(rendition["id"]) != original["rendition"]
+                            or str(actual["id"]) != expected["part"]
+                            or sorted(selected) != [(2, expected["defaultAudioID"]), (3, caption)]):
+                        self.send_error(409)
+                        return
+                self.record("split-caption-verified-readback", original["id"], position=str(alternate))
+                with self.server.lock:
+                    self.server.capped_embedded_selection[original["id"]] = alternate
+                self.send_response(response.code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        except HTTPError as error:
+            self.send_error(error.code)
 
     def switch_capped_audio(self, path, query):
         episodes = self.server.episode_tracks["episodes"]
@@ -218,11 +264,19 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
                 plan = self.server.encoder_plans.get(session)
             return "release", plan, session
         if (query.get("maxVideoBitrate") != [CAPPED_KBPS] or query.get("protocol") != ["hls"]
-                or query.get("mediaIndex") != ["0"] or query.get("partIndex") != ["0"]):
+                or query.get("mediaIndex") != ["0"]):
             return None
         episode = next((ep for ep in self.server.episode_tracks["episodes"]
                         if query.get("path") == [f"/library/metadata/{ep['id']}"]), None)
         if not episode:
+            return None
+        part = query.get("partIndex")
+        if self.server.manual_capped_split:
+            parts = episode["splitParts"]
+            if part not in (["0"], ["1"]):
+                return None
+            episode = {**episode, **parts[int(part[0])]}
+        elif part != ["0"]:
             return None
         return ("decision" if path.endswith("/decision") else "start", episode, session)
 
@@ -232,7 +286,7 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
         item = episode["id"] if episode else ""
         self.record("encoder-" + action + "-requested", item, session, CAPPED_KBPS if action != "release" else None)
         if action == "release" and item == self.server.episode_tracks["episodes"][0]["id"]:
-            if self.server.capped_next_up_audio_carry or self.server.capped_embedded_carry:
+            if self.server.capped_next_up_audio_carry or self.server.capped_embedded_carry or self.server.split_caption_replacement:
                 with self.server.lock:
                     title_stopped = any(row["event"] == "stopped" and row["item"] == item for row in self.server.events)
                 if not title_stopped:
@@ -254,7 +308,15 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
             container = json.loads(body)["MediaContainer"]
             selected = container["Metadata"][0]
             media = selected["Media"][0]
-            part = media["Part"][0]
+            if self.server.manual_capped_split:
+                parts = media["Part"]
+                expected = [file["part"] for file in episode["splitParts"]]
+                active = [row for row in parts if row.get("selected")]
+                if [str(row["id"]) for row in parts] != expected or len(active) != 1:
+                    raise ValueError("Stock Plex did not confirm the exact ordered split file graph.")
+                part = active[0]
+            else:
+                part = media["Part"][0]
             audio = [int(track["id"]) for track in part["Stream"]
                      if track["streamType"] == 2 and track.get("selected")]
             with self.server.lock:
@@ -268,7 +330,18 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
             with self.server.lock:
                 self.server.encoder_plans[session] = episode
             self.record("encoder-decision-confirmed", item, session, str(media["bitrate"]))
-            if self.server.capped_audio_switch or self.server.capped_next_up_audio_carry or self.server.capped_embedded_carry:
+            if self.server.manual_capped_split:
+                video = [track for track in part["Stream"] if track["streamType"] == 1 and track.get("decision") == "transcode"]
+                captions = [(int(row["id"]), row.get("decision")) for row in part["Stream"] if row["streamType"] == 3]
+                expected_caption = (requested_caption if requested_caption is not None
+                                    and requested_caption == episode.get("alternateSubtitleID") else episode["savedSubtitleID"])
+                burned = [identifier for identifier, verdict in captions if verdict == "burn"]
+                if len(video) != 1 or not 0 < int(video[0]["bitrate"]) <= int(CAPPED_KBPS) or burned != [expected_caption]:
+                    raise ValueError("Stock Plex did not confirm the split file’s saved caption and capped video.")
+                self.record("encoder-selected-part", item, session, episode["part"])
+                self.record("encoder-split-caption-confirmed", item, session, str(expected_caption))
+            if (self.server.capped_audio_switch or self.server.capped_next_up_audio_carry
+                    or self.server.capped_embedded_carry or self.server.manual_capped_split):
                 self.record("encoder-audio-confirmed", item, session, str(expected_audio))
             if self.server.capped_embedded_carry:
                 video = [row for row in part["Stream"] if row["streamType"] == 1 and row.get("decision") == "transcode"]
@@ -284,7 +357,8 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
         elif action == "playlist" and status == 404:
             self.record("encoder-scoped-absence", item, session, str(status))
         elif action == "segment" and status in (200, 206):
-            if self.server.capped_audio_switch or self.server.capped_next_up_audio_carry or self.server.capped_embedded_carry:
+            if (self.server.capped_audio_switch or self.server.capped_next_up_audio_carry
+                    or self.server.capped_embedded_carry or self.server.manual_capped_split):
                 if status != 200:
                     return
                 with self.server.lock:
@@ -353,6 +427,11 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
         with contextlib.closing(response):
             body = response.read() if self.command != "HEAD" else b""
             if capped:
+                action, episode, session = capped
+                if (self.server.manual_capped_split and action == "playlist" and episode
+                        and self.is_fixture_viewer(parse_qs(route.query))
+                        and self.headers.get("X-Plex-Token") == TEST_TOKEN):
+                    self.record("encoder-authenticated-playlist", episode["id"], session, str(response.code))
                 self.after_capped_request(*capped, response.code, body, route.path)
             if is_caption and self.server.capped_artifacts and response.code == 200 and self.command == "GET":
                 track_id = route.path.rsplit("/", 1)[-1]
@@ -511,6 +590,52 @@ def fixture_captions(upstream, episode, part, season, carry_mode=None):
     return {"caption": caption["key"], "cue": EPISODE_CUES[season], "alternates": alternates, "savedSubtitleID": caption["id"]}
 
 
+
+def split_episode_fixture(upstream, item, season, season_number, caption_replacement=False):
+    def rendition():
+        detail = json.loads(upstream(f"/library/metadata/{item}"))["MediaContainer"]["Metadata"][0]
+        return detail, detail["Media"][0]
+    for _ in range(30):
+        detail, media = rendition()
+        parts = media["Part"]
+        expected_streams = [3, 4] if caption_replacement and season_number == 1 else [3, 3]
+        if len(detail["Media"]) == 1 and [len(file.get("Stream", [])) for file in parts] == expected_streams:
+            break
+        time.sleep(0.5)
+    else:
+        raise RuntimeError("Stock Plex did not identify one two-part TV rendition with its authored streams.")
+
+    saved = []
+    for index, part in enumerate(parts, 1):
+        audio, = [row["id"] for row in part["Stream"] if row["streamType"] == 2]
+        caption, = [row["id"] for row in part["Stream"] if row["streamType"] == 3
+                    and row.get("codec") == "mov_text" and row.get("languageCode") in ("eng", "en")]
+        query = urlencode({"subtitleStreamID": caption, "allParts": "0"})
+        upstream(f"/library/parts/{part['id']}?{query}", "PUT")
+        record = {"part": str(part["id"]), "duration": part["duration"], "defaultAudioID": audio,
+                  "savedSubtitleID": caption, "cue": f"Saved caption in season {season_number} file {index}"}
+        if caption_replacement and season_number == 1 and index == 2:
+            alternate, = [row for row in part["Stream"] if row["streamType"] == 3
+                          and row.get("codec") == "mov_text" and row.get("languageCode") in ("fra", "fre", "fr")]
+            record.update(alternateSubtitleID=alternate["id"], alternateSubtitleTitle=alternate["displayTitle"],
+                          alternateCue=SPLIT_REPLACEMENT_CUE)
+        saved.append(record)
+    bookmark = SPLIT_BOOKMARKS[season_number - 1]
+    runtime = sum(piece["duration"] for piece in saved)
+    timeline_seed(upstream, item, position=bookmark, duration=runtime)
+    verified, fresh = rendition()
+    if (fresh["id"] != media["id"] or verified.get("viewOffset") != bookmark
+            or not saved[0]["duration"] < bookmark < runtime):
+        raise RuntimeError("Stock Plex did not retain the requested split bookmark and rendition.")
+    for expected, part in zip(saved, fresh["Part"]):
+        selected = [(row["streamType"], row["id"]) for row in part["Stream"] if row.get("selected")]
+        if str(part["id"]) != expected["part"] or sorted(selected) != [
+                (2, expected["defaultAudioID"]), (3, expected["savedSubtitleID"])]:
+            raise RuntimeError(f"Stock Plex did not retain the separate file's saved tracks: {selected}")
+    return {"id": str(item), "season": str(season), "rendition": str(media["id"]), "part": saved[1]["part"],
+            "splitParts": saved, "bookmark": bookmark, "runtime": runtime}
+
+
 def main():
     def stop(signum, _):
         raise SystemExit(signum)
@@ -549,6 +674,10 @@ def main():
                         help="Keep the capped audio fixtures' second episode at its 65-second manual picker bookmark.")
     parser.add_argument("--manual-capped-episode-embedded", action="store_true",
                         help="Verify the second capped MOV_TEXT episode's 65-second manual picker bookmark.")
+    parser.add_argument("--manual-capped-split-episodes", action="store_true",
+                        help="Generate two stacked TV episodes with exact per-file saved tracks and manual bookmarks.")
+    parser.add_argument("--split-caption-replacement", action="store_true",
+                        help="Generate one explicit alternate old second-file burn before the split handoff.")
     parser.add_argument("--capped-artifacts", type=Path, help="Save real negotiated test HLS sample segments.")
     args = parser.parse_args()
     if args.next_up_capped and not args.next_up:
@@ -564,6 +693,12 @@ def main():
         parser.error("--manual-capped-episode-audio requires the capped audio carry media")
     if args.manual_capped_episode_embedded and not args.capped_next_up_embedded_carry:
         parser.error("--manual-capped-episode-embedded requires the capped embedded caption fixture")
+    if args.manual_capped_split_episodes and (not args.next_up_capped or args.next_up_subtitle_default
+            or args.next_up_subtitles or args.next_up_embedded or args.next_up_audio or args.capped_audio_switch
+            or args.capped_next_up_audio_carry or args.capped_next_up_embedded_carry):
+        parser.error("--manual-capped-split-episodes requires its own capped fixture")
+    if args.split_caption_replacement and not args.manual_capped_split_episodes:
+        parser.error("--split-caption-replacement requires --manual-capped-split-episodes")
     if args.capped_artifacts:
         if not args.next_up_capped:
             parser.error("--capped-artifacts requires --next-up-capped")
@@ -592,6 +727,19 @@ def main():
             folder = shows / TITLE / f"Season {season:02d}"
             folder.mkdir(parents=True)
             output = folder / f"{TITLE} - s{season:02d}e01.mp4"
+            if args.manual_capped_split_episodes:
+                for part, (duration, part_color, frequency) in enumerate(SPLIT_EPISODES[season - 1], 1):
+                    split_output = output.with_stem(f"{output.stem} - pt{part}")
+                    subtitle = root / f"split-caption-{season}-{part}.srt"
+                    cue = f"Saved caption in season {season} file {part}"
+                    write_embedded_cue(subtitle, cue)
+                    embedded = [("eng", subtitle, False)]
+                    if args.split_caption_replacement and season == 1 and part == 2:
+                        alternate = root / "split-caption-alternate.srt"
+                        write_embedded_cue(alternate, SPLIT_REPLACEMENT_CUE)
+                        embedded.append(("fra", alternate, False))
+                    create_episode_audio(split_output, part_color, [("eng", frequency)], embedded, duration=duration, capped=True)
+                continue
             if uses_episode_tracks:
                 tracks = [("eng", 440), ("jpn", 660)] if season == 1 else [("eng", 490), ("fra", 550), ("jpn", 990)]
                 if season == 2 and (args.ambiguous_audio or args.next_up_audio == "ambiguous"
@@ -668,7 +816,8 @@ def main():
                         episodes = json.loads(upstream(f"/library/metadata/{second}/children"))["MediaContainer"].get("Metadata", [])
                         if episodes:
                             duration = 180_000 if embedded_mode and not args.manual_capped_episode_embedded else 120_000
-                            timeline_seed(upstream, episodes[0]["ratingKey"], duration=duration)
+                            if not args.manual_capped_split_episodes:
+                                timeline_seed(upstream, episodes[0]["ratingKey"], duration=duration)
                             break
                 time.sleep(1)
             else:
@@ -685,6 +834,10 @@ def main():
                     index = json.loads(upstream(f"/library/metadata/{season_id}/children"))["MediaContainer"]
                     episode = index["Metadata"][0]["ratingKey"]
                     detail = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
+                    if args.manual_capped_split_episodes:
+                        records.append(split_episode_fixture(upstream, episode, season_id, season["index"],
+                                                             caption_replacement=args.split_caption_replacement))
+                        continue
                     part = detail["Media"][0]["Part"][0]
                     record = {"id": str(episode), "season": str(season_id), "part": str(part["id"])}
                     if args.next_up_capped:
@@ -749,6 +902,8 @@ def main():
                 proxy.releases_stop = Event()
                 proxy.capped = args.next_up_capped
                 proxy.capped_artifacts = args.capped_artifacts
+                proxy.manual_capped_split = args.manual_capped_split_episodes
+                proxy.split_caption_replacement = args.split_caption_replacement
                 proxy.capped_audio_switch = args.capped_audio_switch
                 proxy.capped_audio_selection = {}
                 proxy.capped_audio_denials = set()

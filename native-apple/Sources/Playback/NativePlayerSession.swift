@@ -1526,6 +1526,15 @@ final class NativePlayerSession {
 
     func stopForEpisodeSwitch() async -> PlaybackEpisodeStop.Result {
         let finished = finishedReport
+        if let bitrate = request.maxStreamingBitrate, bitrate > 0, let split = request.plexSplitEpisode,
+           request.serverKind == .plex, request.trackSelection?.isExplicit != true, permitsEpisodeTrackScope, !isFinished {
+            let verified = startedReporting && !isLoading && !seeking && prompt == nil
+                && stream?.verifiedCappedSplitEpisode == split
+            stop(confirmsPlexEncoderRelease: verified)
+            let accepted = await reportTask?.value
+            guard verified, accepted == true else { return .unconfirmedCappedStop }
+            return .cappedSplit(bitrate: bitrate)
+        }
         guard let bitrate = request.maxStreamingBitrate, verifiedPlexNextUpFile != nil else {
             let tracks = finishedPlexNextUpTracks ?? episodeTrackSelection
             await stopAndWaitForReporting()
@@ -1553,7 +1562,8 @@ final class NativePlayerSession {
     }
 
     private var canTranscode: Bool {
-        !forceTranscoding && request.requiredPlexNextUpFile == nil && !hasExplicitMultipartPlexTracks
+        !forceTranscoding && request.requiredPlexNextUpFile == nil && request.requiredPlexCappedSplitEpisode == nil
+            && !hasExplicitMultipartPlexTracks
             && !(hasExplicitPlexTracks && request.maxStreamingBitrate != nil)
             && request.serverURL != nil && request.localURL == nil
             && (stream?.method != "Transcode" || stream?.allowsLegacyVideoFallback == true)

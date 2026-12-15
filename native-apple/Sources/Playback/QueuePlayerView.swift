@@ -372,6 +372,12 @@ struct QueuePlayerView: View {
                 guard queue.replaceSeason(with: requests, startingAt: choice.index, requiringCappedPlexFile: file,
                                           carryingPlexTracks: tracks) else { return }
                 pickedEpisodeTracks = nil
+            case .cappedSplit(let bitrate):
+                let split = browser.cappedPlexSplitEpisode(for: picked, previousBitrate: bitrate)
+                let file = browser.cappedPlexFile(for: picked, previousBitrate: bitrate)
+                guard queue.replaceSeason(with: requests, startingAt: choice.index, requiringCappedPlexFile: file,
+                                          requiringCappedPlexSplit: split) else { return }
+                pickedEpisodeTracks = nil
             case .unconfirmedCappedStop:
                 episodeStopUnconfirmed = true
                 return

@@ -23,6 +23,7 @@ struct PlaybackEpisodeStop {
     enum Result {
         case ordinary(PlaybackEpisodeTrackSelection)
         case capped(bitrate: Int, tracks: PlaybackEpisodeTrackSelection)
+        case cappedSplit(bitrate: Int)
         case unconfirmedCappedStop
     }
 
@@ -63,6 +64,13 @@ struct PlaybackEpisodeBrowserRequest {
               permitsTrackCarry(to: playback), let file = playback.plexDirectEpisodeFile,
               playback.mediaSourceID == nil || playback.mediaSourceID == file.sourceID else { return nil }
         return file
+    }
+
+    func cappedPlexSplitEpisode(for playback: PlaybackRequest, previousBitrate: Int) -> PlexSplitEpisode? {
+        guard profile.kind == .plex, previousBitrate > 0, playback.maxStreamingBitrate == previousBitrate,
+              permitsTrackCarry(to: playback), let split = playback.plexSplitEpisode,
+              playback.mediaSourceID == nil || playback.mediaSourceID == split.sourceID else { return nil }
+        return split
     }
 
     func seasons(_ items: [MediaItem]) -> [MediaItem] {

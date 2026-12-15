@@ -386,7 +386,8 @@ enum PlexCatalog {
                 throw PlaybackFailure("Plex did not return the selected movie or episode.")
             }
         }
-        if let episodeSeriesID, item.type != "episode" || item.grandparentRatingKey != episodeSeriesID {
+        if let episodeSeriesID, item.type != "episode" || item.grandparentRatingKey != episodeSeriesID
+            || (!multipartFiles.isEmpty && versions.count != 1) {
             throw MediaServerError.invalidResponse
         }
         let index: Int
@@ -672,6 +673,12 @@ enum PlexCatalog {
                                                                                          streams: part.subtitles)
                             if part.preplayAudio?.hasMultipleTracks == true { mapped.plexPreplayAudio = part.preplayAudio }
                         } else {
+                            if itemType == "Episode", media?.count == 1 {
+                                let files = parts.compactMap { PlexPreplayFile(partID: $0.id, key: $0.key) }
+                                if files.count == parts.count {
+                                    mapped.plexSplitEpisode = PlexSplitEpisode(sourceID: mapped.id, files: files)
+                                }
+                            }
                             mapped.plexPreplayAudio = PlexPreplayAudio.splitVersion(parts.map {
                                 (PlexPreplayFile(partID: $0.id, key: $0.key), $0.preplayAudio)
                             })
@@ -814,6 +821,18 @@ struct PlexDirectEpisodeFile: Hashable, Sendable {
     init?(media: PlexCatalog.Playable) {
         guard media.parts.count == 1, let part = media.parts.first else { return nil }
         self.init(sourceID: media.sourceID, partID: part.id, key: part.key)
+    }
+}
+
+struct PlexSplitEpisode: Hashable, Sendable {
+    let sourceID: String
+    let files: [PlexPreplayFile]
+
+    init?(sourceID: String, files: [PlexPreplayFile]) {
+        guard let version = Int(sourceID), version > 0, String(version) == sourceID,
+              files.count > 1, Set(files.map(\.partID)).count == files.count else { return nil }
+        self.sourceID = sourceID
+        self.files = files
     }
 }
 

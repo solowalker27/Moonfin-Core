@@ -135,6 +135,97 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         XCTAssertNil(queue.current.requiredPlexNextUpEmbedded)
     }
 
+    func testManualCappedSplitEpisodePinsOnlyTheFreshSameProfileRenditionAndBookmark() throws {
+        let address = try XCTUnwrap(URL(string: "https://media.example.invalid/plex"))
+        let viewer = profile(at: address)
+        let original = try playback(originalEpisode(), account: viewer)
+        let browser = try XCTUnwrap(PlaybackEpisodeBrowserRequest(playback: original, session: viewer))
+        let next = MediaItem(id: "92", name: "Station Echo", type: "Episode", seriesID: browser.context.seriesID, seasonID: "72")
+        let first = try XCTUnwrap(PlexPreplayFile(partID: 41, key: "/library/parts/41/first.mp4"))
+        let second = try XCTUnwrap(PlexPreplayFile(partID: 42, key: "/library/parts/42/second.mp4"))
+        let split = try XCTUnwrap(PlexSplitEpisode(sourceID: "25", files: [first, second]))
+        XCTAssertNil(PlexSplitEpisode(sourceID: "25", files: [first, first]))
+        XCTAssertNil(PlexSplitEpisode(sourceID: "25", files: [second]))
+        let reordered = try XCTUnwrap(PlexSplitEpisode(sourceID: "25", files: [second, first]))
+        let bookmark: Int64 = 650_000_000
+        let cap = 4_000_000
+        var authorized = try playback(next, account: viewer, resumeTicks: bookmark, rendition: split.sourceID)
+        authorized.maxStreamingBitrate = cap
+        authorized.plexSplitEpisode = split
+        XCTAssertEqual(browser.cappedPlexSplitEpisode(for: authorized, previousBitrate: cap), split)
+        XCTAssertNil(browser.cappedPlexSplitEpisode(for: authorized, previousBitrate: 8_000_000))
+        var changed = try playback(next, account: profile(at: address, token: "stale-token"), rendition: split.sourceID)
+        changed.maxStreamingBitrate = cap
+        changed.plexSplitEpisode = split
+        XCTAssertNil(browser.cappedPlexSplitEpisode(for: changed, previousBitrate: cap))
+        changed = authorized
+        changed.mediaSourceID = "26"
+        XCTAssertNil(browser.cappedPlexSplitEpisode(for: changed, previousBitrate: cap))
+        changed = authorized
+        changed.episodeContext = PlaybackEpisodeContext(item: MediaItem(id: next.id, name: next.name, type: "Episode", seriesID: "foreign"))
+        XCTAssertNil(browser.cappedPlexSplitEpisode(for: changed, previousBitrate: cap))
+        changed = authorized
+        var explicit = PlaybackTrackSelection()
+        explicit.audioIndex = 82
+        changed.trackSelection = explicit
+        XCTAssertNil(browser.cappedPlexSplitEpisode(for: changed, previousBitrate: cap))
+
+        var queue = PlaybackQueue(request: original)
+        XCTAssertFalse(queue.replaceSeason(with: [authorized], startingAt: 0, requiringCappedPlexSplit: reordered))
+        let following = try playback(MediaItem(id: "93", name: "Next", type: "Episode", seriesID: browser.context.seriesID),
+                                     account: viewer)
+        let audio = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "ja", title: "Japanese"))
+        XCTAssertTrue(queue.replaceSeason(with: [authorized, following], startingAt: 0, requiringCappedPlexSplit: split,
+                                          carryingPlexTracks: .init(audio: audio, subtitle: .off)))
+        XCTAssertEqual(queue.current.resumeTicks, bookmark)
+        XCTAssertEqual(queue.current.requiredPlexCappedSplitEpisode, split)
+        XCTAssertNil(queue.current.requiredPlexNextUpFile)
+        XCTAssertNil(queue.current.requiredPlexNextUpAudio)
+        XCTAssertFalse(queue.current.requiredPlexNextUpSubtitleOff)
+        XCTAssertTrue(queue.playUpcoming(at: 0))
+        XCTAssertNil(queue.current.requiredPlexCappedSplitEpisode)
+    }
+
+    func testCappedSplitEncoderProofBindsExactGraphSelectedPartSessionAndSavedAudio() throws {
+        let first = try XCTUnwrap(PlexPreplayFile(partID: 41, key: "/library/parts/41/first.mp4"))
+        let second = try XCTUnwrap(PlexPreplayFile(partID: 42, key: "/library/parts/42/second.mp4"))
+        let split = try XCTUnwrap(PlexSplitEpisode(sourceID: "25", files: [first, second]))
+        let encoder = "E24A9F76-2183-40DE-905D-80FCB2E5FE28"
+
+        func decision(item: String? = "92", version: String? = "25", parts: [Int] = [41, 42],
+                      selected: Set<Int> = [42], session: String? = nil, bitrate: Int = 3000,
+                      audio: Int = 79) throws -> Data {
+            let streams: [[String: Any]] = [["streamType": 1, "bitrate": bitrate, "decision": "transcode"],
+                                             ["streamType": 2, "id": audio, "selected": true]]
+            let children: [[String: Any]] = parts.map { ["id": $0, "decision": "transcode",
+                                                      "selected": selected.contains($0), "Stream": streams] }
+            var media: [String: Any] = ["Part": children, "protocol": "hls"]
+            media["id"] = version
+            var metadata: [String: Any] = ["Media": [media]]
+            metadata["ratingKey"] = item
+            return try JSONSerialization.data(withJSONObject: [
+                "MediaContainer": ["Metadata": [metadata], "resourceSession": session ?? encoder]
+            ])
+        }
+
+        func confirmed(_ data: Data) -> Bool {
+            PlexStreamClient.confirmsCappedSplitEpisodeDecision(data, itemID: "92", split: split, index: 1,
+                                                               sessionID: encoder, bitrate: 4_000_000, savedAudioID: 79)
+        }
+        XCTAssertTrue(confirmed(try decision()))
+        XCTAssertFalse(confirmed(try decision(item: nil)))
+        XCTAssertFalse(confirmed(try decision(item: "95")))
+        XCTAssertFalse(confirmed(try decision(version: nil)))
+        XCTAssertFalse(confirmed(try decision(version: "28")))
+        XCTAssertFalse(confirmed(try decision(parts: [42, 41])))
+        XCTAssertFalse(confirmed(try decision(parts: [42, 42])))
+        XCTAssertFalse(confirmed(try decision(selected: [41])))
+        XCTAssertFalse(confirmed(try decision(selected: [41, 42])))
+        XCTAssertFalse(confirmed(try decision(session: UUID().uuidString)))
+        XCTAssertFalse(confirmed(try decision(bitrate: 4500)))
+        XCTAssertFalse(confirmed(try decision(audio: 80)))
+    }
+
     func testStrictPlexEpisodeSwitchReleasesOldTimelineAndUsesFreshPartAndItsDefaultSubtitle() async throws {
         let address = try fixture("MOONFIN_PLEX_EPISODE_BROWSER_FIXTURE_URL")
         let viewer = profile(at: address)
@@ -279,6 +370,7 @@ final class PlexEpisodeBrowserTests: XCTestCase {
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AUDIO_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AMBIGUOUS_AUDIO_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_NAMED_SRT_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AMBIGUOUS_SRT_URL",
                           "MOONFIN_STOCK_PLEX_MANUAL_CAPPED_EMBEDDED_URL",
+                          "MOONFIN_STOCK_PLEX_MANUAL_CAPPED_SPLIT_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_AMBIGUOUS_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_FORCED_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_REFUSED_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AUDIO_RELEASE_REJECTED_URL",

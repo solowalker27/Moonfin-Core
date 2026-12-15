@@ -118,6 +118,7 @@ struct PlaybackQueue {
     private var isFinished = false
     private var nextUpDismissed = false
     private var plexEpisodePlayback: (file: PlexDirectEpisodeFile, tracks: PlaybackEpisodeTrackSelection?)?
+    private var plexCappedSplitEpisode: PlexSplitEpisode?
 
     init(request: PlaybackRequest, prerolls: [PlaybackRequest] = []) {
         items = (prerolls + [request]).map(Entry.init(request:))
@@ -126,9 +127,11 @@ struct PlaybackQueue {
     @discardableResult
     mutating func replaceSeason(with requests: [PlaybackRequest], startingAt index: Int,
                                 requiringCappedPlexFile file: PlexDirectEpisodeFile? = nil,
+                                requiringCappedPlexSplit split: PlexSplitEpisode? = nil,
                                 carryingPlexTracks tracks: PlaybackEpisodeTrackSelection? = nil) -> Bool {
         guard requests.indices.contains(index),
-              file == nil || (requests[index].plexDirectEpisodeFile == file && (requests[index].maxStreamingBitrate ?? 0) > 0)
+              file == nil || (requests[index].plexDirectEpisodeFile == file && (requests[index].maxStreamingBitrate ?? 0) > 0),
+              split == nil || (file == nil && requests[index].plexSplitEpisode == split && (requests[index].maxStreamingBitrate ?? 0) > 0)
         else { return false }
         items = requests.map(Entry.init(request:))
         position = index
@@ -142,12 +145,14 @@ struct PlaybackQueue {
         default: nil
         }
         plexEpisodePlayback = file.map { ($0, PlaybackEpisodeTrackSelection(audio: tracks?.audio, subtitle: subtitle)) }
+        plexCappedSplitEpisode = split
         return true
     }
 
     var current: PlaybackRequest {
         var request = items[position].request
         request.requiredPlexNextUpFile = plexEpisodePlayback?.file
+        request.requiredPlexCappedSplitEpisode = plexCappedSplitEpisode
         request.requiredPlexNextUpAudio = request.maxStreamingBitrate != nil ? plexEpisodePlayback?.tracks?.audio : nil
         request.requiredPlexNextUpSubtitleOff = request.maxStreamingBitrate != nil && plexEpisodePlayback?.tracks?.subtitle == .off
         if request.maxStreamingBitrate != nil, case let .track(identity) = plexEpisodePlayback?.tracks?.subtitle, !identity.isForced {
@@ -284,6 +289,7 @@ struct PlaybackQueue {
         isFinished = false
         nextUpDismissed = false
         plexEpisodePlayback = nil
+        plexCappedSplitEpisode = nil
     }
 
     mutating func removeUpcoming(at offsets: IndexSet) {

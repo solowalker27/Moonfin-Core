@@ -131,6 +131,18 @@ struct PlexStreamClient {
             }
             return try await resolvePart(0, of: media, playback: playback, logicalSessionID: session, transcode: transcode)
         }
+        if let split = playback.requiredPlexCappedSplitEpisode ?? playback.plexSplitEpisode,
+           transcode, hasVerifiedCappedEpisodeScope(playback), let context = playback.episodeContext,
+           playback.mediaSourceID == nil || playback.mediaSourceID == split.sourceID {
+            let scoped = try? await playbackMetadata(data, sourceID: split.sourceID, preplayItemID: playback.itemID,
+                                                     multipartFiles: split.files, episodeSeriesID: context.seriesID)
+            try Task.checkCancellation()
+            if let scoped, requestedPosition >= 0, let duration = scoped.runtime, requestedPosition < duration {
+                return try await resolvePart(scoped.partIndex(at: requestedPosition), of: scoped, playback: playback,
+                                             logicalSessionID: session, transcode: true, cappedSplitEpisode: split)
+            }
+        }
+        guard playback.requiredPlexCappedSplitEpisode == nil else { throw Self.unverifiedCappedEpisode }
         if let selection = playback.trackSelection, selection.isExplicit {
             guard !playback.isAudio, !playback.isLive, let source = selection.sourceID,
                   source == playback.mediaSourceID, let partID = selection.plexPartID, partID > 0,
@@ -309,11 +321,19 @@ struct PlexStreamClient {
                                       capped: (sessionID, max(1, bitrate / 1_000), savedAudioID))) == "transcode"
     }
 
+    static func confirmsCappedSplitEpisodeDecision(_ response: Data, itemID: String, split: PlexSplitEpisode,
+                                                  index: Int, sessionID: String, bitrate: Int, savedAudioID: Int?) -> Bool {
+        guard split.files.indices.contains(index), bitrate > 0, UUID(uuidString: sessionID) != nil else { return false }
+        return (try? receiverDecision(response, itemID: itemID, version: split.sourceID, partID: split.files[index].partID,
+                                      partIDs: split.files.map(\.partID),
+                                      capped: (sessionID, max(1, bitrate / 1_000), savedAudioID))) == "transcode"
+    }
+
     private func playbackMetadata(_ data: Data, sourceID: String?, preplayItemID: String? = nil,
-                                  multipartFiles: [PlexPreplayFile] = []) async throws -> PlexCatalog.Playable {
+                                  multipartFiles: [PlexPreplayFile] = [], episodeSeriesID: String? = nil) async throws -> PlexCatalog.Playable {
         do {
             return try PlexCatalog.decodePlayback(data, preferredID: sourceID, preplayItemID: preplayItemID,
-                                                  multipartFiles: multipartFiles)
+                                                  multipartFiles: multipartFiles, episodeSeriesID: episodeSeriesID)
         } catch PlexCatalog.PlaybackMetadataError.missingPartDurations(let keys) {
             let parts = try keys.map { key in
                 let url = try PlexCatalog.url(base: baseURL, path: key, query: identity, token: token)
@@ -330,13 +350,27 @@ struct PlexStreamClient {
                 durations[key] = milliseconds
             }
             return try PlexCatalog.decodePlayback(data, preferredID: sourceID, partDurations: durations,
-                                                  preplayItemID: preplayItemID, multipartFiles: multipartFiles)
+                                                  preplayItemID: preplayItemID, multipartFiles: multipartFiles,
+                                                  episodeSeriesID: episodeSeriesID)
         }
     }
 
     func resolvePart(_ index: Int, of stream: PlaybackServer.Stream, playback: PlaybackRequest) async throws -> PlaybackServer.Stream {
         guard let previous = stream.plexMedia, let sessionID = stream.sessionID else {
             throw PlaybackFailure("The server did not provide the selected media part.")
+        }
+        if let split = stream.verifiedCappedSplitEpisode {
+            guard hasVerifiedCappedEpisodeScope(playback), let context = playback.episodeContext else {
+                throw Self.unverifiedCappedEpisode
+            }
+            let data = try await send(PlexCatalog.route(for: .detail(playback.itemID)))
+            let fresh = try await playbackMetadata(data, sourceID: split.sourceID, preplayItemID: playback.itemID,
+                                                   multipartFiles: split.files, episodeSeriesID: context.seriesID)
+            guard fresh.runtime == previous.runtime, fresh.parts.map(\.offset) == previous.parts.map(\.offset) else {
+                throw Self.unverifiedCappedEpisode
+            }
+            return try await resolvePart(index, of: fresh, playback: playback, logicalSessionID: sessionID,
+                                         transcode: true, cappedSplitEpisode: split)
         }
         guard let selection = playback.trackSelection, !selection.plexMultipartFiles.isEmpty else {
             return try await resolvePart(index, of: previous, playback: playback, logicalSessionID: sessionID,
@@ -369,6 +403,10 @@ struct PlexStreamClient {
 
     private static var multipartSubtitleRequiresCap: PlaybackFailure {
         PlaybackFailure(String(localized: "These subtitles require a Plex streaming quality limit. Set Maximum Streaming Quality or choose Automatic subtitles and try again."))
+    }
+
+    private static var unverifiedCappedEpisode: PlaybackFailure {
+        PlaybackFailure(String(localized: "Plex couldn’t confirm capped playback for this episode. Reopen the episode to play it."))
     }
 
     private static var unverifiedMultipartAudio: PlaybackFailure {
@@ -440,7 +478,8 @@ struct PlexStreamClient {
                      preferredAudio: PlexPreplayAudio.Choice? = nil,
                      embeddedSubtitle: PlexPreplayCaptions.Choice? = nil,
                      splitSidecar: PlexPreplayCaptions.Choice? = nil,
-                     requiresVerifiedCappedEpisode: Bool = false) async throws -> PlaybackServer.Stream {
+                     requiresVerifiedCappedEpisode: Bool = false,
+                     cappedSplitEpisode: PlexSplitEpisode? = nil) async throws -> PlaybackServer.Stream {
         guard media.parts.indices.contains(index) else {
             throw PlaybackFailure("Plex did not provide the selected media part.")
         }
@@ -477,7 +516,10 @@ struct PlexStreamClient {
         // Each transcoder can stop independently while Plex keeps one movie timeline.
         let encoderID = replacementEncoderID ?? (transcode && multipart ? UUID().uuidString : nil)
         let requiresCappedEpisode = transcode && (playback.requiredPlexNextUpFile != nil || requiresVerifiedCappedEpisode)
+        let requiresCappedSplit = playback.requiredPlexCappedSplitEpisode != nil
+            || (cappedSplitEpisode != nil && replacementEncoderID != nil)
         var verifiedNextUpBitrate: Int?
+        var verifiedCappedSplitEpisode: PlexSplitEpisode?
         var allowsCappedPlexSubtitleOff = false
         var nextUpPlexExternalSubtitle: PlaybackSubtitleTrack?
         var verifiedCappedPlexEmbeddedSubtitle: PlaybackEpisodeTrackIdentity?
@@ -490,6 +532,18 @@ struct PlexStreamClient {
                                        burnSubtitle: encoderCaption != nil || activeSubtitle?.canBurn == true)
             do {
                 let decision = try await send(PlexCatalog.Route(path: prefix + "/decision", query: query))
+                if let split = cappedSplitEpisode, let encoderID, let bitrate = playback.maxStreamingBitrate,
+                   Self.confirmsCappedSplitEpisodeDecision(decision, itemID: playback.itemID, split: split, index: index,
+                                                            sessionID: encoderID, bitrate: bitrate, savedAudioID: part.selectedAudioID) {
+                    let savedBurn = activeSubtitle?.canBurn == true ? activeSubtitle?.burnedTrack?.id : nil
+                    if (try? verifyTranscodingDecision(decision, partID: split.files[index].partID,
+                                                        subtitleID: savedBurn, requiresVideoTranscode: savedBurn != nil)) != nil {
+                        verifiedCappedSplitEpisode = split
+                    }
+                }
+                if requiresCappedSplit, verifiedCappedSplitEpisode == nil {
+                    throw Self.unverifiedCappedEpisode
+                }
                 let verifiesCappedEpisode = requiresVerifiedCappedEpisode
                     || (playback.trackSelection?.isExplicit != true && encoderID == nil)
                 if verifiesCappedEpisode, let bitrate = playback.maxStreamingBitrate, bitrate > 0, playback.isEpisode,
@@ -551,7 +605,7 @@ struct PlexStreamClient {
                 }
                 url = try PlexCatalog.url(base: baseURL, path: prefix + "/start.m3u8", query: query, token: token)
             } catch {
-                if localSubtitleChoice != nil || verifiesSavedTracks || requiresCappedEpisode {
+                if localSubtitleChoice != nil || verifiesSavedTracks || requiresCappedEpisode || cappedSplitEpisode != nil {
                     await stopEncoder(encoderID ?? logicalSessionID, isAudio: false)
                 }
                 try Task.checkCancellation()
@@ -572,6 +626,7 @@ struct PlexStreamClient {
                                      preferredPlexEmbeddedSubtitle: transcode ? nil : embeddedSubtitle,
                                      plexMedia: verifiedMedia, partIndex: index, encoderSessionID: encoderID,
                                      verifiedPlexNextUpBitrate: verifiedNextUpBitrate,
+                                     verifiedCappedSplitEpisode: verifiedCappedSplitEpisode,
                                      allowsCappedPlexSubtitleOff: allowsCappedPlexSubtitleOff,
                                      nextUpPlexExternalSubtitle: nextUpPlexExternalSubtitle,
                                      verifiedCappedPlexEmbeddedSubtitle: verifiedCappedPlexEmbeddedSubtitle)
@@ -650,6 +705,7 @@ struct PlexStreamClient {
             }
         }
 
+        let split = stream.verifiedCappedSplitEpisode
         try await setSubtitle(id, partID: partID)
         do {
             for index in media.parts[part].subtitles.indices {
@@ -657,9 +713,9 @@ struct PlexStreamClient {
                 media.parts[part].subtitles[index].selected = id != nil && serverID == id
             }
             return try await resolvePart(part, of: media, playback: playback, logicalSessionID: logicalSessionID,
-                                         transcode: true, replacementEncoderID: encoderID)
+                                         transcode: true, replacementEncoderID: encoderID, cappedSplitEpisode: split)
         } catch {
-            await stopEncoder(encoderID, isAudio: false)
+            if split == nil { await stopEncoder(encoderID, isAudio: false) }
             await restoreSubtitleSelection(in: stream)
             throw error
         }
@@ -826,9 +882,11 @@ struct PlexStreamClient {
             await release(stream, isAudio: playback.isAudio)
             return reported
         }
-        guard stream.method == "Transcode", stream.verifiedPlexNextUpBitrate != nil,
-              let session = stream.encoderSessionID ?? stream.sessionID, UUID(uuidString: session) != nil else {
-            await release(stream, isAudio: playback.isAudio)
+        let session = stream.verifiedCappedSplitEpisode == nil ? stream.encoderSessionID ?? stream.sessionID : stream.encoderSessionID
+        guard stream.method == "Transcode", stream.verifiedPlexNextUpBitrate != nil || stream.verifiedCappedSplitEpisode != nil,
+              let session, UUID(uuidString: session) != nil,
+              stream.verifiedCappedSplitEpisode == nil || session != stream.sessionID else {
+            if stream.verifiedCappedSplitEpisode == nil { await release(stream, isAudio: playback.isAudio) }
             return false
         }
         let stopped = await stopEncoder(session, isAudio: false)
