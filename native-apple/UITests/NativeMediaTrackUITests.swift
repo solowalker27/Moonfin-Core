@@ -828,6 +828,16 @@ final class NativeMediaTrackUITests: XCTestCase {
         try await verifyStockPlexTimelinePreview(mode: .single, scrubPause: policy)
     }
 
+    @MainActor
+    func testStockPlexCompactPreviewLayoutPersistsAndRendersInThePlayer() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_STOCK_PLEX_TIMELINE_COMPACT_LAYOUT"] == "YES" else {
+            throw XCTSkip("Run the disposable stock Plex fixture with its compact preview layout options.")
+        }
+        let mode: StockPlexPreviewMode = environment["MOONFIN_STOCK_PLEX_TIMELINE_FILMSTRIP"] == "YES" ? .filmstrip : .single
+        try await verifyStockPlexTimelinePreview(mode: mode, customizeLayout: true)
+    }
+
     private enum StockPlexScrubPausePolicy: String {
         case on, off
     }
@@ -845,8 +855,87 @@ final class NativeMediaTrackUITests: XCTestCase {
     }
 
     @MainActor
+    private func configureStockPlexCompactPreview(in app: XCUIApplication, mode: StockPlexPreviewMode) throws -> Int {
+        func openTimelineSettings() {
+            tap(destination("Settings", in: app), in: app)
+            let search = app.searchFields.firstMatch
+            tap(search, in: app)
+            search.typeText("video timeline")
+            tap(app.buttons["settings.search.result.video-timeline"], in: app)
+        }
+
+        let style = app.buttons["settings.videoTimeline.plexPreviewStyle"]
+        func select(_ selection: StockPlexPreviewMode) {
+            for _ in 0..<3 where !style.isHittable { app.swipeDown() }
+            tap(style, in: app)
+            tap(app.buttons[selection.pickerValue].firstMatch, in: app)
+            XCTAssertEqual(style.value as? String, selection.pickerValue)
+        }
+
+        func adjust(_ slider: XCUIElement, to position: CGFloat, initial: Int, minimum: Int,
+                    target: ClosedRange<Int>) throws -> (String, Int) {
+            func percentage() -> Int? {
+                (slider.value as? String).flatMap { Int($0.filter(\.isNumber)) }
+            }
+            func reachesTarget() -> Bool {
+                let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    guard let percent = percentage() else { return false }
+                    return target.contains(percent) && percent.isMultiple(of: 5)
+                }, object: nil)
+                return XCTWaiter.wait(for: [expectation], timeout: 3) == .completed
+            }
+
+            XCTAssertEqual(percentage(), initial)
+            for _ in 0..<3 where !slider.isHittable { app.swipeUp() }
+            slider.adjust(toNormalizedSliderPosition: position)
+            if !reachesTarget() {
+                let fraction = CGFloat((percentage() ?? initial) - minimum) / CGFloat(100 - minimum)
+                let thumb = slider.coordinate(withNormalizedOffset: CGVector(dx: min(0.96, max(0.04, fraction)), dy: 0.5))
+                let destination = slider.coordinate(withNormalizedOffset: CGVector(dx: position, dy: 0.5))
+                thumb.press(forDuration: 0.1, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.3)
+                XCTAssertTrue(reachesTarget(), "Expected a nondefault slider step in \(target), got \(String(describing: slider.value)).")
+            }
+            return (try XCTUnwrap(slider.value as? String), try XCTUnwrap(percentage()))
+        }
+
+        openTimelineSettings()
+        XCTAssertTrue(style.waitForExistence(timeout: 5))
+        XCTAssertEqual(style.value as? String, StockPlexPreviewMode.single.pickerValue)
+        if mode != .single { select(mode) }
+        let size = app.sliders["settings.videoTimeline.storyboard.size"]
+        XCTAssertTrue(size.waitForExistence(timeout: 5), "Plex compact previews should expose Preview Size.")
+        let (savedSize, sizePercent) = try adjust(size, to: 0.56, initial: 30, minimum: 10, target: 50...80)
+        let distance = app.sliders["settings.videoTimeline.storyboard.distance"]
+        XCTAssertTrue(distance.waitForExistence(timeout: 5))
+        let (savedDistance, _) = try adjust(distance, to: 0.50, initial: 0, minimum: 0, target: 35...70)
+        let follow = app.switches["settings.videoTimeline.storyboard.follow"]
+        XCTAssertTrue(follow.waitForExistence(timeout: 5))
+        XCTAssertEqual(follow.value as? String, "1")
+        for _ in 0..<3 where !follow.isHittable { app.swipeUp() }
+        follow.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        let centered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "0"), object: follow)
+        XCTAssertEqual(XCTWaiter.wait(for: [centered], timeout: 5), .completed)
+
+        select(.fullScreen)
+        XCTAssertTrue(size.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(distance.exists)
+        XCTAssertFalse(follow.exists)
+        XCTAssertEqual(app.switches["settings.videoTimeline.pauseWhileScrubbing"].value as? String, "1")
+        select(mode)
+        app.terminate()
+        app.launch()
+        openTimelineSettings()
+        XCTAssertEqual(style.value as? String, mode.pickerValue)
+        XCTAssertEqual(size.value as? String, savedSize)
+        XCTAssertEqual(distance.value as? String, savedDistance)
+        XCTAssertEqual(follow.value as? String, "0")
+        return sizePercent
+    }
+
+    @MainActor
     private func verifyStockPlexTimelinePreview(mode: StockPlexPreviewMode,
-                                                scrubPause: StockPlexScrubPausePolicy? = nil) async throws {
+                                                scrubPause: StockPlexScrubPausePolicy? = nil,
+                                                customizeLayout: Bool = false) async throws {
         let filmstrip = mode == .filmstrip
         let fullScreen = mode == .fullScreen
         let environment = ProcessInfo.processInfo.environment
@@ -875,7 +964,13 @@ final class NativeMediaTrackUITests: XCTestCase {
         app.launchArguments += ["-maximumBitrate", capped ? "8000000" : "0"]
         if filmstrip { app.launchArguments += ["-playback.skipForwardSeconds", "60"] }
         app.launch()
-        if (scrubPause == nil && (!capped || mode != .single)) || scrubPause == .off {
+        let compactSize: Int?
+        if customizeLayout {
+            compactSize = try configureStockPlexCompactPreview(in: app, mode: mode)
+        } else {
+            compactSize = nil
+        }
+        if !customizeLayout, (scrubPause == nil && (!capped || mode != .single)) || scrubPause == .off {
             tap(destination("Settings", in: app), in: app)
             let search = app.searchFields.firstMatch
             tap(search, in: app)
@@ -1009,6 +1104,38 @@ final class NativeMediaTrackUITests: XCTestCase {
             return stride(from: 0, to: pixels.count, by: 4).filter { isPreviewColor(pixels, at: $0, yellow: yellow) }.count
         }
 
+        func verifyCompactTile(_ image: CGImage, within region: CGRect, track: CGRect, target: Double,
+                               yellow: Bool, sizePercent: Int) throws {
+            let width = Int(region.width.rounded())
+            let height = Int(region.height.rounded())
+            let pixels = try rgbPixels(cropped(image, within: region), width: width, height: height)
+            var bounds = CGRect.null
+            let center = Int(track.midX - region.minX)
+            for row in 0..<height {
+                func matches(_ x: Int) -> Bool {
+                    isPreviewColor(pixels, at: (row * width + x) * 4, yellow: yellow)
+                }
+                guard matches(center) else { continue }
+                var left = center
+                var right = center
+                while left > 0, matches(left - 1) { left -= 1 }
+                while right + 1 < width, matches(right + 1) { right += 1 }
+                let span = right - left + 1
+                guard span > 30, CGFloat(span) <= track.width + 5 else { continue }
+                bounds = bounds.union(CGRect(x: left, y: row, width: span, height: 1))
+            }
+            XCTAssertFalse(bounds.isNull, "The exact stock file should render its picture across the center of the track.")
+            bounds = bounds.offsetBy(dx: region.minX, dy: region.minY)
+            print("Plex \(mode.pickerValue) compact pixels \(bounds), seek track \(track)")
+            let expectedWidth = track.width * (0.5 + CGFloat(sizePercent - 10) / 90 * 1.5) / 2
+            XCTAssertEqual(bounds.width, expectedWidth, accuracy: 12, "The saved size should enlarge the rendered tile.")
+            XCTAssertEqual(bounds.height / bounds.width, 9.0 / 16.0, accuracy: 0.08)
+            XCTAssertGreaterThan(bounds.minY - track.maxY, 55, "The saved distance must leave a visible gap below the seekbar.")
+            XCTAssertLessThan(bounds.maxY, app.frame.maxY)
+            XCTAssertEqual(bounds.midX, track.midX, accuracy: 7, "With Follow Scrub Position off, the tile stays centered.")
+            XCTAssertGreaterThan(abs(bounds.midX - (track.minX + target * track.width)), 20)
+        }
+
         func verifyCover(_ image: CGImage, yellow: Bool, nativeTransport: CGRect, close: CGRect) throws {
             let width = 128
             let height = Int((Double(image.height) / Double(image.width) * Double(width)).rounded())
@@ -1078,9 +1205,13 @@ final class NativeMediaTrackUITests: XCTestCase {
             attachment.name = "Plex \(phase) preview while dragging"
             attachment.lifetime = .keepAlways
             add(attachment)
-            let previewArea = CGRect(x: 0, y: frame.minY, width: app.frame.width, height: 175)
+            let previewHeight = customizeLayout ? min(520, app.frame.maxY - frame.minY) : 175
+            let previewArea = CGRect(x: 0, y: frame.minY, width: app.frame.width, height: previewHeight)
             if fullScreen {
                 try verifyCover(screenshot, yellow: yellow, nativeTransport: nativeTransportFrame, close: closeFrame)
+            } else if let compactSize {
+                try verifyCompactTile(screenshot, within: previewArea, track: frame, target: target,
+                                      yellow: yellow, sizePercent: compactSize)
             } else {
                 XCTAssertGreaterThan(try previewPixels(screenshot, within: previewArea, yellow: yellow), 60,
                                      "The rendered preview must come from the target file.")
@@ -1127,9 +1258,9 @@ final class NativeMediaTrackUITests: XCTestCase {
             XCTAssertEqual(seconds(total.label), Int(totalSeconds))
             XCTAssertFalse(app.images["playback.videoTimeline.storyboard"].exists)
             XCTAssertFalse(app.images["playback.videoTimeline.storyboard.full"].exists)
-            if scrubPause != nil {
+            if scrubPause != nil || customizeLayout {
                 let current = try XCTUnwrap(elapsed)
-                if wasPlaying {
+                if wasPlaying, scrubPause != nil {
                     XCTAssertTrue(waitForAdvancingClock(from: current, attempts: 4),
                                   "A playing video's original source clock must resume after the seek.")
                 } else {

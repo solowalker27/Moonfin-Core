@@ -403,6 +403,9 @@ struct VideoPlaybackTimeSettingsView: View {
                 .pickerStyle(.menu)
                 .accessibilityValue(Text(mode.wrappedValue.title))
                 .accessibilityIdentifier("settings.videoTimeline.plexPreviewStyle")
+                if mode.wrappedValue.showsCompactOptions {
+                    compactStoryboardControls
+                }
                 Toggle("Pause While Scrubbing", isOn: selection(\.pauseWhileScrubbing))
                     .accessibilityIdentifier("settings.videoTimeline.pauseWhileScrubbing")
             }
@@ -425,15 +428,21 @@ struct VideoPlaybackTimeSettingsView: View {
                     .accessibilityIdentifier("settings.videoTimeline.pauseWhileScrubbing")
             }
             if mode.wrappedValue.showsCompactOptions {
-                storyboardPercentage(LocalizedStringResource("Preview Size"), value: selection(\.storyboard.sizePercent),
-                                     range: VideoTimelineStoryboardPreferences.sizeRange,
-                                     identifier: "settings.videoTimeline.storyboard.size")
-                storyboardPercentage(LocalizedStringResource("Distance From Seekbar"), value: selection(\.storyboard.distancePercent),
-                                     range: VideoTimelineStoryboardPreferences.distanceRange,
-                                     identifier: "settings.videoTimeline.storyboard.distance")
-                Toggle("Follow Scrub Position", isOn: selection(\.storyboard.followsPosition))
-                    .accessibilityIdentifier("settings.videoTimeline.storyboard.follow")
+                compactStoryboardControls
             }
+        }
+    }
+
+    private var compactStoryboardControls: some View {
+        Group {
+            storyboardPercentage(LocalizedStringResource("Preview Size"), value: selection(\.storyboard.sizePercent),
+                                 range: VideoTimelineStoryboardPreferences.sizeRange,
+                                 identifier: "settings.videoTimeline.storyboard.size")
+            storyboardPercentage(LocalizedStringResource("Distance From Seekbar"), value: selection(\.storyboard.distancePercent),
+                                 range: VideoTimelineStoryboardPreferences.distanceRange,
+                                 identifier: "settings.videoTimeline.storyboard.distance")
+            Toggle("Follow Scrub Position", isOn: selection(\.storyboard.followsPosition))
+                .accessibilityIdentifier("settings.videoTimeline.storyboard.follow")
         }
     }
 
