@@ -2140,6 +2140,91 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinGuideRefreshShowsServerProgressAndStartsOnlyTheExactVisibleTask() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_GUIDE_REFRESH_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Jellyfin guide refresh fixture.")
+        }
+        struct RefreshReceipt: Decodable {
+            let reads: [[String: [String]]]
+            let starts: [String]
+            let state: String
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("guide-refresh-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> RefreshReceipt {
+            try JSONDecoder().decode(RefreshReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["admin.livetv.guide"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Guide Data Providers"].waitForExistence(timeout: 10))
+        let refresh = app.buttons["admin.livetv.guide.refreshTask"].firstMatch
+        for _ in 0..<5 where !refresh.exists { app.swipeUp() }
+        guard refresh.waitForExistence(timeout: 10) else {
+            return XCTFail("Jellyfin XMLTV administration should offer the native guide refresh action.")
+        }
+        let progress = app.staticTexts["admin.livetv.guide.refreshProgress"].firstMatch
+        @MainActor
+        func expectProgress(_ value: String) async throws {
+            for _ in 0..<40 {
+                if progress.exists && progress.label == value { return }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTAssertEqual(progress.label, value)
+        }
+        @MainActor
+        func waitUntilReady() async throws {
+            for _ in 0..<40 {
+                if refresh.isEnabled { return }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTAssertTrue(refresh.isEnabled)
+        }
+
+        try await expectProgress("40%")
+        XCTAssertFalse(refresh.isEnabled)
+        let running = try await state()
+        XCTAssertTrue(running.starts.isEmpty)
+
+        _ = try await request("idle")
+        try await waitUntilReady()
+        tap(refresh, in: app)
+        try await expectProgress("65%")
+        XCTAssertFalse(refresh.isEnabled)
+        let started = try await state()
+        XCTAssertEqual(started.starts, ["guide-refresh-fixture"])
+        XCTAssertEqual(started.state, "Running")
+        XCTAssertFalse(started.reads.isEmpty)
+        XCTAssertTrue(started.reads.allSatisfy { $0 == ["isHidden": ["false"]] })
+        XCTAssertTrue(started.rejected.isEmpty && started.otherWrites.isEmpty)
+
+        _ = try await request("complete")
+        try await waitUntilReady()
+        let beforeRevocation = try await state()
+        _ = try await request("revoke")
+        tap(refresh, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(refresh.isEnabled)
+        let denied = try await state()
+        XCTAssertEqual(denied.starts, beforeRevocation.starts)
+        XCTAssertEqual(denied.reads, beforeRevocation.reads)
+        XCTAssertTrue(denied.rejected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinXMLTVRemovalConfirmsExactProviderAndRequiresReadback() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_GUIDE_REMOVAL_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

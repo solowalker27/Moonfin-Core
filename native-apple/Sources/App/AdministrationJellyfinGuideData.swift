@@ -359,6 +359,7 @@ struct AdministrationJellyfinGuideDataView: View {
                         .accessibilityIdentifier("admin.livetv.guide.add")
                     }
                 }
+                AdministrationJellyfinGuideRefreshView(client: client, isCurrent: isCurrent)
             } else if let failure {
                 guideErrorLabel(failure)
             } else {

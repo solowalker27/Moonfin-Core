@@ -1713,6 +1713,169 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testJellyfinGuideRefreshUsesVisibleExactTaskAndRunningProgress() async throws {
+        let tasks = "/media/ScheduledTasks"
+        let target = tasks + "/Running/guide+ exact"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            let calls = await trace.record(request)
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"): return Self.adminPolicy
+            case ("GET", tasks):
+                let parts = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)
+                XCTAssertEqual(parts?.queryItems, [URLQueryItem(name: "isHidden", value: "false")])
+                let reads = calls.filter { $0 == "GET \(tasks)" }.count
+                let running = reads <= 2 || reads >= 5
+                let visible: [String: Any] = ["Id": "guide+ exact", "Name": "Guide refresh", "Key": "RefreshGuide",
+                                              "State": running ? "Running" : "Idle",
+                                              "CurrentProgressPercentage": reads >= 5 ? 65 : 40]
+                let entries: [[String: Any]] = [
+                    ["Id": "lookalike", "Name": "Refresh Guide", "Key": "RefreshLibrary", "State": "Idle"],
+                    ["Id": "hidden", "Name": "Hidden Guide", "Key": "RefreshGuide", "State": "Idle", "IsHidden": true],
+                    visible,
+                ]
+                return try JSONSerialization.data(withJSONObject: entries)
+            case ("POST", target):
+                let parts = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)
+                XCTAssertEqual(parts?.percentEncodedPath, "/media/ScheduledTasks/Running/guide%2B%20exact")
+                XCTAssertNil(parts?.queryItems)
+                XCTAssertNil(request.httpBody)
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+
+        let running = try await client.jellyfinGuideRefreshTask()
+        let first = try XCTUnwrap(running)
+        XCTAssertEqual(first.task.id, "guide+ exact")
+        XCTAssertEqual(first.progressFraction, 0.4)
+        guard case .running = try await client.startJellyfinGuideRefresh(first) else {
+            return XCTFail("An already-running guide refresh should report running without submitting again.")
+        }
+        let idle = try await client.jellyfinGuideRefreshTask()
+        let ready = try XCTUnwrap(idle)
+        XCTAssertNil(ready.progressFraction)
+        guard case .started = try await client.startJellyfinGuideRefresh(ready) else {
+            return XCTFail("A fresh idle guide task should accept one explicit start.")
+        }
+        guard case let .running(current) = try await client.startJellyfinGuideRefresh(ready) else {
+            return XCTFail("Rechecking the now-running task should not submit another start.")
+        }
+        XCTAssertEqual(current.progressFraction, 0.65)
+        let calls = await trace.paths
+        XCTAssertEqual(calls.filter { $0.hasPrefix("POST ") }, ["POST \(target)"])
+    }
+
+    func testJellyfinGuideRefreshRefusesRevokedRetiredChangedAndIneligibleTasks() async throws {
+        let tasks = "/media/ScheduledTasks"
+        for scenario in ["revoked", "retired", "changed", "hidden", "duplicate-key", "duplicate-id", "missing", "stopping"] {
+            let trace = EncodingConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(tasks)" }.count
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if scenario == "revoked", reads == 1 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case ("GET", tasks):
+                    var rows: [[String: Any]] = [["Id": "original", "Name": "Guide", "Key": "RefreshGuide", "State": "Idle"]]
+                    if reads == 2 {
+                        switch scenario {
+                        case "retired": await scope.retire()
+                        case "changed": rows[0]["Id"] = "replacement"
+                        case "hidden": rows[0]["IsHidden"] = true
+                        case "duplicate-key":
+                            rows.append(["Id": "second", "Name": "Other", "Key": "RefreshGuide", "State": "Idle"])
+                        case "duplicate-id":
+                            rows.append(["Id": "original", "Name": "Other", "Key": "RefreshLibrary", "State": "Idle"])
+                        case "missing":
+                            rows = [["Id": "other", "Name": "Guide", "Key": "refreshguide", "State": "Idle"]]
+                        case "stopping": rows[0]["State"] = "Cancelling"
+                        default: break
+                        }
+                    }
+                    return try JSONSerialization.data(withJSONObject: rows)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let read = try await client.jellyfinGuideRefreshTask(isCurrent: { scope.current })
+            let selected = try XCTUnwrap(read)
+            do {
+                _ = try await client.startJellyfinGuideRefresh(selected, isCurrent: { scope.current })
+                XCTFail("A stale or unauthorized guide refresh must not start: \(scenario).")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertEqual(scenario, "changed")
+            } catch AdministrationJellyfinGuideRefreshError.unavailable {
+                XCTAssertTrue(["hidden", "duplicate-key", "duplicate-id", "missing", "stopping"].contains(scenario))
+            }
+            let calls = await trace.paths
+            XCTAssertTrue(calls.filter { $0.hasPrefix("POST ") }.isEmpty)
+        }
+    }
+
+    func testJellyfinGuideRefreshFencesAnotherAccountAndReportsARealCompletedExecutionAfterUncertainty() async throws {
+        let tasks = "/media/ScheduledTasks"
+        let target = tasks + "/Running/guide"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            let calls = await trace.record(request)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"): return Self.adminPolicy
+            case ("GET", tasks):
+                if calls.contains("POST \(target)") {
+                    return Data(#"[{"Id":"guide","Name":"Guide","Key":"RefreshGuide","State":"Idle","LastExecutionResult":{"Status":"Completed","StartTimeUtc":"2026-12-14T12:00:00Z","EndTimeUtc":"2026-12-14T12:00:03Z"}}]"#.utf8)
+                }
+                return Data(#"[{"Id":"guide","Name":"Guide","Key":"RefreshGuide","State":"Idle"}]"#.utf8)
+            case ("POST", target): throw URLError(.timedOut)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let lookup = try await client.jellyfinGuideRefreshTask()
+        let selected = try XCTUnwrap(lookup)
+
+        let otherTrace = EncodingConfigurationTrace()
+        let other = ServerAdministrationClient(session: ServerSession(
+            baseURL: URL(string: "https://example.test/media")!, serverName: "Another account", kind: .jellyfin,
+            userID: "other", userName: "Other", token: "different-token", deviceID: "test-device"
+        )) { request in
+            await otherTrace.record(request)
+            throw MediaServerError.invalidResponse
+        }
+        do {
+            _ = try await other.startJellyfinGuideRefresh(selected)
+            XCTFail("A snapshot from a different account cannot start its scheduled task.")
+        } catch is CancellationError {}
+        let otherCalls = await otherTrace.paths
+        XCTAssertTrue(otherCalls.isEmpty)
+
+        guard case let .unconfirmed(previous) = try await client.startJellyfinGuideRefresh(selected) else {
+            return XCTFail("A timed-out start should remain unconfirmed.")
+        }
+        let latest = try await client.jellyfinGuideRefreshTask()
+        let completed = try XCTUnwrap(latest)
+        XCTAssertTrue(completed.hasNewExecution(since: previous))
+        let calls = await trace.paths
+        XCTAssertEqual(calls.filter { $0.hasPrefix("POST ") }, ["POST \(target)"])
+
+        let embyTrace = EncodingConfigurationTrace()
+        let emby = makeClient(kind: .emby) { request in
+            await embyTrace.record(request)
+            throw MediaServerError.invalidResponse
+        }
+        do {
+            _ = try await emby.jellyfinGuideRefreshTask()
+            XCTFail("Emby cannot use the Jellyfin guide refresh route.")
+        } catch AdministrationConfigurationError.unsupported {}
+        let embyCalls = await embyTrace.paths
+        XCTAssertTrue(embyCalls.isEmpty)
+    }
+
     func testJellyfinXMLTVRemovalTargetsTheExactProviderAndReadsBackTheRemainingPeer() async throws {
         let config = "/media/System/Configuration/livetv"
         let providers = "/media/LiveTv/ListingProviders"
