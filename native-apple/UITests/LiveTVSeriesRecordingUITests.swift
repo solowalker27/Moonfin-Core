@@ -255,8 +255,19 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
 
     @MainActor
     func testSavedRecordingsDisplaysOnlyAuthorizedTaggedPrimaryArtwork() async throws {
+        try await exerciseRecordingArtwork(usesBackdrop: false)
+    }
+
+    @MainActor
+    func testSavedRecordingsUsesOnlyTheTaggedOwnBackdropWhenThumbHasPriority() async throws {
+        try await exerciseRecordingArtwork(usesBackdrop: true)
+    }
+
+    @MainActor
+    private func exerciseRecordingArtwork(usesBackdrop: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
-        guard environment["MOONFIN_DVR_RECORDING_ARTWORK"] == "YES",
+        let fixtureFlag = usesBackdrop ? "MOONFIN_DVR_RECORDING_BACKDROP" : "MOONFIN_DVR_RECORDING_ARTWORK"
+        guard environment[fixtureFlag] == "YES",
               let address = environment["MOONFIN_DVR_SAVED_SHELVES_URL"],
               let url = URL(string: address), url.host() == "127.0.0.1",
               let provider = environment["MOONFIN_DVR_SAVED_SHELVES_PROVIDER"] else {
@@ -290,7 +301,7 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
                 if try recordingArtworkRightEdge(row, in: app, color: color) != nil { return }
                 try await Task.sleep(for: .milliseconds(300))
             }
-            XCTFail("The recording row never rendered its own Primary artwork.")
+            XCTFail("The recording row never rendered the exact tagged artwork.")
         }
 
         openLiveTV(in: app)
@@ -305,10 +316,17 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
         XCTAssertTrue(redirected.exists)
         XCTAssertTrue(app.descendants(matching: .any)["dvr.incomplete.badge." + id(1)].firstMatch.waitForExistence(timeout: 8))
 
-        let original = RecordingArtworkFixtureState.Read(id: id(1), tag: "fixture-recording-primary-1")
-        let replacement = RecordingArtworkFixtureState.Read(id: id(1), tag: "fixture-recording-primary-2")
-        let deniedArtwork = RecordingArtworkFixtureState.Read(id: id(3), tag: "fixture-recording-denied")
-        let redirectedArtwork = RecordingArtworkFixtureState.Read(id: id(4), tag: "fixture-recording-redirect")
+        let kind = usesBackdrop ? "backdrop" : "primary"
+        let imageRoute = usesBackdrop ? "Backdrop/0" : "Primary"
+        func read(_ number: Int, tag: String, version: Int? = nil) -> RecordingArtworkFixtureState.Read {
+            RecordingArtworkFixtureState.Read(id: id(number), tag: tag, route: "/Items/\(id(number))/Images/" + imageRoute,
+                                              version: version)
+        }
+        let original = read(1, tag: "fixture-recording-\(kind)-1", version: 0)
+        let reusesTag = usesBackdrop && provider == "Jellyfin"
+        let replacement = read(1, tag: reusesTag ? original.tag : "fixture-recording-\(kind)-2", version: 1)
+        let deniedArtwork = read(3, tag: "fixture-recording-denied")
+        let redirectedArtwork = read(4, tag: "fixture-recording-redirect")
         let firstColor: [UInt8] = [232, 31, 181]
         let secondColor: [UInt8] = [24, 191, 116]
         try await awaitArtwork(original)
@@ -356,7 +374,7 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
         })
         let captionStart = band.viewport.minX + caption.boundingBox.minX * band.viewport.width
         let gap = captionStart - imageEnd
-        print("Saved recording Primary-to-title gap: \(gap) points")
+        print("Saved recording \(kind)-to-title gap: \(gap) points")
         XCTAssertGreaterThanOrEqual(gap, 7, "Artwork must leave space before the recording title.")
 
         tap(app.buttons["All Recordings"])
@@ -417,6 +435,8 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
         struct Read: Decodable, Hashable {
             let id: String
             let tag: String
+            let route: String
+            let version: Int?
         }
 
         let artworkReads: [Read]

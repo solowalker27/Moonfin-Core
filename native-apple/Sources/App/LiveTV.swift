@@ -1,16 +1,16 @@
 import Foundation
 import SwiftUI
 
-struct LiveTVProgram: Decodable, Identifiable {
-    struct BackdropImageTags: Decodable {
-        let first: String?
+struct LiveTVBackdropImageTags: Decodable {
+    let first: String?
 
-        init(from decoder: Decoder) throws {
-            let container = try decoder.singleValueContainer()
-            first = (try? container.decode([String].self))?.first
-        }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        first = (try? container.decode([String].self))?.first
     }
+}
 
+struct LiveTVProgram: Decodable, Identifiable {
     let id: String
     let name: String
     let episodeTitle: String?
@@ -29,7 +29,7 @@ struct LiveTVProgram: Decodable, Identifiable {
     let isKids: Bool?
     let isPremiere: Bool?
     let imageTags: [String: String]?
-    let backdropImageTags: BackdropImageTags?
+    let backdropImageTags: LiveTVBackdropImageTags?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", episodeTitle = "EpisodeTitle", season = "ParentIndexNumber"
@@ -74,19 +74,22 @@ struct LiveTVItem: Decodable, Identifiable {
     let runtimeTicks: Int64?
     let startDate: String?
     let imageTags: [String: String]?
+    let backdropImageTags: LiveTVBackdropImageTags?
     var userData: MediaItem.UserData?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", channelNumber = "ChannelNumber", currentProgram = "CurrentProgram"
         case runtimeTicks = "RunTimeTicks", startDate = "StartDate", imageTags = "ImageTags", userData = "UserData"
+        case backdropImageTags = "BackdropImageTags"
     }
 
     var isFavorite: Bool { userData?.isFavorite == true }
 
-    var recordingPrimaryArtwork: LiveTVRecordingPrimaryArtwork? {
-        guard imageTags?["Thumb"] == nil, let tag = imageTags?["Primary"],
-              !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return LiveTVRecordingPrimaryArtwork(recordingID: id, tag: tag)
+    var recordingArtwork: LiveTVRecordingArtwork? {
+        let type: LiveTVClient.ArtworkImageType = imageTags?["Thumb"] == nil ? .primary : .backdrop
+        let candidate = type == .backdrop ? backdropImageTags?.first : imageTags?["Primary"]
+        guard let tag = candidate, !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return LiveTVRecordingArtwork(recordingID: id, type: type, tag: tag)
     }
 
     var label: String {
@@ -95,8 +98,9 @@ struct LiveTVItem: Decodable, Identifiable {
     }
 }
 
-struct LiveTVRecordingPrimaryArtwork: Hashable {
+struct LiveTVRecordingArtwork: Hashable {
     let recordingID: String
+    let type: LiveTVClient.ArtworkImageType
     let tag: String
 }
 
@@ -162,11 +166,11 @@ struct LiveTVClient {
     }
 
     @MainActor
-    func recordingPrimaryArtwork(for artwork: LiveTVRecordingPrimaryArtwork, isCurrent: () -> Bool) async throws -> CGImage? {
+    func recordingArtwork(for artwork: LiveTVRecordingArtwork, isCurrent: () -> Bool) async throws -> CGImage? {
         guard (session.kind == .jellyfin || session.kind == .emby), !session.token.isEmpty,
               isArtworkOwnerID(artwork.recordingID) else { return nil }
-        return try await artworkImage(ownerID: artwork.recordingID, tag: artwork.tag, type: .primary,
-                                      maxDimension: 300, isCurrent: isCurrent)
+        return try await artworkImage(ownerID: artwork.recordingID, tag: artwork.tag, type: artwork.type,
+                                      maxDimension: artwork.type == .backdrop ? 400 : 300, isCurrent: isCurrent)
     }
 
     #if os(tvOS)

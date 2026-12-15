@@ -8,6 +8,7 @@ struct LiveTVSavedRecordingsView: View {
 
     private struct Collection {
         let scope: HomeLiveTV.Scope
+        let revision: UUID
         let sections: [RecordingSection]
         let upcoming: [ScheduledLiveTVRecording]
 
@@ -17,8 +18,9 @@ struct LiveTVSavedRecordingsView: View {
             sections.contains { section in section.recordings.contains { $0.id == recordingID } }
         }
 
-        func contains(_ artwork: LiveTVRecordingPrimaryArtwork, in shelf: LiveTVRecordingShelf) -> Bool {
-            sections.first { $0.id == shelf }?.recordings.contains { $0.recordingPrimaryArtwork == artwork } == true
+        func contains(_ artwork: LiveTVRecordingArtwork, in shelf: LiveTVRecordingShelf, revision: UUID?) -> Bool {
+            guard revision == nil || self.revision == revision else { return false }
+            return sections.first { $0.id == shelf }?.recordings.contains { $0.recordingArtwork == artwork } == true
         }
     }
 
@@ -141,10 +143,10 @@ struct LiveTVSavedRecordingsView: View {
         ForEach(collection.sections) { section in
             if !section.recordings.isEmpty {
                 if section.id == .all {
-                    recordingRows(section, scope: collection.scope)
+                    recordingRows(section, in: collection)
                 } else {
                     Section {
-                        recordingRows(section, scope: collection.scope)
+                        recordingRows(section, in: collection)
                     } header: {
                         Text(section.id.title)
                     }
@@ -153,16 +155,18 @@ struct LiveTVSavedRecordingsView: View {
         }
     }
 
-    private func recordingRows(_ section: RecordingSection, scope: HomeLiveTV.Scope) -> some View {
+    private func recordingRows(_ section: RecordingSection, in snapshot: Collection) -> some View {
         ForEach(section.recordings) { recording in
             VStack(alignment: .leading, spacing: 6) {
                 Button {
-                    selection = PlaybackSelection(scope: scope, recordingID: recording.id)
+                    selection = PlaybackSelection(scope: snapshot.scope, recordingID: recording.id)
                 } label: {
-                    if let artwork = recording.recordingPrimaryArtwork {
+                    if let artwork = recording.recordingArtwork {
+                        // A server can replace backdrop index zero without changing its tag.
+                        let revision = artwork.type == .backdrop ? snapshot.revision : nil
                         HStack(spacing: 12) {
-                            SavedRecordingArtworkView(client: client, scope: scope, artwork: artwork) {
-                                self.scope == scope && collection?.contains(artwork, in: section.id) == true
+                            SavedRecordingArtworkView(client: client, scope: snapshot.scope, artwork: artwork, revision: revision) {
+                                scope == snapshot.scope && collection?.contains(artwork, in: section.id, revision: revision) == true
                             }
                             Text(recording.name)
                                 .multilineTextAlignment(.leading)
@@ -205,7 +209,7 @@ struct LiveTVSavedRecordingsView: View {
                 upcoming = await timers
             }
             guard !Task.isCancelled, scope == expected, loadRevision == revision else { return }
-            collection = Collection(scope: expected, sections: sections, upcoming: upcoming)
+            collection = Collection(scope: expected, revision: revision, sections: sections, upcoming: upcoming)
             status = nil
             statusRevision = UUID()
         } catch {
@@ -272,7 +276,8 @@ struct LiveTVSavedRecordingsView: View {
 private struct SavedRecordingArtworkView: View {
     private struct Selection: Hashable {
         let scope: HomeLiveTV.Scope
-        let artwork: LiveTVRecordingPrimaryArtwork
+        let artwork: LiveTVRecordingArtwork
+        let revision: UUID?
     }
 
     private struct LoadedArtwork {
@@ -282,12 +287,13 @@ private struct SavedRecordingArtworkView: View {
 
     let client: LiveTVClient
     let scope: HomeLiveTV.Scope
-    let artwork: LiveTVRecordingPrimaryArtwork
+    let artwork: LiveTVRecordingArtwork
+    let revision: UUID?
     let isCurrent: () -> Bool
 
     @State private var loaded: LoadedArtwork?
 
-    private var selection: Selection { Selection(scope: scope, artwork: artwork) }
+    private var selection: Selection { Selection(scope: scope, artwork: artwork, revision: revision) }
 
     var body: some View {
         Group {
@@ -305,7 +311,7 @@ private struct SavedRecordingArtworkView: View {
         .task(id: selection) {
             let expected = selection
             loaded = nil
-            guard isCurrent(), let image = try? await client.recordingPrimaryArtwork(for: expected.artwork, isCurrent: isCurrent),
+            guard isCurrent(), let image = try? await client.recordingArtwork(for: expected.artwork, isCurrent: isCurrent),
                   !Task.isCancelled, isCurrent() else { return }
             loaded = LoadedArtwork(selection: expected, image: image)
         }

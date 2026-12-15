@@ -21,6 +21,7 @@ SOURCE = "the-recorded-film-source"
 TIMERS = "/LiveTv/Timers"
 PROGRAMS = "/LiveTv/Programs"
 ARTWORK_TAGS = ("fixture-recording-primary-1", "fixture-recording-primary-2")
+BACKDROP_TAGS = ("fixture-recording-backdrop-1", "fixture-recording-backdrop-2")
 ARTWORK_COLORS = ((232, 31, 181), (24, 191, 116))
 CATEGORIES = [
     ("series", "IsSeries", "Recorded Series Episode", "Episode"),
@@ -239,15 +240,20 @@ class Fixture(CINEMA["Fixture"]):
         components = path.split("/")
         identifier = components[2]
         tag = query.get("tag", [None])[0]
-        available = {self.server.recent_id: ARTWORK_TAGS,
+        tags = self.server.recorded_artwork_tags
+        suffix = ["Images", "Backdrop", "0"] if self.server.backdrop else ["Images", "Primary"]
+        scale = "400" if self.server.backdrop else "300"
+        available = {self.server.recent_id: tags,
                      self.server.refused_id: ("fixture-recording-denied",),
                      self.server.replaced_id: ("fixture-recording-redirect",)}
-        expected_query = {"tag": [tag], "maxWidth": ["300"], "maxHeight": ["300"]}
-        if (not self.authorized() or self.headers.get("Accept") != "image/*" or components[3:] != ["Images", "Primary"]
+        expected_query = {"tag": [tag], "maxWidth": [scale], "maxHeight": [scale]}
+        if (not self.authorized() or self.headers.get("Accept") != "image/*" or components[3:] != suffix
                 or tag not in available.get(identifier, ()) or query != expected_query):
             self.record("invalidReads", self.path)
             return self.reply(403)
-        self.record("artworkReads", {"id": identifier, "tag": tag})
+        with self.server.lock:
+            version = self.server.artwork_version if identifier == self.server.recent_id else None
+            self.server.state["artworkReads"].append({"id": identifier, "tag": tag, "route": path, "version": version})
         if identifier == self.server.refused_id:
             return self.reply(403)
         if identifier == self.server.replaced_id:
@@ -256,7 +262,6 @@ class Fixture(CINEMA["Fixture"]):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        version = ARTWORK_TAGS.index(tag)
         if version == 1 and not self.server.release_artwork.wait(timeout=20):
             return self.reply(503)
         png = primary_png(ARTWORK_COLORS[version])
@@ -274,7 +279,12 @@ class Fixture(CINEMA["Fixture"]):
         path = route.path
         if self.server.artwork and path == "/fixture/recording-image-replace":
             with self.server.lock:
-                self.server.recordings[self.server.recent_id]["ImageTags"] = {"Primary": ARTWORK_TAGS[1]}
+                item = self.server.recordings[self.server.recent_id]
+                self.server.artwork_version = 1
+                if self.server.backdrop:
+                    item["BackdropImageTags"] = [self.server.recorded_artwork_tags[1], "fixture-unselected-backdrop-index-one"]
+                else:
+                    item["ImageTags"] = {"Primary": ARTWORK_TAGS[1]}
             return self.reply(204)
         if self.server.artwork and path == "/fixture/recording-image-release":
             self.server.release_artwork.set()
@@ -319,6 +329,7 @@ def main():
     parser.add_argument("--categories", action="store_true")
     parser.add_argument("--next-24", action="store_true")
     parser.add_argument("--artwork", action="store_true")
+    parser.add_argument("--backdrop", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-saved-recordings-") as work:
         movie = MEDIA["fixture_media"](Path(work))
@@ -326,21 +337,38 @@ def main():
             server.movie = movie
             server.provider = args.provider
             server.upcoming = args.next_24
-            server.artwork = args.artwork
+            server.artwork = args.artwork or args.backdrop
+            server.backdrop = args.backdrop
             server.phase = "valid"
             if args.next_24:
                 server.upcoming_channel, server.upcoming_timers, server.upcoming_programmes = upcoming_recordings(args.provider)
             ids, server.recordings, server.playable_sources, server.category_ids = saved_recordings(args.provider, args.categories)
             server.recent_id, server.movie_id, server.refused_id, server.replaced_id, server.older_id = ids
-            if args.artwork:
+            if server.artwork:
                 server.release_artwork = Event()
+                server.artwork_version = 0
+                if not server.backdrop:
+                    server.recorded_artwork_tags = ARTWORK_TAGS
+                elif args.provider == "jellyfin":
+                    server.recorded_artwork_tags = (BACKDROP_TAGS[0], BACKDROP_TAGS[0])
+                else:
+                    server.recorded_artwork_tags = BACKDROP_TAGS
                 for identifier, tags in (
                     (server.recent_id, {"Primary": ARTWORK_TAGS[0]}),
                     (server.refused_id, {"Primary": "fixture-recording-denied"}),
                     (server.replaced_id, {"Primary": "fixture-recording-redirect"}),
                     (server.older_id, {"Thumb": "fixture-recording-thumb", "Primary": "fixture-recording-lower-priority"}),
                 ):
-                    server.recordings[identifier]["ImageTags"] = tags
+                    item = server.recordings[identifier]
+                    if args.backdrop:
+                        backdrop_tag = BACKDROP_TAGS[0] if identifier == server.recent_id else tags["Primary"]
+                        item["ImageTags"] = {"Thumb": "fixture-own-thumb", "Primary": "fixture-lower-priority-primary"}
+                        item["BackdropImageTags"] = ["" if identifier == server.older_id else backdrop_tag,
+                                                     "fixture-unselected-backdrop-index-one"]
+                    else:
+                        item["ImageTags"] = tags
+                        if "Thumb" not in tags:
+                            item["BackdropImageTags"] = ["fixture-backdrop-without-thumb-priority"]
             CINEMA["TITLES"].update(server.recordings)
             server.lock = Lock()
             server.sessions = {}

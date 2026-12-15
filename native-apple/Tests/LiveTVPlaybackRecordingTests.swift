@@ -12,16 +12,36 @@ final class LiveTVPlaybackRecordingTests: XCTestCase {
             payload["ImageTags"] = tags
             return try decode(payload)
         }
-        let first = try XCTUnwrap(recording(["Primary": "cache-tag-one"]).recordingPrimaryArtwork)
-        let second = try XCTUnwrap(recording(["Primary": "cache-tag-two"]).recordingPrimaryArtwork)
+        let first = try XCTUnwrap(recording(["Primary": "cache-tag-one"]).recordingArtwork)
+        let second = try XCTUnwrap(recording(["Primary": "cache-tag-two"]).recordingArtwork)
         XCTAssertEqual(first.recordingID, "recording")
         XCTAssertEqual(first.tag, "cache-tag-one")
         XCTAssertEqual(second.tag, "cache-tag-two")
         XCTAssertNotEqual(first, second)
-        XCTAssertNil(try recording().recordingPrimaryArtwork)
-        XCTAssertNil(try recording(["Primary": " "]).recordingPrimaryArtwork)
-        XCTAssertNil(try recording(["Backdrop": "other"]).recordingPrimaryArtwork)
-        XCTAssertNil(try recording(["Thumb": "", "Primary": "secondary"]).recordingPrimaryArtwork)
+        XCTAssertNil(try recording().recordingArtwork)
+        XCTAssertNil(try recording(["Primary": " "]).recordingArtwork)
+        XCTAssertNil(try recording(["Backdrop": "other"]).recordingArtwork)
+        XCTAssertNil(try recording(["Thumb": "", "Primary": "secondary"]).recordingArtwork)
+    }
+
+    func testSavedRecordingThumbUsesOnlyTheAdvertisedOwnBackdropAtIndexZero() throws {
+        func recording(_ tags: [String: String], backdrop: Any? = nil) throws -> LiveTVItem {
+            var payload: [String: Any] = ["Id": "recording", "Name": "Saved Programme", "ImageTags": tags]
+            payload["BackdropImageTags"] = backdrop
+            return try decode(payload)
+        }
+        let tags = ["Thumb": "thumb-image-tag", "Primary": "lower-priority-primary"]
+        let own = try XCTUnwrap(recording(tags, backdrop: ["own-zero", "own-one"]).recordingArtwork)
+        XCTAssertEqual(own.recordingID, "recording")
+        XCTAssertEqual(own.type, .backdrop)
+        XCTAssertEqual(own.tag, "own-zero")
+        XCTAssertNil(try recording(tags).recordingArtwork)
+        XCTAssertNil(try recording(tags, backdrop: [" ", "own-one"]).recordingArtwork)
+        XCTAssertNil(try recording(tags, backdrop: "invalid").recordingArtwork)
+        XCTAssertNil(try recording([:], backdrop: ["own-zero"]).recordingArtwork)
+        let primary = try XCTUnwrap(recording(["Primary": "primary"], backdrop: ["own-zero"]).recordingArtwork)
+        XCTAssertEqual(primary.type, .primary)
+        XCTAssertEqual(primary.tag, "primary")
     }
 
     func testScheduledRecordingsNormalizeProviderUnsetDatesWithoutAcceptingMalformedEnds() throws {

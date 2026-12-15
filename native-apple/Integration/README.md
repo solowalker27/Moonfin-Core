@@ -921,6 +921,8 @@ Run the same fixture with `--next-24` and set `TEST_RUNNER_MOONFIN_DVR_NEXT_24=Y
 
 Run the same fixture with `--artwork` and set `TEST_RUNNER_MOONFIN_DVR_RECORDING_ARTWORK=YES` to run `LiveTVSeriesRecordingUITests/testSavedRecordingsDisplaysOnlyAuthorizedTaggedPrimaryArtwork`. This mode verifies visible Primary artwork and tag replacement, absent and Thumb-priority metadata, failed and redirected artwork requests, and the exact unchanged recorded-item playback flow. Run on iPhone with Jellyfin and Emby separately.
 
+Run the same fixture with `--backdrop` and set `TEST_RUNNER_MOONFIN_DVR_RECORDING_BACKDROP=YES` to run `LiveTVSeriesRecordingUITests/testSavedRecordingsUsesOnlyTheTaggedOwnBackdropWhenThumbHasPriority`. This mode requires the exact authorized `Backdrop/0` route with its own advertised tag. Jellyfin reuses its tag during refresh and Emby advertises a replacement tag. The test verifies current pixels, rejected fallback requests and unchanged recorded-item playback on both providers.
+
 ## Scheduled recordings
 
 Run `python3 native-apple/Integration/run-dvr-schedule-fixture.py jellyfin` or `python3 native-apple/Integration/run-dvr-schedule-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_LIVE_DVR_SCHEDULE_URL` to the printed loopback URL and `TEST_RUNNER_MOONFIN_LIVE_DVR_SCHEDULE_PROVIDER` to `Jellyfin` or `Emby`. Run `LiveTVSeriesRecordingUITests/testScheduledRecordingsGroupsEligibleTimersAndCancelsOnlyTheConfirmedTimer` on an iPhone simulator.
