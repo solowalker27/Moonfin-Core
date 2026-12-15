@@ -871,6 +871,8 @@ For guide gaps, use a fresh Jellyfin fixture with `TEST_RUNNER_MOONFIN_LIVE_GUID
 
 For Apple TV, run the same fixture and use `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUIDE_TV_URL` with `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUIDE_TV_SEED=1`. Run the hosted `testSeedAppleTVPlayerGuideAccount` followed by the signed UI `testSiriRemoteGuideShowsMovingVideoAndKeepsOneTunerUntilRetune` in the same simulator run. The UI test captures moving pixels before and after the Siri Remote retune and verifies that using Select and Back keeps the original tuner active.
 
+For the Apple TV focus header, run the same Jellyfin fixture with `--guide-focus` and the guide TV URL and seed variables above. Run `testSiriRemoteGuideShowsTheFocusedChannelAndAiringWithoutTuning` to check the visible title, local time, episode and overview separately from the still-playing miniature and tuner lifecycle.
+
 ## Live TV bitrate
 
 Run `python3 native-apple/Integration/run-live-jellyfin-bitrate.py <simulator-id> --result-bundle <new-result.xcresult>` with Docker and FFmpeg. It starts a disposable authorized Jellyfin server with a single M3U tuner, then verifies HLS playback, the selected bitrate, Automatic, and a single Stop and Close per session.

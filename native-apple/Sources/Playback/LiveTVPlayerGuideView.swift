@@ -43,16 +43,14 @@ struct LiveTVPlayerGuideView: View {
     }
     #if os(tvOS)
     @FocusState private var previewFocused: Bool
+    @State private var focusedDetails: LiveTVGuideFocusDetails?
     #endif
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 guideHeader
-                LiveTVGuideView(client: client, currentChannelID: channelID,
-                                authorizesChannelWatch: authorizesChannelWatch, recordingRevision: recordingRevision,
-                                lineupRevision: lineupRevision, onRecordingChanged: recordingChanged,
-                                onFavoriteChanged: favoriteChanged, tune: selectChannel)
+                guideGrid
             }
             .navigationTitle("Program Guide")
             .toolbar {
@@ -70,13 +68,36 @@ struct LiveTVPlayerGuideView: View {
         }
     }
 
+    private var guideGrid: some View {
+        #if os(tvOS)
+        LiveTVGuideView(client: client, currentChannelID: channelID,
+                        authorizesChannelWatch: authorizesChannelWatch, recordingRevision: recordingRevision,
+                        lineupRevision: lineupRevision, onRecordingChanged: recordingChanged,
+                        onFavoriteChanged: favoriteChanged, onFocusedDetailsChanged: { focusedDetails = $0 },
+                        tune: selectChannel)
+        #else
+        LiveTVGuideView(client: client, currentChannelID: channelID,
+                        authorizesChannelWatch: authorizesChannelWatch, recordingRevision: recordingRevision,
+                        lineupRevision: lineupRevision, onRecordingChanged: recordingChanged,
+                        onFavoriteChanged: favoriteChanged, tune: selectChannel)
+        #endif
+    }
+
     private var guideHeader: some View {
         HStack(spacing: 14) {
             LiveTVGuideMiniPlayer(player: previewPlayer) { dismiss() }
                 #if os(tvOS)
                 .focused($previewFocused)
                 #endif
+            #if os(tvOS)
+            if let focusedDetails, authorizesChannelWatch() {
+                LiveTVGuideFocusedProgram(details: focusedDetails)
+            } else {
+                programSchedule
+            }
+            #else
             programSchedule
+            #endif
         }
         .padding(.horizontal)
         .padding(.bottom, 8)
@@ -159,6 +180,55 @@ struct LiveTVPlayerGuideView: View {
         }
     }
 }
+
+#if os(tvOS)
+private struct LiveTVGuideFocusedProgram: View {
+    let details: LiveTVGuideFocusDetails
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(details.title)
+                .font(.headline)
+                .lineLimit(1)
+                .accessibilityIdentifier("playback.guide.focus.title")
+            HStack {
+                if let time = details.time {
+                    Text(time, format: Date.IntervalFormatStyle(date: .omitted, time: .shortened))
+                        .accessibilityIdentifier("playback.guide.focus.time")
+                }
+                if details.channel != details.title {
+                    Text(details.channel)
+                        .accessibilityIdentifier("playback.guide.focus.channel")
+                }
+                if let recording = details.recording {
+                    let series = recording == .series
+                    Image(systemName: series ? "calendar.badge.checkmark" : "checkmark.circle")
+                        .accessibilityLabel(series ? Text("Series Recording Scheduled") : Text("Recording Scheduled"))
+                        .accessibilityIdentifier("playback.guide.focus.recording")
+                }
+            }
+            .font(.caption)
+            .lineLimit(1)
+            .foregroundStyle(.secondary)
+            if let episode = details.episode {
+                Text(episode)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("playback.guide.focus.episode")
+            }
+            if let overview = details.overview {
+                Text(overview)
+                    .font(.caption)
+                    .lineLimit(2)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("playback.guide.focus.overview")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+#endif
 
 private struct LiveTVGuideMiniPlayer: View {
     private struct Sampling: Equatable {

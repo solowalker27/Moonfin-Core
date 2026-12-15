@@ -1309,6 +1309,115 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(final.recordingWrites, 0)
     }
 
+    func testSiriRemoteGuideShowsTheFocusedChannelAndAiringWithoutTuning() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_PLAYER_GUIDE_TV_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the seeded Apple TV guide focus HLS fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openAlpha(in: app, with: remote)
+        openProgramGuide(in: app, with: remote)
+
+        let preview = app.buttons["playback.guide.preview"]
+        let current = app.buttons["playback.guide.current"]
+        let betaRow = app.buttons["liveGuide.channel.beta"]
+        let betaNow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Beta Program")).firstMatch
+        let betaNext = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Beta Upcoming")).firstMatch
+        let focusedTitle = app.staticTexts["playback.guide.focus.title"]
+        let focusedChannel = app.staticTexts["playback.guide.focus.channel"]
+        let focusedTime = app.staticTexts["playback.guide.focus.time"]
+        let focusedEpisode = app.staticTexts["playback.guide.focus.episode"]
+        let focusedOverview = app.staticTexts["playback.guide.focus.overview"]
+        let expectedAlpha = ["prepare:alpha", "start:alpha"]
+
+        XCTAssertTrue(current.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(current.label.contains("Alpha Program"))
+        XCTAssertTrue(preview.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(betaRow.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<7 where !hasFocus(betaRow) { remote.press(.down) }
+        if !hasFocus(betaRow) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(betaRow), app.debugDescription)
+        XCTAssertTrue(app.buttons["liveGuide.channel.alpha"].isSelected)
+
+        let initial = try await state(url)
+        let schedule = try XCTUnwrap(initial.focusSchedule)
+        XCTAssertTrue(focusedTitle.waitForExistence(timeout: 8),
+                      "The focused channel's current airing should appear beside the active video. \(app.debugDescription)")
+        XCTAssertEqual(focusedTitle.label, "Beta Program")
+        XCTAssertTrue(focusedChannel.label.contains("101.2"))
+        XCTAssertTrue(focusedChannel.label.contains("Beta Channel"))
+        XCTAssertEqual(focusedTime.label, try schedule.range(schedule.start, schedule.end))
+        XCTAssertEqual(focusedEpisode.label, "Evening News (S2:E3)")
+        XCTAssertEqual(focusedOverview.label, "About the current Beta airing.")
+        XCTAssertTrue(app.images["playback.guide.focus.recording"].exists)
+
+        for _ in 0..<4 where !hasFocus(betaNow) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(betaNow), app.debugDescription)
+        XCTAssertEqual(focusedTitle.label, "Beta Program")
+        for _ in 0..<3 where !hasFocus(betaNext) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(betaNext), app.debugDescription)
+        XCTAssertTrue(focusedTitle.wait(for: \.label, toEqual: "Beta Upcoming", timeout: 6), app.debugDescription)
+        XCTAssertEqual(focusedTime.label, try schedule.range(schedule.end, schedule.upcomingEnd))
+        XCTAssertEqual(focusedEpisode.label, "Night Edition (S2:E4)")
+        XCTAssertEqual(focusedOverview.label, "About the next Beta airing.")
+        XCTAssertFalse(app.images["playback.guide.focus.recording"].exists)
+        XCTAssertGreaterThan(app.navigationBars["Program Guide"].frame.width - preview.frame.width, 450,
+                             "The TV guide must provide enough room for both the live picture and legible program details.")
+        XCTAssertGreaterThanOrEqual(focusedTime.frame.width, 160, "The full fixture time range should fit.")
+        XCTAssertGreaterThanOrEqual(focusedChannel.frame.width, 185, "The full fixture channel number and name should fit.")
+        XCTAssertTrue(app.buttons["liveGuide.channel.alpha"].isSelected)
+        let browse = XCTAttachment(screenshot: app.screenshot())
+        browse.name = "Focused Beta Upcoming with Alpha still playing"
+        browse.lifetime = .keepAlways
+        add(browse)
+        try await assertMovingPreview(preview, in: app, name: "Alpha preview while focused on Beta")
+
+        let browsing = try await state(url)
+        XCTAssertEqual(browsing.lifecycle, expectedAlpha)
+        XCTAssertGreaterThan(browsing.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(browsing.media["beta"], 0)
+        XCTAssertEqual(browsing.recordingWrites, 0)
+        XCTAssertEqual(browsing.invalidRequests, 0)
+
+        remote.press(.menu)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+        openProgramGuide(in: app, with: remote)
+        XCTAssertTrue(preview.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(current.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(current.label.contains("Alpha Program"))
+        XCTAssertFalse(focusedTitle.exists)
+        let returned = try await state(url)
+        XCTAssertEqual(returned.lifecycle, expectedAlpha)
+
+        remote.press(.menu)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        var closed = try await state(url)
+        for _ in 0..<50 where closed.lifecycle.last != "close:alpha" {
+            try await Task.sleep(for: .milliseconds(100))
+            closed = try await state(url)
+        }
+        XCTAssertEqual(closed.lifecycle, expectedAlpha + ["stop:alpha", "close:alpha"])
+        XCTAssertEqual(closed.media["beta"], 0)
+        XCTAssertEqual(closed.recordingWrites, 0)
+        XCTAssertEqual(closed.invalidRequests, 0)
+    }
+
+    private struct FocusSchedule: Decodable {
+        let start: String
+        let end: String
+        let upcomingEnd: String
+
+        func range(_ start: String, _ end: String) throws -> String {
+            let first = try Date.ISO8601FormatStyle(includingFractionalSeconds: start.contains(".")).parse(start)
+            let last = try Date.ISO8601FormatStyle(includingFractionalSeconds: end.contains(".")).parse(end)
+            return Date.IntervalFormatStyle(date: .omitted, time: .shortened).format(first..<last)
+        }
+    }
+
     private func assertMovingPreview(_ preview: XCUIElement, in app: XCUIApplication, name: String) async throws {
         let live = NSPredicate(format: "value == %@", "Live video")
         let readiness = XCTNSPredicateExpectation(predicate: live, object: preview)
@@ -1337,9 +1446,17 @@ final class LiveTVChannelPickerUITests: XCTestCase {
 
     private func openProgramGuide(in app: XCUIApplication, with remote: XCUIRemote) {
         let guide = app.cells["Program Guide"].firstMatch
-        if !hasFocus(guide) { remote.press(.up) }
+        let channels = app.cells["Channels"].firstMatch
+        let more = app.cells["Show more options."].firstMatch
+        let audio = app.cells["Audio"].firstMatch
+        // After Back, the first Up can reveal AVKit transport without moving its focus yet.
+        for _ in 0..<3 where !hasFocus(guide) && !hasFocus(channels) && !hasFocus(more) && !hasFocus(audio) {
+            remote.press(.up)
+        }
         XCTAssertTrue(guide.waitForExistence(timeout: 12), app.debugDescription)
-        for _ in 0..<8 where !hasFocus(guide) { remote.press(.right) }
+        for _ in 0..<8 where !hasFocus(guide) {
+            remote.press(hasFocus(more) || hasFocus(audio) ? .left : .right)
+        }
         XCTAssertTrue(hasFocus(guide), app.debugDescription)
         remote.press(.select)
     }
@@ -1404,6 +1521,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let artwork: [String: Int]?
         let invalidRequests: Int
         let recordingWrites: Int
+        let focusSchedule: FocusSchedule?
     }
 
     private func state(_ url: URL) async throws -> FixtureState {

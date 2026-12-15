@@ -152,12 +152,16 @@ class Fixture(DVR["Fixture"]):
 
     def program(self, channel):
         changed = channel == "alpha" and self.server.airing_changed
-        return {
+        program = {
             "Id": channel + ("-replacement" if changed else "-program"),
             "Name": channel.capitalize() + (" Replacement" if changed else " Program"),
             "Overview": "Description for the current program.",
             "ChannelId": channel, "StartDate": self.server.start.isoformat(), "EndDate": self.server.end.isoformat(),
         }
+        if self.server.guide_focus and channel == "beta":
+            program.update(Overview="About the current Beta airing.", EpisodeTitle="Evening News",
+                           ParentIndexNumber=2, IndexNumber=3, IsSeries=True, TimerId="shown-beta-recording")
+        return program
 
     def programs(self, channel):
         expired = {
@@ -170,6 +174,9 @@ class Fixture(DVR["Fixture"]):
             "StartDate": self.server.end.isoformat(), "EndDate": (self.server.end + timedelta(hours=1)).isoformat(),
             "Overview": "Description for the next program.",
         }
+        if self.server.guide_focus and channel == "beta":
+            upcoming.update(Overview="About the next Beta airing.", EpisodeTitle="Night Edition",
+                            ParentIndexNumber=2, IndexNumber=4, IsSeries=True)
         if self.server.guide_cancel and channel == "beta":
             upcoming["IsSeries"] = True
             upcoming["SeriesTimerId"] = GUIDE_SERIES
@@ -332,6 +339,7 @@ def main():
     parser.add_argument("--guide-cancel", action="store_true")
     parser.add_argument("--guide-favorite", action="store_true")
     parser.add_argument("--guide-gaps", action="store_true")
+    parser.add_argument("--guide-focus", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-channel-picker-") as temp:
         folder = Path(temp)
@@ -341,6 +349,7 @@ def main():
             server.guide_cancel = args.guide_cancel
             server.guide_favorite = args.guide_favorite
             server.guide_gaps = args.guide_gaps
+            server.guide_focus = args.guide_focus
             server.gap_beta_replaced = False
             server.arm_favorite_readback_hold = False
             server.favorite_readback_held = False
@@ -364,6 +373,11 @@ def main():
             server.end = now + timedelta(hours=1)
             server.state = dict(lifecycle=[], favoriteChanges=[], invalidRequests=0, recordingWrites=0,
                                 media={"alpha": 0, "beta": 0}, artwork={"alpha": 0, "beta": 0})
+            if args.guide_focus:
+                server.state["focusSchedule"] = dict(
+                    start=server.start.isoformat(), end=server.end.isoformat(),
+                    upcomingEnd=(server.end + timedelta(hours=1)).isoformat(),
+                )
             if args.guide_favorite:
                 server.state["favoriteReadbackFailures"] = 0
             if args.guide_cancel:

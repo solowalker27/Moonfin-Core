@@ -21,11 +21,15 @@ struct LiveTVProgram: Decodable, Identifiable {
         case timerID = "TimerId", seriesTimerID = "SeriesTimerId", channelID = "ChannelId", isSeries = "IsSeries"
     }
 
-    var title: String {
+    var episodeLine: String {
         let detail = episodeTitle?.replacingOccurrences(of: #"\""#, with: "\"")
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let number = if let season, let episode { "(S\(season):E\(episode))" } else { "" }
-        let suffix = [detail == name ? "" : detail, number].filter { !$0.isEmpty }.joined(separator: " ")
+        return [detail == name ? "" : detail, number].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    var title: String {
+        let suffix = episodeLine
         return suffix.isEmpty ? name : "\(name) · \(suffix)"
     }
 

@@ -51,6 +51,66 @@ struct LiveTVGuideCell: Identifiable {
     }
 }
 
+struct LiveTVGuideFocusDetails: Equatable {
+    enum Target: Hashable {
+        case channel(String)
+        case cell(channelID: String, start: Date, programID: String?)
+
+        var channelID: String {
+            switch self {
+            case .channel(let channelID), .cell(let channelID, _, _): channelID
+            }
+        }
+    }
+
+    enum Recording: Equatable {
+        case single, series
+    }
+
+    let title: String
+    let channel: String
+    let time: Range<Date>?
+    let episode: String?
+    let overview: String?
+    let recording: Recording?
+
+    init?(target: Target, channels: [LiveTVItem], cells: [LiveTVGuideCell], at now: Date) {
+        guard !target.channelID.isEmpty else { return nil }
+        let matchingChannels = channels.filter { $0.id == target.channelID }
+        guard matchingChannels.count == 1, let channel = matchingChannels.first else { return nil }
+
+        let program: LiveTVProgram?
+        switch target {
+        case .channel:
+            program = cells.first { $0.start <= now && now < $0.end }?.program
+        case .cell(_, let start, let programID):
+            let matchingCells = cells.filter { $0.start == start && $0.program?.id == programID }
+            guard matchingCells.count == 1, let cell = matchingCells.first else { return nil }
+            program = cell.program
+        }
+
+        title = program?.name ?? channel.name
+        self.channel = channel.label
+        if let program {
+            guard program.channelID == channel.id, !program.id.isEmpty,
+                  let start = program.start, let end = program.end, start < end else { return nil }
+            time = start..<end
+            episode = program.episodeLine.isEmpty ? nil : program.episodeLine
+            overview = program.overview?.isEmpty == false ? program.overview : nil
+            if program.seriesTimerID?.isEmpty == false {
+                recording = .series
+            } else {
+                recording = program.timerID?.isEmpty == false ? .single : nil
+            }
+        } else {
+            time = nil
+            episode = nil
+            overview = nil
+            recording = nil
+        }
+    }
+}
+
 struct LiveTVGuideProgramWatch {
     enum Action: Equatable {
         case watchLive, watchChannelLive
@@ -231,6 +291,10 @@ struct LiveTVGuideView: View {
     var lineupRevision = 0
     var onRecordingChanged: (() -> Void)? = nil
     var onFavoriteChanged: (() -> Void)? = nil
+    #if os(tvOS)
+    var onFocusedDetailsChanged: ((LiveTVGuideFocusDetails?) -> Void)? = nil
+    @FocusState private var focusedTarget: LiveTVGuideFocusDetails.Target?
+    #endif
     let tune: (LiveTVItem) -> Void
 
     @State private var window = LiveTVGuideWindow(containing: .now)
@@ -345,7 +409,39 @@ struct LiveTVGuideView: View {
         )) {
             Button("OK", role: .cancel) { gapError = nil }
         } message: { Text(gapError ?? "") }
+        #if os(tvOS)
+        .background {
+            if let onFocusedDetailsChanged {
+                TimelineView(.explicit(focusRefreshDates)) { _ in
+                    Color.clear
+                        .onChange(of: focusedDetails(at: .now), initial: true) { _, details in
+                            onFocusedDetailsChanged(details)
+                        }
+                }
+            }
+        }
+        .onDisappear { onFocusedDetailsChanged?(nil) }
+        #endif
     }
+
+    #if os(tvOS)
+    private var focusRefreshDates: [Date] {
+        let now = Date.now
+        guard let page, page.window == window, case .channel(let channelID) = focusedTarget else {
+            return [now]
+        }
+        // Only a channel focus changes its indicated airing as the grid clock advances.
+        let boundaries = (page.cells[channelID] ?? []).flatMap { [$0.start, $0.end] }
+        return [now] + Set(boundaries.filter { $0 > now }).sorted()
+    }
+
+    private func focusedDetails(at now: Date) -> LiveTVGuideFocusDetails? {
+        guard authorizesChannelWatch?() == true, let focusedTarget, let page, page.window == window,
+              loadedLineupRevision == lineupRevision else { return nil }
+        return LiveTVGuideFocusDetails(target: focusedTarget, channels: page.channels,
+                                       cells: page.cells[focusedTarget.channelID] ?? [], at: now)
+    }
+    #endif
 
     private func timelineHeader(window: LiveTVGuideWindow) -> some View {
         HStack(spacing: 0) {
@@ -373,6 +469,9 @@ struct LiveTVGuideView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.borderless)
+            #if os(tvOS)
+            .focused($focusedTarget, equals: .channel(channel.id))
+            #endif
             .accessibilityHint("Watch live")
             .accessibilityIdentifier("liveGuide.channel." + channel.id)
             .accessibilityAddTraits(currentChannelID == channel.id ? .isSelected : [])
@@ -398,6 +497,10 @@ struct LiveTVGuideView: View {
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                         }
                         .buttonStyle(.borderless)
+                        #if os(tvOS)
+                        .focused($focusedTarget, equals: .cell(channelID: channel.id, start: cell.start,
+                                                               programID: program.id))
+                        #endif
                         .accessibilityLabel("\(program.title), \(channel.name)")
                         .accessibilityValue(Text(cell.start..<cell.end, format: Date.IntervalFormatStyle(date: .omitted, time: .shortened)))
                         .background(.fill.secondary)
@@ -427,6 +530,9 @@ struct LiveTVGuideView: View {
                 label.contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
+            #if os(tvOS)
+            .focused($focusedTarget, equals: .cell(channelID: channel.id, start: cell.start, programID: nil))
+            #endif
             .disabled(gapChannelID != nil)
             .accessibilityLabel(Text(channel.label))
             .accessibilityValue(Text("No Program"))

@@ -520,7 +520,10 @@ struct NativePlayerView: View {
                 LiveTVPlayerGuideView(client: LiveTVClient(session: liveTVSession), channelID: session.request.itemID,
                                       previewPlayer: session.player, authorizesChannelWatch: authorizesLiveChannelSelection,
                                       selectChannel: selectLiveGuideChannel)
-                    #if os(iOS)
+                    #if os(tvOS)
+                    .frame(idealWidth: 1120, idealHeight: 820)
+                    .presentationSizing(.fitted)
+                    #elseif os(iOS)
                     .presentationDetents([.fraction(0.8), .large])
                     #endif
             }

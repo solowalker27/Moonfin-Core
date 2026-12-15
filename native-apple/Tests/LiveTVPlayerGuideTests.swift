@@ -572,6 +572,79 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         XCTAssertTrue(tuned.isEmpty)
     }
 
+    func testFocusedGuideChannelUsesItsVisibleCurrentAiringAndUpdatesAtItsBoundary() throws {
+        let playing = try homeChannel("alpha", name: "Playing", number: "1", favorite: false)
+        let focused = try homeChannel("beta", name: "Focused", number: "2.1", favorite: false)
+        let current = try program("current", channel: "beta", from: -60, to: 120, timer: "timer-current")
+        let upcoming = try program("upcoming", channel: "beta", from: 120, to: 360)
+        let window = LiveTVGuideWindow(start: now.addingTimeInterval(-30))
+        let cells = LiveTVGuideCell.build([current, upcoming], channelID: "beta", in: window)
+
+        let initial = try XCTUnwrap(LiveTVGuideFocusDetails(
+            target: .channel("beta"), channels: [playing, focused], cells: cells, at: now
+        ))
+        XCTAssertEqual(initial.title, "current")
+        XCTAssertEqual(initial.channel, focused.label)
+        XCTAssertEqual(initial.time, try XCTUnwrap(current.start)..<XCTUnwrap(current.end))
+        XCTAssertEqual(initial.recording, .single)
+
+        let afterBoundary = try XCTUnwrap(LiveTVGuideFocusDetails(
+            target: .channel("beta"), channels: [playing, focused], cells: cells, at: now.addingTimeInterval(120)
+        ))
+        XCTAssertEqual(afterBoundary.title, "upcoming")
+        XCTAssertNil(afterBoundary.recording)
+
+        let afterAirings = try XCTUnwrap(LiveTVGuideFocusDetails(
+            target: .channel("beta"), channels: [playing, focused], cells: cells, at: now.addingTimeInterval(360)
+        ))
+        XCTAssertEqual(afterAirings.title, "Focused")
+        XCTAssertNil(afterAirings.time)
+    }
+
+    func testFocusedGuideCellUsesThatAiringAndNeverSubstitutesOneIntoAGap() throws {
+        let channel = try homeChannel("beta", name: "Beta", number: nil, favorite: false)
+        let current = try program("current", channel: "beta", from: -60, to: 120)
+        let upcoming = try program("upcoming", channel: "beta", from: 180, to: 360)
+        let window = LiveTVGuideWindow(start: now.addingTimeInterval(-30))
+        let cells = LiveTVGuideCell.build([current, upcoming], channelID: channel.id, in: window)
+        let future = try XCTUnwrap(cells.first { $0.program?.id == upcoming.id })
+        let gap = try XCTUnwrap(cells.first { $0.program == nil })
+
+        let airing = try XCTUnwrap(LiveTVGuideFocusDetails(
+            target: .cell(channelID: channel.id, start: future.start, programID: upcoming.id),
+            channels: [channel], cells: cells, at: now
+        ))
+        XCTAssertEqual(airing.title, "upcoming")
+        XCTAssertEqual(airing.channel, "Beta")
+        let empty = try XCTUnwrap(LiveTVGuideFocusDetails(
+            target: .cell(channelID: channel.id, start: gap.start, programID: nil),
+            channels: [channel], cells: cells, at: now
+        ))
+        XCTAssertEqual(empty.title, "Beta")
+        XCTAssertNil(empty.time)
+        XCTAssertNil(empty.overview)
+    }
+
+    func testFocusedGuideRejectsRetiredRowsAndDifferentAiringsAtTheSamePosition() throws {
+        let channel = try homeChannel("beta", name: "Beta", number: nil, favorite: false)
+        let replacement = try homeChannel("new-beta", name: "Beta", number: nil, favorite: false)
+        let current = try program("replacement-airing", channel: "beta", from: -60, to: 120)
+        let window = LiveTVGuideWindow(start: now.addingTimeInterval(-30))
+        let cells = LiveTVGuideCell.build([current], channelID: channel.id, in: window)
+        let start = try XCTUnwrap(cells.first?.start)
+
+        XCTAssertNil(LiveTVGuideFocusDetails(
+            target: .cell(channelID: channel.id, start: start, programID: "retired-airing"),
+            channels: [channel], cells: cells, at: now
+        ))
+        XCTAssertNil(LiveTVGuideFocusDetails(
+            target: .channel(channel.id), channels: [replacement], cells: cells, at: now
+        ))
+        XCTAssertNil(LiveTVGuideFocusDetails(
+            target: .channel(channel.id), channels: [channel, channel], cells: cells, at: now
+        ))
+    }
+
     private func program(_ id: String, channel: String = "alpha", from: TimeInterval, to: TimeInterval,
                          timer: String? = nil) throws -> LiveTVProgram {
         var fields = [
