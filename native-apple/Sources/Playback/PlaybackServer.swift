@@ -34,6 +34,16 @@ struct PlaybackServer {
 
         var partOffset: Double { plexPart?.offset ?? 0 }
 
+        var verifiedFinalCappedSplitChild: PlexSplitNextUpChild? {
+            guard method == "Transcode", let split = verifiedCappedSplitEpisode, let media = plexMedia,
+                  sourceID == split.sourceID, media.sourceID == split.sourceID,
+                  partIndex == split.files.count - 1, media.parts.count == split.files.count,
+                  zip(media.parts, split.files).allSatisfy({ $0.id == $1.partID && $0.key == $1.key }),
+                  let sessionID, let logicalSession = UUID(uuidString: sessionID),
+                  let encoderSessionID, let encoder = UUID(uuidString: encoderSessionID), encoder != logicalSession else { return nil }
+            return PlexSplitNextUpChild(rendition: split, encoderID: encoder)
+        }
+
         var cappedPlexAudioChoices: [PlexPreplayAudio.Choice] {
             guard method == "Transcode", verifiedPlexNextUpBitrate != nil, partIndex == 0,
                   let media = plexMedia, PlexDirectEpisodeFile(media: media) != nil,

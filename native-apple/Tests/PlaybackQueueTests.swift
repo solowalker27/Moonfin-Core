@@ -263,6 +263,105 @@ final class PlaybackQueueTests: XCTestCase {
         #endif
     }
 
+    func testOnlyAnExactFinalCappedChildCanStartOrCompleteTheSplitPreviewTimer() throws {
+        #if os(iOS)
+        let oldFiles = try [41, 42].map { (id: Int) in
+            try XCTUnwrap(PlexPreplayFile(partID: id, key: "/library/parts/\(id)/original.mp4"))
+        }
+        let nextFiles = try [43, 44].map { (id: Int) in
+            try XCTUnwrap(PlexPreplayFile(partID: id, key: "/library/parts/\(id)/next.mp4"))
+        }
+        let original = try XCTUnwrap(PlexSplitEpisode(sourceID: "25", files: oldFiles))
+        let target = try XCTUnwrap(PlexSplitEpisode(sourceID: "26", files: nextFiles))
+        let logicalSession = UUID()
+        let active = UUID()
+        let media = PlexCatalog.Playable(sourceID: original.sourceID,
+                                         parts: oldFiles.enumerated().map {
+            PlexCatalog.Playable.Part(key: $0.element.key, offset: Double($0.offset) * 32, id: $0.element.partID)
+        }, runtime: 125, mediaIndex: 0)
+        let url = try XCTUnwrap(URL(string: "https://media.test/video/:/transcode/universal/start.m3u8"))
+        var stream = PlaybackServer.Stream(url: url, sourceID: original.sourceID, sessionID: logicalSession.uuidString,
+                                           liveStreamID: nil, runtime: 125, method: "Transcode", plexMedia: media,
+                                           partIndex: 0, encoderSessionID: active.uuidString, verifiedCappedSplitEpisode: original)
+        XCTAssertNil(stream.verifiedFinalCappedSplitChild)
+        stream.partIndex = 1
+        let final = try XCTUnwrap(stream.verifiedFinalCappedSplitChild)
+        XCTAssertEqual(final.rendition, original)
+        XCTAssertEqual(final.encoderID, active)
+        var reusingTimeline = stream
+        reusingTimeline.encoderSessionID = logicalSession.uuidString
+        XCTAssertNil(reusingTimeline.verifiedFinalCappedSplitChild)
+        var changedGraph = stream
+        changedGraph.plexMedia?.parts[0].id = 79
+        XCTAssertNil(changedGraph.verifiedFinalCappedSplitChild)
+
+        func episode(_ id: String, split: PlexSplitEpisode?, series: String = "series", token: String = "token") -> PlaybackRequest {
+            var request = serverRequest(id, kind: .plex, token: token)
+            request.deviceID = "player"
+            request.maxStreamingBitrate = 4_000_000
+            request.episodeContext = PlaybackEpisodeContext(item: MediaItem(id: id, name: id, type: "Episode", seriesID: series))
+            request.plexSplitEpisode = split
+            request.mediaSourceID = split?.sourceID
+            return request
+        }
+        let first = episode("old", split: original)
+        var next = episode("next", split: target)
+        next.resumeTicks = 650_000_000
+        var queue = PlaybackQueue(request: first)
+        queue.append([next])
+        let offer = try XCTUnwrap(queue.nextUpPreview)
+        XCTAssertEqual(queue.cappedSplitNextUpTarget, target)
+        XCTAssertNil(queue.timedNextUp(preview: offer, timeout: .sevenSeconds, autoplay: true))
+        XCTAssertNil(queue.timedNextUp(preview: offer, timeout: .off, autoplay: true, verifiedPlexSplitChild: final))
+        let preview = try XCTUnwrap(queue.timedNextUp(preview: offer, timeout: .sevenSeconds, autoplay: true,
+                                                   verifiedPlexSplitChild: final))
+        var substituted = stream
+        substituted.encoderSessionID = UUID().uuidString
+        let replacementChild = try XCTUnwrap(substituted.verifiedFinalCappedSplitChild)
+        XCTAssertNotEqual(preview, queue.timedNextUp(preview: offer, timeout: .sevenSeconds, autoplay: true,
+                                                     verifiedPlexSplitChild: replacementChild))
+        XCTAssertTrue(queue.finish(playbackID: queue.playbackID))
+        XCTAssertNil(queue.timedNextUp(preview: nil, timeout: .sevenSeconds, autoplay: true))
+        XCTAssertEqual(queue.timedNextUp(preview: nil, timeout: .sevenSeconds, autoplay: true, verifiedPlexSplitChild: final), preview)
+        var dismissed = queue
+        dismissed.dismissNextUp()
+        XCTAssertFalse(dismissed.advance(offer, requiringCappedPlexSplit: target))
+        XCTAssertFalse(queue.advance(offer, requiringCappedPlexSplit: original))
+        XCTAssertTrue(queue.advance(offer, requiringCappedPlexSplit: target))
+        XCTAssertEqual(queue.current.resumeTicks, 0)
+        XCTAssertEqual(queue.current.requiredPlexCappedSplitEpisode, target)
+        XCTAssertNil(queue.current.requiredPlexNextUpFile)
+        XCTAssertNil(queue.current.requiredPlexNextUpAudio)
+        XCTAssertNil(queue.current.requiredPlexNextUpSidecar)
+        XCTAssertNil(queue.current.requiredPlexNextUpEmbedded)
+        XCTAssertFalse(queue.current.requiredPlexNextUpSubtitleOff)
+        queue.restartCurrent()
+        XCTAssertNil(queue.current.requiredPlexCappedSplitEpisode)
+
+        var wrongCap = next
+        wrongCap.maxStreamingBitrate = 8_000_000
+        var wrongDevice = next
+        wrongDevice.deviceID = "other"
+        var wrongVersion = next
+        wrongVersion.mediaSourceID = "99"
+        var explicit = next
+        var tracks = PlaybackTrackSelection()
+        tracks.audioIndex = 74
+        explicit.trackSelection = tracks
+        for candidate in [wrongCap, wrongDevice, wrongVersion, explicit, episode("next", split: nil),
+                          episode("next", split: target, series: "other"), episode("next", split: target, token: "other")] {
+            var rejected = PlaybackQueue(request: first)
+            rejected.append([candidate])
+            XCTAssertNil(rejected.cappedSplitNextUpTarget)
+            XCTAssertNil(rejected.timedNextUp(preview: rejected.nextUpPreview, timeout: .sevenSeconds, autoplay: true,
+                                             verifiedPlexSplitChild: final))
+            XCTAssertTrue(rejected.finish(playbackID: rejected.playbackID))
+            XCTAssertNil(rejected.timedNextUp(preview: nil, timeout: .sevenSeconds, autoplay: true,
+                                             verifiedPlexSplitChild: final))
+        }
+        #endif
+    }
+
     func testNextUpTimeoutOffersTheFlutterRangeInWholeSeconds() {
         XCTAssertEqual(PlaybackNextUpTimeout.allCases.map(\.rawValue), Array(stride(from: 0, through: 30_000, by: 1_000)))
         XCTAssertEqual(PlaybackNextUpTimeout(rawValue: 7_000), .sevenSeconds)

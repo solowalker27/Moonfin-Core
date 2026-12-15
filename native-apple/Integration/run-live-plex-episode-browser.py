@@ -497,14 +497,15 @@ def create_episode_audio(output, color, tracks, embedded=(), duration=120, cappe
     command(*arguments, str(output))
 
 
-def write_embedded_cue(path, text):
+def write_embedded_cue(path, text, duration=None):
     def timestamp(milliseconds):
         seconds, remaining = divmod(milliseconds, 1000)
         minutes, seconds = divmod(seconds, 60)
         return f"00:{minutes:02d}:{seconds:02d},{remaining:03d}"
 
-    times = range(100, 178_000, 2_000)
-    path.write_text("\n\n".join(f"{index}\n{timestamp(start)} --> {timestamp(start + 1_850)}\n{text}"
+    caption_end = duration * 1_000 if duration is not None else 180_000
+    times = range(100, min(178_000, caption_end), 2_000)
+    path.write_text("\n\n".join(f"{index}\n{timestamp(start)} --> {timestamp(min(start + 1_850, caption_end))}\n{text}"
                                     for index, start in enumerate(times, 1)) + "\n")
 
 
@@ -676,6 +677,8 @@ def main():
                         help="Verify the second capped MOV_TEXT episode's 65-second manual picker bookmark.")
     parser.add_argument("--manual-capped-split-episodes", action="store_true",
                         help="Generate two stacked TV episodes with exact per-file saved tracks and manual bookmarks.")
+    parser.add_argument("--align-split-caption-end", action="store_true",
+                        help="End the split episodes' MOV_TEXT cues within each original's audio and video duration.")
     parser.add_argument("--split-caption-replacement", action="store_true",
                         help="Generate one explicit alternate old second-file burn before the split handoff.")
     parser.add_argument("--capped-artifacts", type=Path, help="Save real negotiated test HLS sample segments.")
@@ -697,6 +700,8 @@ def main():
             or args.next_up_subtitles or args.next_up_embedded or args.next_up_audio or args.capped_audio_switch
             or args.capped_next_up_audio_carry or args.capped_next_up_embedded_carry):
         parser.error("--manual-capped-split-episodes requires its own capped fixture")
+    if args.align_split_caption_end and not args.manual_capped_split_episodes:
+        parser.error("--align-split-caption-end requires --manual-capped-split-episodes")
     if args.split_caption_replacement and not args.manual_capped_split_episodes:
         parser.error("--split-caption-replacement requires --manual-capped-split-episodes")
     if args.capped_artifacts:
@@ -732,11 +737,12 @@ def main():
                     split_output = output.with_stem(f"{output.stem} - pt{part}")
                     subtitle = root / f"split-caption-{season}-{part}.srt"
                     cue = f"Saved caption in season {season} file {part}"
-                    write_embedded_cue(subtitle, cue)
+                    caption_duration = duration if args.align_split_caption_end else None
+                    write_embedded_cue(subtitle, cue, duration=caption_duration)
                     embedded = [("eng", subtitle, False)]
                     if args.split_caption_replacement and season == 1 and part == 2:
                         alternate = root / "split-caption-alternate.srt"
-                        write_embedded_cue(alternate, SPLIT_REPLACEMENT_CUE)
+                        write_embedded_cue(alternate, SPLIT_REPLACEMENT_CUE, duration=caption_duration)
                         embedded.append(("fra", alternate, False))
                     create_episode_audio(split_output, part_color, [("eng", frequency)], embedded, duration=duration, capped=True)
                 continue

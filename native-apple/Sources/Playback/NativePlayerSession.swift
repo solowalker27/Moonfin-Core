@@ -76,6 +76,7 @@ final class NativePlayerSession {
     private(set) var isFinished = false
     private(set) var nextUpWindow = PlaybackNextUpWindow.outside
     private var finishedPlexNextUpFile: PlexDirectEpisodeFile?
+    private var finishedPlexNextUpSplitChild: PlexSplitNextUpChild?
     private var finishedPlexNextUpTracks: PlaybackEpisodeTrackSelection?
     var verifiedPlexNextUpFile: PlexDirectEpisodeFile? {
         #if os(iOS)
@@ -95,9 +96,23 @@ final class NativePlayerSession {
         #endif
     }
 
+    var verifiedPlexNextUpSplitChild: PlexSplitNextUpChild? {
+        #if os(iOS)
+        if isFinished { return finishedPlexNextUpSplitChild }
+        guard observesNextUp, permitsEpisodeTrackScope, request.serverKind == .plex, request.deviceID?.isEmpty == false,
+              request.trackSelection?.isExplicit != true, (request.maxStreamingBitrate ?? 0) > 0,
+              startedReporting, !seeking, !isLoading, prompt == nil,
+              let child = stream?.verifiedFinalCappedSplitChild, child.rendition == request.plexSplitEpisode else { return nil }
+        return child
+        #else
+        return nil
+        #endif
+    }
+
     var finishedReport: PlaybackFinishReport? {
         guard isFinished, let reportTask else { return nil }
-        return PlaybackFinishReport(stop: reportTask, plexFile: finishedPlexNextUpFile, plexTracks: finishedPlexNextUpTracks)
+        return PlaybackFinishReport(stop: reportTask, plexFile: finishedPlexNextUpFile, plexTracks: finishedPlexNextUpTracks,
+                                    plexSplitChild: finishedPlexNextUpSplitChild)
     }
     private(set) var isCinemaPrerollPlaying = false
     private(set) var prompt: Prompt?
@@ -850,7 +865,7 @@ final class NativePlayerSession {
         guard !request.isLive, !seeking, !isFinished, prompt == nil,
               position.isFinite, position >= 0 else { return }
         unpauseRewindPosition = nil
-        if reportsActivity, request.supportsTimedNextUpPreview || verifiedPlexNextUpFile != nil {
+        if reportsActivity, request.supportsTimedNextUpPreview || verifiedPlexNextUpFile != nil || verifiedPlexNextUpSplitChild != nil {
             nextUpWindow = .outside
         }
         #if MOONFIN_AETHER_COMPATIBILITY
@@ -1455,6 +1470,7 @@ final class NativePlayerSession {
         generation += 1
         nextUpWindow = .outside
         finishedPlexNextUpFile = nil
+        finishedPlexNextUpSplitChild = nil
         finishedPlexNextUpTracks = nil
         recordedCappedPlexAudio = nil
         recordedCappedPlexSubtitle = nil
@@ -2919,6 +2935,7 @@ final class NativePlayerSession {
         }
         cancelAudiobookSleep()
         finishedPlexNextUpFile = verifiedPlexNextUpFile
+        finishedPlexNextUpSplitChild = verifiedPlexNextUpSplitChild
         if finishedPlexNextUpFile != nil {
             if request.maxStreamingBitrate == nil {
                 let tracks = episodeTrackSelection
@@ -2935,7 +2952,8 @@ final class NativePlayerSession {
         resetExternalSubtitles()
         player.pause()
         if startedReporting {
-            let confirmsCappedEncoder = observesNextUp && finishedPlexNextUpFile != nil && request.maxStreamingBitrate != nil
+            let confirmsCappedEncoder = observesNextUp && request.maxStreamingBitrate != nil
+                && (finishedPlexNextUpFile != nil || finishedPlexNextUpSplitChild != nil)
             reportProgress(.stop, at: time, confirmsPlexEncoderRelease: confirmsCappedEncoder)
         } else if let server, let stream {
             release(stream: stream, from: server)

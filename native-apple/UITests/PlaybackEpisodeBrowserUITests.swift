@@ -1789,6 +1789,149 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         }
     }
 
+    func testStockPlexCappedSplitNextUpKeepsThePreviewDeadlineAcrossVerifiedFinalChildRelease() async throws {
+        try await verifyStockPlexCappedSplitNextUp(.timed)
+    }
+
+    func testStockPlexCappedSplitNextUpRejectsUnconfirmedOldTimeline() async throws {
+        try await verifyStockPlexCappedSplitNextUp(.timelineRefused)
+    }
+
+    func testStockPlexCappedSplitNextUpRejectsUnconfirmedFinalChildRelease() async throws {
+        try await verifyStockPlexCappedSplitNextUp(.childRefused)
+    }
+
+    func testStockPlexCappedSplitPlayNowKeepsZeroTimeoutAndConfirmsTheFinalChild() async throws {
+        try await verifyStockPlexCappedSplitNextUp(.playNow)
+    }
+
+    private enum StockCappedSplitNextUp {
+        case timed, timelineRefused, childRefused, playNow
+    }
+
+    private func verifyStockPlexCappedSplitNextUp(_ mode: StockCappedSplitNextUp) async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_MANUAL_CAPPED_SPLIT_URL")
+        let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let stock = try JSONDecoder().decode(StockPlexEpisodeAudio.self, from: data)
+        XCTAssertEqual(stock.episodes.count, 2)
+        let first = try XCTUnwrap(stock.episodes.first)
+        let next = try XCTUnwrap(stock.episodes.last)
+        let initialParts = try XCTUnwrap(first.splitParts)
+        let successorParts = try XCTUnwrap(next.splitParts)
+        let finalChild = try XCTUnwrap(initialParts.last)
+        let firstSuccessor = try XCTUnwrap(successorParts.first)
+        let duration = initialParts.reduce(0) { $0 + $1.duration }
+        let app = openStockPlexEpisode(at: address, stock: stock, episode: first, maximumBitrate: 4_000_000,
+                                       playbackArguments: ["-autoplayNextEpisode", "YES", "-playback.nextUpDisplay", "extended",
+                                                           "-playback.nextUpTimeout", mode == .playNow ? "0" : "7000"])
+        defer { app.terminate() }
+
+        try await expectNativeCaption("1 file 2", capture: "Next Up old final split file")
+        let playing = try await stockNextUpState(at: address) { rows in
+            rows.contains { $0.event == "playing" && $0.item == first.id }
+                && rows.contains { $0.event == "encoder-first-segment" && $0.item == first.id }
+        }
+        let oldTimeline = try XCTUnwrap(playing.first { $0.event == "playing" && $0.item == first.id })
+        let activeEncoder = try XCTUnwrap(playing.first { $0.event == "encoder-started" && $0.item == first.id })
+        XCTAssertEqual(oldTimeline.time, "62000")
+        XCTAssertNotEqual(oldTimeline.session, activeEncoder.session)
+        XCTAssertTrue(playing.contains { $0.event == "encoder-selected-part" && $0.session == activeEncoder.session && $0.time == finalChild.part })
+        XCTAssertTrue(playing.contains { $0.event == "encoder-audio-confirmed" && $0.session == activeEncoder.session && $0.time == String(finalChild.defaultAudioID) })
+        XCTAssertTrue(playing.contains { $0.event == "encoder-split-caption-confirmed" && $0.session == activeEncoder.session && $0.time == String(finalChild.savedSubtitleID) })
+
+        let button = app.buttons["playback.next-up.play"]
+        let countdown = app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch
+        try await expectToolbar("The verified final file should show its Next Up card.", timeout: 80) {
+            mode == .playNow ? button.exists : countdown.exists
+        }
+        try await markStockNextUp(at: address, path: "fixture/next-up-preview-observed")
+        if mode == .playNow {
+            XCTAssertFalse(countdown.exists, "A disabled timer must never start on the pre-end card.")
+            let before = try await stockNextUpState(at: address, timeout: .seconds(6)) { events in
+                events.contains { $0.event == "stop-requested" && $0.session == oldTimeline.session }
+            }
+            XCTAssertFalse(countdown.exists, "The zero setting must remain untimed after EOF.")
+            XCTAssertFalse(before.contains { $0.item == next.id })
+            tap(button)
+        }
+
+        let waiting = try await stockNextUpState(at: address) { rows in
+            rows.contains { $0.event == "stop-requested" && $0.session == oldTimeline.session }
+        }
+        let previewAt = try XCTUnwrap(waiting.first { $0.event == "preview-observed" }?.recordedAt)
+        let stop = try XCTUnwrap(waiting.first { $0.event == "stop-requested" && $0.item == first.id })
+        let stopAt = try XCTUnwrap(stop.recordedAt)
+        if mode != .playNow {
+            XCTAssertGreaterThan(stopAt - previewAt, 0.30, "The countdown must appear while the original final file is still playing.")
+        }
+        XCTAssertEqual(stop.session, oldTimeline.session)
+        // The stock graph and timeline receipt round the same source clock to integer milliseconds.
+        XCTAssertEqual(try XCTUnwrap(stop.time.flatMap(Double.init)), Double(duration), accuracy: 2)
+        XCTAssertFalse(waiting.contains { $0.item == next.id })
+        if mode != .timelineRefused {
+            try await markStockNextUp(at: address, path: "fixture/next-up-release-stop")
+        }
+
+        let releasing = try await stockNextUpState(at: address) { rows in
+            rows.contains { $0.event == "encoder-release-requested" && $0.session == activeEncoder.session }
+        }
+        XCTAssertEqual(releasing.filter { $0.event == "encoder-release-requested" && $0.item == first.id }.map(\.session),
+                       [activeEncoder.session])
+        XCTAssertFalse(releasing.contains { $0.item == next.id })
+        if mode != .childRefused {
+            try await markStockNextUp(at: address, path: "fixture/next-up-release-encoder")
+        }
+
+        if mode == .timelineRefused || mode == .childRefused {
+            let reason = mode == .timelineRefused ? "stop-rejected" : "encoder-release-rejected"
+            _ = try await stockNextUpState(at: address) { rows in
+                rows.contains { $0.event == reason && $0.item == first.id }
+            }
+            try await Task.sleep(for: .milliseconds(7_400))
+            let blocked = try await stockNextUpState(at: address)
+            XCTAssertEqual(blocked.filter { $0.event == "stop-requested" && $0.item == first.id }.count, 1)
+            XCTAssertEqual(blocked.filter { $0.event == "encoder-release-requested" && $0.item == first.id }.map(\.session),
+                           [activeEncoder.session])
+            XCTAssertFalse(blocked.contains { $0.item == next.id || $0.event.contains("preference-write") })
+            return
+        }
+
+        let launched = try await stockNextUpState(at: address) { rows in
+            rows.contains { $0.event == "playing" && $0.item == next.id }
+                && rows.contains { $0.event == "encoder-first-segment" && $0.item == next.id }
+        }
+        let stopped = try XCTUnwrap(launched.first { $0.event == "stopped" && $0.session == oldTimeline.session })
+        let release = try XCTUnwrap(launched.first { $0.event == "encoder-release-receipt" && $0.session == activeEncoder.session })
+        let absence = try XCTUnwrap(launched.first {
+            $0.event == "encoder-authenticated-playlist" && $0.session == activeEncoder.session && $0.time == "404"
+        })
+        let decision = try XCTUnwrap(launched.first { $0.event == "encoder-decision-requested" && $0.item == next.id })
+        XCTAssertLessThan(try XCTUnwrap(stopped.recordedAt), try XCTUnwrap(release.recordedAt))
+        XCTAssertLessThan(try XCTUnwrap(release.recordedAt), try XCTUnwrap(absence.recordedAt))
+        XCTAssertLessThan(try XCTUnwrap(absence.recordedAt), try XCTUnwrap(decision.recordedAt))
+        let decisionAt = try XCTUnwrap(decision.recordedAt)
+        if mode == .timed {
+            XCTAssertGreaterThan(decisionAt - previewAt, 5.5, "The positive preview deadline should survive ordinary EOF.")
+            XCTAssertLessThan(decisionAt - previewAt, 8.35, "EOF and the old receipts must not restart the deadline.")
+            XCTAssertLessThan(decisionAt - stopAt, 6.90, "EOF must preserve time already elapsed on the visible countdown.")
+        }
+
+        XCTAssertEqual(launched.filter { $0.event == "stop-requested" && $0.item == first.id }.count, 1)
+        XCTAssertEqual(launched.filter { $0.event == "stopped" && $0.item == first.id }.count, 1)
+        let successor = try XCTUnwrap(launched.first { $0.event == "playing" && $0.item == next.id })
+        XCTAssertEqual(successor.time, "0")
+        XCTAssertNotEqual(successor.session, oldTimeline.session)
+        XCTAssertNotEqual(decision.session, activeEncoder.session)
+        XCTAssertEqual(launched.filter { $0.event == "encoder-started" && $0.item == next.id }.count, 1)
+        XCTAssertTrue(launched.contains { $0.event == "encoder-selected-part" && $0.session == decision.session && $0.time == firstSuccessor.part })
+        XCTAssertTrue(launched.contains { $0.event == "encoder-audio-confirmed" && $0.session == decision.session && $0.time == String(firstSuccessor.defaultAudioID) })
+        XCTAssertTrue(launched.contains { $0.event == "encoder-split-caption-confirmed" && $0.session == decision.session && $0.time == String(firstSuccessor.savedSubtitleID) })
+        XCTAssertFalse(launched.contains { $0.event.contains("preference-write") })
+        try await expectNativeCaption("2 file 1", capture: "Next Up successor first split file")
+        tap(app.revealPlayerCloseControl())
+    }
+
     func testStockPlexCappedNextUpWaitsForTimelineStopAndExactEncoderRelease() async throws {
         let address = try fixture("MOONFIN_STOCK_PLEX_NEXT_UP_CAPPED_URL")
         let (app, first, next) = try await startStockPlexNextUp(at: address, maximumBitrate: 4_000_000)

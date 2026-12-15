@@ -188,12 +188,17 @@ struct NativePlayerView: View {
             .onChange(of: session.offersPrimarySubtitleDelay) { _, available in
                 if !available { showsPrimarySubtitleDelay = false }
             }
-            .onChange(of: session.nextUpWindow) { _, window in
+            .onChange(of: PlaybackNextUpPreview.Position(window: session.nextUpWindow,
+                                                         plexSplitChild: session.verifiedPlexNextUpSplitChild)) { _, position in
                 guard !synchronized else { return }
                 // Completion takes over the same timed offer without hiding its preview first.
                 let plexFile = session.verifiedPlexNextUpFile
-                if window == .outside, session.isFinished, session.request.supportsTimedNextUpPreview || plexFile != nil { return }
-                onNextUpPreview?(PlaybackNextUpPreview(window: window, finish: session.finishFromNextUp, plexDirectFile: plexFile))
+                if position.window == .outside, session.isFinished,
+                   session.request.supportsTimedNextUpPreview || plexFile != nil || position.plexSplitChild != nil { return }
+                onNextUpPreview?(PlaybackNextUpPreview(window: position.window, finish: { display in
+                    if let child = position.plexSplitChild, child != session.verifiedPlexNextUpSplitChild { return false }
+                    return session.finishFromNextUp(display: display)
+                }, plexDirectFile: plexFile, plexSplitChild: position.plexSplitChild))
             }
             .onChange(of: session.isFinished) { _, finished in
                 guard finished else { return }
