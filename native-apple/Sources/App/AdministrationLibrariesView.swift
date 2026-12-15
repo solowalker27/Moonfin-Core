@@ -212,7 +212,7 @@ private struct AdministrationLibraryDetail: View {
                 }
                 if let scope = client.metadataDownloaderScope(for: library) {
                     NavigationLink {
-                        AdministrationLibraryMetadataDownloadersView(client: client, library: library, scope: scope, isCurrent: isCurrent) { updated in
+                        AdministrationLibraryMetadataDownloadersView(client: client, library: library, initialScope: scope, isCurrent: isCurrent) { updated in
                             library = updated
                             foldersChanged(updated)
                         }
@@ -837,22 +837,30 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
             case (.permission, _): "Administrator Access Required"
             case (.changed, .movie): "Movie Metadata Downloaders Changed on the Server"
             case (.changed, .series): "Series Metadata Downloaders Changed on the Server"
+            case (.changed, .season): "Season Metadata Downloaders Changed on the Server"
+            case (.changed, .episode): "Episode Metadata Downloaders Changed on the Server"
             case (.unconfirmed, .movie): "The server did not confirm the movie metadata downloaders."
             case (.unconfirmed, .series): "The server did not confirm the series metadata downloaders."
+            case (.unconfirmed, .season): "The server did not confirm the season metadata downloaders."
+            case (.unconfirmed, .episode): "The server did not confirm the episode metadata downloaders."
             case (.unavailable, _): LocalizedStringResource("This server exposes no downloaders for this library type.")
             case (.failed, .movie): "Couldn’t Load Movie Metadata Downloaders"
             case (.failed, .series): "Couldn’t Load Series Metadata Downloaders"
+            case (.failed, .season): "Couldn’t Load Season Metadata Downloaders"
+            case (.failed, .episode): "Couldn’t Load Episode Metadata Downloaders"
             }
         }
     }
 
     let client: ServerAdministrationClient
     let library: AdministrationLibrary
-    let scope: AdministrationMetadataDownloaderScope
+    let initialScope: AdministrationMetadataDownloaderScope
     let isCurrent: ServerAdministrationClient.CurrentScope
     let updated: (AdministrationLibrary) -> Void
 
     @State private var original: AdministrationMetadataDownloaderSettings?
+    @State private var chosenScope: AdministrationMetadataDownloaderScope?
+    @State private var availableScopes: [AdministrationMetadataDownloaderScope] = []
     @State private var providers: [AdministrationMetadataDownloader] = []
     @State private var selection: [Data: Bool] = [:]
     @State private var saved = false
@@ -873,10 +881,18 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
 
     private var hasEdits: Bool { !edits.isEmpty || requestedOrder != nil }
 
+    private var scope: AdministrationMetadataDownloaderScope { chosenScope ?? initialScope }
+
+    private var canChooseScope: Bool {
+        !hasEdits && saving == nil && (original != nil || issue != nil) && issue != .permission
+    }
+
     private var title: LocalizedStringResource {
         switch scope {
         case .movie: LocalizedStringResource("Movie Metadata Downloaders")
         case .series: LocalizedStringResource("Series Metadata Downloaders")
+        case .season: LocalizedStringResource("Season Metadata Downloaders")
+        case .episode: LocalizedStringResource("Episode Metadata Downloaders")
         }
     }
 
@@ -884,6 +900,8 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
         switch scope {
         case .movie: LocalizedStringResource("Movie Metadata Downloaders Saved")
         case .series: LocalizedStringResource("Series Metadata Downloaders Saved")
+        case .season: LocalizedStringResource("Season Metadata Downloaders Saved")
+        case .episode: LocalizedStringResource("Episode Metadata Downloaders Saved")
         }
     }
 
@@ -899,6 +917,16 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
                             Button("Reload Settings") { revision += 1 }
                         }
                     }
+                }
+                if availableScopes.count > 1, issue != .permission {
+                    Picker("Content Type", selection: Binding(get: { scope }, set: chooseScope)) {
+                        ForEach(availableScopes, id: \.self) { option in
+                            Text(scopeLabel(option)).tag(option)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("admin.library.metadataFetchers.scope")
+                    .disabled(!canChooseScope)
                 }
                 if saved && !hasEdits {
                     Label(savedTitle, systemImage: "checkmark.circle")
@@ -941,6 +969,23 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
         .onDisappear { saving?.cancel() }
     }
 
+    private func scopeLabel(_ scope: AdministrationMetadataDownloaderScope) -> LocalizedStringResource {
+        switch scope {
+        case .movie: "Movie"
+        case .series: LocalizedStringResource("Series")
+        case .season: LocalizedStringResource("Season")
+        case .episode: LocalizedStringResource("Episode")
+        }
+    }
+
+    private func chooseScope(_ scope: AdministrationMetadataDownloaderScope) {
+        guard isCurrent(), canChooseScope, availableScopes.contains(scope), scope != self.scope else { return }
+        chosenScope = scope
+        original = nil
+        saved = false
+        revision += 1
+    }
+
     private func providerRow(_ provider: AdministrationMetadataDownloader, in settings: AdministrationMetadataDownloaderSettings) -> some View {
         let identifier = "admin.library.metadataFetchers.\(provider.name)"
         return HStack {
@@ -974,6 +1019,8 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
 
     private func present(_ settings: AdministrationMetadataDownloaderSettings) {
         original = settings
+        chosenScope = settings.scope
+        availableScopes = settings.availableScopes
         providers = settings.providers
         selection = [:]
         saved = false
@@ -985,7 +1032,7 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
         original = nil
         saved = false
         do {
-            let loaded = try await client.libraryMetadataDownloaders(for: library, isCurrent: isCurrent)
+            let loaded = try await client.libraryMetadataDownloaders(for: library, scope: chosenScope, isCurrent: isCurrent)
             guard !Task.isCancelled, isCurrent() else { return }
             present(loaded)
             updated(loaded.library)
@@ -1000,7 +1047,8 @@ private struct AdministrationLibraryMetadataDownloadersView: View {
     private func save() {
         let changes = edits
         let priority = requestedOrder
-        guard let original, isCurrent(), saving == nil, issue == nil, !changes.isEmpty || priority != nil else { return }
+        guard let original, original.scope == scope, isCurrent(), saving == nil, issue == nil,
+              !changes.isEmpty || priority != nil else { return }
         saved = false
         saving = Task {
             defer { saving = nil }

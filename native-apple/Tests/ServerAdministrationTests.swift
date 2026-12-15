@@ -1908,6 +1908,120 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testChildMetadataDownloadersUseExactPerTypeDefaultsAndOneChoiceLimits() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let catalog = "/media/Libraries/AvailableOptions"
+        let tmdb = Data("TheMovieDb".utf8)
+        let omdb = Data("The Open Movie Database".utf8)
+        for kind in [ServerKind.jellyfin, .emby] {
+            let emby = kind == .emby
+            let user = emby ? "/media/Users/current" : "/media/Users/Me"
+            let inventoryRoute = inventory + (emby ? "/Query" : "")
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: kind) { request in
+                _ = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", user): return Self.adminPolicy
+                case ("GET", catalog):
+                    var season = [["Name": "TheMovieDb", "DefaultEnabled": !emby] as [String: Any]]
+                    if emby { season.append(["Name": "TheTVDB", "DefaultEnabled": true]) }
+                    return try JSONSerialization.data(withJSONObject: ["TypeOptions": [
+                        ["Type": "Series", "MetadataFetchers": [["Name": "TheMovieDb", "DefaultEnabled": true]]],
+                        ["Type": "Season", "MetadataFetchers": season],
+                        ["Type": "Episode", "MetadataFetchers": [["Name": "TheMovieDb", "DefaultEnabled": !emby],
+                            ["Name": "The Open Movie Database", "DefaultEnabled": true]]],
+                        ["Type": "Movie", "MetadataFetchers": [["Name": "Movie Only"]]],
+                    ]])
+                case ("GET", inventoryRoute):
+                    let rows = try JSONSerialization.jsonObject(with: Data("""
+                        [{"ItemId":"tv","Name":"TV","CollectionType":"tvshows","Locations":["/tv"],
+                        "LibraryOptions":{"PathInfos":[{"Path":"/tv"}],"TypeOptions":[
+                        {"Type":"Season","MetadataFetchers":["TheMovieDb"],"MetadataFetcherOrder":[]}]}}]
+                        """.utf8))
+                    return emby ? try JSONSerialization.data(withJSONObject: ["Items": rows, "TotalRecordCount": 1])
+                        : try JSONSerialization.data(withJSONObject: rows)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let rows = try await client.managedLibraries()
+            let library = try XCTUnwrap(rows.first)
+            let season = try await client.libraryMetadataDownloaders(for: library, scope: .season, isCurrent: { true })
+            XCTAssertEqual(season.scope, .season)
+            XCTAssertEqual(season.availableScopes, [.series, .season, .episode])
+            XCTAssertEqual(season.providers.first?.id, tmdb)
+            XCTAssertTrue(season.canEdit && season.isEnabled(tmdb))
+            XCTAssertEqual(season.canReorder, emby)
+            do {
+                _ = try await client.saveLibraryMetadataDownloaders([omdb: true], from: season, isCurrent: { true })
+                XCTFail("An Episode-only name should be refused for Season.")
+            } catch AdministrationConfigurationError.unsupported {}
+            let episode = try await client.libraryMetadataDownloaders(for: library, scope: .episode, isCurrent: { true })
+            XCTAssertEqual(episode.scope, .episode)
+            XCTAssertEqual(episode.providers.map(\.id), [tmdb, omdb])
+            XCTAssertEqual(episode.isEnabled(tmdb), !emby)
+            XCTAssertTrue(episode.isEnabled(omdb))
+            XCTAssertFalse(episode.canEdit || episode.canReorder)
+            do {
+                _ = try await client.saveLibraryMetadataDownloaders([omdb: false], from: episode, isCurrent: { true })
+                XCTFail("The inherited Episode row should remain read-only.")
+            } catch AdministrationConfigurationError.unsupported {}
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "GET \(catalog)" }.count, 2)
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") })
+        }
+    }
+
+    func testChildMetadataDownloadersRequireExactCatalogAndStoredRowBeforeSaving() async throws {
+        let catalog = "/media/Libraries/AvailableOptions"
+        for scenario in ["retired Season offer", "ambiguous Season row", "Episode only"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let catalogs = calls.filter { $0 == "GET \(catalog)" }.count
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"): return Self.adminPolicy
+                case ("GET", catalog):
+                    var offers = [["Type": "Episode", "MetadataFetchers": [["Name": "TheMovieDb", "DefaultEnabled": true]]]]
+                    if scenario != "Episode only" {
+                        offers.append(["Type": "Series", "MetadataFetchers": [["Name": "TheMovieDb", "DefaultEnabled": true]]])
+                        if catalogs == 1 {
+                            offers.append(["Type": "Season", "MetadataFetchers": [["Name": "TheMovieDb", "DefaultEnabled": true]]])
+                        }
+                    }
+                    return try JSONSerialization.data(withJSONObject: ["TypeOptions": offers])
+                case ("GET", "/media/Library/VirtualFolders"):
+                    let stored = scenario == "ambiguous Season row"
+                        ? #"[{"Type":"Season","MetadataFetchers":[]},{"Type":"season","MetadataFetchers":[]}]"#
+                        : #"[{"Type":"Season","MetadataFetchers":["TheMovieDb"],"MetadataFetcherOrder":[]}]"#
+                    return Data("""
+                        [{"ItemId":"tv","Name":"TV","CollectionType":"tvshows","Locations":["/tv"],
+                        "LibraryOptions":{"PathInfos":[{"Path":"/tv"}],"TypeOptions":\(stored)}}]
+                        """.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let rows = try await client.managedLibraries()
+            let library = try XCTUnwrap(rows.first)
+            do {
+                let settings = try await client.libraryMetadataDownloaders(for: library,
+                    scope: scenario == "Episode only" ? nil : .season, isCurrent: { true })
+                if scenario == "Episode only" {
+                    XCTAssertEqual(settings.availableScopes, [.episode])
+                    XCTAssertEqual(settings.scope, .episode)
+                    XCTAssertFalse(settings.canEdit)
+                    continue
+                }
+                _ = try await client.saveLibraryMetadataDownloaders([Data("TheMovieDb".utf8): false], from: settings,
+                                                                    isCurrent: { true })
+                XCTFail("A retired Season catalog or ambiguous stored identity should refuse a write.")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertNotEqual(scenario, "Episode only")
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") })
+        }
+    }
+
     func testSeriesMetadataDownloadersUseTheirOwnCatalogAndPreserveSiblingRows() async throws {
         let first = "TheMovieDb"
         let second = "TheTVDB"

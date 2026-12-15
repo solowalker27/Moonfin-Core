@@ -99,14 +99,23 @@ struct AdministrationLibraryMetadataSettings: Sendable {
     }
 }
 
-enum AdministrationMetadataDownloaderScope: String, CaseIterable, Sendable {
+enum AdministrationMetadataDownloaderScope: String, Sendable {
     case movie = "Movie"
     case series = "Series"
+    case season = "Season"
+    case episode = "Episode"
 
     var libraryKind: AdministrationLibraryKind {
         switch self {
         case .movie: .movies
-        case .series: .shows
+        case .series, .season, .episode: .shows
+        }
+    }
+
+    var selectableScopes: [Self] {
+        switch self {
+        case .movie: [.movie]
+        case .series, .season, .episode: [.series, .season, .episode]
         }
     }
 }
@@ -123,12 +132,16 @@ struct AdministrationMetadataDownloader: Decodable, Identifiable, Sendable {
 }
 
 struct AdministrationMetadataDownloaderSettings: Sendable {
+    fileprivate typealias Catalog = [AdministrationMetadataDownloaderScope: [AdministrationMetadataDownloader]]
+
     fileprivate enum Field: String, CaseIterable {
         case enabled = "MetadataFetchers"
         case order = "MetadataFetcherOrder"
     }
 
     let library: AdministrationLibrary
+    let scope: AdministrationMetadataDownloaderScope
+    let availableScopes: [AdministrationMetadataDownloaderScope]
     let providers: [AdministrationMetadataDownloader]
     let canEdit: Bool
     fileprivate let accountID: String
@@ -136,18 +149,21 @@ struct AdministrationMetadataDownloaderSettings: Sendable {
     fileprivate let fields: [Field: Data]
     private let storedOrder: [String?]?
 
-    fileprivate init(_ library: AdministrationLibrary, accountID: String, typeOptions: AdministrationMetadataDownloaderTypeOptions,
-                     catalog: [AdministrationMetadataDownloader]) throws {
+    fileprivate init(_ library: AdministrationLibrary, accountID: String, scope: AdministrationMetadataDownloaderScope,
+                     typeOptions: AdministrationMetadataDownloaderTypeOptions, catalog: Catalog) throws {
+        guard let advertised = catalog[scope] else { throw AdministrationConfigurationError.unsupported }
         self.library = library
         self.accountID = accountID
+        self.scope = scope
+        availableScopes = scope.selectableScopes.filter { catalog[$0] != nil }
         canEdit = typeOptions.hasStoredRow
         let rawFields = try AdministrationConfigurationDocument.fragments(Field.allCases, in: typeOptions.options)
         fields = rawFields
         let storedOrder = rawFields[.order].flatMap { try? JSONDecoder().decode([String?].self, from: $0) }
         self.storedOrder = storedOrder
         let names = storedOrder?.compactMap { $0 } ?? []
-        let order = names.map { Data($0.utf8) } + catalog.map(\.id)
-        let byID = Dictionary(uniqueKeysWithValues: catalog.map { ($0.id, $0) })
+        let order = names.map { Data($0.utf8) } + advertised.map(\.id)
+        let byID = Dictionary(uniqueKeysWithValues: advertised.map { ($0.id, $0) })
         var used: Set<Data> = []
         providers = order.compactMap { id in
             guard let provider = byID[id], used.insert(id).inserted else { return nil }
@@ -159,7 +175,7 @@ struct AdministrationMetadataDownloaderSettings: Sendable {
             }
             enabled = names
         } else {
-            enabled = catalog.filter { $0.defaultEnabled == true }.map(\.name)
+            enabled = advertised.filter { $0.defaultEnabled == true }.map(\.name)
         }
     }
 
@@ -479,24 +495,41 @@ extension ServerAdministrationClient {
     }
 
     func metadataDownloaderScope(for library: AdministrationLibrary) -> AdministrationMetadataDownloaderScope? {
-        guard isEmby || providerKind == .jellyfin else { return nil }
-        return AdministrationMetadataDownloaderScope.allCases.first { $0.libraryKind.rawValue == library.collectionType }
+        guard isEmby || providerKind == .jellyfin,
+              let kind = library.collectionType.flatMap(AdministrationLibraryKind.init(rawValue:)) else { return nil }
+        switch kind {
+        case .movies: return .movie
+        case .shows: return .series
+        default: return nil
+        }
     }
 
-    func libraryMetadataDownloaders(for library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
-        -> AdministrationMetadataDownloaderSettings {
-        guard let scope = metadataDownloaderScope(for: library) else { throw AdministrationConfigurationError.unsupported }
+    func libraryMetadataDownloaders(for library: AdministrationLibrary, scope requested: AdministrationMetadataDownloaderScope? = nil,
+                                    isCurrent: @escaping CurrentScope) async throws -> AdministrationMetadataDownloaderSettings {
+        guard let initial = metadataDownloaderScope(for: library) else { throw AdministrationConfigurationError.unsupported }
+        let preferred = requested ?? initial
+        guard initial.selectableScopes.contains(preferred) else { throw AdministrationConfigurationError.unsupported }
+
         let document = try await readLibraryOptionsDocument(for: library, isCurrent: isCurrent)
-        let typeOptions = try AdministrationMetadataDownloaderTypeOptions(scope, in: document.options)
-        let catalog = try await metadataDownloaderCatalog(for: scope, isCurrent: isCurrent)
-        return try AdministrationMetadataDownloaderSettings(document.library, accountID: currentAccountID,
+        let preferredOptions = try AdministrationMetadataDownloaderTypeOptions(preferred, in: document.options)
+        let catalog = try await metadataDownloaderCatalog(for: initial, isCurrent: isCurrent)
+        let scope = if requested == nil, catalog[preferred] == nil {
+            initial.selectableScopes.first { catalog[$0] != nil } ?? preferred
+        } else {
+            preferred
+        }
+        let typeOptions = scope == preferred ? preferredOptions : try AdministrationMetadataDownloaderTypeOptions(scope, in: document.options)
+        return try AdministrationMetadataDownloaderSettings(document.library, accountID: currentAccountID, scope: scope,
                                                             typeOptions: typeOptions, catalog: catalog)
     }
 
     func saveLibraryMetadataDownloaders(_ selections: [Data: Bool], order: [Data]? = nil,
                                         from previous: AdministrationMetadataDownloaderSettings,
                                         isCurrent: @escaping CurrentScope) async throws -> AdministrationMetadataDownloaderSettings {
-        guard let scope = metadataDownloaderScope(for: previous.library) else { throw AdministrationConfigurationError.unsupported }
+        let scope = previous.scope
+        guard metadataDownloaderScope(for: previous.library)?.selectableScopes.contains(scope) == true else {
+            throw AdministrationConfigurationError.unsupported
+        }
         guard previous.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
         guard previous.canEdit else { throw AdministrationConfigurationError.unsupported }
         let advertised = previous.advertisedDefaults
@@ -514,8 +547,10 @@ extension ServerAdministrationClient {
         guard !edits.isEmpty else { return previous }
 
         let catalog = try await metadataDownloaderCatalog(for: scope, isCurrent: isCurrent)
-        let offered = Dictionary(uniqueKeysWithValues: catalog.map { ($0.id, $0.defaultEnabled == true) })
-        guard offered == advertised else { throw AdministrationConfigurationError.changed }
+        guard let offered = catalog[scope],
+              Dictionary(uniqueKeysWithValues: offered.map { ($0.id, $0.defaultEnabled == true) }) == advertised else {
+            throw AdministrationConfigurationError.changed
+        }
 
         let current = try await readLibraryOptionsDocument(for: previous.library, isCurrent: isCurrent)
         var typeOptions = try AdministrationMetadataDownloaderTypeOptions(scope, in: current.options)
@@ -524,7 +559,7 @@ extension ServerAdministrationClient {
             throw AdministrationConfigurationError.changed
         }
         guard try AdministrationConfigurationDocument.merge(edits, baseline: previous.fields, into: &typeOptions.options) else {
-            return try AdministrationMetadataDownloaderSettings(current.library, accountID: currentAccountID,
+            return try AdministrationMetadataDownloaderSettings(current.library, accountID: currentAccountID, scope: scope,
                                                                 typeOptions: typeOptions, catalog: catalog)
         }
         let requested = try AdministrationConfigurationDocument.fragments(Array(edits.keys), in: typeOptions.options)
@@ -534,7 +569,7 @@ extension ServerAdministrationClient {
         do {
             let document = try await readLibraryOptionsDocument(for: current.library, isCurrent: isCurrent)
             let typeOptions = try AdministrationMetadataDownloaderTypeOptions(scope, in: document.options)
-            let confirmed = try AdministrationMetadataDownloaderSettings(document.library, accountID: currentAccountID,
+            let confirmed = try AdministrationMetadataDownloaderSettings(document.library, accountID: currentAccountID, scope: scope,
                                                                          typeOptions: typeOptions, catalog: catalog)
             guard requested.allSatisfy({ confirmed.fields[$0.key] == $0.value }) else {
                 throw AdministrationLibraryError.metadataDownloadersUnconfirmed
@@ -549,23 +584,18 @@ extension ServerAdministrationClient {
     }
 
     private func metadataDownloaderCatalog(for scope: AdministrationMetadataDownloaderScope, isCurrent: @escaping CurrentScope)
-        async throws -> [AdministrationMetadataDownloader] {
+        async throws -> AdministrationMetadataDownloaderSettings.Catalog {
         let available = try await availableLibraryOptions(type: scope.libraryKind, isCurrent: isCurrent, cacheControl: "no-store")
-        let typeOptions: AdministrationMetadataDownloaderTypeOptions
-        do {
-            typeOptions = try AdministrationMetadataDownloaderTypeOptions(scope, in: available)
-        } catch {
-            throw AdministrationConfigurationError.unsupported
-        }
-        guard let raw = typeOptions.options["MetadataFetchers"] as? [[String: Any]], !raw.isEmpty else {
-            throw AdministrationConfigurationError.unsupported
-        }
-        let data = try JSONSerialization.data(withJSONObject: raw)
-        guard let catalog = try? JSONDecoder().decode([AdministrationMetadataDownloader].self, from: data),
-              catalog.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                  && $0.name.rangeOfCharacter(from: .controlCharacters) == nil }),
-              Set(catalog.map { $0.name.lowercased() }).count == catalog.count else {
-            throw AdministrationConfigurationError.unsupported
+        var catalog: AdministrationMetadataDownloaderSettings.Catalog = [:]
+        for candidate in scope.selectableScopes {
+            guard let row = try? AdministrationMetadataDownloaderTypeOptions(candidate, in: available),
+                  let raw = row.options["MetadataFetchers"] as? [[String: Any]], !raw.isEmpty,
+                  let data = try? JSONSerialization.data(withJSONObject: raw),
+                  let providers = try? JSONDecoder().decode([AdministrationMetadataDownloader].self, from: data),
+                  providers.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                      && $0.name.rangeOfCharacter(from: .controlCharacters) == nil }),
+                  Set(providers.map { $0.name.lowercased() }).count == providers.count else { continue }
+            catalog[candidate] = providers
         }
         return catalog
     }
