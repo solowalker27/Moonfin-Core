@@ -462,6 +462,7 @@ struct PlexStreamClient {
         let encoderID = replacementEncoderID ?? (transcode && multipart ? UUID().uuidString : nil)
         let requiresCappedEpisode = transcode && (playback.requiredPlexNextUpFile != nil || requiresVerifiedCappedAudio)
         var verifiedNextUpBitrate: Int?
+        var allowsCappedPlexSubtitleOff = false
         let url: URL
         if transcode {
             let prefix = Self.transcoder(isAudio: playback.isAudio)
@@ -484,6 +485,20 @@ struct PlexStreamClient {
                     throw PlaybackFailure(requiresVerifiedCappedAudio
                         ? String(localized: "Plex couldn’t verify the selected audio for this file.")
                         : String(localized: "Plex couldn’t confirm capped playback for this episode. Reopen the episode to play it."))
+                }
+                let verifiedPart = verifiedMedia.parts[index]
+                let savedCaptions = verifiedPart.subtitles.filter(\.selected)
+                if verifiedNextUpBitrate != nil, let partID = verifiedPart.id, savedCaptions.count == 1,
+                   let serverID = savedCaptions.first?.serverID,
+                   let savedSidecar = PlexSubtitleStream.preplayTrack(id: serverID, streams: verifiedPart.subtitles),
+                   savedSidecar.plexSource?.format == .subrip, savedSidecar.id == preferredSubtitle {
+                    do {
+                        try verifyTranscodingDecision(decision, partID: partID, subtitleID: nil, requiresNoServerSubtitles: true)
+                        allowsCappedPlexSubtitleOff = true
+                    } catch {
+                        if playback.requiredPlexNextUpSubtitleOff, playback.requiredPlexNextUpFile != nil,
+                           replacementEncoderID == nil { throw error }
+                    }
                 }
                 if replacementEncoderID != nil || localSubtitleChoice != nil || verifiesSavedTracks, let partID = part.id {
                     if verifiesSavedTracks {
@@ -524,7 +539,8 @@ struct PlexStreamClient {
                                      preferredPlexAudio: transcode ? nil : preferredAudio,
                                      preferredPlexEmbeddedSubtitle: transcode ? nil : embeddedSubtitle,
                                      plexMedia: verifiedMedia, partIndex: index, encoderSessionID: encoderID,
-                                     verifiedPlexNextUpBitrate: verifiedNextUpBitrate)
+                                     verifiedPlexNextUpBitrate: verifiedNextUpBitrate,
+                                     allowsCappedPlexSubtitleOff: allowsCappedPlexSubtitleOff)
     }
 
     func replacingCappedAudio(_ choice: PlexPreplayAudio.Choice, in stream: PlaybackServer.Stream,

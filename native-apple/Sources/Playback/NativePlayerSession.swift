@@ -326,6 +326,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var pendingEpisodeTracks: PlaybackEpisodeTrackSelection?
     @ObservationIgnored private var pendingPlexEpisodeTracks: PlaybackEpisodeTrackSelection?
     @ObservationIgnored private var recordedCappedPlexAudio: PlaybackEpisodeTrackIdentity?
+    @ObservationIgnored private var recordedCappedPlexSubtitleOff = false
 
     private var permitsEpisodeTrackScope: Bool {
         !startsPaused && request.isEpisode && !request.isAudio && !request.isLive && request.localURL == nil
@@ -340,6 +341,14 @@ final class NativePlayerSession {
     private func permitsPlexEpisodeTracks(for stream: PlaybackServer.Stream?) -> Bool {
         permitsEpisodeTrackScope && request.serverKind == .plex && request.deviceID?.isEmpty == false
             && stream?.method == "DirectPlay" && stream?.plexMedia?.parts.count == 1 && (stream?.plexPart?.id ?? 0) > 0
+    }
+
+    private func permitsCappedPlexSubtitleOff(for stream: PlaybackServer.Stream?) -> Bool {
+        #if os(iOS)
+        permitsEpisodeTrackScope && request.serverKind == .plex && stream?.allowsCappedPlexSubtitleOff == true
+        #else
+        false
+        #endif
     }
 
     private func plexEpisodeSubtitlePart(in stream: PlaybackServer.Stream?) -> PlexCatalog.Playable.Part? {
@@ -1167,6 +1176,14 @@ final class NativePlayerSession {
             recordedEpisodeTracks.subtitle = selection
         } else if permitsPlexEpisodeTracks(for: stream) {
             recordedEpisodeTracks.subtitle = selection == .off ? .off : nil
+        } else if permitsCappedPlexSubtitleOff(for: stream) {
+            if selection == .off {
+                recordedCappedPlexSubtitleOff = true
+                useExplicitPlexMediaSelection()
+            } else if recordedCappedPlexSubtitleOff {
+                recordedCappedPlexSubtitleOff = false
+                restoreAutomaticPlexMediaSelection()
+            }
         }
     }
 
@@ -1390,6 +1407,7 @@ final class NativePlayerSession {
         finishedPlexNextUpFile = nil
         finishedPlexNextUpTracks = nil
         recordedCappedPlexAudio = nil
+        recordedCappedPlexSubtitleOff = false
         cancelLiveRecoveryWatch()
         liveRecoveryWork?.cancel()
         liveRecoveryWork = nil
@@ -1546,6 +1564,8 @@ final class NativePlayerSession {
         let episodeEmbedded: (match: NativeMediaTracks.EpisodeTrackMatch, carriesChoice: Bool)?
         let carriedSubtitleOff: PlexEpisodeSubtitleOff?
         let plexEpisodeTracks = permitsPlexEpisodeTracks(for: stream) ? pendingPlexEpisodeTracks : nil
+        let carriesCappedOff = request.requiredPlexNextUpSubtitleOff && request.requiredPlexNextUpFile != nil
+            && permitsCappedPlexSubtitleOff(for: stream)
         do {
             if let preparedItem { prepared = preparedItem }
             else { prepared = try await prepareItem(for: stream) }
@@ -1558,7 +1578,7 @@ final class NativePlayerSession {
             }
             episodeEmbedded = await plexEpisodeEmbeddedSelection(plexEpisodeTracks?.subtitle, stream: stream,
                                                                   asset: prepared.playerItem.asset)
-            carriedSubtitleOff = plexEpisodeTracks?.subtitle == .off
+            carriedSubtitleOff = plexEpisodeTracks?.subtitle == .off || carriesCappedOff
                 ? await PlexEpisodeSubtitleOff(asset: prepared.playerItem.asset) : nil
         } catch {
             guard attempt == generation, !Task.isCancelled else { return }
@@ -1610,8 +1630,12 @@ final class NativePlayerSession {
             if stream.usesPlexPreplaySubtitle, let preferred = stream.preferredExternalSubtitle { selectExternalSubtitle(preferred) }
         }
         if let carriedSubtitleOff {
-            if carriedSubtitleOff.apply(to: item) {
-                recordedEpisodeTracks.subtitle = .off
+            let applied = carriesCappedOff
+                ? applyExplicitPlexEmbeddedSelection { carriedSubtitleOff.apply(to: item) }
+                : carriedSubtitleOff.apply(to: item)
+            if applied {
+                if carriesCappedOff { recordedCappedPlexSubtitleOff = true }
+                else { recordedEpisodeTracks.subtitle = .off }
                 mediaTracks.synchronizeSelection(for: item)
             } else if let preferred = stream.preferredExternalSubtitle {
                 selectExternalSubtitle(preferred)
@@ -1872,11 +1896,14 @@ final class NativePlayerSession {
     private func installPlexReplacement(_ replacement: PlaybackServer.Stream, replacing previous: PlaybackServer.Stream,
                                         from server: PlaybackServer, prepared: PreparedItem, position: Double,
                                         autoplay: Bool, rate: Float, attempt: Int,
-                                        preplayAudio: PlexAudioSelection? = nil, preplaySubtitle: PlexSubtitleSelection? = nil) async {
+                                        preplayAudio: PlexAudioSelection? = nil, preplaySubtitle: PlexSubtitleSelection? = nil,
+                                        cappedSubtitleOff: PlexEpisodeSubtitleOff? = nil) async {
         let item = prepared.playerItem
         let previousPrimary = externalSubtitleTracks.first { $0.id == selectedExternalSubtitle }
         let previousSecondary = externalSubtitleTracks.first { $0.id == selectedSecondaryExternalSubtitle }
         let followsPlexDefault = selectedExternalSubtitle == previous.preferredExternalSubtitle
+        let preservesCappedSubtitleOff = recordedCappedPlexSubtitleOff && selectedExternalSubtitle == nil
+            && selectedEmbeddedSubtitle == nil && selectedBurnedSubtitleID == nil
         selectExternalSubtitle(nil)
         selectSecondaryExternalSubtitle(nil)
         release(stream: previous, from: server)
@@ -1887,6 +1914,11 @@ final class NativePlayerSession {
         preparePlexEmbeddedSubtitle(preplaySubtitle, in: item)
         externalSubtitleTracks = replacement.externalSubtitles
         updateBurnedSubtitleControls(for: replacement)
+        if preservesCappedSubtitleOff, let cappedSubtitleOff {
+            recordedCappedPlexSubtitleOff = applyExplicitPlexEmbeddedSelection { cappedSubtitleOff.apply(to: item) }
+        } else {
+            recordedCappedPlexSubtitleOff = false
+        }
         if replacement.usesPlexPreplaySubtitle {
             selectExternalSubtitle(replacement.preferredExternalSubtitle)
         } else {
@@ -1944,11 +1976,14 @@ final class NativePlayerSession {
         do {
             let replacement = try await server.replacingCappedPlexAudio(choice, in: previous)
             let prepared: PreparedItem
+            let cappedSubtitleOff: PlexEpisodeSubtitleOff?
             do {
                 prepared = try await prepareItem(for: replacement)
                 guard try await prepared.playerItem.asset.load(.isPlayable) else {
                     throw PlaybackFailure(String(localized: "Plex couldn’t verify the selected audio for this file."))
                 }
+                cappedSubtitleOff = permitsCappedPlexSubtitleOff(for: replacement)
+                    ? await PlexEpisodeSubtitleOff(asset: prepared.playerItem.asset) : nil
                 guard generation == attempt, player.currentItem === previousItem, !isFinished, !Task.isCancelled else {
                     throw CancellationError()
                 }
@@ -1968,7 +2003,8 @@ final class NativePlayerSession {
             removeItemObservers()
             player.pause()
             await installPlexReplacement(replacement, replacing: previous, from: server, prepared: prepared,
-                                        position: position, autoplay: autoplay, rate: rate, attempt: attempt)
+                                        position: position, autoplay: autoplay, rate: rate, attempt: attempt,
+                                        cappedSubtitleOff: cappedSubtitleOff)
             if generation == attempt, player.currentItem === prepared.playerItem, prompt == nil, !isFinished {
                 recordedCappedPlexAudio = PlaybackEpisodeTrackIdentity(language: choice.language, title: choice.title)
             }
@@ -2130,7 +2166,11 @@ final class NativePlayerSession {
 
     private func observe(item: AVPlayerItem) {
         mediaTracks.load(for: item) { [weak self, weak item] in
-            if let item { self?.applyEpisodeTracks(to: item) }
+            guard let self, let item, player.currentItem === item else { return }
+            if recordedCappedPlexSubtitleOff {
+                mediaTracks.keepEmbeddedSubtitlesOff(for: item)
+            }
+            applyEpisodeTracks(to: item)
         }
         periodicObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 5), queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.timeChanged() }
@@ -2280,6 +2320,10 @@ final class NativePlayerSession {
 
     private func mediaSelectionChanged(for item: AVPlayerItem) {
         guard player.currentItem === item else { return }
+        if recordedCappedPlexSubtitleOff {
+            mediaTracks.keepEmbeddedSubtitlesOff(for: item)
+            return
+        }
         mediaTracks.synchronizeSelection(for: item)
         if let (subtitles, _) = nativeSubtitleSelection,
            item.currentMediaSelection.selectedMediaOption(in: subtitles) != nil {
@@ -2304,6 +2348,10 @@ final class NativePlayerSession {
 
     private func timeChanged(afterSeek: Bool = false) {
         guard !seeking, !isFinished, prompt == nil else { return }
+        if recordedCappedPlexSubtitleOff, mediaTracks.selectedEmbeddedSubtitle != nil, let item = player.currentItem {
+            // HLS can settle its legible selection after the selection notification.
+            mediaTracks.keepEmbeddedSubtitlesOff(for: item)
+        }
         if request.isLive {
             refreshLiveTVTimeShift()
             observeLivePlayback()
@@ -2782,8 +2830,12 @@ final class NativePlayerSession {
             if request.maxStreamingBitrate == nil {
                 let tracks = episodeTrackSelection
                 finishedPlexNextUpTracks = tracks.isEmpty ? nil : tracks
-            } else if let audio = recordedCappedPlexAudio ?? request.requiredPlexNextUpAudio {
-                finishedPlexNextUpTracks = PlaybackEpisodeTrackSelection(audio: audio)
+            } else {
+                let audio = recordedCappedPlexAudio ?? request.requiredPlexNextUpAudio
+                let carriesOff = recordedCappedPlexSubtitleOff && permitsCappedPlexSubtitleOff(for: stream)
+                    && selectedExternalSubtitle == nil && selectedEmbeddedSubtitle == nil && selectedBurnedSubtitleID == nil
+                let tracks = PlaybackEpisodeTrackSelection(audio: audio, subtitle: carriesOff ? .off : nil)
+                finishedPlexNextUpTracks = tracks.isEmpty ? nil : tracks
             }
         }
         isFinished = true

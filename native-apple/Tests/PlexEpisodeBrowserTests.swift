@@ -318,6 +318,38 @@ final class PlexEpisodeBrowserTests: XCTestCase {
                                        expectedLanguage: "en", expectedMatchingTracks: 2)
     }
 
+    func testStockPlexCappedNextUpOffDisablesTheNativeLegibleChoice() async throws {
+        let address = try fixture("MOONFIN_STOCK_PLEX_NEXT_UP_CAPPED_URL")
+        let stock = try await stockAudioReceipt(at: address)
+        let destination = try XCTUnwrap(stock.episodes.last)
+        let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")
+        let page = try await MediaServer(session: viewer).page(.detail(destination.id))
+        let episode = try XCTUnwrap(page.items.first)
+        var request = try playback(episode, account: viewer)
+        request.maxStreamingBitrate = 4_000_000
+        request.requiredPlexNextUpFile = try XCTUnwrap(episode.mediaSources?.first?.plexDirectEpisodeFile)
+        request.requiredPlexNextUpSubtitleOff = true
+        let player = NativePlayerSession(request: request)
+        defer { player.stop() }
+        player.player.appliesMediaSelectionCriteriaAutomatically = true
+        await player.start()
+        try await wait("The actual capped HLS successor did not play.") { player.navigationPosition > 1 }
+        let item = try XCTUnwrap(player.player.currentItem)
+        let group = try await item.asset.loadMediaSelectionGroup(for: .legible)
+        let legible = try XCTUnwrap(group, "Stock capped HLS provides the native CC selection group.")
+        XCTAssertFalse(legible.options.isEmpty)
+        XCTAssertFalse(player.player.appliesMediaSelectionCriteriaAutomatically)
+        try await Task.sleep(for: .milliseconds(1_400))
+        XCTAssertNil(item.currentMediaSelection.selectedMediaOption(in: legible))
+        XCTAssertNil(player.selectedExternalSubtitle)
+        XCTAssertNil(player.selectedEmbeddedSubtitle)
+        XCTAssertNil(player.subtitleText)
+        let events = try await stockAudioReceipt(at: address).events
+        XCTAssertFalse(events.contains { $0.event == "caption" || $0.event == "preference-write" })
+        await player.stopAndWaitForReporting()
+        XCTAssertTrue(player.player.appliesMediaSelectionCriteriaAutomatically)
+    }
+
     func testStockPlexNextUpKeepsPrimarySubtitlesOffAndDecodesTheChosenAudio() async throws {
         try await verifyStockNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_NEXT_UP_SUBTITLE_OFF_URL", selectsJapanese: true,
                                        expectedLanguage: "ja", expectedMatchingTracks: 1, selectsPrimaryOff: true)

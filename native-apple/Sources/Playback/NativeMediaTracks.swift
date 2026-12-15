@@ -112,6 +112,14 @@ final class NativeMediaTracks {
         selectedEmbeddedSubtitle = embeddedSubtitles?.selectedID(in: item)
     }
 
+    func keepEmbeddedSubtitlesOff(for item: AVPlayerItem) {
+        guard self.item === item, let group = embeddedSubtitles?.selection, group.allowsEmptySelection else { return }
+        if item.currentMediaSelection.selectedMediaOption(in: group) != nil {
+            item.select(nil, in: group)
+        }
+        synchronizeSelection(for: item)
+    }
+
     func selectAudioTrack(_ id: NativeMediaTrack.ID) {
         guard let item, let audio, let option = audio.option(for: id) else { return }
         item.select(option, in: audio.selection)

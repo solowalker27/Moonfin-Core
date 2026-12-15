@@ -350,6 +350,60 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
         XCTAssertEqual(deniedCalls.map(\.method), ["GET"])
     }
 
+    func testCappedPlexNextUpOffVerifiesTheSavedSRTIsLocalAndOnlyWritesExplicitAudio() async throws {
+        for audioLanguage in [nil, "ja"] {
+            let fixture = HLSAudioFixture(.applied, capped: true, nextUp: true, subtitleDecision: "ignore")
+            let client = makeHLSAudioClient(fixture)
+            var request = try cappedAudioNextUpRequest(language: audioLanguage)
+            request.requiredPlexNextUpSubtitleOff = true
+            let successor = try await client.resolve(request, forceTranscoding: true)
+            XCTAssertTrue(successor.allowsCappedPlexSubtitleOff)
+            XCTAssertEqual(successor.preferredExternalSubtitle, 3)
+            XCTAssertEqual(successor.plexPart?.selectedAudioID, audioLanguage == nil ? 81 : 82)
+            XCTAssertEqual(successor.verifiedPlexNextUpBitrate, 4_000_000)
+            let calls = await fixture.calls
+            XCTAssertEqual(calls.map(\.method), audioLanguage == nil ? ["GET", "GET"] : ["GET", "PUT", "GET", "GET"])
+            let writes = calls.filter { $0.method == "PUT" }
+            if let write = writes.first {
+                XCTAssertEqual(write.query, ["audioStreamID": "82", "allParts": "0"])
+            }
+            XCTAssertEqual(calls.last?.query["subtitles"], "none")
+            XCTAssertEqual(Self.query(successor.url)["subtitles"], "none")
+        }
+    }
+
+    func testCappedPlexNextUpOffRejectsServerCaptionDeliveryForACompatibleSidecar() async throws {
+        for delivery in ["copy", "burn"] {
+            let fixture = HLSAudioFixture(.applied, capped: true, nextUp: true, subtitleDecision: delivery)
+            let client = makeHLSAudioClient(fixture)
+            var request = try cappedAudioNextUpRequest(language: nil)
+            request.requiredPlexNextUpSubtitleOff = true
+            do {
+                _ = try await client.resolve(request, forceTranscoding: true)
+                XCTFail("An encoder delivering subtitles cannot honor the local Off choice.")
+            } catch is PlaybackFailure { }
+            let calls = await fixture.calls
+            XCTAssertEqual(calls.map(\.method), ["GET", "GET", "GET"])
+            let decision = try XCTUnwrap(calls.first { $0.path.hasSuffix("/decision") })
+            let stopped = try XCTUnwrap(calls.first { $0.path.hasSuffix("/stop") })
+            XCTAssertEqual(decision.query["session"], stopped.query["session"])
+        }
+    }
+
+    func testCappedPlexNextUpOffLeavesAnIncompatibleSavedSubtitleToTheOrdinaryEncoderPolicy() async throws {
+        let fixture = HLSAudioFixture(.applied, capped: true, nextUp: true, subtitleDecision: "burn", compatibleSidecar: false)
+        let client = makeHLSAudioClient(fixture)
+        var request = try cappedAudioNextUpRequest(language: nil)
+        request.requiredPlexNextUpSubtitleOff = true
+        let successor = try await client.resolve(request, forceTranscoding: true)
+        XCTAssertFalse(successor.allowsCappedPlexSubtitleOff)
+        XCTAssertNil(successor.preferredExternalSubtitle)
+        XCTAssertEqual(successor.selectedBurnedSubtitleID, 71)
+        let calls = await fixture.calls
+        XCTAssertEqual(calls.map(\.method), ["GET", "GET"])
+        XCTAssertEqual(calls.last?.query["subtitles"], "burn")
+    }
+
     private func cappedAudioNextUpRequest(language: String?) throws -> PlaybackRequest {
         var request = cappedAudioRequest()
         request.accountID = "fixture-account"
@@ -903,14 +957,19 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
         private let mode: Mode
         private let capped: Bool
         private let nextUp: Bool
+        private let subtitleDecision: String?
+        private let compatibleSidecar: Bool
         private var selectionApplied: Bool
         private var missesReadback: Bool
         private(set) var calls: [Fixture.Call] = []
 
-        init(_ mode: Mode, capped: Bool = false, nextUp: Bool = false) {
+        init(_ mode: Mode, capped: Bool = false, nextUp: Bool = false, subtitleDecision: String? = nil,
+             compatibleSidecar: Bool = true) {
             self.mode = mode
             self.capped = capped
             self.nextUp = nextUp
+            self.subtitleDecision = subtitleDecision
+            self.compatibleSidecar = compatibleSidecar
             selectionApplied = mode == .alreadySelected && !capped
             missesReadback = mode == .unconfirmed
         }
@@ -933,7 +992,7 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
                     throw URLError(.networkConnectionLost)
                 }
                 var original = String(decoding: PlexBurnedSubtitleSwitchTests.preplayMetadata(), as: UTF8.self)
-                if capped {
+                if capped && compatibleSidecar {
                     original = original.replacingOccurrences(of: "\"id\":71,\"codec\"",
                                                               with: "\"id\":71,\"key\":\"/library/streams/71\",\"codec\"")
                 }
@@ -966,6 +1025,9 @@ final class PlexBurnedSubtitleSwitchTests: XCTestCase {
                                        "streamType": 2, "selected": true, "decision": "copy"]
             var streams = [audio]
             if capped { streams.append(["streamType": 1, "bitrate": 2400, "decision": "transcode"]) }
+            if let subtitleDecision {
+                streams.append(["id": 71, "streamType": 3, "selected": true, "decision": subtitleDecision])
+            }
             let part: [String: Any] = ["id": selectionApplied && mode == .wrongPart ? "103" : "102",
                                        "decision": "transcode", "selected": true, "Stream": streams]
             let media: [String: Any] = ["id": "17", "protocol": "hls", "Part": [part]]
