@@ -138,6 +138,7 @@ struct PlaybackQueue {
         let subtitle: PlaybackEpisodeTrackSelection.Subtitle? = switch tracks?.subtitle {
         case .off: .off
         case .track(let identity) where !identity.isForced: .track(identity)
+        case .plexEmbedded(let identity) where !identity.isForced: .plexEmbedded(identity)
         default: nil
         }
         plexEpisodePlayback = file.map { ($0, PlaybackEpisodeTrackSelection(audio: tracks?.audio, subtitle: subtitle)) }

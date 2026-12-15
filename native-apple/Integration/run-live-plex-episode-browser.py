@@ -547,6 +547,8 @@ def main():
                         help="Exercise an exact capped full MOV_TEXT choice with saved SRT controls.")
     parser.add_argument("--manual-capped-episode-audio", action="store_true",
                         help="Keep the capped audio fixtures' second episode at its 65-second manual picker bookmark.")
+    parser.add_argument("--manual-capped-episode-embedded", action="store_true",
+                        help="Verify the second capped MOV_TEXT episode's 65-second manual picker bookmark.")
     parser.add_argument("--capped-artifacts", type=Path, help="Save real negotiated test HLS sample segments.")
     args = parser.parse_args()
     if args.next_up_capped and not args.next_up:
@@ -560,6 +562,8 @@ def main():
         parser.error("--capped-next-up-embedded-carry requires its own capped Next Up fixture")
     if args.manual_capped_episode_audio and not args.capped_next_up_audio_carry:
         parser.error("--manual-capped-episode-audio requires the capped audio carry media")
+    if args.manual_capped_episode_embedded and not args.capped_next_up_embedded_carry:
+        parser.error("--manual-capped-episode-embedded requires the capped embedded caption fixture")
     if args.capped_artifacts:
         if not args.next_up_capped:
             parser.error("--capped-artifacts requires --next-up-capped")
@@ -663,7 +667,8 @@ def main():
                         second = next(row["ratingKey"] for row in children if row["index"] == 2)
                         episodes = json.loads(upstream(f"/library/metadata/{second}/children"))["MediaContainer"].get("Metadata", [])
                         if episodes:
-                            timeline_seed(upstream, episodes[0]["ratingKey"], duration=180_000 if embedded_mode else 120_000)
+                            duration = 180_000 if embedded_mode and not args.manual_capped_episode_embedded else 120_000
+                            timeline_seed(upstream, episodes[0]["ratingKey"], duration=duration)
                             break
                 time.sleep(1)
             else:
@@ -717,7 +722,7 @@ def main():
                         if fresh.get("viewOffset") != bookmark:
                             raise RuntimeError(f"Plex returned {fresh.get('viewOffset')} for the {bookmark} ms Next Up bookmark.")
                         record["bookmark"] = bookmark
-                    if args.manual_capped_episode_audio and season["index"] == 2:
+                    if (args.manual_capped_episode_audio or args.manual_capped_episode_embedded) and season["index"] == 2:
                         verified = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
                         if verified.get("viewOffset") != 65_000:
                             raise RuntimeError("Plex did not retain the exact manual episode bookmark.")

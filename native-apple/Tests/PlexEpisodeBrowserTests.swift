@@ -96,7 +96,7 @@ final class PlexEpisodeBrowserTests: XCTestCase {
 
         let full = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "ja", title: "Japanese Full"))
         let forced = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "ja", title: "Japanese Forced", isForced: true))
-        for ineligible: PlaybackEpisodeTrackSelection.Subtitle in [.track(forced), .plexEmbedded(full)] {
+        for ineligible: PlaybackEpisodeTrackSelection.Subtitle in [.track(forced), .plexEmbedded(forced)] {
             XCTAssertTrue(queue.replaceSeason(with: [authorized], startingAt: 0, requiringCappedPlexFile: file,
                                               carryingPlexTracks: .init(audio: chosen, subtitle: ineligible)))
             XCTAssertNil(queue.current.requiredPlexNextUpSidecar)
@@ -111,7 +111,18 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         XCTAssertEqual(queue.current.requiredPlexNextUpAudio, chosen)
         XCTAssertEqual(queue.current.requiredPlexNextUpSidecar, full)
         XCTAssertFalse(queue.current.requiredPlexNextUpSubtitleOff)
+
+        let embedded = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "fr", title: "French Full"))
+        XCTAssertTrue(queue.replaceSeason(with: [authorized, following], startingAt: 0, requiringCappedPlexFile: file,
+                                          carryingPlexTracks: .init(audio: chosen, subtitle: .plexEmbedded(embedded))))
+        XCTAssertEqual(queue.current.resumeTicks, bookmark)
+        XCTAssertEqual(queue.current.requiredPlexNextUpFile, file)
+        XCTAssertEqual(queue.current.requiredPlexNextUpAudio, chosen)
+        XCTAssertEqual(queue.current.requiredPlexNextUpEmbedded, embedded)
+        XCTAssertNil(queue.current.requiredPlexNextUpSidecar)
+        XCTAssertFalse(queue.current.requiredPlexNextUpSubtitleOff)
         XCTAssertTrue(queue.playUpcoming(at: 0))
+        XCTAssertNil(queue.current.requiredPlexNextUpEmbedded)
         XCTAssertNil(queue.current.requiredPlexNextUpFile)
         XCTAssertNil(queue.current.requiredPlexNextUpAudio)
         XCTAssertFalse(queue.current.requiredPlexNextUpSubtitleOff)
@@ -119,6 +130,9 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         XCTAssertFalse(queue.current.requiredPlexNextUpSubtitleOff, "An unverified file must retain its ordinary caption policy.")
         XCTAssertTrue(queue.replaceSeason(with: [authorized], startingAt: 0, carryingPlexTracks: .init(subtitle: .track(full))))
         XCTAssertNil(queue.current.requiredPlexNextUpSidecar)
+        XCTAssertTrue(queue.replaceSeason(with: [authorized], startingAt: 0,
+                                          carryingPlexTracks: .init(subtitle: .plexEmbedded(embedded))))
+        XCTAssertNil(queue.current.requiredPlexNextUpEmbedded)
     }
 
     func testStrictPlexEpisodeSwitchReleasesOldTimelineAndUsesFreshPartAndItsDefaultSubtitle() async throws {
@@ -264,6 +278,7 @@ final class PlexEpisodeBrowserTests: XCTestCase {
                           "MOONFIN_STOCK_PLEX_MANUAL_CAPPED_EPISODE_AUDIO_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AUDIO_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AMBIGUOUS_AUDIO_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_NAMED_SRT_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AMBIGUOUS_SRT_URL",
+                          "MOONFIN_STOCK_PLEX_MANUAL_CAPPED_EMBEDDED_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_AMBIGUOUS_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_FORCED_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_REFUSED_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_AUDIO_RELEASE_REJECTED_URL",
