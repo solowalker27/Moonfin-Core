@@ -1908,6 +1908,187 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testMovieMetadataOrderPreservesOpaqueSlotsEnabledNamesAndFreshArtworkOptions() async throws {
+        let tmdb = "TheMovieDb"
+        let omdb = "The Open Movie Database"
+        let tvdb = "TheTVDB"
+        let retired = "Retired Movie Provider"
+        for kind in [ServerKind.jellyfin, .emby] {
+            let emby = kind == .emby
+            let names = emby ? [tmdb, tvdb, omdb] : [tmdb, omdb]
+            let initialRawOrder: [String?] = emby ? [] : ["", retired, tmdb, nil, retired]
+            let finalRawOrder: [String?] = emby ? [tvdb, tmdb, omdb] : ["", retired, omdb, nil, retired, tmdb]
+            let finalNames = emby ? [tvdb, tmdb, omdb] : [omdb, tmdb]
+            let user = emby ? "/media/Users/current" : "/media/Users/Me"
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let catalog = "/media/Libraries/AvailableOptions"
+            let write = "/media/Library/VirtualFolders/LibraryOptions"
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: kind) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                let posted = calls.contains("POST \(write)")
+                let paths: [[String: Any]] = reads > 2
+                    ? [["Path": "/srv/films", "NetworkPath": "/fresh"], ["Path": "/srv/extra", "Unknown": ["values": [2, 1]]]]
+                    : [["Path": "/srv/films", "NetworkPath": "/original"]]
+                let sibling: [String: Any] = ["Type": "Trailer", "MetadataFetcherOrder": ["Trailer Provider"], "Unknown": ["child": [NSNull(), 4]]]
+                let rawOrder: [Any] = (posted ? finalRawOrder : initialRawOrder).map { $0.map { $0 as Any } ?? NSNull() }
+                let enabled = reads > 2 ? [retired, tmdb, "New server-side enabled value"] : [retired, tmdb]
+                let movie: [String: Any] = ["Type": "Movie", "MetadataFetchers": enabled, "MetadataFetcherOrder": rawOrder,
+                                            "ImageFetcherOrder": reads > 2 ? ["Fresh image provider"] : ["Original image provider"],
+                                            "ImageOptions": [["Type": "Primary", "Limit": 4, "Future": ["value": true]]]]
+                let options: [String: Any] = ["PathInfos": paths, "TypeOptions": [sibling, movie], "AutomaticRefreshIntervalDays": 17,
+                                              "Future": ["values": [NSNull(), true, "retained"]]]
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", user): return Self.adminPolicy
+                case ("GET", catalog):
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    return try JSONSerialization.data(withJSONObject: [
+                        "TypeOptions": [["Type": "Movie", "MetadataFetchers": names.map { ["Name": $0, "DefaultEnabled": true] }]],
+                    ])
+                case ("GET", inventory):
+                    let row: [String: Any] = ["ItemId": "library+exact", "Name": "Films", "CollectionType": "movies",
+                                              "Locations": paths.compactMap { $0["Path"] as? String }, "LibraryOptions": options]
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": [row], "TotalRecordCount": 1] as Any : [row])
+                case ("POST", write):
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                    XCTAssertNil(request.url?.query)
+                    let data = try XCTUnwrap(request.httpBody)
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSDictionary)
+                    XCTAssertEqual(body, ["Id": "library+exact", "LibraryOptions": options] as NSDictionary)
+                    throw URLError(.timedOut)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.managedLibraries()
+            let original = try await client.libraryMovieMetadata(for: XCTUnwrap(libraries.first), isCurrent: { true })
+            XCTAssertEqual(original.providers.map(\.name), names)
+            XCTAssertTrue(original.canReorder)
+            XCTAssertFalse(original.isEnabled(Data(finalNames[0].utf8)))
+            let unchanged = try await client.saveLibraryMovieMetadata([:], order: names.map { Data($0.utf8) }, from: original, isCurrent: { true })
+            XCTAssertEqual(unchanged.providers.map(\.name), names)
+            let confirmed = try await client.saveLibraryMovieMetadata([:], order: finalNames.map { Data($0.utf8) }, from: original, isCurrent: { true })
+            XCTAssertEqual(confirmed.providers.map(\.name), finalNames)
+            XCTAssertFalse(confirmed.isEnabled(Data(finalNames[0].utf8)))
+            XCTAssertTrue(confirmed.isEnabled(Data("New server-side enabled value".utf8)))
+            XCTAssertEqual(confirmed.library.locations, ["/srv/films", "/srv/extra"])
+            let calls = await trace.paths.filter { !$0.hasSuffix(user) }
+            XCTAssertEqual(calls, [
+                "GET \(inventory)", "GET \(inventory)", "GET \(catalog)",
+                "GET \(catalog)", "GET \(inventory)", "POST \(write)", "GET \(inventory)",
+            ])
+        }
+    }
+
+    func testMovieMetadataOrderRejectsAmbiguousInvalidAndUnapprovedRawOrders() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let catalog = "/media/Libraries/AvailableOptions"
+        let cases: [(description: String, options: String, canReorder: Bool, order: [String])] = [
+            ("inherited", #"{"TypeOptions":[]}"#, false, ["First", "Second", "Third"]),
+            ("missing order", #"{"TypeOptions":[{"Type":"Movie","MetadataFetchers":[]}]}"#, false, ["First", "Second", "Third"]),
+            ("null order", #"{"TypeOptions":[{"Type":"Movie","MetadataFetchers":[],"MetadataFetcherOrder":null}]}"#, false, ["First", "Second", "Third"]),
+            ("malformed order", #"{"TypeOptions":[{"Type":"Movie","MetadataFetchers":[],"MetadataFetcherOrder":[null,1]}]}"#, false, ["First", "Second", "Third"]),
+            ("known duplicates", #"{"TypeOptions":[{"Type":"Movie","MetadataFetchers":[],"MetadataFetcherOrder":["Second","Second","First"]}]}"#, false, ["Second", "First", "Third"]),
+            ("known case alias", #"{"TypeOptions":[{"Type":"Movie","MetadataFetchers":[],"MetadataFetcherOrder":["first","Second"]}]}"#, false, ["Second", "First", "Third"]),
+            ("foreign duplicates", #"{"TypeOptions":[{"Type":"Movie","MetadataFetchers":[],"MetadataFetcherOrder":["Old","Second","Old",null,""]}]}"#, true, ["Second", "First", "Third"]),
+            ("explicit empty", #"{"TypeOptions":[{"Type":"Movie","MetadataFetchers":[],"MetadataFetcherOrder":[]}]}"#, true, ["First", "Second", "Third"]),
+        ]
+        for item in cases {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                await trace.record(request)
+                XCTAssertEqual(request.httpMethod, "GET", item.description)
+                switch request.url?.path {
+                case "/media/Users/Me": return Self.adminPolicy
+                case catalog:
+                    return Data(#"{"TypeOptions":[{"Type":"Movie","MetadataFetchers":[{"Name":"First"},{"Name":"Second"},{"Name":"Third"}]}]}"#.utf8)
+                case inventory:
+                    var options = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(item.options.utf8)) as? [String: Any])
+                    options["PathInfos"] = [["Path": "/srv/films"]]
+                    let row: [String: Any] = ["ItemId": "exact", "Name": "Library", "CollectionType": "movies",
+                                              "Locations": ["/srv/films"], "LibraryOptions": options]
+                    return try JSONSerialization.data(withJSONObject: [row])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let list = try await client.managedLibraries()
+            let settings = try await client.libraryMovieMetadata(for: XCTUnwrap(list.first), isCurrent: { true })
+            XCTAssertEqual(settings.canReorder, item.canReorder, item.description)
+            XCTAssertEqual(settings.canEdit, item.description != "inherited", item.description)
+            XCTAssertEqual(settings.providers.map(\.name), item.order, item.description)
+            let attempts = item.canReorder ? [["First","Second"],["First","First","Third"],["First","Second","Foreign"]] :
+                                             [Array(item.order.reversed())]
+            for order in attempts {
+                do {
+                    _ = try await client.saveLibraryMovieMetadata([:], order: order.map { Data($0.utf8) }, from: settings, isCurrent: { true })
+                    XCTFail("Invalid order must be rejected before the server receives a mutation: \(item.description).")
+                } catch AdministrationConfigurationError.unsupported {}
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "GET \(catalog)" }.count, 1, item.description)
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") }, item.description)
+        }
+    }
+
+    func testMovieMetadataOrderRejectsStaleScopeAndReconcilesWithoutReplay() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let catalog = "/media/Libraries/AvailableOptions"
+        let write = "/media/Library/VirtualFolders/LibraryOptions"
+        for scenario in ["stale opaque slot", "stale catalog", "role revoked", "profile retired", "already desired", "unconfirmed"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                let catalogs = calls.filter { $0 == "GET \(catalog)" }.count
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if scenario == "role revoked" && catalogs > 0 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case ("GET", catalog):
+                    let second = scenario == "stale catalog" && catalogs > 1 ? "Replacement" : "Second"
+                    return try JSONSerialization.data(withJSONObject: ["TypeOptions": [
+                        ["Type": "Movie", "MetadataFetchers": [["Name": "First"], ["Name": second]]],
+                    ]])
+                case ("GET", inventory):
+                    let prior: [Any] = [NSNull(), "First", "Old", "Second"]
+                    let desired: [Any] = [NSNull(), "Second", "Old", "First"]
+                    let order: [Any] = if scenario == "already desired" && reads > 2 { desired }
+                        else if scenario == "stale opaque slot" && reads > 2 { [NSNull(), "First", "New opaque slot", "Second"] }
+                        else { prior }
+                    let row: [String: Any] = ["ItemId": "exact", "Name": "Films", "CollectionType": "movies", "Locations": ["/srv/films"],
+                        "LibraryOptions": ["PathInfos": [["Path": "/srv/films"]], "TypeOptions": [
+                            ["Type": "Movie", "MetadataFetchers": [], "MetadataFetcherOrder": order],
+                        ]]]
+                    return try JSONSerialization.data(withJSONObject: [row])
+                case ("POST", write):
+                    XCTAssertEqual(scenario, "unconfirmed")
+                    throw URLError(.timedOut)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let list = try await client.managedLibraries()
+            let original = try await client.libraryMovieMetadata(for: XCTUnwrap(list.first), isCurrent: { true })
+            do {
+                let confirmed = try await client.saveLibraryMovieMetadata([:], order: [Data("Second".utf8), Data("First".utf8)],
+                                                                          from: original, isCurrent: { scenario != "profile retired" })
+                XCTAssertEqual(scenario, "already desired")
+                XCTAssertEqual(confirmed.providers.map(\.name), ["Second", "First"])
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["stale opaque slot", "stale catalog"].contains(scenario), scenario)
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "profile retired")
+            } catch AdministrationLibraryError.movieMetadataFetchersUnconfirmed {
+                XCTAssertEqual(scenario, "unconfirmed")
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "POST \(write)" }.count, scenario == "unconfirmed" ? 1 : 0, scenario)
+            if scenario == "unconfirmed" { XCTAssertEqual(calls.filter { $0 == "GET \(inventory)" }.count, 4) }
+        }
+    }
+
     func testMovieMetadataFetchersUseExactProviderDefaultsAndPreserveFreshRawOptions() async throws {
         let tmdb = "TheMovieDb"
         let omdb = "The Open Movie Database"

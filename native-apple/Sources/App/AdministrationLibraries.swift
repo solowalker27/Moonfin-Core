@@ -111,7 +111,10 @@ struct AdministrationMovieMetadataProvider: Decodable, Identifiable, Sendable {
 }
 
 struct AdministrationMovieMetadataSettings: Sendable {
-    fileprivate enum Field: String { case enabled = "MetadataFetchers" }
+    fileprivate enum Field: String, CaseIterable {
+        case enabled = "MetadataFetchers"
+        case order = "MetadataFetcherOrder"
+    }
 
     let library: AdministrationLibrary
     let providers: [AdministrationMovieMetadataProvider]
@@ -119,13 +122,18 @@ struct AdministrationMovieMetadataSettings: Sendable {
     fileprivate let accountID: String
     fileprivate let enabled: [String]
     fileprivate let fields: [Field: Data]
+    private let storedOrder: [String?]?
 
     fileprivate init(_ library: AdministrationLibrary, accountID: String, movie: AdministrationMovieTypeOptions,
                      catalog: [AdministrationMovieMetadataProvider]) throws {
         self.library = library
         self.accountID = accountID
         canEdit = movie.hasStoredMovie
-        let names = movie.options["MetadataFetcherOrder"] as? [String] ?? []
+        let rawFields = try AdministrationConfigurationDocument.fragments(Field.allCases, in: movie.options)
+        fields = rawFields
+        let storedOrder = rawFields[.order].flatMap { try? JSONDecoder().decode([String?].self, from: $0) }
+        self.storedOrder = storedOrder
+        let names = storedOrder?.compactMap { $0 } ?? []
         let order = names.map { Data($0.utf8) } + catalog.map(\.id)
         let byID = Dictionary(uniqueKeysWithValues: catalog.map { ($0.id, $0) })
         var used: Set<Data> = []
@@ -133,7 +141,6 @@ struct AdministrationMovieMetadataSettings: Sendable {
             guard let provider = byID[id], used.insert(id).inserted else { return nil }
             return provider
         }
-        fields = try AdministrationConfigurationDocument.fragments([Field.enabled], in: movie.options)
         if canEdit {
             guard let names = movie.options[Field.enabled.rawValue] as? [String] else {
                 throw AdministrationConfigurationError.unsupported
@@ -146,6 +153,34 @@ struct AdministrationMovieMetadataSettings: Sendable {
 
     func isEnabled(_ id: Data) -> Bool {
         enabled.contains { Data($0.utf8) == id }
+    }
+
+    var canReorder: Bool {
+        guard canEdit, providers.count > 1, let storedOrder else { return false }
+        let offered = Dictionary(uniqueKeysWithValues: providers.map { ($0.name.lowercased(), $0.id) })
+        var seen: Set<Data> = []
+        for case let name? in storedOrder {
+            guard let id = offered[name.lowercased()] else { continue }
+            guard id == Data(name.utf8), seen.insert(id).inserted else { return false }
+        }
+        return true
+    }
+
+    fileprivate func reorderedProviders(_ priority: [Data]) throws -> [String?]? {
+        guard canReorder, let storedOrder else { throw AdministrationConfigurationError.unsupported }
+        let names = Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0.name) })
+        guard priority.count == names.count, Set(priority) == Set(names.keys) else {
+            throw AdministrationConfigurationError.unsupported
+        }
+        guard priority != providers.map(\.id) else { return nil }
+        var incoming = priority.compactMap { names[$0] }.makeIterator()
+        // Only advertised slots are replaced. Retired names, blank strings and null stay in place.
+        var reordered = storedOrder.map { name -> String? in
+            guard let name, names[Data(name.utf8)] != nil else { return name }
+            return incoming.next()
+        }
+        while let name = incoming.next() { reordered.append(name) }
+        return reordered
     }
 
     fileprivate var advertisedDefaults: [Data: Bool] {
@@ -444,7 +479,8 @@ extension ServerAdministrationClient {
         return try AdministrationMovieMetadataSettings(document.library, accountID: currentAccountID, movie: movie, catalog: catalog)
     }
 
-    func saveLibraryMovieMetadata(_ selections: [Data: Bool], from previous: AdministrationMovieMetadataSettings,
+    func saveLibraryMovieMetadata(_ selections: [Data: Bool], order: [Data]? = nil,
+                                  from previous: AdministrationMovieMetadataSettings,
                                   isCurrent: @escaping CurrentScope) async throws -> AdministrationMovieMetadataSettings {
         guard supportsMovieMetadata(for: previous.library) else { throw AdministrationConfigurationError.unsupported }
         guard previous.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
@@ -452,15 +488,21 @@ extension ServerAdministrationClient {
         let advertised = previous.advertisedDefaults
         guard selections.keys.allSatisfy({ advertised[$0] != nil }) else { throw AdministrationConfigurationError.unsupported }
         let changes = selections.filter { id, enabled in previous.isEnabled(id) != enabled }
-        guard !changes.isEmpty else { return previous }
+        var edits: [AdministrationMovieMetadataSettings.Field: AdministrationConfigurationEdit] = [:]
+        if !changes.isEmpty {
+            var desired = previous.enabled.filter { changes[Data($0.utf8)] != false }
+            desired.append(contentsOf: previous.providers.filter { changes[$0.id] == true }.map(\.name))
+            edits[.enabled] = .strings(desired)
+        }
+        if let order, let reordered = try previous.reorderedProviders(order) {
+            edits[.order] = .nullableStrings(reordered)
+        }
+        guard !edits.isEmpty else { return previous }
 
         let catalog = try await movieMetadataCatalog(isCurrent: isCurrent)
         let offered = Dictionary(uniqueKeysWithValues: catalog.map { ($0.id, $0.defaultEnabled == true) })
         guard offered == advertised else { throw AdministrationConfigurationError.changed }
 
-        var desired = previous.enabled.filter { changes[Data($0.utf8)] != false }
-        desired.append(contentsOf: previous.providers.filter { changes[$0.id] == true }.map(\.name))
-        let edits: [AdministrationMovieMetadataSettings.Field: AdministrationConfigurationEdit] = [.enabled: .strings(desired)]
         let current = try await readLibraryOptionsDocument(for: previous.library, isCurrent: isCurrent)
         var typeOptions = try AdministrationMovieTypeOptions(in: current.options)
         guard typeOptions.hasStoredMovie,
@@ -471,7 +513,7 @@ extension ServerAdministrationClient {
             return try AdministrationMovieMetadataSettings(current.library, accountID: currentAccountID, movie: typeOptions,
                                                            catalog: catalog)
         }
-        let requested = try AdministrationConfigurationDocument.fragments([AdministrationMovieMetadataSettings.Field.enabled], in: typeOptions.options)
+        let requested = try AdministrationConfigurationDocument.fragments(Array(edits.keys), in: typeOptions.options)
         var options = current.options
         options["TypeOptions"] = try typeOptions.replacingMovie()
         try await submitLibraryOptions(options, for: current.library, isCurrent: isCurrent)
@@ -479,7 +521,9 @@ extension ServerAdministrationClient {
             let document = try await readLibraryOptionsDocument(for: current.library, isCurrent: isCurrent)
             let movie = try AdministrationMovieTypeOptions(in: document.options)
             let confirmed = try AdministrationMovieMetadataSettings(document.library, accountID: currentAccountID, movie: movie, catalog: catalog)
-            guard confirmed.fields == requested else { throw AdministrationLibraryError.movieMetadataFetchersUnconfirmed }
+            guard requested.allSatisfy({ confirmed.fields[$0.key] == $0.value }) else {
+                throw AdministrationLibraryError.movieMetadataFetchersUnconfirmed
+            }
             return confirmed
         } catch is CancellationError {
             throw CancellationError()

@@ -2332,6 +2332,189 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
 
 
     @MainActor
+    func testMovieLibraryMetadataOrderPreservesOpaqueSlotsAndExplicitSave() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let raw = environment["MOONFIN_ADMIN_LIBRARY_METADATA_ORDER_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Movie downloader order fixture.")
+        }
+        let emby = environment["MOONFIN_ADMIN_LIBRARY_METADATA_ORDER_PROVIDER"] == "emby"
+        let tmdb = "TheMovieDb"
+        let omdb = "The Open Movie Database"
+        let tvdb = "TheTVDB"
+        let retired = "Retired Movie Provider"
+        let moved = emby ? tvdb : omdb
+        struct Options: Decodable, Equatable {
+            struct Path: Decodable, Equatable {
+                let path: String
+                let network: String?
+                enum CodingKeys: String, CodingKey { case path = "Path", network = "NetworkPath" }
+            }
+            struct Future: Decodable, Equatable { let revision: Int }
+            struct TypeOptions: Decodable, Equatable {
+                let type: String
+                let enabled: [String]?
+                let order: [String?]?
+                let artworkOrder: [String]?
+                enum CodingKeys: String, CodingKey {
+                    case type = "Type", enabled = "MetadataFetchers", order = "MetadataFetcherOrder", artworkOrder = "ImageFetcherOrder"
+                }
+            }
+            let paths: [Path]
+            let future: Future
+            let types: [TypeOptions]?
+            let refresh: Int
+            enum CodingKeys: String, CodingKey {
+                case paths = "PathInfos", future = "FutureOptions", types = "TypeOptions", refresh = "AutomaticRefreshIntervalDays"
+            }
+            var movie: TypeOptions? { types?.first { $0.type == "Movie" } }
+        }
+        struct Change: Decodable {
+            let id: String
+            let options: Options
+            enum CodingKeys: String, CodingKey { case id = "Id", options = "LibraryOptions" }
+        }
+        struct Library: Decodable, Equatable {
+            let id: String
+            let locations: [String]
+            let options: Options
+            enum CodingKeys: String, CodingKey { case id = "ItemId", locations = "Locations", options = "LibraryOptions" }
+        }
+        struct OrderReceipt: Decodable {
+            let events: [String]
+            let posts: [Change]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+            let libraries: [Library]
+        }
+        func request(_ action: String) async throws -> Data {
+            let route = fixture.appendingPathComponent("library-metadata-order-fixture/\(action)")
+            let (data, response) = try await URLSession.shared.data(from: route)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> OrderReceipt {
+            try JSONDecoder().decode(OrderReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["Manage Libraries"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
+        tap(app.buttons.containing(.staticText, identifier: "Fixture Movies").firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Fixture Movies"].waitForExistence(timeout: 10))
+        tap(app.buttons["admin.library.metadataFetchers"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Movie Metadata Downloaders"].waitForExistence(timeout: 10))
+
+        @MainActor func moveControl(_ provider: String, _ direction: String) -> XCUIElement {
+            app.buttons["admin.library.metadataFetchers.\(provider).\(direction)"].firstMatch
+        }
+        let up = moveControl(moved, "moveUp")
+        let down = moveControl(moved, "moveDown")
+        let tmdbUp = moveControl(tmdb, "moveUp")
+        let movedSwitch = app.switches["admin.library.metadataFetchers.\(moved)"].firstMatch
+        let save = app.buttons["admin.library.metadataFetchers.save"].firstMatch
+        let discard = app.buttons["admin.library.metadataFetchers.discard"].firstMatch
+        let saved = app.staticTexts["Movie Metadata Downloaders Saved"]
+        let changed = app.staticTexts["Movie Metadata Downloaders Changed on the Server"]
+        guard up.waitForExistence(timeout: 10) else {
+            return XCTFail("A configured Movie library should expose the advertised downloader priority controls.")
+        }
+        XCTAssertFalse(tmdbUp.isEnabled)
+        XCTAssertTrue(up.isEnabled)
+        XCTAssertEqual(movedSwitch.value as? String, "0")
+        XCTAssertFalse(save.isEnabled)
+        let loaded = try await state()
+        let initialOrder: [String?] = emby ? [] : ["", retired, tmdb, nil, retired]
+        XCTAssertEqual(loaded.libraries.first?.options.movie?.order, initialOrder)
+        XCTAssertEqual(loaded.events, ["read", "catalog"])
+
+        tap(up, in: app)
+        XCTAssertFalse(up.isEnabled)
+        XCTAssertTrue(down.isEnabled)
+        XCTAssertLessThan(up.frame.midY, tmdbUp.frame.midY)
+        XCTAssertEqual(movedSwitch.value as? String, "0", "Changing priority must preserve a disabled provider’s enablement.")
+        XCTAssertTrue(save.isEnabled)
+        tap(discard, in: app)
+        XCTAssertTrue(up.isEnabled)
+        XCTAssertFalse(tmdbUp.isEnabled)
+        XCTAssertFalse(save.isEnabled)
+        let discarded = try await state()
+        XCTAssertEqual(discarded.events, loaded.events)
+        XCTAssertTrue(discarded.posts.isEmpty)
+
+        tap(up, in: app)
+        _ = try await request("concurrent")
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        let first = try await state()
+        let captured = try XCTUnwrap(first.posts.first)
+        XCTAssertEqual(first.events, discarded.events + ["catalog", "read", "post", "read"])
+        XCTAssertEqual(first.posts.count, 1)
+        XCTAssertEqual(captured.id, "fixture+movies")
+        let expected: [String?] = emby ? [tvdb, tmdb, omdb] : ["", retired, omdb, nil, retired, tmdb]
+        XCTAssertEqual(captured.options.movie?.order, expected)
+        XCTAssertEqual(first.libraries.first?.options.movie?.order, expected)
+        XCTAssertEqual(captured.options.movie?.enabled, [retired, tmdb, "Remote-only configured downloader"])
+        XCTAssertEqual(captured.options.movie?.artworkOrder, ["Fresh artwork provider", "Existing artwork provider"])
+        XCTAssertEqual(captured.options.types?.first { $0.type == "Trailer" }, loaded.libraries.first?.options.types?.first { $0.type == "Trailer" })
+        XCTAssertEqual(captured.options.refresh, 17)
+        XCTAssertEqual(captured.options.future.revision, 2)
+        XCTAssertEqual(captured.options.paths.first?.network, "/fixtures/fresh")
+        XCTAssertEqual(first.libraries.first?.locations, ["/fixture-media/Original", "/new/priority"])
+        XCTAssertEqual(first.libraries.last, loaded.libraries.last)
+        XCTAssertFalse(up.isEnabled)
+        XCTAssertEqual(movedSwitch.value as? String, "0")
+
+        tap(down, in: app)
+        _ = try await request("stale")
+        tap(save, in: app)
+        XCTAssertTrue(changed.waitForExistence(timeout: 10))
+        let stale = try await state()
+        XCTAssertEqual(stale.events, first.events + ["catalog", "read"])
+        XCTAssertEqual(stale.posts.count, 1)
+
+        tap(app.buttons["Reload Settings"].firstMatch, in: app)
+        XCTAssertTrue(changed.waitForNonExistence(timeout: 10))
+        let nextUp = moveControl(emby ? tmdb : omdb, "moveUp")
+        XCTAssertTrue(nextUp.waitForExistence(timeout: 10))
+        tap(nextUp, in: app)
+        let beforeRetirement = try await state()
+        _ = try await request("retire")
+        tap(save, in: app)
+        XCTAssertTrue(changed.waitForExistence(timeout: 10))
+        let retiredState = try await state()
+        XCTAssertEqual(retiredState.events, beforeRetirement.events + ["catalog"])
+        XCTAssertEqual(retiredState.posts.count, 1)
+
+        _ = try await request("restore")
+        tap(app.buttons["Reload Settings"].firstMatch, in: app)
+        XCTAssertTrue(changed.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(nextUp.waitForExistence(timeout: 10))
+        tap(nextUp, in: app)
+        let beforeDenial = try await state()
+        _ = try await request("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(nextUp.exists)
+        let denied = try await state()
+        XCTAssertEqual(denied.events, beforeDenial.events)
+        XCTAssertEqual(denied.posts.count, 1)
+        XCTAssertEqual(denied.libraries.last, loaded.libraries.last)
+        XCTAssertTrue(denied.rejected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testMovieLibraryMetadataFetchersSaveOnlyAdvertisedProviderChanges() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let raw = environment["MOONFIN_ADMIN_LIBRARY_METADATA_FETCHERS_FIXTURE_URL"],

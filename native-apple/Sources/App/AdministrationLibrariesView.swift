@@ -849,6 +849,7 @@ private struct AdministrationLibraryMovieMetadataView: View {
     let updated: (AdministrationLibrary) -> Void
 
     @State private var original: AdministrationMovieMetadataSettings?
+    @State private var providers: [AdministrationMovieMetadataProvider] = []
     @State private var selection: [Data: Bool] = [:]
     @State private var saved = false
     @State private var issue: Issue?
@@ -859,6 +860,14 @@ private struct AdministrationLibraryMovieMetadataView: View {
         guard let original else { return [:] }
         return selection.filter { id, enabled in original.isEnabled(id) != enabled }
     }
+
+    private var requestedOrder: [Data]? {
+        guard let original else { return nil }
+        let priority = providers.map(\.id)
+        return priority == original.providers.map(\.id) ? nil : priority
+    }
+
+    private var hasEdits: Bool { !edits.isEmpty || requestedOrder != nil }
 
     var body: some View {
         Form {
@@ -873,7 +882,7 @@ private struct AdministrationLibraryMovieMetadataView: View {
                         }
                     }
                 }
-                if saved && edits.isEmpty { Label("Movie Metadata Downloaders Saved", systemImage: "checkmark.circle") }
+                if saved && !hasEdits { Label("Movie Metadata Downloaders Saved", systemImage: "checkmark.circle") }
                 if let original, issue != .permission {
                     if !original.canEdit, issue == nil {
                         Section {
@@ -882,17 +891,13 @@ private struct AdministrationLibraryMovieMetadataView: View {
                         }
                     }
                     Section {
-                        ForEach(original.providers) { provider in
-                            Toggle(provider.name, isOn: Binding(
-                                get: { selection[provider.id] ?? original.isEnabled(provider.id) },
-                                set: { selection[provider.id] = $0 }
-                            ))
-                            .accessibilityIdentifier("admin.library.metadataFetchers.\(provider.name)")
+                        ForEach(providers) { provider in
+                            providerRow(provider, in: original)
                         }
                     }
                     .disabled(!original.canEdit || saving != nil || issue != nil)
 
-                    if !edits.isEmpty {
+                    if hasEdits {
                         Button("Discard Changes", role: .destructive) { present(original) }
                             .accessibilityIdentifier("admin.library.metadataFetchers.discard")
                             .disabled(saving != nil || issue != nil)
@@ -908,7 +913,7 @@ private struct AdministrationLibraryMovieMetadataView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save", action: save)
                         .accessibilityIdentifier("admin.library.metadataFetchers.save")
-                        .disabled(original?.canEdit != true || saving != nil || issue != nil || edits.isEmpty)
+                        .disabled(original?.canEdit != true || saving != nil || issue != nil || !hasEdits)
                 }
             }
         }
@@ -916,8 +921,40 @@ private struct AdministrationLibraryMovieMetadataView: View {
         .onDisappear { saving?.cancel() }
     }
 
+    private func providerRow(_ provider: AdministrationMovieMetadataProvider, in settings: AdministrationMovieMetadataSettings) -> some View {
+        let identifier = "admin.library.metadataFetchers.\(provider.name)"
+        return HStack {
+            Toggle(provider.name, isOn: Binding(
+                get: { selection[provider.id] ?? settings.isEnabled(provider.id) },
+                set: { selection[provider.id] = $0 }
+            ))
+            .accessibilityIdentifier(identifier)
+
+            if settings.canReorder {
+                Button("Move Up", systemImage: "arrow.up") { move(provider.id, by: -1) }
+                    .disabled(providers.first?.id == provider.id)
+                    .accessibilityHint(Text(verbatim: provider.name))
+                    .accessibilityIdentifier("\(identifier).moveUp")
+                Button("Move Down", systemImage: "arrow.down") { move(provider.id, by: 1) }
+                    .disabled(providers.last?.id == provider.id)
+                    .accessibilityHint(Text(verbatim: provider.name))
+                    .accessibilityIdentifier("\(identifier).moveDown")
+            }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+    }
+
+    private func move(_ id: Data, by offset: Int) {
+        guard let index = providers.firstIndex(where: { $0.id == id }),
+              providers.indices.contains(index + offset) else { return }
+        providers.swapAt(index, index + offset)
+        saved = false
+    }
+
     private func present(_ settings: AdministrationMovieMetadataSettings) {
         original = settings
+        providers = settings.providers
         selection = [:]
         saved = false
     }
@@ -942,12 +979,13 @@ private struct AdministrationLibraryMovieMetadataView: View {
 
     private func save() {
         let changes = edits
-        guard let original, isCurrent(), saving == nil, issue == nil, !changes.isEmpty else { return }
+        let priority = requestedOrder
+        guard let original, isCurrent(), saving == nil, issue == nil, !changes.isEmpty || priority != nil else { return }
         saved = false
         saving = Task {
             defer { saving = nil }
             do {
-                let confirmed = try await client.saveLibraryMovieMetadata(changes, from: original, isCurrent: isCurrent)
+                let confirmed = try await client.saveLibraryMovieMetadata(changes, order: priority, from: original, isCurrent: isCurrent)
                 guard !Task.isCancelled, isCurrent() else { return }
                 present(confirmed)
                 updated(confirmed.library)
