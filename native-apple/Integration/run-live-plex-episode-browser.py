@@ -378,6 +378,31 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
                     (self.server.capped_artifacts / f"episode-{item}-first.ts").write_bytes(body)
                 self.record("encoder-first-segment", item, session)
 
+    def capped_mixed_catalog_snapshot(self, path, body):
+        old, picked = self.server.episode_tracks["episodes"]
+        if path == f"/library/metadata/{picked['id']}":
+            with self.server.lock:
+                old_stopped = any(row["event"] == "stopped" and row["item"] == old["id"] for row in self.server.events)
+            if old_stopped:
+                self.record("picked-fresh-rendition-read", picked["id"])
+                return body
+            stale_event = "picked-stale-original-confirmed"
+        elif path == f"/library/metadata/{picked['season']}/children":
+            stale_event = "picked-stale-original-listed"
+        else:
+            return body
+        data = json.loads(body)
+        episode, = [row for row in data["MediaContainer"]["Metadata"] if str(row["ratingKey"]) == picked["id"]]
+        rendition, = episode["Media"]
+        parts = rendition["Part"]
+        if (str(rendition["id"]) != picked["rendition"]
+                or [str(part["id"]) for part in parts] != [file["part"] for file in picked["splitParts"]]):
+            raise ValueError("The stock picker listing did not contain the exact mixed split rendition.")
+        changed = parts[-1]
+        changed["key"] = changed["key"].rsplit("/", 1)[0] + "/stale-original.mp4"
+        self.record(stale_event, picked["id"], position=str(changed["id"]))
+        return json.dumps(data).encode()
+
     def forward(self):
         route = urlsplit(self.path)
         query = parse_qs(route.query)
@@ -435,6 +460,11 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
             response = error
         with contextlib.closing(response):
             body = response.read() if self.command != "HEAD" else b""
+            changed_body = False
+            if self.server.stale_capped_mixed_original and response.code == 200 and self.command == "GET":
+                snapshot = self.capped_mixed_catalog_snapshot(route.path, body)
+                changed_body = snapshot is not body
+                body = snapshot
             if capped:
                 action, episode, session = capped
                 if ((self.server.manual_capped_split or self.server.capped_mixed) and action == "playlist" and episode
@@ -470,7 +500,9 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
                             self.record(kind, successor["id"], position=str(expected_audio))
             self.send_response(response.code)
             for field in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
-                if response.headers.get(field):
+                if changed_body and field == "Content-Length":
+                    self.send_header(field, str(len(body)))
+                elif response.headers.get(field):
                     self.send_header(field, response.headers[field])
             self.end_headers()
             if self.command != "HEAD":
@@ -692,6 +724,8 @@ def main():
                         help="Generate a mixed single-file and split-file Direct Play episode pair.")
     parser.add_argument("--capped-mixed-episodes", choices=("split-first", "single-first"),
                         help="Generate a mixed single-file and split-file pair with separate verified capped encoders.")
+    parser.add_argument("--stale-capped-mixed-original", action="store_true",
+                        help="Confirm an old second file before Stop, then serve fresh stock playback metadata.")
     parser.add_argument("--align-split-caption-end", action="store_true",
                         help="End the split episodes' MOV_TEXT cues within each original's audio and video duration.")
     parser.add_argument("--split-caption-replacement", action="store_true",
@@ -726,6 +760,8 @@ def main():
     if (args.direct_split_episodes or args.direct_mixed_episodes) and (not args.next_up or args.next_up_capped
             or args.next_up_subtitle_default or args.next_up_subtitles or args.next_up_embedded or args.next_up_audio):
         parser.error("Direct split and mixed episodes require an uncapped Next Up fixture")
+    if args.stale_capped_mixed_original and args.capped_mixed_episodes != "single-first":
+        parser.error("--stale-capped-mixed-original requires the capped single-first fixture")
     if sum(bool(mode) for mode in (args.manual_capped_split_episodes, args.direct_split_episodes,
                                    args.direct_mixed_episodes, args.capped_mixed_episodes)) > 1:
         parser.error("Choose one split or mixed episode fixture")
@@ -970,6 +1006,7 @@ def main():
                 proxy.capped_artifacts = args.capped_artifacts
                 proxy.manual_capped_split = args.manual_capped_split_episodes
                 proxy.capped_mixed = bool(args.capped_mixed_episodes)
+                proxy.stale_capped_mixed_original = args.stale_capped_mixed_original
                 proxy.direct_split = args.direct_split_episodes or args.direct_mixed_episodes is not None
                 proxy.split_caption_replacement = args.split_caption_replacement
                 proxy.capped_audio_switch = args.capped_audio_switch

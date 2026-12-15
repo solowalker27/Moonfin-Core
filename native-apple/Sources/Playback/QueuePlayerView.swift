@@ -370,8 +370,9 @@ struct QueuePlayerView: View {
                 pickedEpisodeTracks = browser.permitsTrackCarry(to: picked) && !tracks.isEmpty ? (queue.playbackID, tracks) : nil
             case .capped(let bitrate, let tracks):
                 let file = browser.cappedPlexFile(for: picked, previousBitrate: bitrate)
+                let split = browser.cappedPlexSplitEpisode(for: picked, previousBitrate: bitrate)
                 guard queue.replaceSeason(with: requests, startingAt: choice.index, requiringCappedPlexFile: file,
-                                          carryingPlexTracks: tracks) else { return }
+                                          requiringCappedPlexSplit: split, carryingPlexTracks: tracks) else { return }
                 pickedEpisodeTracks = nil
             case .cappedSplit(let bitrate):
                 let split = browser.cappedPlexSplitEpisode(for: picked, previousBitrate: bitrate)
