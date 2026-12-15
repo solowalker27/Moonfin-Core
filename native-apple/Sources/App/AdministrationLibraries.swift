@@ -106,16 +106,24 @@ extension ServerAdministrationClient {
         try await validateEnvironmentPath(path, isFile: false, writable: writable, isCurrent: isCurrent)
     }
 
+    func validateJellyfinWritableFolder(_ path: String, isCurrent: @escaping CurrentScope = { true }) async throws {
+        guard providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
+        try requireLocalServerPath(path)
+        try await validateLibraryFolder(path, isCurrent: isCurrent)
+        // Jellyfin probes write access only when IsFile is omitted.
+        try await validateEnvironmentPath(path, isFile: nil, writable: true, isCurrent: isCurrent)
+    }
+
     func validateJellyfinServerFile(_ path: String, isCurrent: @escaping CurrentScope = { true }) async throws {
         guard providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
         try requireLocalServerPath(path)
         try await validateEnvironmentPath(path, isFile: true, writable: false, isCurrent: isCurrent)
     }
 
-    private func validateEnvironmentPath(_ path: String, isFile: Bool, writable: Bool, isCurrent: CurrentScope?) async throws {
-        let body = try JSONSerialization.data(withJSONObject: [
-            isEmby ? "ValidateWriteable" : "ValidateWritable": writable, "Path": path, "IsFile": isFile
-        ])
+    private func validateEnvironmentPath(_ path: String, isFile: Bool?, writable: Bool, isCurrent: CurrentScope?) async throws {
+        var values: [String: Any] = [isEmby ? "ValidateWriteable" : "ValidateWritable": writable, "Path": path]
+        if let isFile { values["IsFile"] = isFile }
+        let body = try JSONSerialization.data(withJSONObject: values)
         _ = try await administrationRequest(path: ["Environment", "ValidatePath"], method: "POST", body: body, isCurrent: isCurrent)
     }
 

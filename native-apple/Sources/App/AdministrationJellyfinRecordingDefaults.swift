@@ -1,13 +1,26 @@
 import Foundation
 import SwiftUI
 
-enum AdministrationJellyfinRecordingField: String, CaseIterable, Sendable {
+enum AdministrationJellyfinRecordingField: String, CaseIterable, Identifiable, Sendable {
     case guideDays = "GuideDays"
     case wakeServer = "WakeServer"
     case prePadding = "PrePaddingSeconds"
     case postPadding = "PostPaddingSeconds"
+    case recordingPath = "RecordingPath"
+    case movieRecordingPath = "MovieRecordingPath"
+    case seriesRecordingPath = "SeriesRecordingPath"
 
     static let guideDaysRange = 1...14
+    static let directoryFields: [Self] = [.recordingPath, .movieRecordingPath, .seriesRecordingPath]
+    var id: Self { self }
+
+    fileprivate var directoryTitle: LocalizedStringResource {
+        switch self {
+        case .movieRecordingPath: LocalizedStringResource("Movie recording path")
+        case .seriesRecordingPath: LocalizedStringResource("Series recording path")
+        default: LocalizedStringResource("Default recording path")
+        }
+    }
 
     fileprivate func accepts(_ edit: AdministrationConfigurationEdit) -> Bool {
         switch (self, edit) {
@@ -17,6 +30,8 @@ enum AdministrationJellyfinRecordingField: String, CaseIterable, Sendable {
             Self.guideDaysRange.contains(days)
         case (.prePadding, .integer(let seconds)), (.postPadding, .integer(let seconds)):
             (0...Int(Int32.max)).contains(seconds)
+        case (.recordingPath, .string), (.movieRecordingPath, .string), (.seriesRecordingPath, .string):
+            true
         default:
             false
         }
@@ -42,6 +57,10 @@ struct AdministrationJellyfinRecordingConfiguration: Sendable {
         value(field) ?? 0
     }
 
+    func directory(_ field: AdministrationJellyfinRecordingField) -> String {
+        value(field) ?? ""
+    }
+
     private func value<T: Decodable>(_ field: AdministrationJellyfinRecordingField) -> T? {
         guard let fragment = baseline[field] else { return nil }
         return try? JSONDecoder().decode(T.self, from: fragment)
@@ -59,12 +78,14 @@ struct AdministrationJellyfinRecordingDraft {
     var wakeServer: Bool
     var prePaddingMinutes: String
     var postPaddingMinutes: String
+    var directories: [AdministrationJellyfinRecordingField: String]
 
     init(configuration: AdministrationJellyfinRecordingConfiguration? = nil, locale: Locale = .current) {
         guideDays = configuration?.guideDays
         wakeServer = configuration?.wakeServer ?? false
         prePaddingMinutes = Self.displayMinutes(configuration?.paddingSeconds(.prePadding) ?? 0, locale: locale)
         postPaddingMinutes = Self.displayMinutes(configuration?.paddingSeconds(.postPadding) ?? 0, locale: locale)
+        directories = Dictionary(uniqueKeysWithValues: Field.directoryFields.map { ($0, configuration?.directory($0) ?? "") })
     }
 
     func edits(from configuration: AdministrationJellyfinRecordingConfiguration, locale: Locale = .current)
@@ -83,6 +104,13 @@ struct AdministrationJellyfinRecordingDraft {
                 throw AdministrationJellyfinRecordingInputError.invalidMinutes
             }
             if seconds != previous { changes[field] = .integer(seconds) }
+        }
+        for field in Field.directoryFields {
+            let previous = configuration.directory(field)
+            let proposed = directories[field, default: ""]
+            guard proposed != previous else { continue }
+            let path = proposed.trimmingCharacters(in: .whitespacesAndNewlines)
+            if path != previous { changes[field] = .string(path) }
         }
         return changes
     }
@@ -127,6 +155,11 @@ extension ServerAdministrationClient {
         guard edits.allSatisfy({ $0.key.accepts($0.value) }),
               edits[.wakeServer] == nil || previous.wakeServer != nil else { throw AdministrationConfigurationError.unsupported }
         guard !edits.isEmpty else { return previous }
+        for field in AdministrationJellyfinRecordingField.directoryFields {
+            if case .string(let path)? = edits[field], !path.isEmpty {
+                try await validateJellyfinWritableFolder(path, isCurrent: isCurrent)
+            }
+        }
         var values = try await readAdministrationConfiguration(Self.jellyfinRecordingDefaultsPath, isCurrent: isCurrent)
         if edits[.wakeServer] != nil {
             let current = try AdministrationJellyfinRecordingConfiguration(accountID: currentAccountID, values: values)
@@ -167,6 +200,7 @@ struct AdministrationJellyfinRecordingDefaultsView: View {
     @State private var revision = 0
     @State private var saving: Task<Void, Never>?
     @State private var saved = false
+    @State private var browsingFolder: Field?
 
     private var edits: [Field: AdministrationConfigurationEdit]? {
         guard let original else { return nil }
@@ -196,6 +230,8 @@ struct AdministrationJellyfinRecordingDefaultsView: View {
                     if saved && edits?.isEmpty == true {
                         Label("Recording Settings Saved", systemImage: "checkmark.circle")
                     }
+                    directories
+                        .disabled(saving != nil || issue == .changed)
                 } else if issue == nil {
                     ProgressView("Loading Settings…")
                 }
@@ -211,6 +247,17 @@ struct AdministrationJellyfinRecordingDefaultsView: View {
                     Button("Save", action: save)
                         .disabled(!canSave)
                         .accessibilityIdentifier("admin.livetv.recordingDefaults.save")
+                }
+            }
+        }
+        .sheet(item: $browsingFolder) { field in
+            if isCurrent() {
+                let path = draft.directories[field, default: ""]
+                AdministrationServerPathPicker(client: client, path: path.isEmpty ? nil : path,
+                                               selection: .jellyfinWritableFolder, isCurrent: isCurrent) { selected in
+                    guard browsingFolder == field, isCurrent() else { return }
+                    draft.directories[field] = selected
+                    browsingFolder = nil
                 }
             }
         }
@@ -266,6 +313,39 @@ struct AdministrationJellyfinRecordingDefaultsView: View {
             }
         } label: {
             Text(title)
+        }
+    }
+
+    private var directories: some View {
+        Section {
+            ForEach(Field.directoryFields) { field in
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(field.directoryTitle).font(.subheadline)
+                        TextField(text: Binding(get: { draft.directories[field, default: ""] },
+                                                set: { draft.directories[field] = $0 })) {
+                            Text("Default")
+                        }
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityLabel(Text(field.directoryTitle))
+                        .accessibilityIdentifier("admin.livetv.recordingDefaults.field.\(field.rawValue)")
+                    }
+                    Button {
+                        guard isCurrent() else { return }
+                        browsingFolder = field
+                    } label: {
+                        Label { Text("Browse \(Text(field.directoryTitle))") } icon: { Image(systemName: "folder") }
+                            .labelStyle(.iconOnly)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("admin.livetv.recordingDefaults.browse.\(field.rawValue)")
+                }
+            }
+        } header: {
+            Text("Recording paths")
+        } footer: {
+            Text("Where recordings are saved. If empty, the server's program data folder is used.")
         }
     }
 

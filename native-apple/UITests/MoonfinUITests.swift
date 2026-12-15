@@ -2691,6 +2691,157 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinRecordingFoldersRequireARealWritableDirectoryAndExplicitSave() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_RECORDING_FOLDERS_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable recording folders fixture.")
+        }
+        struct FolderReceipt: Decodable {
+            struct Validation: Decodable, Equatable {
+                let path: String
+                let phase: String
+            }
+
+            struct Saved: Decodable {
+                struct Future: Decodable { let revision: Int }
+                let recording: String
+                let movie: String
+                let series: String
+                let guideDays: Int
+                let future: Future
+
+                enum CodingKeys: String, CodingKey {
+                    case recording = "RecordingPath", movie = "MovieRecordingPath", series = "SeriesRecordingPath"
+                    case guideDays = "GuideDays", future = "Future"
+                }
+            }
+
+            let reads: Int
+            let browse: [String]
+            let validations: [Validation]
+            let posts: [Saved]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("recording-folders-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> FolderReceipt {
+            try JSONDecoder().decode(FolderReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let route = app.buttons["admin.livetv.recordingDefaults.open"].firstMatch
+        for _ in 0..<5 where !route.exists || !route.isHittable { app.swipeUp() }
+        tap(route, in: app)
+        XCTAssertTrue(app.navigationBars["Recording Settings"].waitForExistence(timeout: 10))
+        let browseRecording = app.buttons["admin.livetv.recordingDefaults.browse.RecordingPath"].firstMatch
+        for _ in 0..<2 where !browseRecording.exists { app.swipeUp() }
+        guard browseRecording.waitForExistence(timeout: 10) else {
+            return XCTFail("Recording Settings should browse and save the Jellyfin output directories.")
+        }
+
+        let current = "/recordings"
+        let writable = current + "/daily + archive"
+        let readOnly = current + "/read-only"
+        let file = current + "/movie.mkv"
+        let peer = "/movies/current"
+        let peerChoice = peer + "/selected"
+        let output = app.textFields["admin.livetv.recordingDefaults.field.RecordingPath"].firstMatch
+        let movie = app.textFields["admin.livetv.recordingDefaults.field.MovieRecordingPath"].firstMatch
+        let series = app.textFields["admin.livetv.recordingDefaults.field.SeriesRecordingPath"].firstMatch
+        let save = app.buttons["admin.livetv.recordingDefaults.save"].firstMatch
+        let picker = app.navigationBars["Server Folder"].firstMatch
+        let useFolder = app.buttons["Use This Folder"].firstMatch
+        let chooseTyped = app.buttons["Add This Path"].firstMatch
+        let cancel = app.buttons["admin.server-path.cancel"].firstMatch
+        XCTAssertEqual(output.value as? String, current)
+        XCTAssertEqual(movie.value as? String, "/movies")
+        XCTAssertEqual(series.value as? String, "/series")
+        XCTAssertFalse(save.isEnabled)
+
+        tap(browseRecording, in: app)
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        let readOnlyRow = app.buttons["admin.server-path.entry.\(readOnly)"].firstMatch
+        tap(readOnlyRow, in: app)
+        XCTAssertTrue(app.staticTexts[readOnly].waitForExistence(timeout: 10))
+        tap(useFolder, in: app)
+        XCTAssertTrue(app.staticTexts["The server returned HTTP 500."].waitForExistence(timeout: 10))
+        let typed = app.textFields["Server Folder Path"].firstMatch
+        for _ in 0..<4 where !typed.exists || !typed.isHittable { app.swipeDown() }
+        XCTAssertEqual(typed.value as? String, current)
+        typed.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+        typed.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+        typed.typeText(file)
+        XCTAssertEqual(typed.value as? String, file)
+        tap(chooseTyped, in: app)
+        XCTAssertTrue(app.staticTexts["The server couldn’t find the requested item or endpoint."].waitForExistence(timeout: 10))
+        tap(cancel, in: app)
+        XCTAssertTrue(output.waitForExistence(timeout: 10))
+        XCTAssertEqual(output.value as? String, current)
+        XCTAssertFalse(save.isEnabled)
+        let rejected = try await state()
+        XCTAssertEqual(rejected.validations, [.init(path: readOnly, phase: "directory"),
+                                               .init(path: readOnly, phase: "writable"),
+                                               .init(path: file, phase: "directory")])
+        XCTAssertTrue(rejected.posts.isEmpty)
+
+        tap(browseRecording, in: app)
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        tap(app.buttons["admin.server-path.entry.\(writable)"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts[writable].waitForExistence(timeout: 10))
+        tap(useFolder, in: app)
+        XCTAssertTrue(output.waitForExistence(timeout: 10))
+        XCTAssertEqual(output.value as? String, writable)
+        XCTAssertTrue(save.isEnabled)
+        let staged = try await state()
+        let selectedValidations: [FolderReceipt.Validation] = [.init(path: writable, phase: "directory"),
+                                                               .init(path: writable, phase: "writable")]
+        XCTAssertEqual(staged.validations, rejected.validations + selectedValidations)
+        XCTAssertTrue(staged.posts.isEmpty)
+        _ = try await request("concurrent")
+        tap(save, in: app)
+        for _ in 0..<3 where !app.staticTexts["Recording Settings Saved"].exists { app.swipeDown() }
+        XCTAssertTrue(app.staticTexts["Recording Settings Saved"].waitForExistence(timeout: 10))
+        let saved = try await state()
+        XCTAssertEqual(saved.validations, staged.validations + selectedValidations)
+        XCTAssertEqual(saved.posts.count, 1)
+        let payload = try XCTUnwrap(saved.posts.first)
+        XCTAssertEqual(payload.recording, writable)
+        XCTAssertEqual(payload.movie, peer)
+        XCTAssertEqual(payload.series, "/series")
+        XCTAssertEqual(payload.guideDays, 6)
+        XCTAssertEqual(payload.future.revision, 2)
+
+        let browseMovie = app.buttons["admin.livetv.recordingDefaults.browse.MovieRecordingPath"].firstMatch
+        tap(browseMovie, in: app)
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        tap(app.buttons["admin.server-path.entry.\(peerChoice)"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts[peerChoice].waitForExistence(timeout: 10))
+        tap(useFolder, in: app)
+        XCTAssertTrue(movie.waitForExistence(timeout: 10))
+        XCTAssertEqual(movie.value as? String, peerChoice)
+        let beforeRevocation = try await state()
+        _ = try await request("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.reads, beforeRevocation.reads)
+        XCTAssertEqual(denied.validations, beforeRevocation.validations)
+        XCTAssertEqual(denied.posts.count, 1)
+        XCTAssertTrue(denied.rejected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinRecordingDefaultsSaveOnlyTheExactGuideAndFractionalPaddingEdits() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_RECORDING_DEFAULTS_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

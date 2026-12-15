@@ -362,6 +362,7 @@ struct AdministrationServerPathPicker: View {
     enum Selection {
         case folder(writable: Bool)
         case jellyfinFile
+        case jellyfinWritableFolder
 
         var selectsFile: Bool {
             if case .jellyfinFile = self { true } else { false }
@@ -539,6 +540,9 @@ struct AdministrationServerPathPicker: View {
                 switch selection {
                 case let .folder(writable):
                     try await client.validateLibraryFolder(path, writable: writable, isCurrent: isCurrent)
+                case .jellyfinWritableFolder:
+                    guard let isCurrent else { throw CancellationError() }
+                    try await client.validateJellyfinWritableFolder(path, isCurrent: isCurrent)
                 case .jellyfinFile:
                     guard let isCurrent else { throw CancellationError() }
                     try await client.validateJellyfinServerFile(path, isCurrent: isCurrent)

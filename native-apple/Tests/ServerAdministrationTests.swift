@@ -2037,6 +2037,127 @@ final class ServerAdministrationTests: XCTestCase {
         XCTAssertTrue(embyCalls.isEmpty)
     }
 
+    func testJellyfinRecordingFoldersMergeAllThreeDestinationsAndValidateOnlyNonemptyEdits() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let validate = "/media/Environment/ValidatePath"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            let calls = await trace.record(request)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"): return Self.adminPolicy
+            case ("GET", config):
+                if calls.filter({ $0 == "GET \(config)" }).count == 1 {
+                    return Data(#"{"MovieRecordingPath":"/old/movies","SeriesRecordingPath":"/old/series","PrePaddingSeconds":90}"#.utf8)
+                }
+                return Data(#"{"MovieRecordingPath":"/old/movies","SeriesRecordingPath":"/old/series","PrePaddingSeconds":150,"Future":{"revision":2},"ListingProviders":[{"Id":"peer"}]}"#.utf8)
+            case ("POST", validate):
+                let data = try XCTUnwrap(request.httpBody)
+                let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                let occurrence = calls.filter { $0 == "POST \(validate)" }.count
+                XCTAssertEqual(encoded["Path"] as? String, occurrence <= 2 ? "/new/all + live" : "/new/movies")
+                XCTAssertEqual(encoded["ValidateWritable"] as? Bool, occurrence.isMultiple(of: 2))
+                if occurrence.isMultiple(of: 2) {
+                    XCTAssertEqual(Set(encoded.keys), ["Path", "ValidateWritable"])
+                } else {
+                    XCTAssertEqual(encoded["IsFile"] as? Bool, false)
+                    XCTAssertEqual(Set(encoded.keys), ["Path", "ValidateWritable", "IsFile"])
+                }
+                return Data()
+            case ("POST", config):
+                let data = try XCTUnwrap(request.httpBody)
+                let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                XCTAssertEqual(encoded["RecordingPath"] as? String, "/new/all + live")
+                XCTAssertEqual(encoded["MovieRecordingPath"] as? String, "/new/movies")
+                XCTAssertEqual(encoded["SeriesRecordingPath"] as? String, "")
+                XCTAssertEqual(encoded["PrePaddingSeconds"] as? Int, 150)
+                XCTAssertEqual((encoded["Future"] as? [String: Int])?["revision"], 2)
+                XCTAssertEqual((encoded["ListingProviders"] as? [[String: String]])?.first?["Id"], "peer")
+                return Data()
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let original = try await client.jellyfinRecordingDefaults()
+        XCTAssertEqual(original.directory(.recordingPath), "")
+        XCTAssertEqual(original.directory(.movieRecordingPath), "/old/movies")
+        XCTAssertEqual(original.directory(.seriesRecordingPath), "/old/series")
+        var draft = AdministrationJellyfinRecordingDraft(configuration: original)
+        XCTAssertTrue(try draft.edits(from: original).isEmpty)
+        draft.directories[.recordingPath] = "/new/all + live"
+        draft.directories[.movieRecordingPath] = "/new/movies"
+        draft.directories[.seriesRecordingPath] = ""
+        let configuration = try await client.saveJellyfinRecordingDefaults(draft.edits(from: original), from: original)
+        XCTAssertEqual(configuration.directory(.recordingPath), "/new/all + live")
+        XCTAssertEqual(configuration.directory(.movieRecordingPath), "/new/movies")
+        XCTAssertEqual(configuration.directory(.seriesRecordingPath), "")
+        let calls = await trace.paths
+        XCTAssertEqual(calls, ["GET /media/Users/Me", "GET \(config)",
+                               "GET /media/Users/Me", "POST \(validate)", "GET /media/Users/Me", "POST \(validate)",
+                               "GET /media/Users/Me", "POST \(validate)", "GET /media/Users/Me", "POST \(validate)",
+                               "GET /media/Users/Me", "GET \(config)", "GET /media/Users/Me", "POST \(config)"])
+    }
+
+    func testJellyfinRecordingFolderValidationRejectsFilesReadOnlyFoldersAndRetiredAuthorization() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let validate = "/media/Environment/ValidatePath"
+        for (scenario, expectedStatus, validationCount) in [("file", 404, 1), ("read-only", 500, 2), ("revoked", 403, 1)] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if scenario == "revoked", calls.contains("POST \(validate)") {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", config):
+                    return Data(#"{"RecordingPath":"/previous"}"#.utf8)
+                case ("POST", validate):
+                    if scenario == "file" { throw MediaServerError.http(404) }
+                    if scenario == "read-only", calls.filter({ $0 == "POST \(validate)" }).count == 2 {
+                        throw MediaServerError.http(500)
+                    }
+                    return Data()
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let original = try await client.jellyfinRecordingDefaults()
+            do {
+                _ = try await client.saveJellyfinRecordingDefaults([.recordingPath: .string("/selected")], from: original)
+                XCTFail("The server must reject \(scenario) before a configuration write")
+            } catch MediaServerError.http(let status) {
+                XCTAssertEqual(status, expectedStatus)
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "POST \(validate)" }.count, validationCount)
+            XCTAssertEqual(calls.filter { $0 == "GET \(config)" }.count, 1)
+            XCTAssertFalse(calls.contains("POST \(config)"))
+        }
+
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            await trace.record(request)
+            throw MediaServerError.invalidResponse
+        }
+        do {
+            try await client.validateJellyfinWritableFolder("/selected", isCurrent: { false })
+            XCTFail("A retired profile must not validate a folder")
+        } catch is CancellationError {}
+        do {
+            try await client.validateJellyfinWritableFolder("https://public.invalid/selected")
+            XCTFail("A URL is not a server directory")
+        } catch AdministrationServerPathError.invalidLocalPath {}
+        let emby = makeClient(kind: .emby) { request in
+            await trace.record(request)
+            throw MediaServerError.invalidResponse
+        }
+        do {
+            try await emby.validateJellyfinWritableFolder("/selected")
+            XCTFail("Emby cannot use the Jellyfin write validation path")
+        } catch AdministrationConfigurationError.unsupported {}
+        let requests = await trace.paths
+        XCTAssertTrue(requests.isEmpty)
+    }
+
     func testJellyfinRecordingDefaultEditsMergeOnlyChangedExactValues() async throws {
         let route = "/media/System/Configuration/livetv"
         let trace = EncodingConfigurationTrace()
