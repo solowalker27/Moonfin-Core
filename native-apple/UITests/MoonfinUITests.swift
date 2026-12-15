@@ -3629,6 +3629,148 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyM3UStagesAndSavesOnlyTheSelectedTunerWithFreshAuthorization() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_EMBY_M3U_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Emby M3U fixture.")
+        }
+        struct TunerRow: Decodable {
+            struct ProviderData: Decodable { let revision: Int? }
+            let id: String?
+            let type: String
+            let friendlyName: String?
+            let source: String?
+            let userAgent: String?
+            let count: Int?
+            let favorites: Bool?
+            let hardware: Bool?
+            let share: Bool?
+            let providerData: ProviderData?
+            enum CodingKeys: String, CodingKey {
+                case id = "Id", type = "Type", friendlyName = "FriendlyName", source = "Url", userAgent = "UserAgent"
+                case count = "TunerCount", favorites = "ImportFavoritesOnly", hardware = "AllowHWTranscoding"
+                case share = "AllowStreamSharing", providerData = "ProviderData"
+            }
+        }
+        struct TunerReceipt: Decodable {
+            let posts: [TunerRow]
+            let tuners: [TunerRow]
+            let unexpected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("emby-m3u-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> TunerReceipt {
+            try JSONDecoder().decode(TunerReceipt.self, from: try await request("state"))
+        }
+        func replace(_ field: XCUIElement, with text: String, in app: XCUIApplication) {
+            tap(field, in: app)
+            if let current = field.value as? String, !current.isEmpty, current != field.placeholderValue {
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count))
+            }
+            field.typeText(text)
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(app.buttons["login.type"], in: app)
+        tap(app.buttons["Emby"].firstMatch, in: app)
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["admin.emby.livetv.tuners"].firstMatch, in: app)
+        let inventory = app.navigationBars["Tuner Devices"].firstMatch
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        tap(app.buttons["admin.emby.livetv.tuners.types"].firstMatch, in: app)
+        let types = app.navigationBars["Available Tuner Types"].firstMatch
+        XCTAssertTrue(types.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["M3U"].waitForExistence(timeout: 10))
+        let add = app.buttons["admin.emby.livetv.tuner.m3u.add"].firstMatch
+        guard add.waitForExistence(timeout: 10) else {
+            return XCTFail("An authorized Emby administrator should be able to open the server-advertised M3U editor.")
+        }
+        let source = app.textFields["admin.emby.livetv.tuner.m3u.Url"].firstMatch
+        let name = app.textFields["admin.emby.livetv.tuner.m3u.FriendlyName"].firstMatch
+        let agent = app.textFields["admin.emby.livetv.tuner.m3u.UserAgent"].firstMatch
+        let count = app.textFields["admin.emby.livetv.tuner.m3u.TunerCount"].firstMatch
+        let favorites = app.switches["admin.emby.livetv.tuner.m3u.ImportFavoritesOnly"].firstMatch
+        let hardware = app.switches["admin.emby.livetv.tuner.m3u.AllowHWTranscoding"].firstMatch
+        let save = app.buttons["admin.emby.livetv.tuner.m3u.save"].firstMatch
+
+        tap(add, in: app)
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        XCTAssertFalse(save.isEnabled)
+        replace(source, with: "/fixture/canceled.m3u", in: app)
+        tap(app.buttons["admin.emby.livetv.tuner.m3u.cancel"].firstMatch, in: app)
+        XCTAssertTrue(types.waitForExistence(timeout: 10))
+        let canceled = try await state()
+        XCTAssertTrue(canceled.posts.isEmpty)
+
+        tap(add, in: app)
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        for field in [favorites, hardware] {
+            for _ in 0..<3 where !field.isHittable { app.swipeUp() }
+            XCTAssertTrue(field.waitForExistence(timeout: 10) && field.isHittable)
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+            XCTAssertEqual(field.value as? String, "1")
+        }
+        replace(source, with: "/fixture/new.m3u", in: app)
+        replace(name, with: "Created Emby playlist", in: app)
+        replace(agent, with: "Moonfin fixture agent", in: app)
+        replace(count, with: "3", in: app)
+        XCTAssertFalse(app.textFields["admin.livetv.tuner.field.FallbackMaxStreamingBitrate"].exists)
+        let staged = try await state()
+        XCTAssertTrue(staged.posts.isEmpty)
+        tap(save, in: app)
+        XCTAssertTrue(types.waitForExistence(timeout: 10))
+        let created = try await state()
+        XCTAssertEqual(created.posts.count, 1)
+        let posted = try XCTUnwrap(created.posts.first)
+        XCTAssertNil(posted.id)
+        XCTAssertEqual(posted.friendlyName, "Created Emby playlist")
+        XCTAssertEqual(posted.source, "/fixture/new.m3u")
+        XCTAssertEqual(posted.userAgent, "Moonfin fixture agent")
+        XCTAssertEqual(posted.count, 3)
+        XCTAssertEqual(posted.favorites, true)
+        XCTAssertEqual(posted.hardware, true)
+        XCTAssertTrue(created.tuners.contains { $0.id == "added-playlist" })
+
+        tap(types.buttons["BackButton"].firstMatch, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        let edit = app.buttons["admin.emby.livetv.tuner.m3u.edit.existing-playlist"].firstMatch
+        tap(edit, in: app)
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        XCTAssertEqual(name.value as? String, "Existing Emby playlist")
+        _ = try await request("concurrent")
+        replace(name, with: "Renamed Emby playlist", in: app)
+        tap(save, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        let updated = try await state()
+        XCTAssertEqual(updated.posts.count, 2)
+        XCTAssertEqual(updated.posts.last?.id, "existing-playlist")
+        XCTAssertEqual(updated.posts.last?.friendlyName, "Renamed Emby playlist")
+        XCTAssertEqual(updated.posts.last?.providerData?.revision, 2)
+        XCTAssertEqual(updated.posts.last?.share, false)
+        XCTAssertEqual(updated.tuners.first { $0.id == "preserved-network" }?.friendlyName, "Preserved network tuner")
+
+        tap(edit, in: app)
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        replace(name, with: "Denied change", in: app)
+        _ = try await request("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.posts.count, updated.posts.count)
+        XCTAssertTrue(denied.unexpected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinTunerAdministrationCreatesAndEditsOnlyAdvertisedM3U() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_TUNER_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

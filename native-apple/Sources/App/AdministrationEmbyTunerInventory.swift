@@ -5,10 +5,14 @@ struct AdministrationEmbyConfiguredTuner: Sendable {
     let type: String
     let friendlyName: String
     let displaySource: String
+    let accountID: String
 
-    fileprivate init?(values: [String: Any]) {
+    var isM3U: Bool { type == "m3u" }
+
+    init?(values: [String: Any], accountID: String) {
         guard let id = values["Id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         self.id = id
+        self.accountID = accountID
         type = values["Type"] as? String ?? ""
         friendlyName = (values["FriendlyName"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         displaySource = administrationLiveTVDisplayLocation(
@@ -24,6 +28,12 @@ struct AdministrationEmbyTunerType: Identifiable, Sendable {
 
 extension ServerAdministrationClient {
     func embyTunerInventory(isCurrent: @escaping CurrentScope = { true }) async throws -> [AdministrationEmbyConfiguredTuner] {
+        try await embyTunerDocuments(isCurrent: isCurrent).compactMap {
+            AdministrationEmbyConfiguredTuner(values: $0, accountID: currentAccountID)
+        }
+    }
+
+    func embyTunerDocuments(isCurrent: @escaping CurrentScope) async throws -> [[String: Any]] {
         guard providerKind == .emby else { throw AdministrationConfigurationError.unsupported }
         let data = try await administrationRequest(path: ["System", "Configuration", "livetv"], isCurrent: isCurrent,
                                                    cacheControl: "no-store")
@@ -32,10 +42,7 @@ extension ServerAdministrationClient {
         }
         guard let hosts = document["TunerHosts"], !(hosts is NSNull) else { return [] }
         guard let rows = hosts as? [Any] else { throw MediaServerError.invalidResponse }
-        return rows.compactMap { row in
-            guard let values = row as? [String: Any] else { return nil }
-            return AdministrationEmbyConfiguredTuner(values: values)
-        }
+        return rows.compactMap { $0 as? [String: Any] }
     }
 
     func embyAdvertisedTunerTypes(isCurrent: @escaping CurrentScope = { true }) async throws -> [AdministrationEmbyTunerType] {
@@ -86,7 +93,18 @@ struct AdministrationEmbyTunerInventoryView: View {
                             Text("No tuner hosts configured").foregroundStyle(.secondary)
                         }
                         ForEach(Array(tuners.enumerated()), id: \.offset) { _, tuner in
-                            tunerRow(tuner)
+                            if tuner.isM3U {
+                                NavigationLink {
+                                    AdministrationEmbyM3UTunerEditor(client: client, original: tuner, isCurrent: { isCurrent() }) {
+                                        revision += 1
+                                    }
+                                } label: {
+                                    tunerRow(tuner)
+                                }
+                                .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.edit.\(tuner.id)")
+                            } else {
+                                tunerRow(tuner)
+                            }
                         }
                     }
                     Section {
@@ -176,6 +194,14 @@ private struct AdministrationEmbyTunerTypesView: View {
                         } label: {
                             Text(verbatim: type.name)
                         }
+                    }
+                    if types.contains(where: { $0.id == "m3u" }) {
+                        NavigationLink {
+                            AdministrationEmbyM3UTunerEditor(client: client, original: nil, isCurrent: { isCurrent() }) {}
+                        } label: {
+                            Label("Add M3U Tuner", systemImage: "plus")
+                        }
+                        .accessibilityIdentifier("admin.emby.livetv.tuner.m3u.add")
                     }
                 case .denied:
                     Label("Administrator Access Required", systemImage: "lock")
