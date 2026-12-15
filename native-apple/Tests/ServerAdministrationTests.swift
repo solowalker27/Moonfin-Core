@@ -1876,6 +1876,139 @@ final class ServerAdministrationTests: XCTestCase {
         XCTAssertTrue(embyCalls.isEmpty)
     }
 
+    func testJellyfinSchedulesDirectCountriesUseTheExactScopedRegionalCatalogue() async throws {
+        let countries = "/media/LiveTv/ListingProviders/SchedulesDirect/Countries"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            await trace.record(request)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"):
+                return Self.adminPolicy
+            case ("GET", countries):
+                XCTAssertNil(URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                return Data(#"""
+                {"NorthAmerica":[{"shortName":"USA","fullName":"United States"},{"shortName":"CAN","fullName":"Canada"},
+                                 {"shortName":"CAN","fullName":"Canada"},{"shortName":"!!!!","fullName":"Invalid code"}],
+                 "LatinAmerica":[{"shortName":"MEX","fullName":"Mexico"},{"shortName":"ABC","fullName":""}],
+                 "ZZZ":[{"shortName":"ZZZ","fullName":"Test region"}],"InvalidRegion":{"shortName":"BAD","fullName":"Invalid region"}}
+                """#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let available = try await client.jellyfinSchedulesDirectCountries()
+        XCTAssertEqual(available.map(\.id), ["CAN", "MEX", "USA"])
+        XCTAssertEqual(available.map(\.name), ["Canada", "Mexico", "United States"])
+        let calls = await trace.paths
+        XCTAssertEqual(calls, ["GET /media/Users/Me", "GET \(countries)"])
+    }
+
+    func testJellyfinSchedulesDirectLineupsReadTheExactSavedProviderWithoutSendingItsCredentials() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let lineups = "/media/LiveTv/ListingProviders/Lineups"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            await trace.record(request)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/Me"):
+                return Self.adminPolicy
+            case ("GET", config):
+                return Data(#"""
+                {"TunerHosts":[],"ListingProviders":[
+                    {"Id":"sd one+live","Type":"SchedulesDirect","Username":"login-sentinel","Password":"password-sentinel",
+                     "Country":"CAN","ZipCode":" M5V 2T6 ","ListingsId":"CAN-OTA-1"},
+                    {"Id":"sd-peer","Type":"SchedulesDirect","Country":"USA","ZipCode":"90210","ListingsId":"USA-other"}
+                ]}
+                """#.utf8)
+            case ("GET", lineups):
+                XCTAssertEqual(URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems,
+                               [URLQueryItem(name: "Id", value: "sd one+live"),
+                                URLQueryItem(name: "Location", value: "M5V 2T6"), URLQueryItem(name: "Country", value: "CAN")])
+                XCTAssertNil(request.httpBody)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                return Data(#"""
+                [{"Id":"CAN-OTA-1","Name":"Toronto Antenna"},{"Id":"CAN-CABLE-2","Name":"Toronto Cable"},
+                 {"Id":"CAN-CABLE-2","Name":"Duplicate"},{"Id":"CAN-FALLBACK","Name":""},{"Name":"Missing identity"}]
+                """#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let inventory = try await client.jellyfinGuideDataInventory()
+        let provider = try XCTUnwrap(inventory.providers.first)
+        let found = try await client.jellyfinSchedulesDirectLineups(for: provider)
+        XCTAssertEqual(found.settings.country, "CAN")
+        XCTAssertEqual(found.settings.postalCode, "M5V 2T6")
+        XCTAssertEqual(found.settings.listingsID, "CAN-OTA-1")
+        XCTAssertTrue(found.settings.hasStoredLogin)
+        XCTAssertEqual(found.options?.map(\.id), ["CAN-OTA-1", "CAN-CABLE-2", "CAN-FALLBACK"])
+        XCTAssertEqual(found.options?.map(\.name), ["Toronto Antenna", "Toronto Cable", "CAN-FALLBACK"])
+        let calls = await trace.paths
+        XCTAssertEqual(calls, ["GET /media/Users/Me", "GET \(config)", "GET /media/Users/Me", "GET \(config)",
+                               "GET /media/Users/Me", "GET \(lineups)"])
+    }
+
+    func testJellyfinSchedulesDirectRefusesRetiredRevokedReplacedAndAmbiguousProviderReads() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let lineups = "/media/LiveTv/ListingProviders/Lineups"
+        let original = #"{"Id":"sd-choice","Type":"SchedulesDirect","Country":"USA","ZipCode":"90210","Username":"fixture","Password":"fixture"}"#
+        for scenario in ["revoked", "retired", "replaced", "case collision", "different casing", "no login", "invalid postal"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if scenario == "revoked", calls.contains("GET \(config)") {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", config):
+                    var provider = original
+                    if calls.filter({ $0 == "GET \(config)" }).count > 1 {
+                        switch scenario {
+                        case "replaced": provider = original.replacingOccurrences(of: "SchedulesDirect", with: "xmltv")
+                        case "different casing": provider = original.replacingOccurrences(of: "sd-choice", with: "SD-CHOICE")
+                        case "case collision": provider = original + "," + original.replacingOccurrences(of: "sd-choice", with: "SD-CHOICE")
+                        case "no login": provider = original.replacingOccurrences(of: #""Password":"fixture""#, with: #""Password":"""#)
+                        case "invalid postal": provider = original.replacingOccurrences(of: "90210", with: "invalid/location")
+                        default: break
+                        }
+                    }
+                    return Data("{\"ListingProviders\":[\(provider)],\"TunerHosts\":[]}".utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let inventory = try await client.jellyfinGuideDataInventory()
+            let provider = try XCTUnwrap(inventory.providers.first)
+            do {
+                let result = try await client.jellyfinSchedulesDirectLineups(for: provider, isCurrent: { scenario != "retired" })
+                XCTAssertTrue(["no login", "invalid postal"].contains(scenario))
+                XCTAssertNil(result.options)
+                if scenario == "no login" { XCTAssertFalse(result.settings.hasStoredLogin) }
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["replaced", "case collision", "different casing"].contains(scenario))
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains("GET \(lineups)"))
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") })
+        }
+
+        let trace = EncodingConfigurationTrace()
+        let emby = makeClient(kind: .emby) { request in
+            await trace.record(request)
+            throw MediaServerError.invalidResponse
+        }
+        do {
+            _ = try await emby.jellyfinSchedulesDirectCountries()
+            XCTFail("An Emby provider must use its separately supported guide catalogue")
+        } catch AdministrationConfigurationError.unsupported {}
+        let calls = await trace.paths
+        XCTAssertTrue(calls.isEmpty)
+    }
+
     func testJellyfinXMLTVRemovalTargetsTheExactProviderAndReadsBackTheRemainingPeer() async throws {
         let config = "/media/System/Configuration/livetv"
         let providers = "/media/LiveTv/ListingProviders"

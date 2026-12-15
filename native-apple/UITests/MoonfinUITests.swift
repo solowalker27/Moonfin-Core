@@ -2232,6 +2232,93 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinSchedulesDirectShowsCountriesAndReadsOnlyTheSavedProviderLineups() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_SCHEDULES_DIRECT_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Schedules Direct read fixture.")
+        }
+        struct SchedulesReceipt: Decodable {
+            let guideReads: Int
+            let countries: Int
+            let lineups: [[String: [String]]]
+            let rejected: [String]
+            let posts: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("schedules-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> SchedulesReceipt {
+            try JSONDecoder().decode(SchedulesReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let guide = app.buttons["admin.livetv.guide"].firstMatch
+        for _ in 0..<5 where !guide.exists || !guide.isHittable { app.swipeUp() }
+        tap(guide, in: app)
+        let inventory = app.navigationBars["Guide Data Providers"].firstMatch
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        let countryRoute = app.buttons["admin.livetv.guide.schedulesDirect.countries"].firstMatch
+        guard countryRoute.waitForExistence(timeout: 10) else {
+            return XCTFail("Jellyfin Guide Data Providers should open Schedules Direct country availability.")
+        }
+        let initial = try await state()
+        XCTAssertEqual(initial.countries, 0)
+        XCTAssertTrue(initial.lineups.isEmpty && initial.posts.isEmpty)
+        tap(countryRoute, in: app)
+        let countries = app.navigationBars["Schedules Direct Countries"].firstMatch
+        XCTAssertTrue(countries.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Canada"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["United States"].exists)
+        XCTAssertFalse(app.staticTexts["Hidden fixture country"].exists || app.staticTexts["Malformed fixture country"].exists)
+        let browsed = try await state()
+        XCTAssertEqual(browsed.countries, 1)
+        XCTAssertTrue(browsed.lineups.isEmpty && browsed.posts.isEmpty)
+        tap(countries.buttons["BackButton"].firstMatch, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+
+        let provider = app.navigationBars["Schedules Direct"].firstMatch
+        let peer = app.buttons["admin.livetv.guide.schedulesDirect.provider.sd-peer"].firstMatch
+        tap(peer, in: app)
+        XCTAssertTrue(provider.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Schedules Direct account required"].waitForExistence(timeout: 10))
+        let missingLogin = try await state()
+        XCTAssertTrue(missingLogin.lineups.isEmpty && missingLogin.posts.isEmpty)
+        tap(provider.buttons["BackButton"].firstMatch, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+
+        let configured = app.buttons["admin.livetv.guide.schedulesDirect.provider.sd-one+live"].firstMatch
+        tap(configured, in: app)
+        XCTAssertTrue(provider.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Toronto Antenna"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Toronto Cable"].exists)
+        XCTAssertFalse(app.staticTexts["fixture-account-sentinel"].exists || app.staticTexts["fixture-password-sentinel"].exists)
+        XCTAssertTrue(app.secureTextFields.allElementsBoundByIndex.isEmpty)
+        let lineups = try await state()
+        XCTAssertEqual(lineups.lineups, [["Id": ["sd-one+live"], "Location": ["M5V 2T6"], "Country": ["CAN"]]])
+        XCTAssertTrue(lineups.posts.isEmpty)
+
+        _ = try await request("revoke")
+        tap(app.buttons["admin.livetv.guide.schedulesDirect.refreshLineups"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Toronto Antenna"].exists)
+        let denied = try await state()
+        XCTAssertEqual(denied.guideReads, lineups.guideReads)
+        XCTAssertEqual(denied.countries, lineups.countries)
+        XCTAssertEqual(denied.lineups, lineups.lineups)
+        XCTAssertTrue(denied.posts.isEmpty && denied.rejected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinXMLTVRemovalConfirmsExactProviderAndRequiresReadback() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_GUIDE_REMOVAL_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

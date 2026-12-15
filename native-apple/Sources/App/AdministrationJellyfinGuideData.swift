@@ -109,9 +109,11 @@ struct AdministrationJellyfinGuideProvider: Identifiable, Sendable {
     let displaySource: String
     let accountID: String
     private let path: String
-    fileprivate let archive: Data
+    fileprivate let xmltvArchive: Data?
+    fileprivate let schedulesDirectSettings: AdministrationSchedulesDirectSettings?
 
     var isXMLTV: Bool { type.lowercased() == "xmltv" }
+    var isSchedulesDirect: Bool { type.lowercased() == "schedulesdirect" }
 
     func matchesGuideSource(_ other: Self) -> Bool {
         id == other.id && type == other.type && accountID == other.accountID && path == other.path
@@ -119,10 +121,13 @@ struct AdministrationJellyfinGuideProvider: Identifiable, Sendable {
 
     fileprivate init?(values: [String: Any], accountID: String) throws {
         guard let id = values["Id"] as? String, !id.isEmpty else { return nil }
+        let type = values["Type"] as? String ?? ""
         self.id = id
-        type = values["Type"] as? String ?? ""
+        self.type = type
         self.accountID = accountID
-        archive = try JSONSerialization.data(withJSONObject: values)
+        xmltvArchive = type.lowercased() == "xmltv" ? try JSONSerialization.data(withJSONObject: values) : nil
+        schedulesDirectSettings = type.lowercased() == "schedulesdirect"
+            ? AdministrationSchedulesDirectSettings(values: values) : nil
         path = values["Path"] as? String ?? ""
         displaySource = administrationLiveTVDisplayLocation(path.isEmpty ? values["ListingsId"] as? String ?? "" : path)
     }
@@ -154,9 +159,19 @@ struct AdministrationJellyfinGuideInventory: Sendable {
 
     func xmltvSeed(for provider: AdministrationJellyfinGuideProvider) -> AdministrationXMLTVGuideSeed? {
         guard provider.isXMLTV, provider.accountID == accountID,
-              providers.filter({ $0.id == provider.id }).count == 1,
-              let values = (try? JSONSerialization.jsonObject(with: provider.archive)) as? [String: Any] else { return nil }
+              providers.filter({ $0.id == provider.id }).count == 1, let archive = provider.xmltvArchive,
+              let values = (try? JSONSerialization.jsonObject(with: archive)) as? [String: Any] else { return nil }
         return try? AdministrationXMLTVGuideSeed(values: values, accountID: accountID, tuners: tuners, original: provider)
+    }
+
+    func schedulesDirectSettings(for provider: AdministrationJellyfinGuideProvider)
+        -> AdministrationSchedulesDirectSettings? {
+        guard provider.isSchedulesDirect, provider.accountID == accountID else { return nil }
+        // Jellyfin's lineup endpoint resolves the provider ID case-insensitively.
+        let matches = providers.filter { $0.id.caseInsensitiveCompare(provider.id) == .orderedSame }
+        guard matches.count == 1, let match = matches.first, match.id.utf8.elementsEqual(provider.id.utf8),
+              match.type == provider.type else { return nil }
+        return match.schedulesDirectSettings
     }
 }
 
@@ -344,6 +359,13 @@ struct AdministrationJellyfinGuideDataView: View {
                                 Label("Map Channels", systemImage: "link")
                             }
                             .accessibilityIdentifier("admin.livetv.guide.mapping.\(provider.id)")
+                        } else if !refreshRequired, inventory.schedulesDirectSettings(for: provider) != nil {
+                            NavigationLink {
+                                AdministrationSchedulesDirectLineupsView(client: client, provider: provider, isCurrent: { isCurrent() })
+                            } label: {
+                                providerLabel(provider)
+                            }
+                            .accessibilityIdentifier("admin.livetv.guide.schedulesDirect.provider.\(provider.id)")
                         } else {
                             providerLabel(provider)
                         }
@@ -357,6 +379,12 @@ struct AdministrationJellyfinGuideDataView: View {
                             Label("Add XMLTV provider", systemImage: "plus")
                         }
                         .accessibilityIdentifier("admin.livetv.guide.add")
+                        NavigationLink {
+                            AdministrationSchedulesDirectCountriesView(client: client, isCurrent: { isCurrent() })
+                        } label: {
+                            Label("Schedules Direct Countries", systemImage: "globe")
+                        }
+                        .accessibilityIdentifier("admin.livetv.guide.schedulesDirect.countries")
                     }
                 }
                 AdministrationJellyfinGuideRefreshView(client: client, isCurrent: isCurrent)
