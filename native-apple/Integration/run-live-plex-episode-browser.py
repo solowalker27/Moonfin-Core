@@ -278,7 +278,12 @@ def main():
                         help="Generate native English defaults and exact local French MOV_TEXT tracks.")
     tracks.add_argument("--next-up", choices=("normal", "held", "rejected"),
                         help="Generate a short opening episode and trace the stock Next Up Stop boundary.")
+    parser.add_argument("--next-up-audio", choices=("chosen", "ambiguous"),
+                        help="Allow time for native audio selection before Next Up, optionally with two matching target tracks.")
     args = parser.parse_args()
+    if args.next_up_audio and not args.next_up:
+        parser.error("--next-up-audio requires --next-up")
+    opening_duration = 96 if args.next_up_audio else 86
     uses_episode_tracks = args.carry_audio or args.ambiguous_audio or args.subtitle_off or args.carry_subtitles or args.carry_embedded or args.next_up
     with tempfile.TemporaryDirectory(prefix="moonfin-plex-episode-stock-") as temp:
         root = Path(temp)
@@ -296,7 +301,7 @@ def main():
             output = folder / f"{TITLE} - s{season:02d}e01.mp4"
             if uses_episode_tracks:
                 tracks = [("eng", 440), ("jpn", 660)] if season == 1 else [("eng", 490), ("fra", 550), ("jpn", 990)]
-                if args.ambiguous_audio and season == 2:
+                if season == 2 and (args.ambiguous_audio or args.next_up_audio == "ambiguous"):
                     tracks.append(("jpn", 1100))
                 embedded = []
                 if args.carry_embedded:
@@ -309,7 +314,7 @@ def main():
                         subtitle = root / f"embedding-{season}-{index}.srt"
                         write_embedded_cue(subtitle, cue)
                         embedded.append((language, subtitle))
-                duration = 180 if args.carry_embedded else 86 if args.next_up and season == 1 else 120
+                duration = 180 if args.carry_embedded else opening_duration if args.next_up and season == 1 else 120
                 create_episode_audio(output, color, tracks, embedded, duration=duration)
                 captions = {}
                 if args.subtitle_off or args.carry_subtitles:
@@ -389,7 +394,7 @@ def main():
                             unavailable_caption = next(track["route"] for track in record["alternates"] if not track["forced"])
                     if args.next_up and season["index"] == 1:
                         bookmark = 70_000
-                        timeline_seed(upstream, episode, position=bookmark, duration=86_000)
+                        timeline_seed(upstream, episode, position=bookmark, duration=opening_duration * 1_000)
                         fresh = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
                         if fresh.get("viewOffset") != bookmark:
                             raise RuntimeError(f"Plex returned {fresh.get('viewOffset')} for the {bookmark} ms Next Up bookmark.")

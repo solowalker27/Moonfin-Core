@@ -43,7 +43,7 @@ struct QueuePlayerView: View {
     @State private var isClosing = false
     @State private var selectedPreview: NextUpCompletion?
     @State private var attemptedTimedNextUp: PlaybackQueue.NextUp?
-    @State private var finishedStopReport: (playbackID: UUID, task: Task<Bool, Never>)?
+    @State private var finishedStopReport: (playbackID: UUID, report: PlaybackFinishReport)?
     @State private var nextUpTransition: (offer: PlaybackQueue.NextUp, task: Task<Void, Never>)?
     @State private var transportSignal: RemotePlaybackSignal?
     @State private var transportPlayerID: UUID?
@@ -203,7 +203,8 @@ struct QueuePlayerView: View {
             let changed = action == .next ? queue.playUpcoming(at: 0) : queue.playPrevious()
             if changed { stillWatching.noteActivity() }
             return changed
-        }, episodeTrackSelection: pickedEpisodeTracks?.playbackID == playbackID ? pickedEpisodeTracks?.selection : nil,
+        }, episodeTrackSelection: pickedEpisodeTracks?.playbackID == playbackID
+            ? pickedEpisodeTracks?.selection : queue.plexNextUpTracks,
            reserveCinemaSkip: {
             guard queue.playbackID == playbackID, queue.current.cinemaPreroll == .skippable else { return false }
             let now = ContinuousClock.now
@@ -614,7 +615,8 @@ struct QueuePlayerView: View {
 
     private func commitNextUp(_ prompt: PlaybackQueue.NextUp, afterPreviewCountdown: Bool = false) {
         guard authorizesAutomation(), queue.nextUp == prompt, nextUpTransition == nil else { return }
-        let plexFile = queue.matchingPlexNextUpFile(verifiedPlexFile: activePlexNextUpFile)
+        let previousPlexFile = activePlexNextUpFile
+        let plexFile = queue.matchingPlexNextUpFile(verifiedPlexFile: previousPlexFile)
         if afterPreviewCountdown || plexFile != nil { attemptedTimedNextUp = prompt }
         let requiresSuccessfulStop = attemptedTimedNextUp == prompt
         guard let stopReport = finishedStopReport, stopReport.playbackID == prompt.playbackID else {
@@ -626,11 +628,11 @@ struct QueuePlayerView: View {
                 if nextUpTransition?.offer == prompt { nextUpTransition = nil }
             }
             guard await PlaybackAutomationSelection.permitsTransition(
-                after: stopReport.task, requiresSuccessfulStop: requiresSuccessfulStop, ifCurrent: authorizesAutomation
+                after: stopReport.report.stop, requiresSuccessfulStop: requiresSuccessfulStop, ifCurrent: authorizesAutomation
             ),
                   queue.nextUp == prompt else { return }
             if afterPreviewCountdown, holdsNextUpForStillWatching(prompt) { return }
-            queue.advance(prompt, requiring: plexFile)
+            queue.advance(prompt, requiring: plexFile, carryingPlexAudio: stopReport.report.audio(matching: previousPlexFile))
         })
     }
 

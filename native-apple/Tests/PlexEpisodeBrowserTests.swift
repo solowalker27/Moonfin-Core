@@ -166,7 +166,8 @@ final class PlexEpisodeBrowserTests: XCTestCase {
     func testSeedStockPlexEpisodeAudioProfile() throws {
         let candidates = ["MOONFIN_STOCK_PLEX_EPISODE_EMBEDDED_CARRY_URL", "MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_CARRY_URL",
                           "MOONFIN_STOCK_PLEX_EPISODE_SUBTITLE_OFF_URL", "MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL",
-                          "MOONFIN_STOCK_PLEX_NEXT_UP_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_HELD_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_REJECTED_URL"]
+                          "MOONFIN_STOCK_PLEX_NEXT_UP_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_HELD_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_REJECTED_URL",
+                          "MOONFIN_STOCK_PLEX_NEXT_UP_AUDIO_URL", "MOONFIN_STOCK_PLEX_NEXT_UP_AMBIGUOUS_AUDIO_URL"]
         let name = candidates.first { ProcessInfo.processInfo.environment[$0] != nil } ?? "MOONFIN_STOCK_PLEX_EPISODE_AUDIO_URL"
         let address = try fixture(name)
         let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")
@@ -291,6 +292,132 @@ final class PlexEpisodeBrowserTests: XCTestCase {
     func testStockPlexDirectEpisodesKeepDefaultForAmbiguousNativeEmbeddedCaptions() async throws {
         try await verifyStockPlexEpisodeAudio(fixture: "MOONFIN_STOCK_PLEX_EPISODE_EMBEDDED_AMBIGUOUS_URL",
                                              destinationLanguage: "ja", destinationTracks: 3, embeddedCarry: .ambiguous)
+    }
+
+    func testStockPlexNextUpDecodedAudioUsesTheFreshReorderedTrack() async throws {
+        try await verifyStockNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_NEXT_UP_AUDIO_URL", selectsJapanese: true,
+                                       expectedLanguage: "ja", expectedMatchingTracks: 1)
+    }
+
+    func testStockPlexNextUpDecodedAudioKeepsTheDefaultWhenAudioWasNotSelected() async throws {
+        try await verifyStockNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_NEXT_UP_AUDIO_URL", selectsJapanese: false,
+                                       expectedLanguage: "en", expectedMatchingTracks: 1)
+    }
+
+    func testStockPlexNextUpDecodedAudioKeepsTheDefaultForAmbiguousTracks() async throws {
+        try await verifyStockNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_NEXT_UP_AMBIGUOUS_AUDIO_URL", selectsJapanese: true,
+                                       expectedLanguage: "en", expectedMatchingTracks: 2)
+    }
+
+    private func verifyStockNextUpAudio(fixture name: String, selectsJapanese: Bool,
+                                       expectedLanguage: String, expectedMatchingTracks: Int) async throws {
+        let address = try fixture(name)
+        let initial = try await stockAudioReceipt(at: address)
+        let from = try XCTUnwrap(initial.episodes.first)
+        let to = try XCTUnwrap(initial.episodes.dropFirst().first)
+        let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")
+        let catalog = MediaServer(session: viewer)
+        let originalPage = try await catalog.page(.detail(from.id))
+        let successorPage = try await catalog.page(.detail(to.id))
+        let originalEpisode = try XCTUnwrap(originalPage.items.first)
+        let successor = try XCTUnwrap(successorPage.items.first)
+        let bookmark = try XCTUnwrap(originalEpisode.userData?.positionTicks)
+        XCTAssertEqual(bookmark, 700_000_000)
+        let oldRequest = try playback(originalEpisode, account: viewer, resumeTicks: bookmark)
+        var nextRequest = try playback(successor, account: viewer)
+        nextRequest.plexDirectEpisodeFile = try XCTUnwrap(successor.mediaSources?.first?.plexDirectEpisodeFile)
+        var queue = PlaybackQueue(request: oldRequest)
+        queue.append([nextRequest])
+        let original = NativePlayerSession(request: oldRequest, observesNextUp: true)
+        defer { original.stop() }
+        await original.start()
+        try await wait("The original authorized Direct Play episode never resumed at its stock bookmark.") {
+            original.navigationPosition > 70 && audioLanguage(in: original) == "en"
+        }
+        let japanese = try XCTUnwrap(original.audioTracks.first { $0.episodeIdentity?.language == "ja" })
+        let originalIndex = try XCTUnwrap(original.audioTracks.firstIndex { $0.id == japanese.id })
+        if selectsJapanese {
+            original.selectAudioTrack(japanese.id)
+            XCTAssertEqual(audioLanguage(in: original), "ja")
+        }
+        original.player.pause()
+        await original.seekFromNavigation(to: 95.25)
+        try await wait("The original file did not reach the Next Up source window.") {
+            PlaybackNextUpDisplay.extended.includes(original.nextUpWindow)
+        }
+        let oldFile = try XCTUnwrap(original.verifiedPlexNextUpFile)
+        let nextFile = try XCTUnwrap(queue.matchingPlexNextUpFile(verifiedPlexFile: oldFile))
+        XCTAssertEqual(String(oldFile.part.partID), from.part)
+        XCTAssertEqual(String(nextFile.part.partID), to.part)
+        XCTAssertTrue(original.finishFromNextUp(display: .extended))
+        let report = try XCTUnwrap(original.finishedReport)
+        XCTAssertEqual(report.audio(matching: oldFile), selectsJapanese ? japanese.episodeIdentity : nil)
+        XCTAssertNil(report.audio(matching: nextFile))
+        XCTAssertTrue(queue.finish(playbackID: queue.playbackID))
+        let offer = try XCTUnwrap(queue.nextUp)
+
+        let deadline = ContinuousClock.now + .seconds(8)
+        var waiting = try await stockAudioReceipt(at: address).events
+        while !waiting.contains(where: { $0.event == "stop-requested" && $0.item == from.id }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(75))
+            waiting = try await stockAudioReceipt(at: address).events
+        }
+        XCTAssertEqual(waiting.filter { $0.event == "stop-requested" && $0.item == from.id }.count, 1)
+        XCTAssertFalse(waiting.contains { $0.event == "stopped" && $0.item == from.id })
+        XCTAssertFalse(waiting.contains { $0.event == "part" && $0.item == to.part })
+        XCTAssertEqual(queue.current.itemID, from.id)
+        var release = URLRequest(url: address.appending(path: "fixture/next-up-release-stop"))
+        release.httpMethod = "POST"
+        release.setValue(viewer.deviceID, forHTTPHeaderField: "X-Plex-Client-Identifier")
+        release.setValue(viewer.token, forHTTPHeaderField: "X-Plex-Token")
+        let (_, response) = try await URLSession.shared.data(for: release)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        let permitted = await PlaybackAutomationSelection.permitsTransition(after: report.stop, requiresSuccessfulStop: true) { true }
+        guard permitted else {
+            XCTFail("The fresh episode requires a confirmed original Plex Stop.")
+            return
+        }
+        XCTAssertTrue(queue.advance(offer, requiring: nextFile, carryingPlexAudio: report.audio(matching: oldFile)))
+        let next = NativePlayerSession(request: queue.current, episodeTrackSelection: queue.plexNextUpTracks)
+        defer { next.stop() }
+        await next.start()
+        try await wait("The fresh Direct Play episode did not start with its actual track group.") {
+            next.navigationPosition > 0.1 && next.audioTracks.count >= 3
+        }
+        XCTAssertEqual(audioLanguage(in: next), expectedLanguage)
+        XCTAssertEqual(next.audioTracks.filter { $0.episodeIdentity?.language == "ja" }.count, expectedMatchingTracks)
+        if expectedLanguage == "ja" {
+            XCTAssertNotEqual(next.audioTracks.firstIndex { $0.id == next.selectedAudioTrack }, originalIndex)
+        }
+        if #available(iOS 27, tvOS 27, *) {
+            let item = try XCTUnwrap(next.player.currentItem)
+            let meter = PlexEpisodeAudioMeter()
+            try await meter.observe(item, language: expectedLanguage)
+            var live: [Double] = []
+            for _ in 0..<10 {
+                try await Task.sleep(for: .milliseconds(175))
+                if meter.frequency > 0 { live.append(meter.frequency) }
+            }
+            item.audioMix = nil
+            let decoded = try await PlexEpisodeAudioMeter().decodeSelectedPart(of: item, language: expectedLanguage, time: 0.1)
+            let expected = expectedLanguage == "ja" ? 990.0 : 490.0
+            XCTAssertGreaterThanOrEqual(live.count, 5, "The fresh authorized player must deliver decoded audio.")
+            if !live.isEmpty { XCTAssertEqual(live.sorted()[live.count / 2], expected, accuracy: 90) }
+            XCTAssertEqual(decoded, expected, accuracy: 90)
+            print("Stock Plex Next Up \(expectedLanguage) received live PCM estimates \(live) Hz. The exact file decodes at \(decoded) Hz.")
+        }
+        let final = try await stockAudioReceipt(at: address).events
+        let stop = try XCTUnwrap(final.firstIndex { $0.event == "stopped" && $0.item == from.id })
+        let firstFile = try XCTUnwrap(final.firstIndex { $0.event == "part" && $0.item == to.part })
+        let successorStarts = final.filter { $0.event == "playing" && $0.item == to.id }
+        XCTAssertEqual(final[stop].time, "96000")
+        XCTAssertEqual(successorStarts.first?.time, "0")
+        XCTAssertEqual(Set(successorStarts.compactMap(\.session)).count, 1)
+        XCTAssertNotEqual(successorStarts.first?.session, final[stop].session)
+        XCTAssertEqual(final.filter { $0.event == "stopped" && $0.item == from.id }.count, 1)
+        XCTAssertLessThan(stop, firstFile)
+        XCTAssertFalse(final.contains { $0.event == "preference-write" })
+        await next.stopAndWaitForReporting()
     }
 
     private enum CaptionCarry { case chosen, ambiguous, unavailable }

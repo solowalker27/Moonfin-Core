@@ -631,7 +631,36 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8))
     }
 
-    private func startStockPlexNextUp(at address: URL, autoplay: Bool = true) async throws
+    func testStockPlexNextUpCarriesChosenAudioIntoTheReorderedDirectEpisode() async throws {
+        try await verifyStockPlexNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_NEXT_UP_AUDIO_URL", successorAudio: "Japanese")
+    }
+
+    func testStockPlexNextUpKeepsSavedAudioWhenTwoSuccessorTracksMatch() async throws {
+        try await verifyStockPlexNextUpAudio(fixture: "MOONFIN_STOCK_PLEX_NEXT_UP_AMBIGUOUS_AUDIO_URL", successorAudio: "English")
+    }
+
+    private func verifyStockPlexNextUpAudio(fixture name: String, successorAudio: String) async throws {
+        let address = try fixture(name)
+        let (app, first, next) = try await startStockPlexNextUp(at: address, choosingJapanese: true)
+        defer { app.terminate() }
+        _ = try await stockNextUpState(at: address, until: { events in
+            events.contains { $0.event == "stop-requested" && $0.item == first.id }
+        })
+        try await Task.sleep(for: .milliseconds(6_000))
+        let waiting = try await stockNextUpState(at: address)
+        XCTAssertEqual(waiting.filter { $0.event == "stop-requested" && $0.item == first.id }.count, 1)
+        XCTAssertFalse(waiting.contains { $0.event == "stopped" && $0.item == first.id })
+        XCTAssertFalse(waiting.contains { $0.event == "part" && $0.item == next.part })
+        try await markStockNextUp(at: address, path: "fixture/next-up-release-stop")
+        let finished = try await stockNextUpState(at: address, until: { events in
+            events.contains { $0.event == "playing" && $0.item == next.id }
+        })
+        try assertOneStockSuccessor(finished, after: first, next: next, originalDuration: 96_000)
+        let audio = app.buttons["playback.audioTracks"]
+        expectValue(successorAudio, on: audio)
+    }
+
+    private func startStockPlexNextUp(at address: URL, autoplay: Bool = true, choosingJapanese: Bool = false) async throws
         -> (XCUIApplication, StockPlexEpisodeAudio.Episode, StockPlexEpisodeAudio.Episode) {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
@@ -646,8 +675,16 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
                                                          "-playback.nextUpDisplay", "extended"])
         tap(app.buttons["playback.speed"])
         tap(app.buttons["0.5×"].firstMatch)
+        if choosingJapanese {
+            let audio = app.buttons["playback.audioTracks"]
+            expectValue("English", on: audio)
+            let japanese = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Japanese")).firstMatch
+            openPlayerControl(audio, revealing: japanese, in: app)
+            tap(japanese)
+            expectValue("Japanese", on: audio)
+        }
         let countdown = app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch
-        try await expectToolbar("Plex should expose a Next Up countdown on the real closing pictures.", timeout: 38) {
+        try await expectToolbar("Plex should expose a Next Up countdown on the real closing pictures.", timeout: 52) {
             countdown.exists
         }
         try await markStockNextUp(at: address, path: "fixture/next-up-preview-observed")
@@ -682,12 +719,12 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
 
     private func assertOneStockSuccessor(_ events: [StockPlexEpisodeAudio.Event],
                                          after first: StockPlexEpisodeAudio.Episode,
-                                         next: StockPlexEpisodeAudio.Episode) throws {
+                                         next: StockPlexEpisodeAudio.Episode, originalDuration: Double = 86_000) throws {
         let stops = events.filter { $0.event == "stopped" && $0.item == first.id }
         XCTAssertEqual(stops.count, 1)
         let stop = try XCTUnwrap(stops.first)
         let oldClock = try XCTUnwrap(stop.time.flatMap(Int.init))
-        XCTAssertEqual(Double(oldClock), 86_000, accuracy: 150)
+        XCTAssertEqual(Double(oldClock), originalDuration, accuracy: 150)
         let stopIndex = try XCTUnwrap(events.firstIndex { $0.event == "stopped" && $0.item == first.id })
         let fileIndex = try XCTUnwrap(events.firstIndex { $0.event == "part" && $0.item == next.part })
         XCTAssertLessThan(stopIndex, fileIndex)
@@ -1109,7 +1146,11 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try await releaseNextUpStop(at: address)
         let changed = try await receipt(at: address) { $0.transport.last == "start/\(next)" }
         XCTAssertEqual(changed.transport, beforeRelease.transport + ["stop/\(first)", "negotiate/\(next)", "start/\(next)"])
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            try await revealSystemVideoControls(in: app)
+        }
         tap(app.revealPlayerCloseControl())
+        XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8))
     }
 
     func testPreviewCountdownDoesNotOpenASuccessorAfterTheServerRejectsStop() async throws {
