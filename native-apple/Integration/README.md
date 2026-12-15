@@ -959,6 +959,8 @@ Run `python3 native-apple/Integration/run-federated-listening-fixture.py` and se
 
 Run `python3 native-apple/Integration/run-home-on-now-fixture.py` and set `TEST_RUNNER_MOONFIN_HOME_ON_NOW_URL` to its printed address for `LiveTVChannelPickerUITests/testHomeOnNowRejectsChangedAndRevokedAiringsBeforeTuningTheExactChannel`. The signed test exercises the direct card tap, the separate Details action, a replaced airing, a revoked lineup, and real HLS playback through the exact current tuner.
 
+Add `--programme-artwork --provider jellyfin` or `--programme-artwork --provider emby` to that fixture and use its URL as `TEST_RUNNER_MOONFIN_HOME_ON_NOW_ARTWORK_URL`. Set `TEST_RUNNER_MOONFIN_HOME_ON_NOW_ARTWORK_PROVIDER=emby` for that provider. `testHomeOnNowShowsAuthorizedRecommendedArtworkAndKeepsItsExactTune` checks real artwork in the enabled Home shelf, channel logo fallback, stale responses, refused redirects, no programme detail read, and exact explicit HLS Watch Live.
+
 ## Live TV Home hub
 
 Run `python3 native-apple/Integration/run-live-tv-home-fixture.py` and pass the printed address as `TEST_RUNNER_MOONFIN_LIVE_TV_HOME_URL` for `LiveTVChannelPickerUITests/testHomeLiveTVCompositeUsesAvailabilityAndTunesOnlyTheAuthorizedFavorite`. The signed iPhone test covers the bounded Edit Home checks, the bundled and standalone On Now placements, Guide and Home using the same channel order, and HLS playback through the exact authorized favorite.

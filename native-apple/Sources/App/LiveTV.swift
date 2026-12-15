@@ -93,6 +93,17 @@ struct LiveTVClient {
         return server.artwork(for: item, wide: false)
     }
 
+    private enum ArtworkImageType: String {
+        case primary = "Primary"
+        case thumb = "Thumb"
+    }
+
+    @MainActor
+    func onNowArtwork(for artwork: HomeOnNow.Artwork, isCurrent: () -> Bool) async throws -> CGImage? {
+        guard HomeOnNow.supports(session.kind), !session.token.isEmpty else { return nil }
+        return try await artworkImage(ownerID: artwork.programID, tag: artwork.tag, type: .primary, isCurrent: isCurrent)
+    }
+
     #if os(tvOS)
     private struct SeriesArtworkReference: Decodable {
         let id: String?
@@ -121,18 +132,13 @@ struct LiveTVClient {
         }
     }
 
-    private enum ArtworkImageType: String {
-        case primary = "Primary"
-        case thumb = "Thumb"
-    }
-
     @MainActor
     func focusedArtwork(for airing: LiveTVGuideFocusDetails.Airing, isCurrent: () -> Bool) async throws -> CGImage? {
         guard session.kind == .jellyfin || session.kind == .emby, !session.token.isEmpty else { return nil }
         let detail = try server.request(path: ["LiveTv", "Programs", airing.programID], query: [
             URLQueryItem(name: "UserId", value: session.userID),
         ])
-        let metadata = try await focusedArtworkData(for: detail, limit: 256 * 1024, isCurrent: isCurrent)
+        let metadata = try await artworkData(for: detail, limit: 256 * 1024, isCurrent: isCurrent)
         let decoder = JSONDecoder()
         let program = try decoder.decode(LiveTVProgram.self, from: metadata)
         guard airing.matches(program) else { return nil }
@@ -153,7 +159,7 @@ struct LiveTVClient {
             } else {
                 ownerRequest = try server.request(path: ["Users", session.userID, "Items", reference.id])
             }
-            let ownerData = try await focusedArtworkData(for: ownerRequest, limit: 256 * 1024, isCurrent: isCurrent)
+            let ownerData = try await artworkData(for: ownerRequest, limit: 256 * 1024, isCurrent: isCurrent)
             let owner = try decoder.decode(MediaItem.self, from: ownerData)
             guard owner.id == reference.id, reference.requiredType == nil || owner.type == reference.requiredType,
                   owner.imageTags?[reference.imageType.rawValue] == reference.tag else { return nil }
@@ -162,14 +168,7 @@ struct LiveTVClient {
             imageType = reference.imageType
         }
 
-        var image = try server.request(path: ["Items", ownerID, "Images", imageType.rawValue], query: [
-            URLQueryItem(name: "tag", value: tag),
-            URLQueryItem(name: "maxWidth", value: "640"),
-            URLQueryItem(name: "maxHeight", value: "640"),
-        ])
-        image.setValue("image/*", forHTTPHeaderField: "Accept")
-        let data = try await focusedArtworkData(for: image, limit: 4 * 1_048_576, requiresImage: true, isCurrent: isCurrent)
-        return PlaybackNavigationImages.image(from: data, maxDimension: 640)
+        return try await artworkImage(ownerID: ownerID, tag: tag, type: imageType, isCurrent: isCurrent)
     }
 
     private func libraryArtworkReference(in metadata: Data, decoder: JSONDecoder, excluding programID: String)
@@ -210,8 +209,23 @@ struct LiveTVClient {
             && compact.utf8.contains { $0 != 48 }
     }
 
+    #endif
+
     @MainActor
-    private func focusedArtworkData(for request: URLRequest, limit: Int, requiresImage: Bool = false,
+    private func artworkImage(ownerID: String, tag: String, type: ArtworkImageType,
+                              isCurrent: () -> Bool) async throws -> CGImage? {
+        var image = try server.request(path: ["Items", ownerID, "Images", type.rawValue], query: [
+            URLQueryItem(name: "tag", value: tag),
+            URLQueryItem(name: "maxWidth", value: "640"),
+            URLQueryItem(name: "maxHeight", value: "640"),
+        ])
+        image.setValue("image/*", forHTTPHeaderField: "Accept")
+        let data = try await artworkData(for: image, limit: 4 * 1_048_576, requiresImage: true, isCurrent: isCurrent)
+        return PlaybackNavigationImages.image(from: data, maxDimension: 640)
+    }
+
+    @MainActor
+    private func artworkData(for request: URLRequest, limit: Int, requiresImage: Bool = false,
                                     isCurrent: () -> Bool) async throws -> Data {
         try Task.checkCancellation()
         guard isCurrent() else { throw CancellationError() }
@@ -234,7 +248,6 @@ struct LiveTVClient {
         guard isCurrent() else { throw CancellationError() }
         return data
     }
-    #endif
 
     func channels() async throws -> [LiveTVItem] {
         let request = try channelsRequest()

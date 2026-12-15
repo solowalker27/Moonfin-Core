@@ -2407,8 +2407,148 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(final.recordingWrites, 0)
     }
 
+    @MainActor
+    func testHomeOnNowShowsAuthorizedRecommendedArtworkAndKeepsItsExactTune() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_HOME_ON_NOW_ARTWORK_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authorized Home On Now artwork fixture.")
+        }
+        continueAfterFailure = false
+        let provider = ProcessInfo.processInfo.environment["MOONFIN_HOME_ON_NOW_ARTWORK_PROVIDER"] == "emby" ? "Emby" : "Jellyfin"
+        let app = launchHome(provider: provider, address: address,
+                             extraArguments: ["-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"])
+
+        func receipt() async throws -> HomeOnNowState {
+            let (data, response) = try await URLSession.shared.data(from: url.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(HomeOnNowState.self, from: data)
+        }
+        func waitForReceipt(_ message: String, until matches: (HomeOnNowState) -> Bool) async throws -> HomeOnNowState {
+            var state = try await receipt()
+            for _ in 0..<100 where !matches(state) {
+                try await Task.sleep(for: .milliseconds(100))
+                state = try await receipt()
+            }
+            XCTAssertTrue(matches(state), message + " \(state)")
+            return state
+        }
+        func changeFixture(_ path: String) async throws {
+            var request = URLRequest(url: url.appending(path: "fixture/" + path))
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+        func assertArtwork(_ card: XCUIElement, colors: [[Int]]) throws {
+            var matches = 0
+            for _ in 0..<8 where matches < colors.count {
+                let pixels = try livePreviewSample(card.screenshot()).rgb
+                matches = colors.filter { color in
+                    stride(from: 0, to: pixels.count, by: 3).filter { index in
+                        zip(pixels[index..<index + 3], color).allSatisfy { abs(Int($0) - $1) <= 28 }
+                    }.count >= 5
+                }.count
+            }
+            XCTAssertEqual(matches, colors.count, "The visible On Now card must show the expected artwork colors.")
+        }
+
+        tap(app.buttons["home.options"])
+        tap(app.buttons["Edit Home"])
+        let setting = app.switches["home.row.builtin:onNow"]
+        let form = app.collectionViews.containing(.switch, identifier: "home.activity.merge").firstMatch
+        for _ in 0..<15 where !setting.isHittable {
+            if form.exists { form.swipeUp() } else { app.swipeUp() }
+        }
+        XCTAssertTrue(setting.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(setting.value as? String, "0")
+        let disabled = try await receipt()
+        XCTAssertEqual(disabled.recommendations, 0)
+        XCTAssertEqual(disabled.programmeImages, [])
+        for _ in 0..<3 where setting.value as? String != "1" {
+            setting.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(setting.value as? String, "1", app.debugDescription)
+        tap(app.navigationBars["Edit Home"].buttons["Done"])
+
+        let alpha = app.buttons["home.onNow.program.alpha-program"]
+        let beta = app.buttons["home.onNow.program.beta-program"]
+        XCTAssertTrue(alpha.waitForExistence(timeout: 12), app.debugDescription)
+        reveal(alpha, in: app)
+        let initial = try await waitForReceipt("On Now must request the authorized recommendation's exact own Primary.") {
+            $0.programmeImages?.contains("alpha-program") == true && ($0.artwork?["alpha"] ?? 0) > 0
+        }
+        XCTAssertFalse(initial.programmeImages?.contains("beta-program") ?? true, "An airing without programme art keeps the logo.")
+        XCTAssertTrue(initial.lifecycle.isEmpty)
+        try assertArtwork(alpha, colors: [[240, 16, 224]])
+
+        try await changeFixture("change-airing")
+        tap(alpha)
+        let unavailable = app.alerts["Couldn’t Watch Live"]
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 12), app.debugDescription)
+        let rejected = try await receipt()
+        XCTAssertEqual(rejected.scheduleChecks, ["alpha"])
+        XCTAssertTrue(rejected.lifecycle.isEmpty)
+        tap(unavailable.buttons["OK"])
+
+        let current = app.buttons["home.onNow.program.alpha-replacement"]
+        XCTAssertTrue(current.waitForExistence(timeout: 12), app.debugDescription)
+        reveal(current, in: app)
+        XCTAssertTrue(current.label.contains("Alpha Replacement"))
+        let updated = try await waitForReceipt("The refreshed airing must request its own promoted Primary.") {
+            $0.programmeImages?.contains("alpha-replacement") == true
+        }
+        let programmeColors = [[236, 59, 37], [44, 182, 88], [39, 119, 222], [239, 199, 58]]
+        try assertArtwork(current, colors: programmeColors)
+        try await changeFixture("release-on-now-artwork")
+        _ = try await waitForReceipt("Release the previous programme image after its card was replaced.") { $0.releasedArtwork == true }
+        XCTAssertFalse(alpha.exists)
+        try assertArtwork(current, colors: programmeColors)
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "Current authorized On Now programme artwork and channel caption"
+        capture.lifetime = .keepAlways
+        add(capture)
+        XCTAssertGreaterThan(updated.recommendations, initial.recommendations)
+
+        XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
+        let shelf = app.scrollViews.containing(.button, identifier: "home.onNow.program.beta-program").firstMatch
+        if beta.frame.maxX > app.frame.maxX - 2 { shelf.swipeLeft() }
+        _ = try await waitForReceipt("The second card should try its newly advertised Primary while retaining the channel logo.") {
+            $0.programmeImages?.contains("beta-program") == true && ($0.artwork?["beta"] ?? 0) > 0
+        }
+        try assertArtwork(beta, colors: [[248, 140, 24]])
+        let beforeTune = try await receipt()
+        XCTAssertEqual(beforeTune.redirectTargetHits, 0)
+        XCTAssertEqual(beforeTune.programmeDetails, [])
+        XCTAssertEqual(beforeTune.scheduleChecks, ["alpha"])
+        XCTAssertEqual(Set(beforeTune.programmeImages ?? []), ["alpha-program", "alpha-replacement", "beta-program"])
+        XCTAssertTrue(beforeTune.lifecycle.isEmpty)
+        if !current.isHittable { shelf.swipeRight() }
+        tap(current)
+
+        let close = app.buttons["playback-close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 15), app.debugDescription)
+        let playing = try await waitForReceipt("An explicit card tap must open only the exact authorized Alpha HLS.") {
+            $0.lifecycle == ["prepare:alpha", "start:alpha"] && ($0.segments["alpha"] ?? 0) > 0
+        }
+        XCTAssertEqual(playing.scheduleChecks, ["alpha", "alpha"])
+        XCTAssertEqual(playing.segments["beta"], 0)
+        tap(close)
+        let finished = try await waitForReceipt("The same Alpha tuner must close normally.") {
+            $0.lifecycle.last == "close:alpha"
+        }
+        XCTAssertEqual(finished.lifecycle, ["prepare:alpha", "start:alpha", "stop:alpha", "close:alpha"])
+        XCTAssertEqual(finished.programmeDetails, [])
+        XCTAssertEqual(finished.redirectTargetHits, 0)
+        XCTAssertEqual(finished.invalidRequests, 0)
+        XCTAssertEqual(finished.recordingWrites, 0)
+    }
+
     private struct HomeOnNowState: Decodable {
         let lifecycle: [String]
+        let artwork: [String: Int]?
+        let programmeImages: [String]?
+        let programmeDetails: [String]?
+        let redirectTargetHits: Int?
+        let releasedArtwork: Bool?
         let segments: [String: Int]
         let invalidRequests: Int
         let recordingWrites: Int

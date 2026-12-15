@@ -1215,12 +1215,16 @@ struct HomeView: View {
 
     private func onNowShelf(_ cards: [HomeOnNow.Card], scope: HomeLiveTV.Scope, heading: String) -> some View {
         HomeOnNowShelf(cards: cards, client: .init(session: scope.session), headingIdentifier: heading,
-                       watching: liveTVWatch != nil) { card in
+                       watching: liveTVWatch != nil) { artwork in
+            liveTVLoad?.scope == scope && artwork.time.contains(.now)
+                && liveTVSnapshot?.cards.first { $0.id == artwork.programID }?.primaryArtwork == artwork
+        } watch: { card in
             guard scope == liveTVScope, liveTVWatch == nil, liveTVOptions.isEnabled else { return }
             liveTVWatch = .airing(.init(scope: scope, card: card))
         } showDetails: { card in
             if scope == liveTVScope { onNowSelection = .init(scope: scope, card: card) }
         }
+        .id(scope)
     }
 
     private func tuneLiveTV(_ channel: LiveTVItem, origin: ServerSession) {

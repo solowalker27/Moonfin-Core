@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Serve authorized Home On Now listings, rejection phases and signed HLS tuning."""
 
+import argparse
 from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from runpy import run_path
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Event, Lock
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -25,6 +26,15 @@ class OnNowFixture(Base):
     def do_GET(self):
         target = urlsplit(self.path)
         query = parse_qs(target.query)
+        if self.server.on_now_artwork:
+            if target.path == "/fixture/on-now-artwork-redirect-target":
+                with self.server.lock:
+                    self.server.state["redirectTargetHits"] += 1
+                return self.reply(404)
+            components = target.path.strip("/").split("/")
+            if (len(components) == 4 and components[0] == "Items" and components[2] == "Images"
+                    and components[1] in ("alpha-program", "alpha-replacement", "beta-program", "alpha-expired", "alpha-upcoming", "unknown-program")):
+                return self.recommendation_image(components[1], components[3], query)
         if target.path == "/LiveTv/Programs/Recommended":
             if not self.authenticated():
                 return self.reply(401)
@@ -37,6 +47,10 @@ class OnNowFixture(Base):
                 beta = self.program("beta")
                 unknown = {**beta, "Id": "unknown-program", "Name": "Unlisted Program", "ChannelId": "unlisted"}
                 items = [alpha[1]] if is_probe else [alpha[0], alpha[1], beta, alpha[2], unknown]
+                if self.server.on_now_artwork and not is_probe:
+                    for item in items:
+                        if item["Id"] != "beta-program" or self.server.airing_changed:
+                            item["ImageTags"] = {"Primary": item["Id"] + "-primary"}
             return self.reply(200, {"Items": items})
         if target.path == "/LiveTv/Channels":
             if not self.authenticated() or query.get("UserId") != ["viewer"]:
@@ -54,10 +68,48 @@ class OnNowFixture(Base):
             key = "scheduleChecks" if query.get("EnableTotalRecordCount") == ["false"] else "playbackScheduleChecks"
             with self.server.lock:
                 self.server.state[key].append(query.get("ChannelIds", [""])[0])
+        if self.server.on_now_artwork and target.path.startswith("/LiveTv/Programs/"):
+            with self.server.lock:
+                self.server.state["programmeDetails"].append(target.path)
+            return self.reply(404)
         return super().do_GET()
+
+    def recommendation_image(self, item_id, image_type, query):
+        if (image_type != "Primary" or not self.authenticated() or "Authorization" not in self.headers or query != {
+            "tag": [item_id + "-primary"], "maxWidth": ["640"], "maxHeight": ["640"],
+        }):
+            return self.reject()
+        with self.server.lock:
+            self.server.state["programmeImages"].append(item_id)
+        if item_id == "beta-program":
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{self.server.server_port}/fixture/on-now-artwork-redirect-target")
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        if item_id == "alpha-program":
+            if not self.server.release_old_artwork.wait(timeout=90):
+                return self.reply(504)
+            with self.server.lock:
+                self.server.state["releasedArtwork"] = True
+            image = shared["STALE_PROGRAM_PRIMARY"]
+        elif item_id == "alpha-replacement":
+            image = shared["PROGRAM_PRIMARY"]
+        else:
+            return self.reject()
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(image)))
+        self.end_headers()
+        try:
+            self.wfile.write(image)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def do_POST(self):
         path = urlsplit(self.path).path
+        if path == "/fixture/release-on-now-artwork" and self.server.on_now_artwork:
+            self.server.release_old_artwork.set()
+            return self.reply(204)
         if path == "/fixture/revoke-beta":
             with self.server.lock:
                 self.server.beta_revoked = True
@@ -66,12 +118,26 @@ class OnNowFixture(Base):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--provider", choices=("jellyfin", "emby"), default="jellyfin")
+    parser.add_argument("--programme-artwork", action="store_true")
+    args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-home-on-now-hls-") as temp:
         folder = Path(temp)
         segments = shared["generate_segments"](folder)
         content = {segment: (folder / segment).read_bytes() for _, segment in segments}
     with ThreadingHTTPServer(("127.0.0.1", 0), OnNowFixture) as server:
-        server.provider = "jellyfin"
+        server.provider = args.provider
+        server.on_now_artwork = args.programme_artwork
+        server.release_old_artwork = Event()
+        # This fixture reuses the ordinary tuner and guide methods with all extra guide modes off.
+        for flag in ("standalone_guide_artwork", "standalone_guide_gap", "standalone_guide_library_artwork",
+                     "guide_now_next_profile", "guide_categories", "guide_extra_categories", "guide_focus",
+                     "guide_cancel", "guide_gaps", "guide_date", "guide_paging", "guide_premiere_paging",
+                     "guide_favorite", "gap_beta_replaced", "favorite_readback_held", "arm_favorite_readback_hold"):
+            setattr(server, flag, False)
+        server.alpha_in_lineup = server.beta_in_lineup = True
+        server.channels = CHANNELS
         server.reject_close = False
         server.segments = segments
         server.media = content
@@ -88,5 +154,7 @@ if __name__ == "__main__":
                             scheduleChecks=[], playbackScheduleChecks=[],
                             media={"alpha": 0, "beta": 0}, segments={"alpha": 0, "beta": 0},
                             artwork={"alpha": 0, "beta": 0})
+        if server.on_now_artwork:
+            server.state.update(programmeImages=[], programmeDetails=[], redirectTargetHits=0, releasedArtwork=False)
         print(f"MOONFIN_HOME_ON_NOW_URL=http://127.0.0.1:{server.server_port}", flush=True)
         server.serve_forever()

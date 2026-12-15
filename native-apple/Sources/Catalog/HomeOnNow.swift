@@ -9,6 +9,14 @@ enum HomeOnNow {
 
         var id: String { program.id }
 
+        var primaryArtwork: Artwork? {
+            guard !id.isEmpty, !channel.id.isEmpty, program.channelID == channel.id,
+                  let start = program.start, let end = program.end, start < end,
+                  let tag = program.imageTags?["Primary"],
+                  !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return Artwork(programID: id, channelID: channel.id, time: start..<end, tag: tag)
+        }
+
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.channel.id == rhs.channel.id && lhs.id == rhs.id && lhs.program.start == rhs.program.start
         }
@@ -18,6 +26,13 @@ enum HomeOnNow {
             hasher.combine(id)
             hasher.combine(program.start)
         }
+    }
+
+    struct Artwork: Hashable {
+        let programID: String
+        let channelID: String
+        let time: Range<Date>
+        let tag: String
     }
 
     struct Selection: Hashable {
@@ -99,6 +114,7 @@ struct HomeOnNowShelf: View {
     let client: LiveTVClient
     let headingIdentifier: String
     let watching: Bool
+    let authorizesArtwork: (HomeOnNow.Artwork) -> Bool
     let watch: (HomeOnNow.Card) -> Void
     let showDetails: (HomeOnNow.Card) -> Void
 
@@ -145,7 +161,13 @@ struct HomeOnNowShelf: View {
 
     private func tile(_ card: HomeOnNow.Card) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            LiveTVChannelLogo(url: client.channelArtwork(card.channel))
+            let logo = client.channelArtwork(card.channel)
+            if let artwork = card.primaryArtwork, authorizesArtwork(artwork) {
+                HomeOnNowArtworkView(client: client, artwork: artwork, logo: logo) { authorizesArtwork(artwork) }
+                    .id(artwork)
+            } else {
+                LiveTVChannelLogo(url: logo)
+            }
             Text(card.program.title)
                 .font(.headline)
                 .lineLimit(2)
@@ -155,6 +177,41 @@ struct HomeOnNowShelf: View {
                 .lineLimit(1)
         }
         .frame(width: CatalogLayout.wideShelfWidth(sizeClass), alignment: .leading)
+    }
+}
+
+private struct HomeOnNowArtworkView: View {
+    let client: LiveTVClient
+    let artwork: HomeOnNow.Artwork
+    let logo: URL?
+    let isCurrent: () -> Bool
+
+    @State private var image: CGImage?
+
+    var body: some View {
+        Group {
+            if let image, artwork.time.contains(.now), isCurrent() {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 78)
+                    .background(.quaternary, in: .rect(cornerRadius: 13))
+                    .clipShape(.rect(cornerRadius: 13))
+                    .accessibilityHidden(true)
+            } else {
+                LiveTVChannelLogo(url: logo)
+            }
+        }
+        .task {
+            image = nil
+            guard let loaded = try? await client.onNowArtwork(for: artwork, isCurrent: isCurrent),
+                  !Task.isCancelled, artwork.time.contains(.now), isCurrent() else { return }
+            image = loaded
+            do { try await Task.sleep(for: .seconds(max(0, artwork.time.upperBound.timeIntervalSinceNow))) }
+            catch { return }
+            image = nil
+        }
     }
 }
 
