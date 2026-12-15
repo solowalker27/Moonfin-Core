@@ -1,6 +1,9 @@
 import CoreGraphics
 import Foundation
 import XCTest
+#if os(tvOS)
+import Vision
+#endif
 
 @MainActor
 private func livePreviewSample(_ screenshot: XCUIScreenshot) throws -> (rgb: [UInt8], colored: Int) {
@@ -3006,19 +3009,21 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         for _ in 0..<3 where !hasFocus(betaNext) { remote.press(.right) }
         XCTAssertTrue(hasFocus(betaNext), app.debugDescription)
         XCTAssertTrue(focusedTitle.wait(for: \.label, toEqual: "Beta Upcoming", timeout: 6), app.debugDescription)
-        XCTAssertEqual(focusedTime.label, try schedule.range(schedule.end, schedule.upcomingEnd))
+        let upcomingTime = try schedule.range(schedule.end, schedule.upcomingEnd)
+        XCTAssertEqual(focusedTime.label, upcomingTime)
         XCTAssertEqual(focusedEpisode.label, "Night Edition (S2:E4)")
         XCTAssertEqual(focusedOverview.label, "About the next Beta airing.")
         XCTAssertFalse(app.images["playback.guide.focus.recording"].exists)
         XCTAssertGreaterThan(app.navigationBars["Program Guide"].frame.width - preview.frame.width, 450,
                              "The TV guide must provide enough room for both the live picture and legible program details.")
-        XCTAssertGreaterThanOrEqual(focusedTime.frame.width, 160, "The full fixture time range should fit.")
-        XCTAssertGreaterThanOrEqual(focusedChannel.frame.width, 185, "The full fixture channel number and name should fit.")
         XCTAssertTrue(app.buttons["liveGuide.channel.alpha"].isSelected)
-        let browse = XCTAttachment(screenshot: app.screenshot())
+        let focusedFrame = app.screenshot()
+        let browse = XCTAttachment(screenshot: focusedFrame)
         browse.name = "Focused Beta Upcoming with Alpha still playing"
         browse.lifetime = .keepAlways
         add(browse)
+        try assertRenderedGuideCaption(upcomingTime, in: focusedTime.frame, screenshot: focusedFrame, appFrame: app.frame)
+        try assertRenderedGuideCaption("101.2 Beta Channel", in: focusedChannel.frame, screenshot: focusedFrame, appFrame: app.frame)
         try await assertMovingPreview(preview, in: app, name: "Alpha preview while focused on Beta")
 
         let browsing = try await state(url)
@@ -3050,6 +3055,29 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(closed.media["beta"], 0)
         XCTAssertEqual(closed.recordingWrites, 0)
         XCTAssertEqual(closed.invalidRequests, 0)
+    }
+
+    private func assertRenderedGuideCaption(_ expected: String, in caption: CGRect,
+                                            screenshot: XCUIScreenshot, appFrame: CGRect) throws {
+        XCTAssertTrue(appFrame.contains(caption), "The guide caption must fit inside the visible app.")
+        let image = try XCTUnwrap(screenshot.image.cgImage)
+        let scaleX = CGFloat(image.width) / appFrame.width
+        let scaleY = CGFloat(image.height) / appFrame.height
+        let area = caption.insetBy(dx: -4, dy: -4).intersection(appFrame)
+        let region = CGRect(x: (area.minX - appFrame.minX) * scaleX, y: (area.minY - appFrame.minY) * scaleY,
+                            width: area.width * scaleX, height: area.height * scaleY).integral
+        let crop = try XCTUnwrap(image.cropping(to: region))
+        let recognition = VNRecognizeTextRequest()
+        recognition.recognitionLanguages = ["en-US"]
+        recognition.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: crop).perform([recognition])
+        let visible = (recognition.results ?? []).sorted { $0.boundingBox.minX < $1.boundingBox.minX }
+            .compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        func normalized(_ text: String) -> String {
+            text.lowercased().filter { $0.isLetter || $0.isNumber }
+        }
+        XCTAssertEqual(normalized(visible), normalized(expected),
+                       "The complete guide caption \(expected) must be visible. Recognized text: \(visible)")
     }
 
     private struct FocusSchedule: Decodable {
