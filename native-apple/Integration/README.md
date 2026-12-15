@@ -30,6 +30,23 @@ Pass `--remote-subtitles` to install a synthetic subtitle provider alongside the
 
 The standard test scheme skips the live suites unless the environment is configured. The runner passes the generated credentials to a separate test launch and prints the XCTest result bundle path.
 
+## Simulator background services
+
+The optional [simslim test profile](simslim-test-profile.json) preserves iCloud and Keychain services, system search and file picker Recents, push, Music, universal links, and remote and controller input. Other allowlisted background services are disabled. Verify the exact simulator by UDID before testing.
+
+On a newly created or erased iOS 27 or tvOS 27 test simulator, install the profile before its first boot.
+
+```sh
+device=SIMULATOR_UDID
+profile=native-apple/Integration/simslim-test-profile.json
+simslim on "$device" --profile "$profile" --preserve-boot-state
+xcrun simctl boot "$device"
+xcrun simctl bootstatus "$device" -b
+simslim verify "$device" --profile "$profile"
+```
+
+For an already booted simulator, wait for the current test to finish and run `simslim on "$device" --no-reboot --profile "$profile"`, followed by the same verification. Repeat setup after erasing or recreating a device. For tests that require a disabled service, check the category with `simslim profiles` and check the feature with `simslim doctor "$device" --requires FEATURE_ID`. Use `simslim off "$device"` to restore the device before running a stock-service comparison.
+
 ## Cinema Mode
 
 Run `python3 native-apple/Integration/run-cinema-mode-fixture.py jellyfin` for Jellyfin or substitute `emby` for Emby. Pass its printed loopback address to `CinemaModeUITests` as `TEST_RUNNER_MOONFIN_CINEMA_FIXTURE_URL`. Set `TEST_RUNNER_MOONFIN_CINEMA_FIXTURE_PROVIDER=emby` for the Emby login flow. The signed iPhone cases check the authenticated intros route, independent pre-roll and feature reports, the selected media version, and bypassing Cinema Mode when resuming a bookmark.

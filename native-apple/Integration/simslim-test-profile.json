@@ -1,0 +1,14 @@
+{
+  "name": "Moonfin simulator tests",
+  "except": [
+    "icloud",
+    "search"
+  ],
+  "keep": [
+    "com.apple.apsd",
+    "com.apple.musicd",
+    "com.apple.swcd",
+    "com.apple.tvremoted",
+    "com.apple.GameController.gamecontrollerd"
+  ]
+}
