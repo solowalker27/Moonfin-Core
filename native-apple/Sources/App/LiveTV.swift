@@ -19,13 +19,14 @@ struct LiveTVProgram: Decodable, Identifiable {
     let isNews: Bool?
     let isKids: Bool?
     let isPremiere: Bool?
+    let imageTags: [String: String]?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", episodeTitle = "EpisodeTitle", season = "ParentIndexNumber"
         case episode = "IndexNumber", overview = "Overview", startDate = "StartDate", endDate = "EndDate"
         case timerID = "TimerId", seriesTimerID = "SeriesTimerId", channelID = "ChannelId"
         case isMovie = "IsMovie", isSeries = "IsSeries", isSports = "IsSports"
-        case isNews = "IsNews", isKids = "IsKids", isPremiere = "IsPremiere"
+        case isNews = "IsNews", isKids = "IsKids", isPremiere = "IsPremiere", imageTags = "ImageTags"
     }
 
     var episodeLine: String {
@@ -91,6 +92,53 @@ struct LiveTVClient {
         let item = MediaItem(id: channel.id, name: channel.name, type: "TvChannel", imageTags: ["Primary": tag])
         return server.artwork(for: item, wide: false)
     }
+
+    #if os(tvOS)
+    @MainActor
+    func focusedPrimaryArtwork(for airing: LiveTVGuideFocusDetails.Airing, isCurrent: () -> Bool) async throws -> CGImage? {
+        guard session.kind == .jellyfin || session.kind == .emby, !session.token.isEmpty else { return nil }
+        let detail = try server.request(path: ["LiveTv", "Programs", airing.programID], query: [
+            URLQueryItem(name: "UserId", value: session.userID),
+        ])
+        let metadata = try await focusedArtworkData(for: detail, limit: 256 * 1024, isCurrent: isCurrent)
+        let program = try JSONDecoder().decode(LiveTVProgram.self, from: metadata)
+        guard airing.matches(program), let tag = program.imageTags?["Primary"],
+              !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        var image = try server.request(path: ["Items", airing.programID, "Images", "Primary"], query: [
+            URLQueryItem(name: "tag", value: tag),
+            URLQueryItem(name: "maxWidth", value: "640"),
+            URLQueryItem(name: "maxHeight", value: "640"),
+        ])
+        image.setValue("image/*", forHTTPHeaderField: "Accept")
+        let data = try await focusedArtworkData(for: image, limit: 4 * 1_048_576, requiresImage: true, isCurrent: isCurrent)
+        return PlaybackNavigationImages.image(from: data, maxDimension: 640)
+    }
+
+    @MainActor
+    private func focusedArtworkData(for request: URLRequest, limit: Int, requiresImage: Bool = false,
+                                    isCurrent: () -> Bool) async throws -> Data {
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
+        guard let url = request.url, PlaybackHTTP.sameOrigin(url, session.baseURL) else { throw MediaServerError.invalidURL }
+        var request = request
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.httpShouldHandleCookies = false
+        request.timeoutInterval = 15
+        let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+        defer { bytes.task.cancel() }
+        guard response.statusCode == 200, response.url == url,
+              !requiresImage || response.mimeType?.hasPrefix("image/") == true else { throw MediaServerError.invalidResponse }
+        let data = try await withTaskCancellationHandler {
+            try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength, limit: limit,
+                                                  oversizedError: MediaServerError.invalidResponse)
+        } onCancel: {
+            bytes.task.cancel()
+        }
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
+        return data
+    }
+    #endif
 
     func channels() async throws -> [LiveTVItem] {
         let request = try channelsRequest()

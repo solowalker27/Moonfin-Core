@@ -454,6 +454,17 @@ struct LiveTVGuideFocusDetails: Equatable {
         }
     }
 
+    struct Airing: Hashable {
+        let programID: String
+        let channelID: String
+        let time: Range<Date>
+
+        func matches(_ program: LiveTVProgram) -> Bool {
+            program.id == programID && program.channelID == channelID
+                && program.start == time.lowerBound && program.end == time.upperBound
+        }
+    }
+
     enum Recording: Equatable {
         case single, series
     }
@@ -464,6 +475,7 @@ struct LiveTVGuideFocusDetails: Equatable {
     let episode: String?
     let overview: String?
     let recording: Recording?
+    let airing: Airing?
 
     init?(target: Target, channels: [LiveTVItem], cells: [LiveTVGuideCell], filter: LiveTVGuideFilter = .all, at now: Date) {
         guard !target.channelID.isEmpty else { return nil }
@@ -491,6 +503,7 @@ struct LiveTVGuideFocusDetails: Equatable {
             guard program.channelID == channel.id, !program.id.isEmpty,
                   let start = program.start, let end = program.end, start < end else { return nil }
             time = start..<end
+            airing = Airing(programID: program.id, channelID: channel.id, time: start..<end)
             episode = program.episodeLine.isEmpty ? nil : program.episodeLine
             overview = program.overview?.isEmpty == false ? program.overview : nil
             if program.seriesTimerID?.isEmpty == false {
@@ -500,6 +513,7 @@ struct LiveTVGuideFocusDetails: Equatable {
             }
         } else {
             time = nil
+            airing = nil
             episode = nil
             overview = nil
             recording = nil
@@ -1097,11 +1111,25 @@ struct LiveTVGuideView: View {
         .accessibilityIdentifier("liveGuide.tvFilter.genres")
     }
 
+    private struct StandaloneArtworkIdentity: Hashable {
+        let load: LoadIdentity
+        let airing: LiveTVGuideFocusDetails.Airing
+    }
+
     private var standaloneFocusedProgram: some View {
         TimelineView(.explicit(focusRefreshDates)) { _ in
             if let details = standaloneFocusedDetails(at: .now) {
-                LiveTVGuideFocusedProgram(details: details, accessibilityPrefix: "liveGuide.standalone.focus")
-                    .frame(minHeight: 184, alignment: .leading)
+                HStack(spacing: 20) {
+                    LiveTVGuideFocusedProgram(details: details, accessibilityPrefix: "liveGuide.standalone.focus")
+                    if let airing = details.airing {
+                        let artwork = StandaloneArtworkIdentity(load: loadIdentity, airing: airing)
+                        LiveTVGuidePrimaryArtwork(client: client, airing: airing, title: details.title) {
+                            loadIdentity == artwork.load && standaloneFocusedDetails(at: .now)?.airing == airing
+                        }
+                        .id(artwork)
+                    }
+                }
+                .frame(minHeight: 184, alignment: .leading)
             } else {
                 Color.clear.frame(height: 184).accessibilityHidden(true)
             }
@@ -1738,3 +1766,39 @@ private struct PickerRow: View {
             .font(.headline)
     }
 }
+
+#if os(tvOS)
+private struct LiveTVGuidePrimaryArtwork: View {
+    let client: LiveTVClient
+    let airing: LiveTVGuideFocusDetails.Airing
+    let title: String
+    let isCurrent: () -> Bool
+    @State private var image: CGImage?
+
+    var body: some View {
+        Group {
+            if let image, isCurrent() {
+                Image(image, scale: 1, label: Text(title))
+                    .resizable()
+                    .scaledToFit()
+                    .clipShape(.rect(cornerRadius: 12))
+                    .accessibilityIdentifier("liveGuide.standalone.focus.artwork")
+            } else {
+                Color.clear.accessibilityHidden(true)
+            }
+        }
+        .frame(width: 288, height: 176, alignment: .trailing)
+        .task {
+            image = nil
+            do {
+                try await Task.sleep(for: .milliseconds(500))
+                let primary = try await client.focusedPrimaryArtwork(for: airing, isCurrent: isCurrent)
+                guard !Task.isCancelled, isCurrent() else { return }
+                image = primary
+            } catch {
+                // The guide already has the programme details when its artwork is unavailable.
+            }
+        }
+    }
+}
+#endif

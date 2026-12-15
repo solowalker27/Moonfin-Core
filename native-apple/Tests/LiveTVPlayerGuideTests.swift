@@ -1078,11 +1078,13 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         XCTAssertEqual(channelDetails.title, "Beta")
         XCTAssertNil(channelDetails.time)
         XCTAssertNil(channelDetails.overview)
+        XCTAssertNil(channelDetails.airing)
         let filteredCell = try XCTUnwrap(LiveTVGuideFocusDetails(
             target: .cell(channelID: channel.id, start: excludedStart, programID: nil),
             channels: [channel], cells: cells, filter: .movies, at: now
         ))
         XCTAssertEqual(filteredCell, channelDetails)
+        XCTAssertNil(filteredCell.airing)
         XCTAssertNil(LiveTVGuideFocusDetails(
             target: .cell(channelID: channel.id, start: excludedStart, programID: excluded.id),
             channels: [channel], cells: cells, filter: .movies, at: now
@@ -1093,6 +1095,11 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         ))
         XCTAssertEqual(movie.title, "movie")
         XCTAssertEqual(movie.time, try XCTUnwrap(upcoming.start)..<XCTUnwrap(upcoming.end))
+        let airing = try XCTUnwrap(movie.airing)
+        XCTAssertTrue(airing.matches(upcoming))
+        XCTAssertFalse(airing.matches(try program("movie", channel: "other", from: 120, to: 360, isMovie: true)))
+        XCTAssertFalse(airing.matches(try program("movie", channel: channel.id, from: 120, to: 420, isMovie: true)))
+        XCTAssertFalse(airing.matches(try program("other", channel: channel.id, from: 120, to: 360, isMovie: true)))
     }
 
     private func program(_ id: String, channel: String = "alpha", from: TimeInterval, to: TimeInterval,

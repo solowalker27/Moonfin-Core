@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from runpy import run_path
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import Event, Lock
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -29,6 +29,9 @@ CHANNEL_LOGOS = {
     "alpha": b64decode("iVBORw0KGgoAAAANSUhEUgAAACAAAAAYCAYAAACbU/80AAAALElEQVR4nO3OIQEAAAgDMCLQPx0RaAAxbibmV9tzSSUgICAgICAgICAgkA48+eKdefg90mkAAAAASUVORK5CYII="),
     "beta": b64decode("iVBORw0KGgoAAAANSUhEUgAAACAAAAAYCAYAAACbU/80AAAAK0lEQVR4nO3OIQEAAAgDMGIQmsA4iHEzMb/a6UsqAQEBAQEBAQEBAYF04AErwdFq5N24LAAAAABJRU5ErkJggg=="),
 }
+
+PROGRAM_PRIMARY = b64decode("iVBORw0KGgoAAAANSUhEUgAAAEAAAAAoCAIAAADBrGu+AAAAU0lEQVR4nO3PQQkAIRAAQMuIHxNoEZvYzAq2MMHBVbCDsL+BKTDp6zlUXSNUEhAQEBAQEBAQEBAQEBB4DJR5Qv27hRIQEBAQEBAQEBAQEBAQeHQBHGvd0yRjtpcAAAAASUVORK5CYII=")
+STALE_PROGRAM_PRIMARY = b64decode("iVBORw0KGgoAAAANSUhEUgAAAEAAAAAoCAIAAADBrGu+AAAAWklEQVR4nO3PUQkAIBTAwNfJ/llMYAdD+HEIgwW4zVn764YLGtCCBrSgAS1oQAsa0IIGtKABLWhACxrQgga0oAEtaEALGtCCBrSgAS1oQAsa0IIGtKABLXjsAoXN9x7UxV2TAAAAAElFTkSuQmCC")
 
 
 class Fixture(DVR["Fixture"]):
@@ -50,12 +53,73 @@ class Fixture(DVR["Fixture"]):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def program_artwork_detail(self, program, query):
+        if not self.authenticated() or "Authorization" not in self.headers or query != {"UserId": ["viewer"]}:
+            return self.reject()
+        program_id = program["Id"]
+        with self.server.lock:
+            receipt = self.server.state["programArtwork"]
+            receipt["details"].append(program_id)
+            held = program_id == "beta-program" and not receipt["held"]
+            if held:
+                receipt["held"] = True
+        if held:
+            if not self.server.release_program_artwork.wait(timeout=45):
+                return self.reply(504)
+            with self.server.lock:
+                receipt["released"] = True
+        payload = dict(program)
+        if program_id in ("alpha-program", "beta-program", "beta-upcoming"):
+            payload["ImageTags"] = {"Primary": program_id + "-primary"}
+        if program_id == "beta-program" and not held:
+            payload["ChannelId"] = "alpha"
+            with self.server.lock:
+                receipt["mismatched"] = True
+        try:
+            return self.reply(200, payload)
+        except (BrokenPipeError, ConnectionResetError):
+            if not held:
+                raise
+
+    def program_primary_image(self, program_id, query):
+        if not self.authenticated() or "Authorization" not in self.headers or query != {
+            "tag": [program_id + "-primary"], "maxWidth": ["640"], "maxHeight": ["640"],
+        }:
+            return self.reject()
+        with self.server.lock:
+            self.server.state["programArtwork"]["images"].append(program_id)
+        if program_id == "alpha-program":
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{self.server.server_port}/fixture/program-artwork-redirect-target")
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
+        image = PROGRAM_PRIMARY if program_id == "beta-upcoming" else STALE_PROGRAM_PRIMARY
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(image)))
+        self.end_headers()
+        self.wfile.write(image)
+
     def do_GET(self):
         route = urlsplit(self.path)
         query = parse_qs(route.query)
         if route.path == "/fixture/state":
             with self.server.lock:
                 return self.reply(200, self.server.state)
+        if self.server.standalone_guide_artwork:
+            if route.path == "/fixture/program-artwork-redirect-target":
+                with self.server.lock:
+                    self.server.state["programArtwork"]["redirectTargetHits"] += 1
+                return self.reply(404)
+            if route.path.startswith("/LiveTv/Programs/"):
+                program_id = route.path.rsplit("/", 1)[-1]
+                program = next((item for channel in ("alpha", "beta") for item in self.programs(channel)
+                                if item["Id"] == program_id), None)
+                if program is not None:
+                    return self.program_artwork_detail(program, query)
+            if route.path in tuple(f"/Items/{program_id}/Images/Primary" for program_id in (
+                    "alpha-program", "beta-program", "beta-upcoming")):
+                return self.program_primary_image(route.path.split("/")[2], query)
         if route.path == "/System/Info/Public" and self.server.guide_now_next_profile:
             name = f"Guide {self.server.guide_now_next_profile.title()} Fixture {self.server.server_port}"
             return self.reply(200, {"ServerName": name})
@@ -301,6 +365,9 @@ class Fixture(DVR["Fixture"]):
     def do_POST(self):
         route = urlsplit(self.path)
         path = route.path
+        if path == "/fixture/release-program-artwork" and self.server.standalone_guide_artwork:
+            self.server.release_program_artwork.set()
+            return self.reply(204)
         if path == "/fixture/change-airing":
             with self.server.lock:
                 self.server.airing_changed = True
@@ -447,6 +514,7 @@ def main():
     parser.add_argument("--standalone-guide-gap", action="store_true")
     parser.add_argument("--guide-focus", action="store_true")
     parser.add_argument("--standalone-guide-focus", action="store_true")
+    parser.add_argument("--standalone-guide-artwork", action="store_true")
     parser.add_argument("--guide-sort", action="store_true")
     parser.add_argument("--guide-now-next-profile", choices=["first", "second"])
     parser.add_argument("--guide-date", action="store_true")
@@ -468,7 +536,10 @@ def main():
             server.guide_extra_categories = args.guide_extra_categories
             server.guide_gaps = args.guide_gaps or args.standalone_guide_gap
             server.standalone_guide_gap = args.standalone_guide_gap
-            server.guide_focus = args.guide_focus or args.standalone_guide_focus or args.guide_sort or args.guide_tv_favorites
+            server.standalone_guide_artwork = args.standalone_guide_artwork
+            server.guide_focus = (args.guide_focus or args.standalone_guide_focus or args.standalone_guide_artwork
+                                  or args.guide_sort or args.guide_tv_favorites)
+            server.release_program_artwork = Event()
             server.guide_now_next_profile = args.guide_now_next_profile
             server.guide_date = args.guide_date
             server.guide_paging = args.guide_paging or args.guide_favorites_paging
@@ -532,8 +603,11 @@ def main():
             if (server.guide_filter or server.guide_categories or server.guide_extra_categories
                     or server.guide_now_next_profile or server.guide_date or server.guide_paging or server.guide_premiere_paging):
                 server.state["guideWindows"] = []
-            if server.standalone_guide_gap or args.standalone_guide_focus:
+            if server.standalone_guide_gap or args.standalone_guide_focus or args.standalone_guide_artwork:
                 server.state["guideWindows"] = []
+            if server.standalone_guide_artwork:
+                server.state["programArtwork"] = dict(details=[], images=[], held=False, released=False,
+                                                      mismatched=False, redirectTargetHits=0)
             if args.guide_cancel:
                 server.state["guideCancellation"] = dict(
                     timerIDs=[GUIDE_TIMER, GUIDE_OTHER_TIMER], seriesIDs=[GUIDE_SERIES], deleteAttempts=[]

@@ -21,7 +21,7 @@ enum PlaybackNavigationImages {
         return image(from: data, expectedType: .jpeg, maxDimension: 640)
     }
 
-    private static func image(from data: Data, expectedType: UTType? = nil, maxDimension: Int? = nil) -> CGImage? {
+    static func image(from data: Data, expectedType: UTType? = nil, maxDimension: Int? = nil) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               expectedType == nil || CGImageSourceGetType(source).map({ $0 as String }) == expectedType?.identifier,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],

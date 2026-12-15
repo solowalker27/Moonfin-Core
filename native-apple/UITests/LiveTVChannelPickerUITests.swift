@@ -4115,6 +4115,21 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(hasFocus(channel), app.debugDescription)
     }
 
+    private func selectStandaloneGuideFavorites(from channel: XCUIElement, in app: XCUIApplication, with remote: XCUIRemote) {
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        let all = app.buttons["liveGuide.tvFilter.all"]
+        let favorites = app.buttons["liveGuide.tvFilter.favorites"]
+        // The date caption above later slots cannot take focus. Return to the channel rail before moving up.
+        for _ in 0..<8 where !hasFocus(channel) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(channel), app.debugDescription)
+        for _ in 0..<4 where !hasFocus(all) && !hasFocus(favorites) { remote.press(.up) }
+        if hasFocus(all) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(favorites), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(favorites.wait(for: \.isSelected, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(grid.exists, "Selecting Favorites must keep the standalone guide onscreen.")
+    }
+
     private func changeFavoriteGuideFixture(_ action: String, at url: URL) async throws {
         var request = URLRequest(url: url.appending(path: "fixture/" + action))
         request.httpMethod = "POST"
@@ -4236,10 +4251,6 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         openStandaloneProgramGuide(in: app, with: remote)
 
         let grid = app.scrollViews["liveGuide.standalone.schedule"]
-        let all = app.buttons["liveGuide.tvFilter.all"]
-        let favorites = app.buttons["liveGuide.tvFilter.favorites"]
-        let filters = [all, favorites, app.buttons["liveGuide.tvFilter.movies"], app.buttons["liveGuide.tvFilter.series"],
-                       app.buttons["liveGuide.tvFilter.genres"]]
         let alpha = grid.buttons["liveGuide.channel.alpha"]
         let beta = grid.buttons["liveGuide.channel.beta"]
         let betaCurrent = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Beta Program")).firstMatch
@@ -4298,12 +4309,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(browsed.media.values.allSatisfy { $0 == 0 })
         XCTAssertEqual(browsed.invalidRequests, 0)
 
-        for _ in 0..<4 where !filters.contains(where: hasFocus) { remote.press(.up) }
-        for _ in 0..<8 where !hasFocus(all) && !hasFocus(favorites) { remote.press(.left) }
-        if hasFocus(all) { remote.press(.right) }
-        XCTAssertTrue(hasFocus(favorites), app.debugDescription)
-        remote.press(.select)
-        XCTAssertTrue(favorites.wait(for: \.isSelected, toEqual: true, timeout: 8))
+        selectStandaloneGuideFavorites(from: beta, in: app, with: remote)
         XCTAssertTrue(beta.waitForNonExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(title.waitForNonExistence(timeout: 4), "An excluded channel's focused airing must clear.")
         focusGuideChannel(alpha, in: app, with: remote)
@@ -4349,6 +4355,128 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(closed.favoriteChanges.isEmpty)
         XCTAssertEqual(closed.recordingWrites, 0)
         XCTAssertEqual(closed.invalidRequests, 0)
+    }
+
+    func testSiriRemoteStandaloneGuideArtworkKeepsOnlyTheFocusedAuthorizedPrimary() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_TV_STANDALONE_ARTWORK"] == "1" else {
+            throw XCTSkip("Run with the standalone Apple TV programme artwork fixture.")
+        }
+        let url = try seededGuideFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openStandaloneProgramGuide(in: app, with: remote)
+
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        let alpha = grid.buttons["liveGuide.channel.alpha"]
+        let beta = grid.buttons["liveGuide.channel.beta"]
+        let betaCurrent = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Beta Program")).firstMatch
+        let betaUpcoming = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Beta Upcoming")).firstMatch
+        let betaGap = grid.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "liveGuide.gap.beta.")).firstMatch
+        let alphaCurrent = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Alpha Program")).firstMatch
+        let title = app.staticTexts["liveGuide.standalone.focus.title"]
+        let overview = app.staticTexts["liveGuide.standalone.focus.overview"]
+        let artwork = app.images["liveGuide.standalone.focus.artwork"]
+
+        func waitForReceipt(_ explanation: String, until ready: (ProgramArtworkReceipt) -> Bool) async throws -> ProgramArtworkReceipt {
+            let initial = try await state(url)
+            var current = try XCTUnwrap(initial.programArtwork)
+            for _ in 0..<80 where !ready(current) {
+                try await Task.sleep(for: .milliseconds(100))
+                let latest = try await state(url)
+                current = try XCTUnwrap(latest.programArtwork)
+            }
+            XCTAssertTrue(ready(current), explanation + " \(current)")
+            return current
+        }
+        func assertRecognizablePrimary() throws {
+            let pixels = try livePreviewSample(artwork.screenshot()).rgb
+            let colors = [[236, 59, 37], [44, 182, 88], [39, 119, 222], [239, 199, 58]]
+            for color in colors {
+                let count = stride(from: 0, to: pixels.count, by: 3).filter { index in
+                    zip(pixels[index..<index + 3], color).allSatisfy { abs(Int($0) - $1) <= 26 }
+                }.count
+                XCTAssertGreaterThan(count, 24, "The exact next-airing Primary's four recognizable colors must be visible.")
+            }
+        }
+
+        XCTAssertTrue(beta.waitForExistence(timeout: 12), app.debugDescription)
+        let initial = try await state(url)
+        XCTAssertEqual(initial.guideWindows?.map(\.channels), [["alpha", "beta"]])
+        XCTAssertTrue(initial.lifecycle.isEmpty)
+        focusGuideChannel(beta, in: app, with: remote)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Beta Program", timeout: 8), app.debugDescription)
+        let held = try await waitForReceipt("The focused current airing must request its own authorized programme metadata.") { $0.held }
+        XCTAssertEqual(held.details, ["beta-program"])
+        XCTAssertTrue(held.images.isEmpty)
+        XCTAssertFalse(artwork.exists)
+
+        for _ in 0..<7 where !hasFocus(betaUpcoming) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(betaUpcoming), app.debugDescription)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Beta Upcoming", timeout: 6), app.debugDescription)
+        XCTAssertTrue(artwork.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(overview.label, "About the next Beta airing.")
+        try assertRecognizablePrimary()
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "Exact next-airing Primary beside readable standalone guide details"
+        capture.lifetime = .keepAlways
+        add(capture)
+        try await changeFavoriteGuideFixture("release-program-artwork", at: url)
+        let released = try await waitForReceipt("The held previous metadata response should be released.") { $0.released }
+        XCTAssertEqual(released.details, ["beta-program", "beta-upcoming"])
+        XCTAssertEqual(released.images, ["beta-upcoming"])
+        try assertRecognizablePrimary()
+
+        for _ in 0..<4 where !hasFocus(betaGap) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(betaGap), app.debugDescription)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Beta Channel", timeout: 6), app.debugDescription)
+        XCTAssertTrue(artwork.waitForNonExistence(timeout: 3), app.debugDescription)
+        try await Task.sleep(for: .milliseconds(800))
+        let gap = try await state(url)
+        XCTAssertEqual(gap.programArtwork?.details, released.details)
+        XCTAssertEqual(gap.programArtwork?.images, released.images)
+
+        for _ in 0..<4 where !hasFocus(betaCurrent) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(betaCurrent), app.debugDescription)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Beta Program", timeout: 6), app.debugDescription)
+        _ = try await waitForReceipt("The fixture should return a different channel on that programme detail.") { $0.mismatched }
+        XCTAssertFalse(artwork.waitForExistence(timeout: 1), app.debugDescription)
+
+        for _ in 0..<3 where !hasFocus(alphaCurrent) { remote.press(.up) }
+        XCTAssertTrue(hasFocus(alphaCurrent), app.debugDescription)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Alpha Program", timeout: 6), app.debugDescription)
+        _ = try await waitForReceipt("The exact Alpha Primary endpoint should attempt the redirect fixture.") { $0.images.contains("alpha-program") }
+        XCTAssertFalse(artwork.waitForExistence(timeout: 1), app.debugDescription)
+        let final = try await state(url)
+        let receipt = try XCTUnwrap(final.programArtwork)
+        XCTAssertFalse(receipt.images.contains("beta-program"), "Neither stale nor mismatched Beta metadata can authorize an image request.")
+        XCTAssertEqual(receipt.redirectTargetHits, 0, "Programme artwork must not follow the alternate-origin redirect.")
+        XCTAssertTrue(receipt.images.allSatisfy { ["beta-upcoming", "alpha-program"].contains($0) })
+        XCTAssertEqual(final.guideWindows, initial.guideWindows)
+        XCTAssertTrue(final.lifecycle.isEmpty)
+        XCTAssertTrue(final.media.values.allSatisfy { $0 == 0 })
+        XCTAssertEqual(final.invalidRequests, 0)
+
+        for _ in 0..<6 where !hasFocus(alpha) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(alpha), app.debugDescription)
+        remote.press(.down)
+        XCTAssertTrue(hasFocus(beta), app.debugDescription)
+        for _ in 0..<7 where !hasFocus(betaUpcoming) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(betaUpcoming), app.debugDescription)
+        XCTAssertTrue(artwork.waitForExistence(timeout: 8), app.debugDescription)
+        try assertRecognizablePrimary()
+
+        selectStandaloneGuideFavorites(from: beta, in: app, with: remote)
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(title.waitForNonExistence(timeout: 4), "The filtered-out airing's details must clear.")
+        XCTAssertTrue(artwork.waitForNonExistence(timeout: 4), "The filtered-out airing's image must clear.")
+        XCTAssertTrue(alpha.exists, app.debugDescription)
+        let filtered = try await state(url)
+        XCTAssertEqual(filtered.guideWindows, final.guideWindows)
+        XCTAssertTrue(filtered.lifecycle.isEmpty)
+        XCTAssertTrue(filtered.media.values.allSatisfy { $0 == 0 })
+        XCTAssertEqual(filtered.invalidRequests, 0)
     }
 
     func testSiriRemoteGuideShowsTheFocusedChannelAndAiringWithoutTuning() async throws {
@@ -4591,6 +4719,15 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         return element.hasFocus || (focusHost.exists && focusHost.hasFocus)
     }
 
+    private struct ProgramArtworkReceipt: Decodable {
+        let details: [String]
+        let images: [String]
+        let held: Bool
+        let released: Bool
+        let mismatched: Bool
+        let redirectTargetHits: Int
+    }
+
     private struct FixtureState: Decodable {
         let lifecycle: [String]
         let favoriteChanges: [String]
@@ -4598,6 +4735,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let artwork: [String: Int]?
         let invalidRequests: Int
         let recordingWrites: Int
+        let programArtwork: ProgramArtworkReceipt?
         let focusSchedule: FocusSchedule?
         let guideWindows: [GuideWindowReceipt]?
     }
