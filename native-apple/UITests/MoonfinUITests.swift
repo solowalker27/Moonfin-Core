@@ -2147,6 +2147,127 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testExistingLibraryAddsOnlyTheConfirmedServerFolderAndReadsBackOnce() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let raw = environment["MOONFIN_ADMIN_LIBRARY_FOLDER_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable existing-library folder fixture.")
+        }
+        let emby = environment["MOONFIN_ADMIN_LIBRARY_FOLDER_PROVIDER"] == "emby"
+        struct Library: Decodable {
+            let itemID: String
+            let name: String
+            let locations: [String]
+            let options: Options
+            struct Options: Decodable {
+                let unknown: [String: Int]
+                enum CodingKeys: String, CodingKey { case unknown = "UnknownSettings" }
+            }
+            enum CodingKeys: String, CodingKey { case itemID = "ItemId", name = "Name", locations = "Locations", options = "LibraryOptions" }
+        }
+        struct FolderPost: Decodable {
+            let name: String
+            let id: String?
+            let path: String?
+            let pathInfo: [String: String]?
+            enum CodingKeys: String, CodingKey { case name = "Name", id = "Id", path = "Path", pathInfo = "PathInfo" }
+        }
+        struct FolderReceipt: Decodable {
+            let events: [String]
+            let posts: [FolderPost]
+            let rejected: [String]
+            let writes: [Receipt.Write]
+            let libraries: [Library]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("library-folder-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> FolderReceipt {
+            try JSONDecoder().decode(FolderReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["Manage Libraries"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
+        tap(app.buttons.containing(.staticText, identifier: "Fixture Movies").firstMatch, in: app)
+        let library = app.navigationBars["Fixture Movies"]
+        XCTAssertTrue(library.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["/fixture-media/Original"].exists)
+        let add = app.buttons["admin.library.addFolder"].firstMatch
+        guard add.waitForExistence(timeout: 10) else { return XCTFail("Existing library should offer adding a server folder.") }
+        let picker = app.navigationBars["Server Folder"]
+        let confirmation = app.alerts["Add Server Folder"].firstMatch
+        let folder = "/fixture-media/Archive, Second"
+        let next = "/fixture-media/Third"
+
+        tap(add, in: app)
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        tap(app.buttons["admin.server-path.cancel"].firstMatch, in: app)
+        XCTAssertTrue(library.waitForExistence(timeout: 10))
+        let browsingCanceled = try await state()
+        XCTAssertTrue(browsingCanceled.posts.isEmpty)
+
+        func stage(_ path: String) {
+            tap(add, in: app)
+            XCTAssertTrue(picker.waitForExistence(timeout: 10))
+            tap(app.buttons["admin.server-path.entry./fixture-media"].firstMatch, in: app)
+            tap(app.buttons["admin.server-path.entry.\(path)"].firstMatch, in: app)
+            tap(app.buttons["Use This Folder"].firstMatch, in: app)
+            XCTAssertTrue(confirmation.waitForExistence(timeout: 10))
+            XCTAssertTrue(confirmation.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", path)).firstMatch.exists)
+        }
+
+        stage(folder)
+        confirmation.buttons["Cancel"].tap()
+        let confirmationCanceled = try await state()
+        XCTAssertTrue(confirmationCanceled.posts.isEmpty)
+        XCTAssertEqual(confirmationCanceled.libraries.first?.locations, ["/fixture-media/Original"])
+
+        stage(folder)
+        confirmation.buttons["Add Folder"].tap()
+        XCTAssertTrue(app.staticTexts[folder].waitForExistence(timeout: 10))
+        XCTAssertTrue(library.exists)
+        XCTAssertTrue(app.staticTexts["/fixture-media/Original"].exists)
+        let saved = try await state()
+        let post = try XCTUnwrap(saved.posts.first)
+        XCTAssertEqual(saved.posts.count, 1)
+        XCTAssertEqual(post.name, "Fixture Movies")
+        XCTAssertEqual(post.id, emby ? "fixture+movies" : nil)
+        XCTAssertEqual(post.pathInfo, emby ? ["Path": folder] : nil)
+        XCTAssertEqual(post.path, emby ? nil : folder)
+        let mutation = try XCTUnwrap(saved.events.firstIndex(of: "post"))
+        XCTAssertEqual(Array(saved.events[mutation...]), ["post", "inventory"])
+        XCTAssertEqual(saved.libraries.map(\.itemID), ["fixture+movies", "fixture-peer"])
+        XCTAssertEqual(saved.libraries.first?.locations, [folder, "/fixture-media/Original"])
+        XCTAssertEqual(saved.libraries.last?.locations, ["/fixture-media/Peer"])
+        XCTAssertEqual(saved.libraries.map { $0.options.unknown["generation"] }, [1, 2])
+
+        stage(next)
+        let beforeDenial = try await state()
+        _ = try await request("revoke")
+        confirmation.buttons["Add Folder"].tap()
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.posts.count, 1)
+        XCTAssertEqual(denied.events, beforeDenial.events)
+        XCTAssertEqual(denied.libraries.first?.locations, saved.libraries.first?.locations)
+        XCTAssertTrue(denied.rejected.isEmpty && denied.writes.isEmpty)
+    }
+
+    @MainActor
     func testEmbyGuideRefreshReconcilesOneUncertainStartAndRevokesAdministratorAccess() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_EMBY_GUIDE_REFRESH_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

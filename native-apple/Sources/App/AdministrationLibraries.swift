@@ -6,10 +6,78 @@ func administrationIsAbsoluteServerPath(_ path: String) -> Bool {
 }
 
 extension ServerAdministrationClient {
-    func managedLibraries() async throws -> [AdministrationLibrary] {
+    func managedLibraries(isCurrent: CurrentScope? = nil, cacheControl: String? = nil) async throws -> [AdministrationLibrary] {
         let path = isEmby ? ["Library", "VirtualFolders", "Query"] : ["Library", "VirtualFolders"]
-        let data = try await administrationRequest(path: path)
+        let data = try await administrationRequest(path: path, isCurrent: isCurrent, cacheControl: cacheControl)
         return try JSONDecoder().decode(AdministrationRecords<AdministrationLibrary>.self, from: data).items
+    }
+
+    func addLibraryFolder(_ path: String, to library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
+        -> AdministrationLibrary {
+        guard isEmby || providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
+        guard !Task.isCancelled, await isCurrent() else { throw CancellationError() }
+        try requireLocalServerPath(path)
+        let components = libraryFolderComponents(path)
+        guard administrationIsAbsoluteServerPath(path), !components.contains("..") else {
+            throw AdministrationServerPathError.invalidLocalPath
+        }
+        let candidate = libraryFolderIdentity(path)
+        guard library.locations?.contains(where: { libraryFolderIdentity($0) == candidate }) != true else {
+            throw AdministrationLibraryError.folderAlreadyPresent
+        }
+        try await validateLibraryFolder(path, isCurrent: isCurrent)
+        let current = try await refreshLibraryFolders(for: library, isCurrent: isCurrent)
+        guard let id = current.serverID, let locations = current.locations else { throw AdministrationLibraryError.libraryChanged }
+        let existing = Set(locations.map(libraryFolderIdentity))
+        guard !existing.contains(candidate) else { throw AdministrationLibraryError.folderAlreadyPresent }
+
+        let values: [String: Any]
+        if isEmby {
+            values = ["Name": current.name, "Id": id, "PathInfo": ["Path": path]]
+        } else {
+            values = ["Name": current.name, "Path": path]
+        }
+        let data = try JSONSerialization.data(withJSONObject: values)
+        do {
+            _ = try await administrationRequest(path: ["Library", "VirtualFolders", "Paths"],
+                query: [URLQueryItem(name: "refreshLibrary", value: "true")], method: "POST", body: data,
+                contentType: "application/json", isCurrent: isCurrent, cacheControl: "no-store")
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if administrationLiveTVAccessDenied(error) { throw error }
+            // A failure response can arrive after the server saved the path.
+        }
+        do {
+            let confirmed = try await refreshLibraryFolders(for: current, isCurrent: isCurrent)
+            let folders = (confirmed.locations ?? []).map(libraryFolderIdentity)
+            guard folders.filter({ $0 == candidate }).count == 1, existing.isSubset(of: Set(folders)) else {
+                throw AdministrationLibraryError.folderAddUnconfirmed
+            }
+            return confirmed
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if administrationLiveTVAccessDenied(error) { throw error }
+            throw AdministrationLibraryError.folderAddUnconfirmed
+        }
+    }
+
+    func refreshLibraryFolders(for library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
+        -> AdministrationLibrary {
+        guard isEmby || providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
+        guard let id = library.serverID, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw AdministrationLibraryError.missingIdentity
+        }
+        let inventory = try await managedLibraries(isCurrent: isCurrent, cacheControl: "no-store")
+        let identified = inventory.filter { $0.serverID?.caseInsensitiveCompare(id) == .orderedSame }
+        let named = inventory.filter { $0.name.caseInsensitiveCompare(library.name) == .orderedSame }
+        guard identified.count == 1, named.count == 1, let current = identified.first, let serverID = current.serverID,
+              serverID.utf8.elementsEqual(id.utf8), current.name.utf8.elementsEqual(library.name.utf8),
+              current.collectionType == library.collectionType, current.locations != nil else {
+            throw AdministrationLibraryError.libraryChanged
+        }
+        return current
     }
 
     func libraryScanTask() async throws -> AdministrationTask? {
@@ -207,11 +275,29 @@ extension ServerAdministrationClient {
     }
 }
 
+private func libraryUsesWindowsPath(_ path: String) -> Bool {
+    path.hasPrefix("\\\\") || path.range(of: #"^[A-Za-z]:[\\/]"#, options: .regularExpression) != nil
+}
+
+private func libraryFolderComponents(_ path: String) -> [String] {
+    let separators = libraryUsesWindowsPath(path) ? CharacterSet(charactersIn: "/\\") : CharacterSet(charactersIn: "/")
+    return path.components(separatedBy: separators).filter { !$0.isEmpty && $0 != "." }
+}
+
+private func libraryFolderIdentity(_ path: String) -> Data {
+    let compact = libraryFolderComponents(path).joined(separator: "/")
+    // Fold case for Windows paths and preserve POSIX spelling as bytes.
+    let normalized = libraryUsesWindowsPath(path) ? "windows:" + compact.lowercased() : "posix:" + compact
+    return Data(normalized.utf8)
+}
+
 enum AdministrationLibraryError: LocalizedError {
     case missingName
     case missingFolders
     case missingIdentity
     case libraryChanged
+    case folderAlreadyPresent
+    case folderAddUnconfirmed
     case scanUnavailable
 
     var errorDescription: String? {
@@ -220,6 +306,8 @@ enum AdministrationLibraryError: LocalizedError {
         case .missingFolders: "Add at least one folder from the server."
         case .missingIdentity: "The server did not provide a library ID."
         case .libraryChanged: "The library changed on the server. Refresh the list and confirm it again."
+        case .folderAlreadyPresent: "This folder is already in the library."
+        case .folderAddUnconfirmed: "The server did not confirm the folder addition. Refresh the folders before trying again."
         case .scanUnavailable: "The server did not provide a library scan task."
         }
     }

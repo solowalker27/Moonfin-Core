@@ -15,6 +15,9 @@ LITERALS = re.compile(
     r'\(\s*(?:title:\s*)?("(?:[^"\\\r\n]|\\.)*")'
 )
 TRANSLATION_KEYS = {
+    "Add Server Folder": "adminAddPath",
+    "Add Folder": "add",
+    "Refresh Folders": "refresh",
     "Create Group": "chatCreate",
     "New Group": "chatNewGroup",
     "Start Fresh": "startOver",

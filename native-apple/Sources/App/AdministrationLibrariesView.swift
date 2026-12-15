@@ -2,6 +2,7 @@ import SwiftUI
 
 struct AdministrationLibrariesView: View {
     let client: ServerAdministrationClient
+    let isCurrent: ServerAdministrationClient.CurrentScope
     @Environment(\.scenePhase) private var scenePhase
     @State private var libraries: [AdministrationLibrary] = []
     @State private var scanTask: AdministrationTask?
@@ -36,7 +37,10 @@ struct AdministrationLibrariesView: View {
                 }
                 ForEach(libraries) { library in
                     NavigationLink {
-                        AdministrationLibraryDetail(client: client, library: library) { await load() }
+                        AdministrationLibraryDetail(client: client, library: library, isCurrent: isCurrent,
+                                                    foldersChanged: { updated in
+                            if let index = libraries.firstIndex(where: { $0.id == updated.id }) { libraries[index] = updated }
+                        }) { await load() }
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Label(library.name, systemImage: "rectangle.stack")
@@ -122,8 +126,10 @@ struct AdministrationLibrariesView: View {
 
 private struct AdministrationLibraryDetail: View {
     let client: ServerAdministrationClient
-    let library: AdministrationLibrary
+    let isCurrent: ServerAdministrationClient.CurrentScope
+    let foldersChanged: (AdministrationLibrary) -> Void
     let changed: () async -> Void
+    @State private var library: AdministrationLibrary
     @Environment(\.dismiss) private var dismiss
     @State private var renaming = false
     @State private var scanning = false
@@ -131,6 +137,22 @@ private struct AdministrationLibraryDetail: View {
     @State private var notice: String?
     @State private var newName = ""
     @State private var busy = false
+    @State private var browsingFolders = false
+    @State private var confirmingFolder = false
+    @State private var pendingFolder: String?
+    @State private var folderWork: Task<Void, Never>?
+    @State private var needsFolderRefresh = false
+    @State private var folderAccessDenied = false
+
+    init(client: ServerAdministrationClient, library: AdministrationLibrary,
+         isCurrent: @escaping ServerAdministrationClient.CurrentScope,
+         foldersChanged: @escaping (AdministrationLibrary) -> Void, changed: @escaping () async -> Void) {
+        self.client = client
+        self.isCurrent = isCurrent
+        self.foldersChanged = foldersChanged
+        self.changed = changed
+        _library = State(initialValue: library)
+    }
 
     var body: some View {
         List {
@@ -140,9 +162,23 @@ private struct AdministrationLibraryDetail: View {
                     LabeledContent("Type", value: AdministrationLibraryKind(rawValue: kind)?.title ?? kind)
                 }
             }
-            if let paths = library.locations, !paths.isEmpty {
-                Section("Server Folders") {
-                    ForEach(paths, id: \.self) { Label($0, systemImage: "folder") }
+            Section("Server Folders") {
+                ForEach(Array((library.locations ?? []).enumerated()), id: \.offset) { _, path in
+                    Label(path, systemImage: "folder")
+                }
+                if client.isEmby || client.providerKind == .jellyfin {
+                    Button("Add Server Folder", systemImage: "folder.badge.plus") {
+                        pendingFolder = nil
+                        browsingFolders = true
+                    }
+                    .disabled(busy || !isCurrent() || folderAccessDenied || needsFolderRefresh || library.serverID == nil)
+                    .accessibilityIdentifier("admin.library.addFolder")
+                    if needsFolderRefresh, !folderAccessDenied {
+                        Button("Refresh Folders", systemImage: "arrow.clockwise") {
+                            updateFolders { try await client.refreshLibraryFolders(for: library, isCurrent: isCurrent) }
+                        }
+                        .disabled(busy || !isCurrent())
+                    }
                 }
             }
             Section("Actions") {
@@ -165,6 +201,32 @@ private struct AdministrationLibraryDetail: View {
             }
         }
         .sheet(isPresented: $removing) { removeForm }
+        .sheet(isPresented: $browsingFolders, onDismiss: {
+            if isCurrent() && pendingFolder != nil { confirmingFolder = true }
+        }) {
+            AdministrationServerPathPicker(client: client, isCurrent: isCurrent) { folder in
+                pendingFolder = folder
+                browsingFolders = false
+            }
+        }
+        .alert("Add Server Folder", isPresented: $confirmingFolder, presenting: pendingFolder) { folder in
+            Button("Cancel", role: .cancel) { pendingFolder = nil }
+            Button("Add Folder") {
+                pendingFolder = nil
+                updateFolders { try await client.addLibraryFolder(folder, to: library, isCurrent: isCurrent) }
+            }
+        } message: { folder in
+            Text("Add \(folder) to \(library.name)?")
+        }
+        .onChange(of: isCurrent()) { _, current in
+            if !current {
+                pendingFolder = nil
+                confirmingFolder = false
+                browsingFolders = false
+                folderWork?.cancel()
+            }
+        }
+        .onDisappear { folderWork?.cancel() }
         .alert("Library", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -204,6 +266,40 @@ private struct AdministrationLibraryDetail: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { removing = false }.disabled(busy) }
             }
             .interactiveDismissDisabled(busy)
+        }
+    }
+
+    private func updateFolders(_ operation: @escaping @MainActor () async throws -> AdministrationLibrary) {
+        guard isCurrent(), !busy, !folderAccessDenied else { return }
+        busy = true
+        folderWork = Task {
+            defer {
+                busy = false
+                folderWork = nil
+            }
+            do {
+                let updated = try await operation()
+                guard !Task.isCancelled, isCurrent() else { return }
+                library = updated
+                needsFolderRefresh = false
+                foldersChanged(updated)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                if administrationLiveTVAccessDenied(error) {
+                    folderAccessDenied = true
+                    notice = String(localized: "Administrator Access Required")
+                } else {
+                    if let error = error as? AdministrationLibraryError {
+                        switch error {
+                        case .libraryChanged, .folderAddUnconfirmed: needsFolderRefresh = true
+                        default: break
+                        }
+                    }
+                    notice = error.localizedDescription
+                }
+            }
         }
     }
 

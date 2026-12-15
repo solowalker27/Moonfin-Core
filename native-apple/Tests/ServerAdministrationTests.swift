@@ -1713,6 +1713,218 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testExistingLibraryFolderAdditionReconcilesExactProviderBodyAndAlphabeticalReadback() async throws {
+        let writePath = "/media/Library/VirtualFolders/Paths"
+        let validation = "/media/Environment/ValidatePath"
+        let candidate = "/srv/movies/Archive, Second"
+        let existing = "/srv/movies/Original"
+        for kind in [ServerKind.emby, .jellyfin] {
+            let emby = kind == .emby
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let user = emby ? "/media/Users/current" : "/media/Users/Me"
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: kind) { request in
+                let calls = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", user): return Self.adminPolicy
+                case ("GET", inventory):
+                    let locations = calls.contains("POST \(writePath)") ? [candidate, existing] : [existing]
+                    let main: [String: Any] = ["ItemId": "movie+id", "Name": "Films", "CollectionType": "movies", "Locations": locations]
+                    let peer: [String: Any] = ["ItemId": "peer", "Name": "Films Archive", "CollectionType": "movies", "Locations": ["/srv/peer"]]
+                    let rows = [main, peer]
+                    if calls.filter({ $0 == "GET \(inventory)" }).count > 1 {
+                        XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    }
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": rows] as Any : rows)
+                case ("POST", validation):
+                    let body = try XCTUnwrap(request.httpBody)
+                    let keys = emby ? "ValidateWriteable" : "ValidateWritable"
+                    let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? NSDictionary)
+                    XCTAssertEqual(fields, ["Path": candidate, "IsFile": false, keys: false] as NSDictionary)
+                    return Data()
+                case ("POST", writePath):
+                    let parts = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)
+                    XCTAssertEqual(parts?.queryItems, [URLQueryItem(name: "refreshLibrary", value: "true")])
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                    let body = try XCTUnwrap(request.httpBody)
+                    let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? NSDictionary)
+                    let expected: [String: Any] = emby ? ["Name": "Films", "Id": "movie+id", "PathInfo": ["Path": candidate]] : ["Name": "Films", "Path": candidate]
+                    XCTAssertEqual(fields, expected as NSDictionary)
+                    throw MediaServerError.http(503)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let listed = try await client.managedLibraries()
+            let selected = try XCTUnwrap(listed.first)
+            let confirmed = try await client.addLibraryFolder(candidate, to: selected, isCurrent: { true })
+            XCTAssertEqual(confirmed.serverID, selected.serverID)
+            XCTAssertEqual(confirmed.locations, [candidate, existing])
+            let traffic = await trace.paths
+            XCTAssertEqual(traffic.filter { !$0.hasSuffix(user) }, [
+                "GET \(inventory)", "POST \(validation)", "GET \(inventory)", "POST \(writePath)", "GET \(inventory)",
+            ])
+        }
+    }
+
+    func testExistingLibraryFolderAdditionRejectsNormalizedDuplicatesInvalidFoldersAndChangedAuthorization() async throws {
+        let inventory = "/media/Library/VirtualFolders/Query"
+        let writePath = "/media/Library/VirtualFolders/Paths"
+        let validation = "/media/Environment/ValidatePath"
+        let original: [String: Any] = ["ItemId": "primary", "Name": "Films", "CollectionType": "movies",
+                                      "Locations": ["/srv/main", "C:\\Media\\Films\\"]]
+        for scenario in ["POSIX duplicate", "Windows duplicate", "fresh duplicate", "invalid file", "remote URL", "relative path",
+                         "retired", "revoked", "changed ID", "changed name", "ambiguous name", "ambiguous ID", "missing paths"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/current"):
+                    if scenario == "revoked", reads > 0 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case ("POST", validation):
+                    if scenario == "invalid file" { throw MediaServerError.http(404) }
+                    return Data()
+                case ("GET", inventory):
+                    var row = original
+                    var other: [String: Any]?
+                    if reads > 1 {
+                        switch scenario {
+                        case "fresh duplicate": row["Locations"] = ["/srv/main", "/srv/add//./"]
+                        case "changed ID": row["ItemId"] = "PRIMARY"
+                        case "changed name": row["Name"] = "Renamed Films"
+                        case "ambiguous name": other = ["ItemId": "other", "Name": "FILMS", "Locations": ["/srv/peer"]]
+                        case "ambiguous ID": other = ["ItemId": "PRIMARY", "Name": "Other", "Locations": ["/srv/peer"]]
+                        case "missing paths": row.removeValue(forKey: "Locations")
+                        default: break
+                        }
+                    }
+                    return try JSONSerialization.data(withJSONObject: ["Items": [row] + (other.map { [$0] } ?? [])])
+                default:
+                    XCTFail("Unexpected request \(request.httpMethod ?? "") \(request.url?.path ?? "") for \(scenario).")
+                    throw MediaServerError.invalidResponse
+                }
+            }
+            let items = try await client.managedLibraries()
+            let selected = try XCTUnwrap(items.first)
+            let candidate: String = switch scenario {
+            case "POSIX duplicate": "/srv//main/./"
+            case "Windows duplicate": "c:/media/Films"
+            case "invalid file": "/srv/file.mkv"
+            case "remote URL": "https://feed.invalid/server/path"
+            case "relative path": "srv/relative"
+            default: "/srv/add"
+            }
+            do {
+                _ = try await client.addLibraryFolder(candidate, to: selected, isCurrent: { scenario != "retired" })
+                XCTFail("Expected rejection for \(scenario).")
+            } catch AdministrationLibraryError.folderAlreadyPresent {
+                XCTAssertTrue(["POSIX duplicate", "Windows duplicate", "fresh duplicate"].contains(scenario))
+            } catch AdministrationServerPathError.invalidLocalPath {
+                XCTAssertTrue(["remote URL", "relative path"].contains(scenario))
+            } catch AdministrationLibraryError.libraryChanged {
+                XCTAssertTrue(["changed ID", "changed name", "ambiguous name", "ambiguous ID", "missing paths"].contains(scenario))
+            } catch MediaServerError.http(404) {
+                XCTAssertEqual(scenario, "invalid file")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            }
+            let traffic = await trace.paths
+            XCTAssertFalse(traffic.contains("POST \(writePath)"), scenario)
+            if ["POSIX duplicate", "Windows duplicate", "remote URL", "relative path", "revoked", "retired"].contains(scenario) {
+                XCTAssertFalse(traffic.contains("POST \(validation)"), scenario)
+            }
+        }
+    }
+
+    func testExistingLibraryFolderKeepsPOSIXUnicodeSpellingsDistinctAndNormalizesWindowsReadback() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let validation = "/media/Environment/ValidatePath"
+        let writePath = inventory + "/Paths"
+        let composed = "/srv/Caf\u{00E9}"
+        let decomposed = "/srv/Cafe\u{0301}"
+        XCTAssertNotEqual(Data(composed.utf8), Data(decomposed.utf8))
+        for scenario in ["distinct POSIX siblings", "different POSIX spelling on readback", "Windows readback"] {
+            let windows = scenario == "Windows readback"
+            let original = scenario == "distinct POSIX siblings" ? composed : windows ? "C:\\Media\\Original" : "/srv/original"
+            let candidate = windows ? "C:\\Media\\Added" : decomposed
+            let returned = scenario == "different POSIX spelling on readback" ? composed : windows ? "c:/media/ADDED/" : candidate
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"): return Self.adminPolicy
+                case ("POST", validation): return Data()
+                case ("POST", writePath):
+                    let body = try XCTUnwrap(request.httpBody)
+                    let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: String])
+                    let actual = try XCTUnwrap(fields["Path"])
+                    XCTAssertTrue(actual.utf8.elementsEqual(candidate.utf8))
+                    return Data()
+                case ("GET", inventory):
+                    let locations = calls.contains("POST \(writePath)") ? [returned, original] : [original]
+                    return try JSONSerialization.data(withJSONObject: [["ItemId": "film", "Name": "Films", "Locations": locations]])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let items = try await client.managedLibraries()
+            let selected = try XCTUnwrap(items.first)
+            do {
+                let confirmed = try await client.addLibraryFolder(candidate, to: selected, isCurrent: { true })
+                XCTAssertNotEqual(scenario, "different POSIX spelling on readback")
+                XCTAssertEqual(confirmed.locations?.map { Data($0.utf8) }, [Data(returned.utf8), Data(original.utf8)])
+            } catch AdministrationLibraryError.folderAddUnconfirmed {
+                XCTAssertEqual(scenario, "different POSIX spelling on readback")
+            } catch {
+                XCTFail("Unexpected folder identity result for \(scenario): \(error).")
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "POST \(writePath)" }.count, 1, scenario)
+        }
+    }
+
+    func testExistingLibraryFolderUncertainWriteDoesNotRetryWithoutCompleteReadback() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let validation = "/media/Environment/ValidatePath"
+        let writePath = inventory + "/Paths"
+        for scenario in ["retained", "old folder vanished", "conflicting readback", "revoked"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let posted = calls.contains("POST \(writePath)")
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if posted && scenario == "revoked" { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case ("POST", validation): return Data()
+                case ("POST", writePath): throw URLError(.timedOut)
+                case ("GET", inventory):
+                    var row: [String: Any] = ["ItemId": "exact", "Name": "Films", "CollectionType": "movies", "Locations": ["/srv/original"]]
+                    if posted && scenario == "old folder vanished" { row["Locations"] = ["/srv/new"] }
+                    if posted && scenario == "conflicting readback" { row["Locations"] = ["/srv/original", "/srv/new", "/srv/new/"] }
+                    return try JSONSerialization.data(withJSONObject: [row])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let items = try await client.managedLibraries()
+            let selected = try XCTUnwrap(items.first)
+            do {
+                _ = try await client.addLibraryFolder("/srv/new", to: selected, isCurrent: { true })
+                XCTFail("Expected unconfirmed or revoked status for \(scenario).")
+            } catch AdministrationLibraryError.folderAddUnconfirmed {
+                XCTAssertNotEqual(scenario, "revoked")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "POST \(writePath)" }.count, 1)
+            XCTAssertEqual(calls.filter { $0 == "GET \(inventory)" }.count, scenario == "revoked" ? 2 : 3)
+        }
+    }
+
     func testEmbyGuideRefreshReadsOnlyVisibleExactTaskAndConfirmsUncertainExecutionWithoutRepeating() async throws {
         let tasks = "/media/ScheduledTasks"
         let target = tasks + "/Running/emby+guide refresh"

@@ -848,7 +848,7 @@ struct ServerAdministrationView: View {
                         Label("Manage Users", systemImage: "person.2")
                     }
                     NavigationLink {
-                        AdministrationLibrariesView(client: client)
+                        AdministrationLibrariesView(client: client, isCurrent: isCurrent)
                     } label: {
                         Label("Manage Libraries", systemImage: "rectangle.stack")
                     }
