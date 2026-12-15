@@ -318,6 +318,50 @@ final class PlexEpisodeBrowserTests: XCTestCase {
                                        expectedLanguage: "en", expectedMatchingTracks: 2)
     }
 
+    func testCappedPlexEncoderReleaseRechecksOnlyARealActivePlaylistAfterOneStop() async throws {
+        struct Event: Decodable {
+            let action: String
+            let status: Int
+            let recordedAt: Double
+        }
+
+        let fixture = try fixture("MOONFIN_PLEX_ENCODER_RELEASE_FIXTURE_URL")
+        let logical = "AE1B0439-E279-423E-9F3B-99EEACB07940"
+        let encoder = "3CCD2979-A013-44F9-851C-801AE93B7B62"
+        let outcomes: [(mode: String, accepted: Bool, statusCodes: [Int])] = [
+            ("settles", true, [200, 200, 200, 404]),
+            ("still-active", false, [200, 200, 200, 200]),
+            ("unauthorized", false, [200, 200, 401]),
+            ("forbidden", false, [200, 200, 403]),
+            ("unavailable", false, [200, 200, 503]),
+            ("other-body", false, [200, 200, 200]),
+            ("already-absent", true, [200, 200, 404]),
+            ("stop-refused", false, [200, 503]),
+            ("timeline-refused", false, [503, 200]),
+        ]
+        for outcome in outcomes {
+            let address = fixture.appending(path: outcome.mode)
+            let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")
+            let client = PlexStreamClient(baseURL: address, deviceID: viewer.deviceID, token: viewer.token)
+            let request = try playback(originalEpisode(), account: viewer)
+            let stream = PlaybackServer.Stream(url: address, sourceID: nil, sessionID: logical, liveStreamID: nil,
+                                               runtime: 120, method: "Transcode", encoderSessionID: encoder,
+                                               verifiedPlexNextUpBitrate: 4_000_000)
+            let released = await client.report(.stop, playback: request, stream: stream, seconds: 120,
+                                               paused: false, confirmsEncoderRelease: true)
+            XCTAssertEqual(released, outcome.accepted, outcome.mode)
+            let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            let events = try JSONDecoder().decode([Event].self, from: data)
+            XCTAssertEqual(events.map(\.status), outcome.statusCodes, outcome.mode)
+            let checks = Array(repeating: "playlist", count: outcome.statusCodes.count - 2)
+            XCTAssertEqual(events.map(\.action), ["timeline", "stop"] + checks, outcome.mode)
+            if events.count == 4 {
+                XCTAssertGreaterThanOrEqual(events[3].recordedAt - events[2].recordedAt, 0.1, outcome.mode)
+            }
+        }
+    }
+
     func testStockPlexCappedNextUpOffDisablesTheNativeLegibleChoice() async throws {
         let address = try fixture("MOONFIN_STOCK_PLEX_NEXT_UP_CAPPED_URL")
         let stock = try await stockAudioReceipt(at: address)

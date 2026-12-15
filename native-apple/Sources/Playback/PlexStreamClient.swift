@@ -806,8 +806,42 @@ struct PlexStreamClient {
         guard let url = try? PlexCatalog.url(base: baseURL, path: path, query: identity, token: token) else { return false }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
         PlexLinkClient.configure(&request, deviceID: deviceID, token: token)
-        guard let (_, response) = try? await MediaServer.stream(for: request, allowsRedirects: false) else { return false }
-        return response.statusCode == 404
+        switch await encoderPlaylistStatus(request) {
+        case .absent:
+            return true
+        case .unverified:
+            return false
+        case .active:
+            // Stock Plex can still serve the old playlist briefly after acknowledging Stop.
+            do { try await Task.sleep(for: .milliseconds(150)) }
+            catch { return false }
+            return await encoderPlaylistStatus(request) == .absent
+        }
+    }
+
+    private enum EncoderPlaylistStatus {
+        case absent, active, unverified
+    }
+
+    private func encoderPlaylistStatus(_ request: URLRequest) async -> EncoderPlaylistStatus {
+        guard !Task.isCancelled, let (body, response) = try? await MediaServer.stream(for: request, allowsRedirects: false) else {
+            return .unverified
+        }
+        defer { body.task.cancel() }
+        guard !Task.isCancelled, response.url == request.url else { return .unverified }
+        if response.statusCode == 404 { return .absent }
+        guard response.statusCode == 200 else { return .unverified }
+
+        do {
+            var bytes = body.makeAsyncIterator()
+            for byte in "#EXTM3U".utf8 {
+                guard try await bytes.next() == byte else { return .unverified }
+            }
+            let lineEnding = try await bytes.next()
+            return lineEnding == 0x0A || lineEnding == 0x0D ? .active : .unverified
+        } catch {
+            return .unverified
+        }
     }
 
     func transcodeQuery(itemID: String, mediaIndex: Int, partIndex: Int = 0, isAudio: Bool,
