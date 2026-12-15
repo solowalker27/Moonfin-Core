@@ -2681,9 +2681,16 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testSeasonBackdropUsesTheExactEmbyOfferAndKeepsOtherScopes() async throws {
+        try await verifyLibraryBackdropSettings(scope: "Season", id: "fixture+series")
+    }
+
+    @MainActor
     private func verifyLibraryBackdropSettings(scope: String, id: String) async throws {
         let environment = ProcessInfo.processInfo.environment
         let series = scope == "Series"
+        let season = scope == "Season"
+        let television = series || season
         let prefix = "MOONFIN_ADMIN_LIBRARY_\(scope.uppercased())_BACKDROPS"
         guard let raw = environment["\(prefix)_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
@@ -2765,22 +2772,40 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         openAdmin(in: app)
         tap(app.buttons["Manage Libraries"].firstMatch, in: app)
         XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
-        tap(app.buttons.containing(.staticText, identifier: series ? "Fixture Series" : "Fixture Movies").firstMatch, in: app)
+        tap(app.buttons.containing(.staticText, identifier: television ? "Fixture Series" : "Fixture Movies").firstMatch, in: app)
         tap(app.buttons["admin.library.artworkFetchers"].firstMatch, in: app)
-        XCTAssertTrue(app.navigationBars["\(scope) Artwork Downloaders"].waitForExistence(timeout: 10))
         let entry = app.buttons[group].firstMatch
+        if television {
+            XCTAssertTrue(app.navigationBars["Series Artwork Downloaders"].waitForExistence(timeout: 10))
+            XCTAssertTrue(entry.waitForExistence(timeout: 10))
+            let picker = app.segmentedControls["admin.library.artworkFetchers.scope"]
+            let episodeOffer = emby ? "Image Capture" : "Screen Grabber"
+            tap(picker.buttons["Episode"], in: app)
+            XCTAssertTrue(app.navigationBars["Episode Artwork Downloaders"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.switches["admin.library.artworkFetchers.\(episodeOffer)"].waitForExistence(timeout: 10))
+            XCTAssertFalse(entry.exists)
+            tap(picker.buttons["Season"], in: app)
+            XCTAssertTrue(app.navigationBars["Season Artwork Downloaders"].waitForExistence(timeout: 10))
+            let seasonOffer = emby ? "FanArt" : "TheMovieDb"
+            XCTAssertTrue(app.switches["admin.library.artworkFetchers.\(seasonOffer)"].waitForExistence(timeout: 10))
+            if !emby {
+                XCTAssertFalse(entry.exists)
+                if season {
+                    let untouched = try await state()
+                    XCTAssertTrue(untouched.posts.isEmpty && untouched.rejected.isEmpty && untouched.otherWrites.isEmpty)
+                    XCTAssertNil(untouched.libraries.first?.options.row("Season")?.image("Backdrop"))
+                    return
+                }
+            }
+            if series {
+                tap(picker.buttons["Series"], in: app)
+                XCTAssertTrue(app.navigationBars["Series Artwork Downloaders"].waitForExistence(timeout: 10))
+            }
+        } else {
+            XCTAssertTrue(app.navigationBars["Movie Artwork Downloaders"].waitForExistence(timeout: 10))
+        }
         guard entry.waitForExistence(timeout: 10) else {
             return XCTFail("\(scope) artwork should offer the separate authorized Backdrop Settings editor.")
-        }
-        if series {
-            let picker = app.segmentedControls["admin.library.artworkFetchers.scope"]
-            for child in ["Season", "Episode"] {
-                tap(picker.buttons[child], in: app)
-                XCTAssertTrue(app.navigationBars["\(child) Artwork Downloaders"].waitForExistence(timeout: 10))
-                XCTAssertFalse(entry.exists)
-            }
-            tap(picker.buttons["Series"], in: app)
-            XCTAssertTrue(app.navigationBars["Series Artwork Downloaders"].waitForExistence(timeout: 10))
         }
         tap(entry, in: app)
         XCTAssertTrue(app.navigationBars["Backdrop Settings"].waitForExistence(timeout: 10))
@@ -2795,9 +2820,9 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         let changed = app.staticTexts["Backdrop Settings Changed on the Server"]
         XCTAssertTrue(limit.waitForExistence(timeout: 10))
         XCTAssertTrue(width.exists)
-        if !emby {
+        if !emby || season {
             XCTAssertTrue(inherited.waitForExistence(timeout: 10))
-            XCTAssertEqual(limit.value as? String, "1")
+            XCTAssertEqual(limit.value as? String, season ? "0" : "1")
             XCTAssertEqual(width.value as? String, "1280")
             XCTAssertFalse(limit.isEnabled || width.isEnabled || save.isEnabled)
             let defaults = try await state()
@@ -2853,7 +2878,7 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
         XCTAssertEqual(configured.artworkOrder.first, "Fresh artwork priority")
         XCTAssertEqual(configured.metadata.last, "Fresh metadata provider")
         XCTAssertEqual(configured.metadataOrder.first, "Fresh metadata priority")
-        for sibling in series ? ["Season", "Episode"] : ["Trailer"] {
+        for sibling in television ? [series ? "Season" : "Series", "Episode"] : ["Trailer"] {
             let original = try XCTUnwrap(initial.libraries.first?.options.row(sibling))
             XCTAssertEqual(captured.options.row(sibling), original)
         }

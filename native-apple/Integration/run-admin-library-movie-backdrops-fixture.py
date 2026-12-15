@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify exact Movie or Series Backdrop Limit/MinWidth writes and server defaults."""
+"""Verify exact Movie, Series or Season Backdrop Limit/MinWidth writes and server defaults."""
 
 import argparse
 from copy import deepcopy
@@ -36,7 +36,7 @@ class LibraryBackdrops:
                 if action == "state":
                     return self.reply({"events": self.events, "posts": self.options_writes, "libraries": self.libraries,
                                        "rejected": self.options_rejected + self.rejected_paths, "otherWrites": self.writes + self.writes_to_paths})
-                if action == "configure" and not self.prefix and backdrop is None:
+                if action == "configure" and backdrop is None and (not self.prefix or self.scope == "Season"):
                     type_row["ImageOptions"].insert(1, deepcopy(BACKDROP))
                     return self.reply({})
                 if action == "concurrent" and backdrop is not None:
@@ -69,7 +69,7 @@ class LibraryBackdrops:
                     self.options_rejected.append("Unexpected scoped backdrop catalog read")
                     return self.reply({}, 403)
                 self.events.append("catalog")
-                if self.scope == "Series":
+                if self.scope in ("Series", "Season"):
                     def providers(names):
                         return [{"Name": name, "DefaultEnabled": True} for name in names]
                     series = [BASE["TMDB"]]
@@ -83,7 +83,7 @@ class LibraryBackdrops:
                     return self.reply({"TypeOptions": [
                         {"Type": "Season", "ImageFetchers": providers(season),
                          "SupportedImageTypes": ["Primary", "Banner", "Backdrop", "Thumb"] if self.prefix else ["Primary"],
-                         "DefaultImageOptions": [{"Type": "Backdrop", "Limit": 9, "MinWidth": 640}]},
+                         "DefaultImageOptions": [{"Type": "Backdrop", "Limit": 0, "MinWidth": 1280}]},
                         {"Type": "Series", "ImageFetchers": providers(series),
                          "SupportedImageTypes": ["Primary", "Banner", "Backdrop", "Logo", "Art", "Thumb"] if self.prefix
                          else ["Primary", "Backdrop", "Logo", "Thumb"],
@@ -145,7 +145,7 @@ class Jellyfin(LibraryBackdrops, BASE["Jellyfin"]):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=["emby", "jellyfin"], required=True)
-    parser.add_argument("--scope", choices=["movie", "series"], default="movie")
+    parser.add_argument("--scope", choices=["movie", "series", "season"], default="movie")
     args = parser.parse_args()
     is_emby = args.provider == "emby"
     handler = Emby if is_emby else Jellyfin
@@ -158,13 +158,18 @@ if __name__ == "__main__":
         {**deepcopy(BASE["MOVIE"]), "ImageFetcherOrder": [BASE["TMDB"], None, BASE["RETIRED"]],
          "ImageOptions": deepcopy(images)},
     ]
-    if args.scope == "series":
-        handler.scope = "Series"
+    if args.scope in ("series", "season"):
+        handler.scope = args.scope.capitalize()
         handler.libraries[0].update({"ItemId": "fixture+series", "Name": "Fixture Series", "CollectionType": "tvshows"})
         season, series = handler.libraries[0]["LibraryOptions"]["TypeOptions"]
         season["Type"] = "Season"
         season["ImageFetchers"] = [BASE["TMDB"]]
         series["Type"] = "Series"
+        if args.scope == "season":
+            season["ImageOptions"] = deepcopy([PRIMARY, LOGO])
+            season["FutureSeason"] = {"legacy": [None, "keep"]}
+            series["ImageOptions"] = [{"Type": "Backdrop", "Limit": 11, "MinWidth": 2600},
+                                      {"Type": "Primary", "Limit": 8, "MinWidth": 800}]
         handler.libraries[0]["LibraryOptions"]["TypeOptions"].append(
             {"Type": "Episode", "ImageFetchers": [BASE["OMDB"]], "ImageFetcherOrder": ["Episode artwork priority"],
              "MetadataFetchers": ["Episode metadata"], "MetadataFetcherOrder": [None, "Episode priority"],

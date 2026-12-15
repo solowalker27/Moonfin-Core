@@ -1367,7 +1367,8 @@ private struct AdministrationLibraryDownloadersView: View {
                     }
                     .disabled(!original.canEdit || saving != nil || issue != nil)
 
-                    if kind == .artwork && (scope == .movie || scope == .series) {
+                    if kind == .artwork && (scope == .movie || scope == .series
+                        || (original.offersBackdrop && client.supportsBackdropScope(scope, for: original.library))) {
                         NavigationLink {
                             AdministrationLibraryBackdropSettingsView(client: client, library: original.library, scope: scope,
                                                                        isCurrent: { [isCurrent] in isCurrent() }, updated: updated)
@@ -1376,6 +1377,8 @@ private struct AdministrationLibraryDownloadersView: View {
                         }
                         .disabled(hasEdits || saving != nil || issue != nil)
                         .accessibilityIdentifier("admin.library.backdrops")
+                    }
+                    if kind == .artwork && (scope == .movie || scope == .series) {
                         NavigationLink {
                             AdministrationLibraryImageTypesView(client: client, library: original.library, scope: scope,
                                                                  isCurrent: { [isCurrent] in isCurrent() }, updated: updated)

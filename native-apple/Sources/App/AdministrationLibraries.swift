@@ -257,7 +257,12 @@ struct AdministrationLibraryDownloader: Decodable, Identifiable, Sendable {
 }
 
 struct AdministrationLibraryDownloaderSettings: Sendable {
-    fileprivate typealias Catalog = [AdministrationLibraryDownloaderScope: [AdministrationLibraryDownloader]]
+    fileprivate struct Offer {
+        let providers: [AdministrationLibraryDownloader]
+        let offersBackdrop: Bool
+    }
+
+    fileprivate typealias Catalog = [AdministrationLibraryDownloaderScope: Offer]
 
     fileprivate enum Field: String {
         case metadataEnabled = "MetadataFetchers"
@@ -272,6 +277,7 @@ struct AdministrationLibraryDownloaderSettings: Sendable {
     let availableScopes: [AdministrationLibraryDownloaderScope]
     let providers: [AdministrationLibraryDownloader]
     let canEdit: Bool
+    let offersBackdrop: Bool
     fileprivate let accountID: String
     fileprivate let enabled: [String]
     fileprivate let fields: [Field: Data]
@@ -280,13 +286,15 @@ struct AdministrationLibraryDownloaderSettings: Sendable {
     fileprivate init(_ library: AdministrationLibrary, accountID: String, kind: AdministrationLibraryDownloaderKind,
                      scope: AdministrationLibraryDownloaderScope, typeOptions: AdministrationLibraryTypeOptions,
                      catalog: Catalog) throws {
-        guard let advertised = catalog[scope] else { throw AdministrationConfigurationError.unsupported }
+        guard let offer = catalog[scope] else { throw AdministrationConfigurationError.unsupported }
+        let advertised = offer.providers
         self.library = library
         self.accountID = accountID
         self.kind = kind
         self.scope = scope
         availableScopes = scope.selectableScopes.filter { catalog[$0] != nil }
         canEdit = typeOptions.hasStoredRow
+        offersBackdrop = offer.offersBackdrop
         let rawFields = try AdministrationConfigurationDocument.fragments([kind.enabledField, kind.orderField], in: typeOptions.options)
         fields = rawFields
         let storedOrder = rawFields[kind.orderField].flatMap { try? JSONDecoder().decode([String?].self, from: $0) }
@@ -630,7 +638,7 @@ extension ServerAdministrationClient {
 
     func libraryBackdropSettings(for library: AdministrationLibrary, scope: AdministrationLibraryDownloaderScope,
                                  isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryBackdropSettings {
-        guard downloaderScope(for: library) == scope else { throw AdministrationConfigurationError.unsupported }
+        guard supportsBackdropScope(scope, for: library) else { throw AdministrationConfigurationError.unsupported }
         let document = try await readLibraryOptionsDocument(for: library, isCurrent: isCurrent)
         let type = try AdministrationLibraryTypeOptions(scope, in: document.options)
         let backdrop = try AdministrationLibraryTypeOptions(type: "Backdrop", arrayKey: "ImageOptions", in: type.options)
@@ -642,7 +650,7 @@ extension ServerAdministrationClient {
     func saveLibraryBackdropSettings(_ selections: [AdministrationLibraryImageOptionField: Int32], from previous: AdministrationLibraryBackdropSettings,
                                    isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryBackdropSettings {
         let scope = previous.scope
-        guard downloaderScope(for: previous.library) == scope, previous.canEdit else {
+        guard supportsBackdropScope(scope, for: previous.library), previous.canEdit else {
             throw AdministrationConfigurationError.unsupported
         }
         guard previous.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
@@ -792,6 +800,11 @@ extension ServerAdministrationClient {
         }
     }
 
+    func supportsBackdropScope(_ scope: AdministrationLibraryDownloaderScope, for library: AdministrationLibrary) -> Bool {
+        let primary = downloaderScope(for: library)
+        return primary == scope || (isEmby && primary == .series && scope == .season)
+    }
+
     func libraryDownloaders(for library: AdministrationLibrary, kind: AdministrationLibraryDownloaderKind = .metadata,
                             scope requested: AdministrationLibraryDownloaderScope? = nil,
                             isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryDownloaderSettings {
@@ -837,7 +850,7 @@ extension ServerAdministrationClient {
         guard !edits.isEmpty else { return previous }
 
         let catalog = try await downloaderCatalog(for: scope, kind: kind, isCurrent: isCurrent)
-        guard let offered = catalog[scope],
+        guard let offered = catalog[scope]?.providers,
               Dictionary(uniqueKeysWithValues: offered.map { ($0.id, $0.defaultEnabled == true) }) == advertised else {
             throw AdministrationConfigurationError.changed
         }
@@ -885,7 +898,9 @@ extension ServerAdministrationClient {
                   providers.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                       && $0.name.rangeOfCharacter(from: .controlCharacters) == nil }),
                   Set(providers.map { $0.name.lowercased() }).count == providers.count else { continue }
-            catalog[candidate] = providers
+            let imageTypes = row.options["SupportedImageTypes"] as? [String] ?? []
+            let offersBackdrop = imageTypes.contains { $0.utf8.elementsEqual("Backdrop".utf8) }
+            catalog[candidate] = .init(providers: providers, offersBackdrop: offersBackdrop)
         }
         return catalog
     }
