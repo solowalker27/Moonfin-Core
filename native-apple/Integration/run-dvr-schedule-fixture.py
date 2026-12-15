@@ -12,6 +12,8 @@ spec = spec_from_file_location("dvr_fixture", Path(__file__).with_name("run-dvr-
 base = module_from_spec(spec)
 spec.loader.exec_module(base)
 
+UNSET_DATE = "0001-01-01T00:00:00.0000000Z"
+
 
 def scheduled_timers():
     now = datetime.now().astimezone().replace(microsecond=0)
@@ -21,8 +23,8 @@ def scheduled_timers():
         return {
             "Id": identifier, "Name": title, "ProgramId": identifier + "-airing",
             "ChannelId": "channel", "ChannelName": "Fixture Channel",
-            "SeriesTimerId": series, "StartDate": start.isoformat(),
-            "EndDate": end.isoformat(), "Status": status,
+            "SeriesTimerId": series, "StartDate": start.isoformat() if start is not None else UNSET_DATE,
+            "EndDate": end.isoformat() if end is not None else UNSET_DATE, "Status": status,
         }
 
     before_now = now - timedelta(minutes=5)
@@ -32,12 +34,13 @@ def scheduled_timers():
     return {
         entry["Id"]: entry for entry in [
             timer("tomorrow", "Tomorrow Timer", tomorrow, tomorrow + timedelta(hours=1)),
-            timer("scheduled", "Later Today", upcoming, future, series="preserve-rule"),
+            timer("scheduled", "Later Today", upcoming, None, series="preserve-rule"),
             timer("active", "Active Now", before_now, future, status="InProgress"),
             timer("cancelled", "Cancelled Timer", now, future, status="Cancelled"),
             timer("completed", "Completed Timer", now, future, status="Completed"),
             timer("error", "Failed Timer", now, future, status="Error"),
             timer("ended", "Ended Timer", before_now, now - timedelta(seconds=1)),
+            timer("undated", "Unset Start Timer", None, future),
         ]
     }
 
@@ -78,6 +81,8 @@ class Fixture(base.Fixture):
             self.server.state["exactReads"].append(identifier)
             timer = self.server.timers.get(identifier)
             if timer is not None:
+                if identifier == "scheduled":
+                    timer = dict(timer, EndDate=None)
                 return self.reply(200, timer)
             if self.server.provider == "emby":
                 return self.reply(204)

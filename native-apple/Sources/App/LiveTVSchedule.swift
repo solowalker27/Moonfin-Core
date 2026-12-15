@@ -18,14 +18,37 @@ struct ScheduledLiveTVRecording: Decodable, Hashable {
         case startDate = "StartDate", endDate = "EndDate"
     }
 
-    var start: Date? { Self.timestamp(startDate) }
-    var end: Date? { Self.timestamp(endDate) }
+    var start: Date? { ServerDate(startDate).date }
+    var end: Date? { ServerDate(endDate).date }
     var isCancelled: Bool { status == "Cancelled" }
     var isRecording: Bool { status == "InProgress" }
 
-    private static func timestamp(_ value: String?) -> Date? {
-        guard let value else { return nil }
-        return try? Date.ISO8601FormatStyle(includingFractionalSeconds: value.contains(".")).parse(value)
+    private enum ServerDate: Equatable {
+        case unset, malformed(String), value(Date)
+
+        private static let calendar: Calendar = {
+            var calendar = Calendar(identifier: .iso8601)
+            calendar.timeZone = .gmt
+            return calendar
+        }()
+
+        init(_ field: String?) {
+            guard let field else {
+                self = .unset
+                return
+            }
+            guard let date = try? Date.ISO8601FormatStyle(includingFractionalSeconds: field.contains(".")).parse(field) else {
+                self = .malformed(field)
+                return
+            }
+            let parts = Self.calendar.dateComponents([.era, .year], from: date)
+            self = parts.era == 1 && (parts.year ?? 0) > 1 ? .value(date) : .unset
+        }
+
+        var date: Date? {
+            if case .value(let date) = self { return date }
+            return nil
+        }
     }
 
     func isUpcoming(at now: Date) -> Bool {
@@ -34,13 +57,14 @@ struct ScheduledLiveTVRecording: Decodable, Hashable {
     }
 
     func isCancellable(at now: Date) -> Bool {
-        isUpcoming(at: now) && (endDate == nil || end != nil)
+        if case .malformed = ServerDate(endDate) { return false }
+        return isUpcoming(at: now)
     }
 
     func matches(_ other: Self) -> Bool {
         id.caseInsensitiveCompare(other.id) == .orderedSame && name == other.name && programID == other.programID &&
-            seriesTimerID == other.seriesTimerID && channelID == other.channelID && start == other.start &&
-            end == other.end && (end != nil || endDate == other.endDate)
+            seriesTimerID == other.seriesTimerID && channelID == other.channelID &&
+            ServerDate(startDate) == ServerDate(other.startDate) && ServerDate(endDate) == ServerDate(other.endDate)
     }
 }
 

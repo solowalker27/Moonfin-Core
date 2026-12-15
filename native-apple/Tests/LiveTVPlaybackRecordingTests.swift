@@ -6,6 +6,37 @@ final class LiveTVPlaybackRecordingTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private let channel = "channel"
 
+    func testScheduledRecordingsNormalizeProviderUnsetDatesWithoutAcceptingMalformedEnds() throws {
+        let unset = "0001-01-01T00:00:00.0000000Z"
+        let scheduled = now.addingTimeInterval(1800).ISO8601Format()
+        let concluded = now.addingTimeInterval(-60).ISO8601Format()
+        func timer(start: String, end: String?) throws -> ScheduledLiveTVRecording {
+            var payload: [String: Any] = [
+                "Id": "timer", "Name": "Example", "ProgramId": "program", "ChannelId": "channel",
+                "SeriesTimerId": "rule", "StartDate": start, "Status": "New"
+            ]
+            payload["EndDate"] = end
+            return try JSONDecoder().decode(ScheduledLiveTVRecording.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+
+        let future = try timer(start: scheduled, end: unset)
+        let sameWithAbsentEnd = try timer(start: scheduled, end: nil)
+        XCTAssertNil(future.end)
+        XCTAssertTrue(future.isUpcoming(at: now))
+        XCTAssertTrue(future.isCancellable(at: now))
+        XCTAssertTrue(future.matches(sameWithAbsentEnd))
+
+        let neverScheduled = try timer(start: unset, end: nil)
+        XCTAssertNil(neverScheduled.start)
+        XCTAssertFalse(neverScheduled.isUpcoming(at: now))
+        XCTAssertFalse(neverScheduled.isCancellable(at: now))
+
+        let malformed = try timer(start: scheduled, end: "invalid")
+        XCTAssertFalse(malformed.isCancellable(at: now))
+        XCTAssertFalse(future.matches(malformed))
+        XCTAssertFalse(try timer(start: concluded, end: concluded).isUpcoming(at: now))
+    }
+
     func testOnlyTheCurrentAiringOnThePlayingChannelIsEligible() throws {
         let programs = try [
             program(id: "other", channel: "other-channel", begin: -5, end: 30),

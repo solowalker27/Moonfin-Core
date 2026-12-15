@@ -36,7 +36,7 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
         XCTAssertTrue(later.waitForExistence(timeout: 10))
         XCTAssertTrue(active.exists)
         XCTAssertTrue(tomorrow.exists)
-        for excluded in ["Cancelled Timer", "Completed Timer", "Failed Timer", "Ended Timer"] {
+        for excluded in ["Cancelled Timer", "Completed Timer", "Failed Timer", "Ended Timer", "Unset Start Timer"] {
             XCTAssertFalse(row(excluded).exists, "Provider-ineligible timer was displayed: \(excluded)")
         }
         let todayHeader = app.staticTexts["Today"]
