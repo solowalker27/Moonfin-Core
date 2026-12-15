@@ -82,9 +82,23 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         XCTAssertNil(queue.current.requiredPlexNextUpSidecar)
         XCTAssertNil(queue.current.requiredPlexNextUpEmbedded)
         XCTAssertEqual(queue.upcoming.map(\.itemID), [following.itemID])
+        let differentFile = try XCTUnwrap(PlexDirectEpisodeFile(sourceID: "25", partID: 43, key: "/library/parts/43/other.mp4"))
+        XCTAssertFalse(queue.replaceSeason(with: [authorized], startingAt: 0,
+                                           requiringCappedPlexFile: differentFile, carryingPlexSubtitleOff: true))
+        XCTAssertTrue(queue.replaceSeason(with: [authorized, following], startingAt: 0,
+                                          requiringCappedPlexFile: file, carryingPlexAudio: chosen, carryingPlexSubtitleOff: true))
+        XCTAssertEqual(queue.current.resumeTicks, bookmark)
+        XCTAssertEqual(queue.current.requiredPlexNextUpFile, file)
+        XCTAssertEqual(queue.current.requiredPlexNextUpAudio, chosen)
+        XCTAssertTrue(queue.current.requiredPlexNextUpSubtitleOff)
+        XCTAssertNil(queue.current.requiredPlexNextUpSidecar)
+        XCTAssertNil(queue.current.requiredPlexNextUpEmbedded)
         XCTAssertTrue(queue.playUpcoming(at: 0))
         XCTAssertNil(queue.current.requiredPlexNextUpFile)
         XCTAssertNil(queue.current.requiredPlexNextUpAudio)
+        XCTAssertFalse(queue.current.requiredPlexNextUpSubtitleOff)
+        XCTAssertTrue(queue.replaceSeason(with: [authorized], startingAt: 0, carryingPlexSubtitleOff: true))
+        XCTAssertFalse(queue.current.requiredPlexNextUpSubtitleOff, "An unverified file must retain its ordinary caption policy.")
     }
 
     func testStrictPlexEpisodeSwitchReleasesOldTimelineAndUsesFreshPartAndItsDefaultSubtitle() async throws {
@@ -420,21 +434,45 @@ final class PlexEpisodeBrowserTests: XCTestCase {
     }
 
     func testStockPlexCappedNextUpOffDisablesTheNativeLegibleChoice() async throws {
-        let address = try fixture("MOONFIN_STOCK_PLEX_NEXT_UP_CAPPED_URL")
+        try await verifyStockPlexCappedOffDisablesTheNativeLegibleChoice(fixture: "MOONFIN_STOCK_PLEX_NEXT_UP_CAPPED_URL")
+    }
+
+    func testStockPlexCappedManualOffDisablesTheNativeLegibleChoiceAtTheSavedBookmark() async throws {
+        try await verifyStockPlexCappedOffDisablesTheNativeLegibleChoice(fixture: "MOONFIN_STOCK_PLEX_MANUAL_CAPPED_EPISODE_AUDIO_URL",
+                                                                       usesSavedBookmark: true)
+    }
+
+    private func verifyStockPlexCappedOffDisablesTheNativeLegibleChoice(fixture name: String,
+                                                                       usesSavedBookmark: Bool = false) async throws {
+        let address = try fixture(name)
         let stock = try await stockAudioReceipt(at: address)
         let destination = try XCTUnwrap(stock.episodes.last)
         let viewer = profile(at: address, token: "stock-plex-synthetic-viewer")
         let page = try await MediaServer(session: viewer).page(.detail(destination.id))
         let episode = try XCTUnwrap(page.items.first)
-        var request = try playback(episode, account: viewer)
+        let bookmark = usesSavedBookmark ? try XCTUnwrap(episode.userData?.positionTicks) : 0
+        if usesSavedBookmark { XCTAssertEqual(bookmark, 650_000_000) }
+        var request = try playback(episode, account: viewer, resumeTicks: bookmark)
         request.maxStreamingBitrate = 4_000_000
-        request.requiredPlexNextUpFile = try XCTUnwrap(episode.mediaSources?.first?.plexDirectEpisodeFile)
-        request.requiredPlexNextUpSubtitleOff = true
+        let file = try XCTUnwrap(episode.mediaSources?.first?.plexDirectEpisodeFile)
+        if usesSavedBookmark {
+            request.plexDirectEpisodeFile = file
+            var queue = PlaybackQueue(request: try playback(originalEpisode(), account: viewer))
+            XCTAssertTrue(queue.replaceSeason(with: [request], startingAt: 0,
+                                              requiringCappedPlexFile: file, carryingPlexSubtitleOff: true))
+            request = queue.current
+        } else {
+            request.requiredPlexNextUpFile = file
+            request.requiredPlexNextUpSubtitleOff = true
+        }
         let player = NativePlayerSession(request: request)
         defer { player.stop() }
         player.player.appliesMediaSelectionCriteriaAutomatically = true
         await player.start()
-        try await wait("The actual capped HLS successor did not play.") { player.navigationPosition > 1 }
+        let resume = Double(bookmark) / 10_000_000
+        try await wait("The actual capped HLS successor did not play through its source bookmark.") {
+            player.navigationPosition > resume + 1
+        }
         let item = try XCTUnwrap(player.player.currentItem)
         let group = try await item.asset.loadMediaSelectionGroup(for: .legible)
         let legible = try XCTUnwrap(group, "Stock capped HLS provides the native CC selection group.")
@@ -447,6 +485,9 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         XCTAssertNil(player.subtitleText)
         let events = try await stockAudioReceipt(at: address).events
         XCTAssertFalse(events.contains { $0.event == "caption" || $0.event == "preference-write" })
+        if usesSavedBookmark {
+            XCTAssertEqual(events.first { $0.event == "playing" && $0.item == destination.id }?.time, "65000")
+        }
         await player.stopAndWaitForReporting()
         XCTAssertTrue(player.player.appliesMediaSelectionCriteriaAutomatically)
     }

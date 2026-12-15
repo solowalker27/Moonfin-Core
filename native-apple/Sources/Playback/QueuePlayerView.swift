@@ -367,10 +367,10 @@ struct QueuePlayerView: View {
             case .ordinary(let tracks):
                 guard queue.replaceSeason(with: requests, startingAt: choice.index) else { return }
                 pickedEpisodeTracks = browser.permitsTrackCarry(to: picked) && !tracks.isEmpty ? (queue.playbackID, tracks) : nil
-            case .capped(let bitrate, let audio):
+            case .capped(let bitrate, let audio, let primarySubtitleOff):
                 let file = browser.cappedPlexFile(for: picked, previousBitrate: bitrate)
                 guard queue.replaceSeason(with: requests, startingAt: choice.index, requiringCappedPlexFile: file,
-                                          carryingPlexAudio: audio) else { return }
+                                          carryingPlexAudio: audio, carryingPlexSubtitleOff: primarySubtitleOff) else { return }
                 pickedEpisodeTracks = nil
             case .unconfirmedCappedStop:
                 episodeStopUnconfirmed = true

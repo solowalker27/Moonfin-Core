@@ -304,6 +304,14 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try await verifyStockCappedEpisodeAudio(.untouched)
     }
 
+    func testStockPlexCappedEpisodePickerKeepsPrimarySubtitlesOffAndPreservesTheSavedTrackForReopen() async throws {
+        try await verifyStockCappedEpisodeAudio(.untouched, carriesSubtitleOff: true)
+    }
+
+    func testStockPlexCappedEpisodePickerCarriesPrimarySubtitlesOffWithExplicitAudio() async throws {
+        try await verifyStockCappedEpisodeAudio(.chosen, carriesSubtitleOff: true)
+    }
+
     func testStockPlexCappedEpisodePickerReportsRefusedAudioWithoutOpeningAnEncoder() async throws {
         try await verifyStockCappedEpisodeAudio(.preferenceRefused)
     }
@@ -320,7 +328,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         case chosen, ambiguous, untouched, preferenceRefused, releaseRefused, stopRefused
     }
 
-    private func verifyStockCappedEpisodeAudio(_ mode: StockCappedEpisodeAudio) async throws {
+    private func verifyStockCappedEpisodeAudio(_ mode: StockCappedEpisodeAudio, carriesSubtitleOff: Bool = false) async throws {
         let address = try fixture("MOONFIN_STOCK_PLEX_MANUAL_CAPPED_EPISODE_AUDIO_URL")
         let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
@@ -341,6 +349,11 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let original = try XCTUnwrap(originalPlayback.first { $0.event == "playing" && $0.item == first.id })
         XCTAssertEqual(original.time, "70000")
 
+        let subtitles = app.buttons["playback.externalSubtitles"]
+        if carriesSubtitleOff {
+            chooseNativeCaption("Off", on: subtitles, in: app)
+            XCTAssertTrue(app.staticTexts["playback.subtitleText"].waitForNonExistence(timeout: 5))
+        }
         let audio = app.buttons["playback.audioTracks"]
         if mode != .untouched {
             let selected = try XCTUnwrap(first.alternateAudioTitle)
@@ -348,6 +361,10 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             openPlayerControl(audio, revealing: choice, in: app)
             tap(choice)
             expectValue(selected, on: audio)
+            if carriesSubtitleOff {
+                expectValue("Off", on: subtitles)
+                XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists)
+            }
         }
         let nativePause = app.buttons["Pause"].firstMatch
         if !nativePause.exists {
@@ -365,7 +382,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let current = app.buttons["playback.episodes.item.\(first.id)"]
         let destination = app.buttons["playback.episodes.item.\(second.id)"]
 
-        if mode == .chosen {
+        if mode == .chosen || carriesSubtitleOff {
             openEpisodesSheet(in: app)
             tap(current)
             XCTAssertTrue(episodes.waitForNonExistence(timeout: 8))
@@ -377,6 +394,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             let dismissed = try await stockNextUpState(at: address)
             XCTAssertFalse(dismissed.contains { $0.event == "stop-requested" || $0.item == second.id })
             XCTAssertEqual(dismissed.filter { $0.event == "preference-write" }.map(\.item), oldParts)
+            if carriesSubtitleOff { XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists) }
         }
         openEpisodesSheet(in: app)
         if !destination.exists { tap(app.buttons["playback.episodes.season.\(second.season)"]) }
@@ -442,12 +460,29 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertNotEqual(resumed.session, original.session)
         XCTAssertEqual(Set(started.filter { $0.event == "playing" }.map(\.item)), [first.id, second.id])
         let successorCue = try XCTUnwrap(second.cue)
-        expectCaption(successorCue, in: app)
-        try await expectNativeCaption(successorCue)
-        let caption = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        caption.name = "Manual capped episode with its saved caption"
-        caption.lifetime = .keepAlways
-        add(caption)
+        if carriesSubtitleOff {
+            let playingAtCue = try await stockNextUpState(at: address) { events in
+                events.contains { $0.event == "playing" && $0.item == second.id && (Int($0.time ?? "") ?? 0) >= 66_000 }
+            }
+            let picture = XCUIScreen.main.screenshot()
+            let capture = XCTAttachment(screenshot: picture)
+            capture.name = "Manual capped episode with primary subtitles off"
+            capture.lifetime = .keepAlways
+            add(capture)
+            XCTAssertFalse(try recognizeNativeCaption(in: picture).joined(separator: " ").localizedCaseInsensitiveContains(successorCue))
+            XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists)
+            XCTAssertFalse(playingAtCue.contains { $0.event == "caption" && $0.item == second.caption })
+            if !subtitles.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60)).tap() }
+            XCTAssertTrue(subtitles.waitForExistence(timeout: 5))
+            XCTAssertEqual(subtitles.value as? String, "Off")
+        } else {
+            expectCaption(successorCue, in: app)
+            try await expectNativeCaption(successorCue)
+            let caption = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            caption.name = "Manual capped episode with its saved caption"
+            caption.lifetime = .keepAlways
+            add(caption)
+        }
         let expectedAudio = try XCTUnwrap(mode == .chosen ? second.alternateAudioID : second.defaultAudioID)
         XCTAssertEqual(started.first { $0.event == "encoder-audio-confirmed" && $0.item == second.id }?.time, String(expectedAudio))
         XCTAssertEqual(started.filter { $0.event == "preference-write" }.map(\.item),
@@ -464,6 +499,39 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         }
         XCTAssertFalse(started.contains { $0.event == "unexpected-preference-write" })
         tap(app.revealPlayerCloseControl())
+        if carriesSubtitleOff {
+            let selectedSession = try XCTUnwrap(resumed.session)
+            let stopped = try await stockNextUpState(at: address) { events in
+                events.contains { $0.event == "stopped" && $0.item == second.id && $0.session == selectedSession }
+            }
+            XCTAssertFalse(stopped.contains { $0.event == "caption" && $0.item == second.caption })
+            app.terminate()
+
+            let reopened = openStockPlexEpisode(at: address, stock: stock, episode: second, maximumBitrate: 4_000_000,
+                                                playbackArguments: ["-resumePlayback", "NO"])
+            defer { reopened.terminate() }
+            expectCaption(successorCue, in: reopened)
+            try await expectNativeCaption(successorCue)
+            let capture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            capture.name = "Ordinary capped reopen with the saved caption"
+            capture.lifetime = .keepAlways
+            add(capture)
+            let reopenedEvents = try await stockNextUpState(at: address) { events in
+                events.contains { $0.event == "playing" && $0.item == second.id && $0.session != selectedSession }
+            }
+            let fresh = try XCTUnwrap(reopenedEvents.first {
+                $0.event == "playing" && $0.item == second.id && $0.session != selectedSession
+            })
+            XCTAssertEqual(fresh.time, "0")
+            XCTAssertTrue(reopenedEvents.contains { $0.event == "caption" && $0.item == second.caption })
+            XCTAssertEqual(reopenedEvents.first {
+                $0.event == "encoder-audio-confirmed" && $0.item == second.id && $0.session == fresh.session
+            }?.time, String(expectedAudio))
+            XCTAssertEqual(reopenedEvents.filter { $0.event == "preference-write" }.map(\.item),
+                           mode == .chosen ? oldParts + [second.part] : [])
+            XCTAssertFalse(reopenedEvents.contains { $0.event == "unexpected-preference-write" })
+            tap(reopened.revealPlayerCloseControl())
+        }
     }
 
     func testStockPlexEpisodePickerKeepsExplicitPrimarySubtitlesOff() async throws {

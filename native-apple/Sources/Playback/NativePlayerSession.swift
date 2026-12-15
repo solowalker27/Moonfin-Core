@@ -1532,9 +1532,10 @@ final class NativePlayerSession {
             return .ordinary(tracks)
         }
         let audio = isFinished ? finishedPlexNextUpTracks?.audio : recordedCappedPlexAudio ?? request.requiredPlexNextUpAudio
+        let subtitle = isFinished ? finishedPlexNextUpTracks?.subtitle : cappedPlexEpisodeSubtitle
         stop(confirmsPlexEncoderRelease: true)
         guard let report = finished?.stop ?? reportTask, await report.value else { return .unconfirmedCappedStop }
-        return .capped(bitrate: bitrate, audio: audio)
+        return .capped(bitrate: bitrate, audio: audio, primarySubtitleOff: subtitle == .off)
     }
 
     var hasExplicitPlexTracks: Bool { hasExplicitPlexAudio || hasExplicitPlexEmbeddedSubtitle }
