@@ -187,27 +187,32 @@ struct LiveTVClient {
         try Task.checkCancellation()
     }
 
-    func guide(channelIDs: [String], in window: LiveTVGuideWindow) async throws -> [LiveTVProgram] {
+    func guide(channelIDs: [String], in window: LiveTVGuideWindow, moviesOnly: Bool = false) async throws -> [LiveTVProgram] {
         guard !channelIDs.isEmpty else { return [] }
-        let request = try guideRequest(channelIDs: channelIDs, in: window)
+        let request = try guideRequest(channelIDs: channelIDs, in: window, moviesOnly: moviesOnly)
         return try await JSONDecoder().decode(Response<LiveTVProgram>.self, from: server.send(request)).items
     }
 
-    func guideRequest(channelIDs: [String], in window: LiveTVGuideWindow) throws -> URLRequest {
+    func guideRequest(channelIDs: [String], in window: LiveTVGuideWindow, moviesOnly: Bool = false) throws -> URLRequest {
+        guard !moviesOnly || session.kind == .jellyfin else { throw MediaServerError.invalidResponse }
         let path = ["LiveTv", "Programs"]
         let channels = channelIDs.joined(separator: ",")
         let minEnd = window.start.ISO8601Format()
         let maxStart = window.end.ISO8601Format()
         if channels.utf8.count > 1800 {
-            let body = try JSONSerialization.data(withJSONObject: [
+            var body: [String: Any] = [
                 "ChannelIds": channelIDs, "MinEndDate": minEnd, "MaxStartDate": maxStart,
                 "EnableImages": false, "EnableUserData": false, "UserId": session.userID,
                 "Fields": ["Overview"],
-            ])
-            return try server.request(path: path, method: "POST", body: body)
+            ]
+            if moviesOnly {
+                body["IsMovie"] = true
+                body["EnableTotalRecordCount"] = false
+            }
+            return try server.request(path: path, method: "POST", body: JSONSerialization.data(withJSONObject: body))
         }
 
-        return try server.request(path: path, query: [
+        var query = [
             URLQueryItem(name: "ChannelIds", value: channels),
             URLQueryItem(name: "MinEndDate", value: minEnd),
             URLQueryItem(name: "MaxStartDate", value: maxStart),
@@ -215,7 +220,12 @@ struct LiveTVClient {
             URLQueryItem(name: "EnableUserData", value: "false"),
             URLQueryItem(name: "Fields", value: "Overview"),
             URLQueryItem(name: "UserId", value: session.userID)
-        ])
+        ]
+        if moviesOnly {
+            query.append(URLQueryItem(name: "IsMovie", value: "true"))
+            query.append(URLQueryItem(name: "EnableTotalRecordCount", value: "false"))
+        }
+        return try server.request(path: path, query: query)
     }
 
     func recordings() async throws -> [LiveTVItem] {

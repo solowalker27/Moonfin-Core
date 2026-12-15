@@ -1330,6 +1330,142 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
+    func testStandaloneMoviesGuideUsesCappedAuthenticatedSearchAndKeepsVerifiedGaps() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_MOVIES_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authorized sparse Jellyfin Movies guide fixture.")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchHome(provider: "Jellyfin", address: address)
+        openLiveTV(in: app)
+        tap(app.buttons["Program Guide"])
+        chooseStandaloneGuideGrid(in: app)
+        let filter = "liveGuide.standalone.filter"
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        let ordinary = grid.buttons["liveGuide.channel.movie-channel-001"]
+        let firstMovie = grid.buttons["liveGuide.channel.movie-channel-075"]
+        let nextMovie = grid.buttons["liveGuide.channel.movie-channel-275"]
+        func ids(_ range: ClosedRange<Int>) -> [String] {
+            range.map { String(format: "movie-channel-%03d", $0) }
+        }
+        func receipt() async throws -> MovieGuideReceipt {
+            let (data, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/state"))
+            return try JSONDecoder().decode(MovieGuideReceipt.self, from: data)
+        }
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 12), app.debugDescription)
+        let initial = try await receipt()
+        XCTAssertEqual(initial.guideReads.map(\.channels), [ids(1...50)])
+        XCTAssertEqual(initial.guideReads.first?.method, "GET")
+        XCTAssertEqual(initial.guideReads.first?.moviesOnly, false)
+        let window = try XCTUnwrap(initial.guideReads.first)
+        XCTAssertTrue(initial.tuneAttempts.isEmpty)
+
+        selectGuideFilter("Movies", identifier: filter, in: app)
+        XCTAssertTrue(firstMovie.waitForExistence(timeout: 12), app.debugDescription)
+        let feature = grid.buttons["Feature 075, Guide Channel 075"]
+        XCTAssertTrue(feature.exists)
+        XCTAssertFalse(ordinary.exists)
+        XCTAssertFalse(grid.buttons["liveGuide.channel.movie-channel-099"].exists)
+        XCTAssertFalse(grid.buttons["liveGuide.channel.movie-channel-401"].exists)
+        let selected = try await receipt()
+        XCTAssertEqual(selected.guideReads.map(\.channels), [ids(1...50), ids(1...200), ids(75...98)],
+                       "Movies should scan one capped filtered batch and verify raw schedules only on displayed matches.")
+        XCTAssertEqual(selected.guideReads.map(\.moviesOnly), [false, true, false])
+        XCTAssertEqual(selected.guideReads.map(\.method), ["GET", "POST", "GET"])
+        XCTAssertTrue(selected.guideReads.allSatisfy { $0.start == window.start && $0.end == window.end })
+
+        let filtered = grid.buttons["liveGuide.filtered.movie-channel-075.movie-channel-075-broadcast"]
+        XCTAssertTrue(filtered.exists)
+        XCTAssertNotEqual(filtered.value as? String, "No Program",
+                          "The verified excluded non-movie airing must remain a blank schedule cell.")
+        let filteredFrame = filtered.frame
+        let featureFrame = feature.frame
+        XCTAssertTrue(grid.staticTexts.matching(identifier: "No Program").allElementsBoundByIndex.contains { label in
+            let frame = label.frame
+            return featureFrame.minY <= frame.midY && frame.midY <= featureFrame.maxY
+                && filteredFrame.maxX <= frame.minX && frame.minX < featureFrame.minX
+        }, "The empty time range between the excluded airing and the movie must show No Program.")
+        let calendar = XCTAttachment(screenshot: app.screenshot())
+        calendar.name = "Sparse filtered Movies in the actual programme grid"
+        calendar.lifetime = .keepAlways
+        add(calendar)
+
+        var paged = selected
+        for _ in 0..<12 where paged.guideReads.count < 5 {
+            grid.swipeUp(velocity: .slow)
+            paged = try await receipt()
+        }
+        for _ in 0..<6 where !nextMovie.exists { grid.swipeUp(velocity: .slow) }
+        XCTAssertTrue(nextMovie.waitForExistence(timeout: 10), app.debugDescription)
+        let afterScroll = try await receipt()
+        XCTAssertEqual(afterScroll.guideReads.map(\.channels), [ids(1...50), ids(1...200), ids(75...98), ids(201...400), ids(275...298)])
+        XCTAssertEqual(afterScroll.guideReads.map(\.moviesOnly), [false, true, false, true, false])
+        XCTAssertEqual(afterScroll.guideReads.map(\.method), ["GET", "POST", "GET", "POST", "GET"])
+        XCTAssertTrue(afterScroll.guideReads.allSatisfy { $0.start == window.start && $0.end == window.end })
+        XCTAssertTrue(afterScroll.tuneAttempts.isEmpty)
+        XCTAssertEqual(afterScroll.invalidRequests, 0)
+
+        selectGuideFilter("All", identifier: filter, in: app)
+        XCTAssertTrue(grid.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<6 where !ordinary.isHittable { grid.swipeDown(velocity: .fast) }
+        XCTAssertTrue(ordinary.isHittable, app.debugDescription)
+        XCTAssertFalse(firstMovie.exists)
+        let returned = try await receipt()
+        XCTAssertEqual(returned.guideReads, afterScroll.guideReads)
+        XCTAssertTrue(returned.tuneAttempts.isEmpty)
+        XCTAssertEqual(returned.invalidRequests, 0)
+    }
+
+    private struct MovieGuideReceipt: Decodable {
+        struct Read: Decodable, Equatable {
+            let method: String
+            let channels: [String]
+            let moviesOnly: Bool
+            let start: String
+            let end: String
+        }
+
+        let guideReads: [Read]
+        let tuneAttempts: [String]
+        let invalidRequests: Int
+    }
+
+    @MainActor
+    func testStandaloneMoviesGuideFallsBackOnlyForAnExplicitUnsupportedFilter() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_LIVE_GUIDE_MOVIES_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let status = environment["MOONFIN_LIVE_GUIDE_MOVIES_FILTER_STATUS"], ["400", "403"].contains(status) else {
+            throw XCTSkip("Run with the Jellyfin Movies guide fixture returning HTTP 400 or 403 for the filter.")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchHome(provider: "Jellyfin", address: address)
+        openLiveTV(in: app)
+        tap(app.buttons["Program Guide"])
+        chooseStandaloneGuideGrid(in: app)
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        XCTAssertTrue(grid.buttons["liveGuide.channel.movie-channel-001"].waitForExistence(timeout: 12), app.debugDescription)
+        selectGuideFilter("Movies", identifier: "liveGuide.standalone.filter", in: app)
+        if status == "400" {
+            XCTAssertTrue(grid.buttons["liveGuide.channel.movie-channel-075"].waitForExistence(timeout: 12), app.debugDescription)
+        } else {
+            XCTAssertTrue(app.staticTexts["Guide Unavailable"].waitForExistence(timeout: 12), app.debugDescription)
+            XCTAssertFalse(grid.exists)
+        }
+
+        let (data, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/state"))
+        let receipt = try JSONDecoder().decode(MovieGuideReceipt.self, from: data)
+        XCTAssertEqual(receipt.guideReads.map { $0.channels.count }, status == "400" ? [50, 200, 425] : [50, 200])
+        XCTAssertEqual(receipt.guideReads.map(\.moviesOnly), status == "400" ? [false, true, false] : [false, true])
+        let window = try XCTUnwrap(receipt.guideReads.first)
+        XCTAssertTrue(receipt.guideReads.allSatisfy { $0.start == window.start && $0.end == window.end })
+        XCTAssertTrue(receipt.tuneAttempts.isEmpty)
+        XCTAssertEqual(receipt.invalidRequests, 0)
+    }
+
+    @MainActor
     func testEmptyGuideCellWatchesOnlyItsExactAuthorizedChannel() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_GAP_URL"],
               let url = URL(string: address), url.host() == "127.0.0.1" else {
