@@ -23,7 +23,7 @@ enum AdministrationEmbyTunerKind: String, CaseIterable, Sendable {
 
 enum AdministrationEmbyTunerError: Error {
     case unavailable(AdministrationEmbyTunerKind)
-    case invalidSource, invalidHDHomeRunAddress, invalidText, invalidCount, unconfirmed, removalUnconfirmed
+    case invalidSource, invalidHDHomeRunAddress, invalidText, invalidCount, discoveryChanged, unconfirmed, removalUnconfirmed
 
     var description: LocalizedStringResource {
         switch self {
@@ -33,6 +33,7 @@ enum AdministrationEmbyTunerError: Error {
         case .invalidSource: "Enter a server file path or HTTP URL."
         case .invalidText: "Enter a single line of text."
         case .invalidCount: "Enter a valid simultaneous connection limit."
+        case .discoveryChanged: "Discovered tuner changed or is no longer available"
         case .unconfirmed: "The server did not confirm the tuner save. Refresh the tuner list before trying again."
         case .removalUnconfirmed: "The server did not confirm the tuner removal. Refresh the tuner list before trying again."
         }
@@ -116,22 +117,39 @@ struct AdministrationEmbyTunerDraft: Equatable, Sendable {
     }
 }
 
+struct AdministrationEmbyDiscoveredTuner: Identifiable, Sendable {
+    let deviceID: String
+    let address: String
+    let name: String
+    fileprivate let accountID: String
+    fileprivate let normalizedAddress: String
+
+    var id: String { deviceID.lowercased() }
+
+    fileprivate func matches(_ other: Self) -> Bool {
+        deviceID.utf8.elementsEqual(other.deviceID.utf8)
+            && normalizedAddress == other.normalizedAddress && accountID == other.accountID
+    }
+}
+
 struct AdministrationEmbyTunerSeed: Sendable {
     let draft: AdministrationEmbyTunerDraft
     fileprivate let kind: AdministrationEmbyTunerKind
     fileprivate let original: AdministrationEmbyConfiguredTuner?
+    fileprivate let discovered: AdministrationEmbyDiscoveredTuner?
     fileprivate let accountID: String
     fileprivate let deviceID: String?
     fileprivate let baseline: [AdministrationEmbyTunerField: Data]
 
     fileprivate init(kind: AdministrationEmbyTunerKind, original: AdministrationEmbyConfiguredTuner?,
-                     accountID: String, values: [String: Any]) throws {
+                     accountID: String, values: [String: Any], discovered: AdministrationEmbyDiscoveredTuner? = nil) throws {
         self.kind = kind
         self.original = original
+        self.discovered = discovered
         self.accountID = accountID
         deviceID = values["DeviceId"] as? String
         draft = AdministrationEmbyTunerDraft(values: values)
-        baseline = try AdministrationConfigurationDocument.fragments(AdministrationEmbyTunerField.allCases, in: values)
+        baseline = original == nil ? [:] : try AdministrationConfigurationDocument.fragments(AdministrationEmbyTunerField.allCases, in: values)
     }
 }
 
@@ -161,12 +179,22 @@ extension ServerAdministrationClient {
                       isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationEmbyConfiguredTuner {
         guard providerKind == .emby else { throw AdministrationConfigurationError.unsupported }
         guard seed.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
+        if let discovered = seed.discovered, !draft.source.utf8.elementsEqual(discovered.address.utf8) {
+            throw AdministrationEmbyTunerError.discoveryChanged
+        }
         let edits = try draft.edits(from: seed.original == nil ? nil : seed.draft, kind: seed.kind)
         if let original = seed.original, edits.isEmpty { return original }
 
         try await confirmEmbyTunerType(seed.kind, isCurrent: isCurrent)
-        let rows = try await embyTunerDocuments(isCurrent: isCurrent)
+        let rows: [[String: Any]]
         var values: [String: Any] = ["Type": seed.kind.rawValue]
+        if let discovered = seed.discovered {
+            let current = try await confirmedEmbyDiscovery(discovered, isCurrent: isCurrent)
+            rows = current.configured
+            values["DeviceId"] = current.device.deviceID
+        } else {
+            rows = try await embyTunerDocuments(isCurrent: isCurrent)
+        }
         if let original = seed.original {
             guard let current = embyTunerRecord(original.id, kind: seed.kind, in: rows),
                   (current["Url"] as? String ?? "") == seed.draft.source, current["DeviceId"] as? String == seed.deviceID else {
@@ -225,6 +253,9 @@ extension ServerAdministrationClient {
                   storedDeviceID.utf8.elementsEqual(deviceID.utf8) else {
                 throw AdministrationEmbyTunerError.unconfirmed
             }
+            if let discovered = seed.discovered, !deviceID.utf8.elementsEqual(discovered.deviceID.utf8) {
+                throw AdministrationEmbyTunerError.unconfirmed
+            }
         }
         let fields = Array(edits.keys)
         let expected = try AdministrationConfigurationDocument.fragments(fields, in: values.filter { !($0.value is NSNull) })
@@ -271,6 +302,76 @@ extension ServerAdministrationClient {
         }
     }
 
+    func embyDiscoverHDHomeRunTuners(isCurrent: @escaping CurrentScope = { true }) async throws
+        -> [AdministrationEmbyDiscoveredTuner] {
+        guard providerKind == .emby else { throw AdministrationConfigurationError.unsupported }
+        try await confirmEmbyTunerType(.hdHomeRun, isCurrent: isCurrent)
+        let results = try await embyDiscoveryResults(isCurrent: isCurrent)
+        guard !results.isEmpty else { return [] }
+        let configured = try await embyTunerDocuments(requiringCompleteInventory: true, isCurrent: isCurrent)
+        return results.filter { !isEmbyDiscoveryConfigured($0, in: configured) }
+    }
+
+    func embyDiscoveredTunerSeed(for device: AdministrationEmbyDiscoveredTuner,
+                                isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationEmbyTunerSeed {
+        guard providerKind == .emby else { throw AdministrationConfigurationError.unsupported }
+        guard device.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
+        try await confirmEmbyTunerType(.hdHomeRun, isCurrent: isCurrent)
+        let current = try await confirmedEmbyDiscovery(device, isCurrent: isCurrent).device
+        return try AdministrationEmbyTunerSeed(kind: .hdHomeRun, original: nil, accountID: currentAccountID,
+                                               values: ["Url": current.address, "FriendlyName": current.name],
+                                               discovered: current)
+    }
+
+    private func confirmedEmbyDiscovery(_ device: AdministrationEmbyDiscoveredTuner, isCurrent: @escaping CurrentScope)
+        async throws -> (device: AdministrationEmbyDiscoveredTuner, configured: [[String: Any]]) {
+        let results = try await embyDiscoveryResults(isCurrent: isCurrent)
+        guard let current = results.first(where: { $0.matches(device) }) else {
+            throw AdministrationEmbyTunerError.discoveryChanged
+        }
+        let configured = try await embyTunerDocuments(requiringCompleteInventory: true, isCurrent: isCurrent)
+        guard !isEmbyDiscoveryConfigured(current, in: configured) else { throw AdministrationEmbyTunerError.discoveryChanged }
+        return (current, configured)
+    }
+
+    private func embyDiscoveryResults(isCurrent: @escaping CurrentScope) async throws -> [AdministrationEmbyDiscoveredTuner] {
+        let data = try await administrationRequest(path: ["LiveTv", "Tuners", "Discover"],
+                                                    isCurrent: isCurrent, cacheControl: "no-store")
+        guard let records = try JSONSerialization.jsonObject(with: data) as? [Any] else { throw MediaServerError.invalidResponse }
+        let candidates: [AdministrationEmbyDiscoveredTuner] = records.compactMap { record in
+            guard let row = record as? [String: Any], row["Type"] as? String == AdministrationEmbyTunerKind.hdHomeRun.rawValue,
+                  row["Id"] == nil || row["Id"] is NSNull || (row["Id"] as? String)?.isEmpty == true,
+                  let deviceID = row["DeviceId"] as? String, !deviceID.isEmpty,
+                  deviceID.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
+                  let rawAddress = row["Url"] as? String, let address = AdministrationHDHomeRunTunerDraft.normalizedAddress(rawAddress)
+            else { return nil }
+            let name = (row["FriendlyName"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return AdministrationEmbyDiscoveredTuner(
+                deviceID: deviceID, address: rawAddress.trimmingCharacters(in: .whitespacesAndNewlines),
+                name: name.rangeOfCharacter(from: .controlCharacters) == nil ? name : "",
+                accountID: currentAccountID, normalizedAddress: address
+            )
+        }
+        let byID = Dictionary(grouping: candidates, by: \.id)
+        let byAddress = Dictionary(grouping: candidates, by: \.normalizedAddress)
+        var seen: Set<String> = []
+        return candidates.filter { candidate in
+            byID[candidate.id]?.allSatisfy { $0.matches(candidate) } == true
+                && byAddress[candidate.normalizedAddress]?.allSatisfy { $0.id == candidate.id } == true
+                && seen.insert(candidate.id).inserted
+        }
+    }
+
+    private func isEmbyDiscoveryConfigured(_ device: AdministrationEmbyDiscoveredTuner, in rows: [[String: Any]]) -> Bool {
+        // Emby can still return a configured device from discovery with a null configuration ID.
+        rows.contains { row in
+            let sameHardware = (row["DeviceId"] as? String)?.caseInsensitiveCompare(device.deviceID) == .orderedSame
+            let sameKind = (row["Type"] as? String)?.caseInsensitiveCompare(AdministrationEmbyTunerKind.hdHomeRun.rawValue) == .orderedSame
+            let address = (row["Url"] as? String).flatMap(AdministrationHDHomeRunTunerDraft.normalizedAddress)
+            return sameHardware || (sameKind && address == device.normalizedAddress)
+        }
+    }
+
     private func confirmEmbyTunerType(_ kind: AdministrationEmbyTunerKind, isCurrent: @escaping CurrentScope) async throws {
         let options = try await embyAdvertisedTunerTypes(isCurrent: isCurrent)
         guard options.contains(where: { $0.id == kind.rawValue }) else { throw AdministrationEmbyTunerError.unavailable(kind) }
@@ -288,6 +389,7 @@ struct AdministrationEmbyTunerEditor: View {
     let client: ServerAdministrationClient
     let kind: AdministrationEmbyTunerKind
     let original: AdministrationEmbyConfiguredTuner?
+    let discovered: AdministrationEmbyDiscoveredTuner?
     let isCurrent: ServerAdministrationClient.CurrentScope
     let didSave: () -> Void
 
@@ -299,6 +401,17 @@ struct AdministrationEmbyTunerEditor: View {
     @State private var needsRefresh = false
     @State private var saving: Task<Void, Never>?
     @State private var browsingFile = false
+
+    init(client: ServerAdministrationClient, kind: AdministrationEmbyTunerKind, original: AdministrationEmbyConfiguredTuner?,
+         discovered: AdministrationEmbyDiscoveredTuner? = nil, isCurrent: @escaping ServerAdministrationClient.CurrentScope,
+         didSave: @escaping () -> Void) {
+        self.client = client
+        self.kind = kind
+        self.original = original
+        self.discovered = discovered
+        self.isCurrent = isCurrent
+        self.didSave = didSave
+    }
 
     private var canBrowseFile: Bool {
         kind == .m3u && seed != nil && isCurrent() && !denied && !needsRefresh && saving == nil
@@ -365,6 +478,7 @@ struct AdministrationEmbyTunerEditor: View {
                 .textInputAutocapitalization(.never)
                 #endif
                 .autocorrectionDisabled()
+                .disabled(discovered != nil)
                 .accessibilityIdentifier("\(kind.accessibilityPrefix).Url")
             if kind == .m3u {
                 Button("Browse Server Files", systemImage: "folder") { browsingFile = true }
@@ -395,7 +509,12 @@ struct AdministrationEmbyTunerEditor: View {
     private func load() async {
         guard seed == nil, isCurrent() else { return }
         do {
-            let loaded = try await client.embyTunerSeed(for: original, kind: kind, isCurrent: isCurrent)
+            let loaded: AdministrationEmbyTunerSeed
+            if let discovered {
+                loaded = try await client.embyDiscoveredTunerSeed(for: discovered, isCurrent: isCurrent)
+            } else {
+                loaded = try await client.embyTunerSeed(for: original, kind: kind, isCurrent: isCurrent)
+            }
             guard !Task.isCancelled, isCurrent() else { return }
             seed = loaded
             draft = loaded.draft
@@ -434,6 +553,7 @@ struct AdministrationEmbyTunerEditor: View {
             needsRefresh = true
             failure = "Tuner changed on the server"
         } else if let tunerError = error as? AdministrationEmbyTunerError {
+            if case .discoveryChanged = tunerError { needsRefresh = true }
             if case .unconfirmed = tunerError { needsRefresh = true }
             if case .unavailable = tunerError { needsRefresh = true }
             failure = tunerError.description

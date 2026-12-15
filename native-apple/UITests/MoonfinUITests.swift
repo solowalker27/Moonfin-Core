@@ -3733,6 +3733,127 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyDiscoveryStagesOnlyNewHardwareAndRequiresASeparateAuthorizedAdd() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_EMBY_TUNER_DISCOVER_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Emby tuner discovery fixture.")
+        }
+        struct Tuner: Decodable {
+            let id: String?
+            let device: String?
+            let address: String?
+            enum CodingKeys: String, CodingKey {
+                case id = "Id", device = "DeviceId", address = "Url"
+            }
+        }
+        struct DiscoveryReceipt: Decodable {
+            let discoveries: Int
+            let posts: [Tuner]
+            let tuners: [Tuner]
+            let unexpected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("emby-tuner-discover-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> DiscoveryReceipt {
+            try JSONDecoder().decode(DiscoveryReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(app.buttons["login.type"], in: app)
+        tap(app.buttons["Emby"].firstMatch, in: app)
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["admin.emby.livetv.tuners"].firstMatch, in: app)
+        let inventory = app.navigationBars["Tuner Devices"].firstMatch
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        let initial = try await state()
+        XCTAssertEqual(initial.discoveries, 0)
+        XCTAssertTrue(initial.posts.isEmpty)
+        let discover = app.buttons["admin.emby.livetv.tuners.discover"].firstMatch
+        guard discover.waitForExistence(timeout: 10) else {
+            return XCTFail("The authorized Emby tuner inventory should offer explicit discovery.")
+        }
+        func candidate(_ hardware: String) -> XCUIElement {
+            app.buttons["admin.emby.livetv.tuner.hdhomerun.discovered.\(hardware)"].firstMatch
+        }
+        let save = app.buttons["admin.emby.livetv.tuner.hdhomerun.save"].firstMatch
+        let cancel = app.buttons["admin.emby.livetv.tuner.hdhomerun.cancel"].firstMatch
+        let source = app.textFields["admin.emby.livetv.tuner.hdhomerun.Url"].firstMatch
+
+        tap(discover, in: app)
+        let chosen = candidate("10000003")
+        XCTAssertTrue(chosen.waitForExistence(timeout: 10))
+        for excluded in ["10000009", "10000010", "10000011"] {
+            XCTAssertFalse(candidate(excluded).exists)
+        }
+        let results = try await state()
+        XCTAssertEqual(results.discoveries, 1)
+        XCTAssertTrue(results.posts.isEmpty)
+
+        tap(chosen, in: app)
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        XCTAssertEqual(source.value as? String, "http://10.0.0.43")
+        XCTAssertFalse(source.isEnabled)
+        let staged = try await state()
+        XCTAssertTrue(staged.posts.isEmpty)
+        tap(cancel, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        let canceled = try await state()
+        XCTAssertTrue(canceled.posts.isEmpty)
+
+        tap(chosen, in: app)
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        tap(save, in: app)
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        let created = app.buttons["admin.emby.livetv.tuner.hdhomerun.edit.created-from-discovery"].firstMatch
+        XCTAssertTrue(created.waitForExistence(timeout: 10))
+        XCTAssertFalse(chosen.exists)
+        let added = try await state()
+        XCTAssertEqual(added.posts.count, 1)
+        XCTAssertNil(added.posts.first?.id)
+        XCTAssertEqual(added.posts.first?.device, "10000003")
+        XCTAssertEqual(added.posts.first?.address, "http://10.0.0.43")
+        XCTAssertEqual(added.tuners.first(where: { $0.id == "created-from-discovery" })?.device, "10000003")
+
+        tap(discover, in: app)
+        let competing = candidate("10000004")
+        XCTAssertTrue(competing.waitForExistence(timeout: 10))
+        XCTAssertFalse(chosen.exists)
+        tap(competing, in: app)
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        _ = try await request("other-client-added")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Discovered tuner changed or is no longer available"].waitForExistence(timeout: 10))
+        let stale = try await state()
+        XCTAssertEqual(stale.posts.count, 1)
+        XCTAssertEqual(stale.tuners.first(where: { $0.id == "concurrent-configuration" })?.device, "10000004")
+        tap(cancel, in: app)
+
+        XCTAssertTrue(inventory.waitForExistence(timeout: 10))
+        tap(discover, in: app)
+        let revoked = candidate("10000005")
+        XCTAssertTrue(revoked.waitForExistence(timeout: 10))
+        XCTAssertFalse(competing.exists)
+        tap(revoked, in: app)
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        _ = try await request("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.posts.count, 1)
+        XCTAssertTrue(denied.unexpected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testEmbyHDHomeRunRemovalConfirmsHardwareIdentityAndNeverRepeatsARequest() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_EMBY_HDHR_REMOVAL_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

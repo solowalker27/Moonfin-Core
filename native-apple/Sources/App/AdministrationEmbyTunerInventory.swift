@@ -110,6 +110,9 @@ struct AdministrationEmbyTunerInventoryView: View {
     @State private var confirmingRemoval = false
     @State private var removal: Task<Void, Never>?
     @State private var removalFailure: LocalizedStringResource?
+    @State private var discoveries: [AdministrationEmbyDiscoveredTuner]?
+    @State private var discovery: Task<Void, Never>?
+    @State private var discoveryFailure: LocalizedStringResource?
 
     var body: some View {
         List {
@@ -140,6 +143,7 @@ struct AdministrationEmbyTunerInventoryView: View {
                         }
                         .accessibilityIdentifier("admin.emby.livetv.tuners.types")
                     }
+                    discoverySection
                 case .denied:
                     Label("Administrator Access Required", systemImage: "lock")
                 case .failure(let message):
@@ -153,8 +157,12 @@ struct AdministrationEmbyTunerInventoryView: View {
         .navigationTitle("Tuner Devices")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button("Refresh", systemImage: "arrow.clockwise") { revision += 1 }
-                    .disabled(!isCurrent() || state.isDenied || removal != nil)
+                Button("Refresh", systemImage: "arrow.clockwise") {
+                    discoveries = nil
+                    discoveryFailure = nil
+                    revision += 1
+                }
+                .disabled(!isCurrent() || state.isDenied || removal != nil || discovery != nil)
                     .accessibilityIdentifier("admin.emby.livetv.tuners.refresh")
             }
         }
@@ -171,7 +179,71 @@ struct AdministrationEmbyTunerInventoryView: View {
             }
         }
         .task(id: revision) { await load() }
-        .onDisappear { removal?.cancel() }
+        .onDisappear {
+            removal?.cancel()
+            discovery?.cancel()
+        }
+    }
+
+    private var discoverySection: some View {
+        Section {
+            Button("Detect my devices", systemImage: "dot.radiowaves.left.and.right", action: discover)
+                .disabled(discovery != nil || removalFailure != nil)
+                .accessibilityIdentifier("admin.emby.livetv.tuners.discover")
+            if discovery != nil {
+                ProgressView("Discovering tuner devices…")
+            } else if let discoveryFailure {
+                Label(discoveryFailure, systemImage: "exclamationmark.triangle")
+            } else if discoveries?.isEmpty == true {
+                Text("No new devices found").foregroundStyle(.secondary)
+            }
+            ForEach(discoveries ?? []) { device in
+                NavigationLink {
+                    AdministrationEmbyTunerEditor(client: client, kind: .hdHomeRun, original: nil,
+                                                  discovered: device, isCurrent: { isCurrent() }) {
+                        discoveries?.removeAll { $0.id == device.id }
+                        revision += 1
+                    }
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(verbatim: device.name.isEmpty ? device.address : device.name)
+                            if !device.name.isEmpty {
+                                Text(verbatim: device.address).foregroundStyle(.secondary)
+                            }
+                        }
+                    } icon: {
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                    }
+                }
+                .disabled(removalFailure != nil)
+                .accessibilityHint("Opens the tuner to review before adding.")
+                .accessibilityIdentifier("admin.emby.livetv.tuner.hdhomerun.discovered.\(device.id)")
+            }
+        }
+    }
+
+    private func discover() {
+        guard isCurrent(), discovery == nil, removal == nil, removalFailure == nil else { return }
+        discoveries = nil
+        discoveryFailure = nil
+        discovery = Task {
+            defer { discovery = nil }
+            do {
+                let results = try await client.embyDiscoverHDHomeRunTuners(isCurrent: isCurrent)
+                guard !Task.isCancelled, isCurrent(), !state.isDenied else { return }
+                discoveries = results
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                if administrationLiveTVAccessDenied(error) {
+                    state = .denied
+                } else {
+                    discoveryFailure = (error as? AdministrationEmbyTunerError)?.description ?? "Could not discover tuner devices"
+                }
+            }
+        }
     }
 
     private func inventoryRow(_ tuner: AdministrationEmbyConfiguredTuner,

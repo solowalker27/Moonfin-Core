@@ -2011,6 +2011,128 @@ final class ServerAdministrationTests: XCTestCase {
                                      "GET /media/Users/current"])
     }
 
+    func testEmbyDiscoveryUsesTheUnfilteredEndpointAndSuppressesConfiguredOrAmbiguousHardware() async throws {
+        let types = "/media/LiveTv/TunerHosts/Types"
+        let discover = "/media/LiveTv/Tuners/Discover"
+        let configuration = "/media/System/Configuration/livetv"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .emby) { request in
+            _ = await trace.record(request)
+            XCTAssertNil(request.url?.query)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/current"): return Self.adminPolicy
+            case ("GET", types): return Data(#"[{"Id":"hdhomerun","Name":"HD Homerun"}]"#.utf8)
+            case ("GET", discover):
+                return Data(#"""
+                [
+                  {"Id":null,"Type":"hdhomerun","DeviceId":"10000003","Url":"http://10.0.0.43","FriendlyName":"Available"},
+                  {"Id":"","Type":"hdhomerun","DeviceId":"10000003","Url":"http://10.0.0.43"},
+                  {"Type":"hdhomerun","DeviceId":"10000009","Url":"http://10.0.0.49"},
+                  {"Type":"hdhomerun","DeviceId":"10000010","Url":"http://10.0.0.88"},
+                  {"Id":"already saved","Type":"hdhomerun","DeviceId":"10000011","Url":"http://10.0.0.51"},
+                  {"Type":"hdhomerun","DeviceId":"10000012","Url":"http://10.0.0.52"},
+                  {"Type":"hdhomerun","DeviceId":"10000012","Url":"http://10.0.0.62"},
+                  {"Type":"hdhomerun","DeviceId":"10000013","Url":"http://10.0.0.53"},
+                  {"Type":"hdhomerun","DeviceId":"10000014","Url":"http://10.0.0.53/"},
+                  {"Type":"m3u","DeviceId":"10000015","Url":"http://10.0.0.55"},
+                  {"Type":"hdhomerun","DeviceId":"10000016","Url":"http://user:secret@10.0.0.56"}
+                ]
+                """#.utf8)
+            case ("GET", configuration):
+                return Data(#"""
+                {"TunerHosts":[
+                  {"Id":"paired","Type":"hdhomerun","DeviceId":"10000009","Url":"http://10.0.0.89"},
+                  {"Id":"same-address","Type":"hdhomerun","DeviceId":"10000088","Url":"http://10.0.0.88/"}
+                ]}
+                """#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let results = try await client.embyDiscoverHDHomeRunTuners()
+        XCTAssertEqual(results.map(\.deviceID), ["10000003"])
+        XCTAssertEqual(results.first?.address, "http://10.0.0.43")
+        let calls = await trace.paths
+        XCTAssertEqual(calls, ["GET /media/Users/current", "GET \(types)", "GET /media/Users/current",
+                               "GET \(discover)", "GET /media/Users/current", "GET \(configuration)"])
+    }
+
+    func testEmbyDiscoveredTunerAddRechecksExactHardwareAndNeverWritesAStaleOrUnauthorizedChoice() async throws {
+        let types = "/media/LiveTv/TunerHosts/Types"
+        let discover = "/media/LiveTv/Tuners/Discover"
+        let configuration = "/media/System/Configuration/livetv"
+        let save = "/media/LiveTv/TunerHosts"
+        let result = #"{"Id":null,"Type":"hdhomerun","DeviceId":"10000003","Url":"http://10.0.0.43","FriendlyName":"Available","TunerCount":0}"#
+        let saved = #"{"Id":"new-configuration","Type":"hdhomerun","DeviceId":"10000003","Url":"http://10.0.0.43","FriendlyName":"Available","TunerCount":2,"ImportFavoritesOnly":true,"AllowHWTranscoding":false}"#
+        for scenario in ["confirmed", "already configured", "disappeared", "changed hardware", "changed address",
+                         "source edited", "role revoked", "retired", "wrong saved hardware"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                XCTAssertNil(request.url?.query)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/current"):
+                    let inventoryReads = calls.filter { $0 == "GET \(configuration)" }.count
+                    if scenario == "role revoked", inventoryReads >= 2 {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", types): return Data(#"[{"Id":"hdhomerun","Name":"HD Homerun"}]"#.utf8)
+                case ("GET", discover):
+                    if calls.filter({ $0 == "GET \(discover)" }).count >= 3 {
+                        switch scenario {
+                        case "disappeared": return Data("[]".utf8)
+                        case "changed hardware": return Data("[\(result.replacingOccurrences(of: "10000003", with: "10000004"))]".utf8)
+                        case "changed address": return Data("[\(result.replacingOccurrences(of: "10.0.0.43", with: "10.0.0.44"))]".utf8)
+                        default: break
+                        }
+                    }
+                    return Data("[\(result)]".utf8)
+                case ("GET", configuration):
+                    let reads = calls.filter { $0 == "GET \(configuration)" }.count
+                    let posted = calls.contains("POST \(save)")
+                    if posted || (scenario == "already configured" && reads >= 3) {
+                        let host = scenario == "wrong saved hardware" ? saved.replacingOccurrences(of: "10000003", with: "10000007") : saved
+                        return Data("{\"TunerHosts\":[\(host)]}".utf8)
+                    }
+                    return Data(#"{"TunerHosts":[]}"#.utf8)
+                case ("POST", save):
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
+                    XCTAssertEqual(Set(body.keys), ["Type", "Url", "DeviceId", "FriendlyName", "ImportFavoritesOnly", "AllowHWTranscoding"])
+                    XCTAssertEqual(body["DeviceId"] as? String, "10000003")
+                    XCTAssertEqual(body["Url"] as? String, "http://10.0.0.43")
+                    XCTAssertEqual(body["FriendlyName"] as? String, "Available")
+                    let response = scenario == "wrong saved hardware" ? saved.replacingOccurrences(of: "10000003", with: "10000007") : saved
+                    return Data(response.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let candidates = try await client.embyDiscoverHDHomeRunTuners()
+            let candidate = try XCTUnwrap(candidates.first)
+            let seed = try await client.embyDiscoveredTunerSeed(for: candidate)
+            let before = await trace.paths
+            XCTAssertFalse(before.contains("POST \(save)"))
+            var draft = seed.draft
+            if scenario == "source edited" { draft.source = "http://10.0.0.77" }
+            draft.importFavoritesOnly = true
+            do {
+                let confirmed = try await client.saveEmbyTuner(draft, using: seed, isCurrent: { scenario != "retired" })
+                XCTAssertEqual(scenario, "confirmed")
+                XCTAssertEqual(confirmed.id, "new-configuration")
+            } catch AdministrationEmbyTunerError.discoveryChanged {
+                XCTAssertTrue(["already configured", "disappeared", "changed hardware", "changed address", "source edited"].contains(scenario))
+            } catch AdministrationEmbyTunerError.unconfirmed {
+                XCTAssertEqual(scenario, "wrong saved hardware")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            }
+            let paths = await trace.paths
+            XCTAssertEqual(paths.filter { $0 == "POST \(save)" }.count,
+                           ["confirmed", "wrong saved hardware"].contains(scenario) ? 1 : 0, scenario)
+        }
+    }
+
     func testEmbyHDHomeRunRemovalUsesTheExactConfigurationAndHardwareIdentity() async throws {
         let configuration = "/media/System/Configuration/livetv"
         let delete = "/media/LiveTv/TunerHosts/Delete"
