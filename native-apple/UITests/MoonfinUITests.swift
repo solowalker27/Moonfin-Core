@@ -2140,6 +2140,164 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinTunerAdministrationCreatesAndEditsOnlyAdvertisedM3U() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_TUNER_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Live TV tuner fixture.")
+        }
+        struct TunerReceipt: Decodable {
+            struct Post: Decodable {
+                struct Future: Decodable { let revision: Int }
+                let id: String?
+                let type: String
+                let source: String
+                let name: String?
+                let deviceID: String?
+                let count: Int
+                let bitrate: Int
+                let share: Bool
+                let hardware: Bool
+                let future: Future?
+                enum CodingKeys: String, CodingKey {
+                    case id = "Id", type = "Type", source = "Url", name = "FriendlyName", deviceID = "DeviceId"
+                    case count = "TunerCount", bitrate = "FallbackMaxStreamingBitrate"
+                    case share = "AllowStreamSharing", hardware = "AllowHWTranscoding", future = "UnknownOptions"
+                }
+            }
+            let reads: Int
+            let types: Int
+            let posts: [Post]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("tuner-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> TunerReceipt {
+            try JSONDecoder().decode(TunerReceipt.self, from: try await request("state"))
+        }
+        func savedState(_ count: Int) async throws -> TunerReceipt {
+            for _ in 0..<20 {
+                let receipt = try await state()
+                if receipt.posts.count == count { return receipt }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            return try await state()
+        }
+
+        let emby = fixture.path.hasSuffix("/emby")
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        let route = app.buttons["admin.livetv.tuners"].firstMatch
+        if emby {
+            let transcoding = app.buttons["admin.emby.encoding.open"].firstMatch
+            let branding = app.buttons["admin.branding.open"].firstMatch
+            for _ in 0..<5 where !transcoding.exists { app.swipeUp() }
+            XCTAssertTrue(transcoding.waitForExistence(timeout: 10))
+            XCTAssertFalse(route.exists)
+            for _ in 0..<5 where !branding.exists {
+                app.swipeUp()
+                XCTAssertFalse(route.exists)
+            }
+            XCTAssertTrue(branding.waitForExistence(timeout: 10))
+            XCTAssertFalse(route.exists)
+            let receipt = try await state()
+            XCTAssertEqual(receipt.reads, 0)
+            XCTAssertTrue(receipt.posts.isEmpty && receipt.rejected.isEmpty && receipt.otherWrites.isEmpty)
+            return
+        }
+        for _ in 0..<5 where !route.exists || !route.isHittable { app.swipeUp() }
+        guard route.waitForExistence(timeout: 10) else {
+            return XCTFail("Jellyfin Server Administration should open its native Live TV tuner inventory. \(app.debugDescription)")
+        }
+        tap(route, in: app)
+        let list = app.navigationBars["Tuner Devices"]
+        XCTAssertTrue(list.waitForExistence(timeout: 10))
+        let existing = app.buttons["admin.livetv.tuner.edit.m3u-one"].firstMatch
+        XCTAssertTrue(existing.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Network tuner"].exists)
+        XCTAssertFalse(app.buttons["admin.livetv.tuner.edit.hd-two"].exists)
+        let add = app.buttons["admin.livetv.tuner.add"].firstMatch
+        tap(add, in: app)
+        XCTAssertTrue(app.navigationBars["Add tuner device"].waitForExistence(timeout: 10))
+        let source = app.textFields["admin.livetv.tuner.field.Url"].firstMatch
+        let name = app.textFields["admin.livetv.tuner.field.FriendlyName"].firstMatch
+        let save = app.buttons["admin.livetv.tuner.save"].firstMatch
+        let type = app.descendants(matching: .any)["admin.livetv.tuner.type.m3u"].firstMatch
+        XCTAssertTrue(type.exists)
+        XCTAssertFalse(save.isEnabled)
+        tap(source, in: app)
+        source.typeText("/srv/tv.m3u")
+        tap(name, in: app)
+        name.typeText("Second M3U")
+        XCTAssertTrue(save.isEnabled)
+        let staged = try await state()
+        XCTAssertTrue(staged.posts.isEmpty)
+        tap(save, in: app)
+        let created = try await savedState(1)
+        XCTAssertTrue(list.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["admin.livetv.tuner.edit.m3u-created"].waitForExistence(timeout: 10))
+        let newTuner = try XCTUnwrap(created.posts.first)
+        XCTAssertNil(newTuner.id)
+        XCTAssertEqual(newTuner.type, "m3u")
+        XCTAssertEqual(newTuner.source, "/srv/tv.m3u")
+        XCTAssertEqual(newTuner.name, "Second M3U")
+        XCTAssertEqual(newTuner.count, 0)
+        XCTAssertEqual(newTuner.bitrate, 30_000_000)
+        XCTAssertTrue(newTuner.share)
+
+        tap(existing, in: app)
+        XCTAssertTrue(app.navigationBars["Edit tuner device"].waitForExistence(timeout: 10))
+        XCTAssertTrue(type.exists)
+        XCTAssertFalse(app.buttons["M3U Tuner"].exists)
+        XCTAssertEqual(source.value as? String, "https://source.invalid/existing.m3u?token=fixture-reference")
+        XCTAssertFalse(save.isEnabled)
+        tap(name, in: app)
+        name.typeText(" updated")
+        _ = try await request("concurrent")
+        tap(save, in: app)
+        let edited = try await savedState(2)
+        XCTAssertTrue(list.waitForExistence(timeout: 10))
+        let updated = try XCTUnwrap(edited.posts.last)
+        XCTAssertEqual(updated.id, "m3u-one")
+        XCTAssertEqual(updated.type, "m3u")
+        XCTAssertEqual(updated.name, "Existing playlist updated")
+        XCTAssertEqual(updated.deviceID, "fixed-device")
+        XCTAssertEqual(updated.count, 2)
+        XCTAssertEqual(updated.bitrate, 30_000_000)
+        XCTAssertFalse(updated.share)
+        XCTAssertTrue(updated.hardware)
+        XCTAssertEqual(updated.future?.revision, 2)
+        XCTAssertTrue(edited.rejected.isEmpty && edited.otherWrites.isEmpty)
+
+        tap(existing, in: app)
+        XCTAssertTrue(app.navigationBars["Edit tuner device"].waitForExistence(timeout: 10))
+        tap(name, in: app)
+        name.typeText(" denied")
+        let beforeRevocation = try await state()
+        _ = try await request("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let revoked = try await state()
+        XCTAssertEqual(revoked.reads, beforeRevocation.reads)
+        XCTAssertEqual(revoked.types, beforeRevocation.types)
+        XCTAssertEqual(revoked.posts.count, beforeRevocation.posts.count)
+        XCTAssertTrue(revoked.rejected.isEmpty && revoked.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testEmbyAdvancedCodecsEditOnlyTheSelectedHardwareGroups() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_ENCODING_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {

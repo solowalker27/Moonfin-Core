@@ -1713,6 +1713,205 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testJellyfinM3UTunerUsesAdvertisedTypeAndExactCreateFields() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let types = "/media/LiveTv/TunerHosts/Types"
+        let tuners = "/media/LiveTv/TunerHosts"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            XCTAssertNil(request.url?.query)
+            if request.httpMethod == "GET" { try Self.assertReadRequest(request) }
+            await trace.record(request)
+            switch (request.url?.path, request.httpMethod) {
+            case ("/media/Users/Me", "GET"): return Self.adminPolicy
+            case (config, "GET"):
+                return Data(#"{"TunerHosts":[{"Id":"h","Type":"hdhomerun","FriendlyName":"Hardware"},{"Id":"p","Type":"m3u","Url":"https://test.invalid/tv.m3u?key=fixture-reference"}]}"#.utf8)
+            case (types, "GET"):
+                return Data(#"[{"Id":"m3u","Name":"M3U Tuner"},{"Id":"hdhomerun","Name":"Other"}]"#.utf8)
+            case (tuners, "POST"):
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+                return Data(#"{"Id":"created","Type":"m3u","Url":"/srv/tv.m3u"}"#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+
+        let inventory = try await client.jellyfinTunerAdministration()
+        XCTAssertTrue(inventory.supportsM3U)
+        XCTAssertEqual(inventory.hosts.map(\.id), ["h", "p"])
+        XCTAssertEqual(inventory.hosts.map(\.type), ["hdhomerun", "m3u"])
+        XCTAssertEqual(inventory.hosts.last?.displaySource, "https://test.invalid/tv.m3u")
+        var draft = AdministrationM3UTunerDraft()
+        draft.url = " /srv/tv.m3u "
+        draft.tunerCount = "2"
+        draft.maxBitrateMbps = " "
+        draft.allowFmp4 = true
+        draft.allowStreamSharing = false
+        let created = try await client.saveJellyfinM3UTuner(draft, replacing: nil)
+        XCTAssertEqual(created.id, "created")
+        let posts = await trace.posts
+        XCTAssertEqual(posts.count, 1)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.first)) as? [String: Any])
+        XCTAssertNil(body["Id"])
+        XCTAssertEqual(body["Type"] as? String, "m3u")
+        XCTAssertEqual(body["Url"] as? String, "/srv/tv.m3u")
+        for field in ["FriendlyName", "UserAgent", "DeviceId"] { XCTAssertTrue(body[field] is NSNull) }
+        XCTAssertEqual(body["TunerCount"] as? Int, 2)
+        XCTAssertEqual(body["FallbackMaxStreamingBitrate"] as? Int, 30_000_000)
+        XCTAssertEqual(body["AllowFmp4TranscodingContainer"] as? Bool, true)
+        XCTAssertEqual(body["AllowStreamSharing"] as? Bool, false)
+        XCTAssertEqual(body["EnableStreamLooping"] as? Bool, false)
+        XCTAssertEqual(body["IgnoreDts"] as? Bool, true)
+        XCTAssertEqual(body["ReadAtNativeFramerate"] as? Bool, true)
+        XCTAssertEqual(body["AllowHWTranscoding"] as? Bool, false)
+        XCTAssertEqual(body["ImportFavoritesOnly"] as? Bool, false)
+        let calls = await trace.paths
+        XCTAssertEqual(calls, [
+            "GET /media/Users/Me", "GET \(config)", "GET /media/Users/Me", "GET \(types)",
+            "GET /media/Users/Me", "GET \(types)", "GET /media/Users/Me", "POST \(tuners)",
+        ])
+    }
+
+    func testJellyfinM3UTunerEditTargetsOnlyItsFreshRawRow() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let types = "/media/LiveTv/TunerHosts/Types"
+        let tuners = "/media/LiveTv/TunerHosts"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            let calls = await trace.record(request)
+            switch (request.url?.path, request.httpMethod) {
+            case ("/media/Users/Me", "GET"): return Self.adminPolicy
+            case (types, "GET"): return Data(#"[{"Id":"m3u"}]"#.utf8)
+            case (config, "GET"):
+                let reads = calls.filter { $0 == "GET \(config)" }.count
+                let row: [String: Any] = [
+                    "Id": "primary", "Type": "m3u", "DeviceId": "attached",
+                    "Url": "/original.m3u", "FriendlyName": "Before", "UserAgent": "Old user agent",
+                    "TunerCount": 2, "FallbackMaxStreamingBitrate": 0, "AllowHWTranscoding": true,
+                    "AllowStreamSharing": reads == 1, "Vendor": [NSNull(), reads],
+                ]
+                return try JSONSerialization.data(withJSONObject: ["TunerHosts": [row], "ListingProviders": [["Id": "keep"]]])
+            case (tuners, "POST"):
+                return Data(#"{"Id":"primary","DeviceId":"attached","Type":"m3u","Url":"/original.m3u","FriendlyName":"After"}"#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let original = try await client.jellyfinTunerAdministration()
+        let selected = try XCTUnwrap(original.hosts.first)
+        var edit = selected.draft
+        edit.friendlyName = "After"
+        edit.userAgent = ""
+        edit.maxBitrateMbps = "12.5"
+        let updated = try await client.saveJellyfinM3UTuner(edit, replacing: selected)
+        XCTAssertEqual(updated.id, "primary")
+        let posts = await trace.posts
+        XCTAssertEqual(posts.count, 1)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(posts.first)) as? [String: Any])
+        XCTAssertEqual(body["Id"] as? String, "primary")
+        XCTAssertEqual(body["DeviceId"] as? String, "attached")
+        XCTAssertEqual(body["Type"] as? String, "m3u")
+        XCTAssertEqual(body["Url"] as? String, "/original.m3u")
+        XCTAssertEqual(body["FriendlyName"] as? String, "After")
+        XCTAssertTrue(body["UserAgent"] is NSNull)
+        XCTAssertEqual(body["FallbackMaxStreamingBitrate"] as? Int, 12_500_000)
+        XCTAssertEqual(body["TunerCount"] as? Int, 2)
+        XCTAssertEqual(body["AllowHWTranscoding"] as? Bool, true)
+        XCTAssertEqual(body["AllowStreamSharing"] as? Bool, false)
+        XCTAssertEqual((body["Vendor"] as? [Any])?.last as? Int, 2)
+        XCTAssertNil(body["ListingProviders"])
+        let calls = await trace.paths
+        XCTAssertEqual(calls, [
+            "GET /media/Users/Me", "GET \(config)", "GET /media/Users/Me", "GET \(types)",
+            "GET /media/Users/Me", "GET \(types)", "GET /media/Users/Me", "GET \(config)",
+            "GET /media/Users/Me", "POST \(tuners)",
+        ])
+    }
+
+    func testJellyfinTunerRejectsRevokedRetiredUnadvertisedChangedAndAmbiguousRecords() async throws {
+        let config = "/media/System/Configuration/livetv"
+        let types = "/media/LiveTv/TunerHosts/Types"
+        let tuners = "/media/LiveTv/TunerHosts"
+        for scenario in ["revoked", "retired", "unadvertised", "changed", "replaced", "duplicate"] {
+            let trace = EncodingConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let typeReads = calls.filter { $0 == "GET \(types)" }.count
+                let configReads = calls.filter { $0 == "GET \(config)" }.count
+                switch request.url?.path {
+                case "/media/Users/Me":
+                    if scenario == "revoked", typeReads == 1 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case types:
+                    if scenario == "retired", typeReads == 2 { await scope.retire() }
+                    if scenario == "unadvertised", typeReads == 2 { return Data(#"[{"Id":"hdhomerun"}]"#.utf8) }
+                    return Data(#"[{"Id":"m3u"}]"#.utf8)
+                case config:
+                    let row: [String: Any] = [
+                        "Id": "primary", "Type": "m3u", "Url": "/original.m3u",
+                        "DeviceId": scenario == "replaced" && configReads == 2 ? "different" : "attached",
+                        "FriendlyName": scenario == "changed" && configReads == 2 ? "Concurrent" : "Before",
+                    ]
+                    return try JSONSerialization.data(withJSONObject: ["TunerHosts": scenario == "duplicate" && configReads == 2 ? [row, row] : [row]])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let initial = try await client.jellyfinTunerAdministration(isCurrent: { scope.current })
+            let selected = try XCTUnwrap(initial.hosts.first)
+            var edit = selected.draft
+            edit.friendlyName = "Proposed"
+            do {
+                _ = try await client.saveJellyfinM3UTuner(edit, replacing: selected, isCurrent: { scope.current })
+                XCTFail("A revoked, stale or ambiguous tuner edit must never reach POST.")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            } catch AdministrationJellyfinTunerError.m3uUnavailable {
+                XCTAssertEqual(scenario, "unadvertised")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["changed", "replaced", "duplicate"].contains(scenario))
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains("POST \(tuners)"))
+        }
+    }
+
+    func testJellyfinTunerRejectsInvalidDraftAndAvoidsRetryingAnUnconfirmedCreate() async throws {
+        let types = "/media/LiveTv/TunerHosts/Types"
+        let tuners = "/media/LiveTv/TunerHosts"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            await trace.record(request)
+            switch request.url?.path {
+            case "/media/Users/Me": return Self.adminPolicy
+            case types: return Data(#"[{"Id":"m3u"}]"#.utf8)
+            case tuners: return Data(#"{"Type":"m3u","Url":"/tv.m3u"}"#.utf8)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        var draft = AdministrationM3UTunerDraft()
+        do {
+            _ = try await client.saveJellyfinM3UTuner(draft, replacing: nil)
+            XCTFail("An empty M3U source must fail before any request.")
+        } catch AdministrationJellyfinTunerError.sourceRequired {}
+        draft.url = "/tv.m3u"
+        draft.maxBitrateMbps = "99999999"
+        do {
+            _ = try await client.saveJellyfinM3UTuner(draft, replacing: nil)
+            XCTFail("An out-of-range bitrate must fail before any request.")
+        } catch AdministrationJellyfinTunerError.invalidBitrate {}
+        let before = await trace.paths
+        XCTAssertTrue(before.isEmpty)
+        draft.maxBitrateMbps = ""
+        do {
+            _ = try await client.saveJellyfinM3UTuner(draft, replacing: nil)
+            XCTFail("A create without a confirmed server identity must remain unconfirmed.")
+        } catch AdministrationJellyfinTunerError.unconfirmed {}
+        let calls = await trace.paths
+        XCTAssertEqual(calls.filter { $0 == "POST \(tuners)" }.count, 1)
+    }
+
     func testEmbyAdvancedCodecEditsOnlyReorderTheirExactDecoderMediaGroup() async throws {
         let path = "/media/System/Configuration/encoding"
         let catalog = "/media/Encoding/CodecInformation/Video"

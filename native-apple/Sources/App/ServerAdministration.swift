@@ -3,7 +3,7 @@ import ImageIO
 import SwiftUI
 
 enum AdministrationConfigurationEdit: Sendable {
-    case string(String), strings([String]), bool(Bool), integer(Int), decimal(Double), omit
+    case string(String), strings([String]), bool(Bool), integer(Int), decimal(Double), null, omit
 
     fileprivate var value: Any? {
         switch self {
@@ -12,6 +12,7 @@ enum AdministrationConfigurationEdit: Sendable {
         case .bool(let enabled): enabled
         case .integer(let number): number
         case .decimal(let number): number
+        case .null: NSNull()
         case .omit: nil
         }
     }
@@ -767,6 +768,14 @@ struct ServerAdministrationView: View {
                             Label("Transcoding", systemImage: "arrow.left.arrow.right")
                         }
                         .accessibilityIdentifier("\(provider.accessibilityPrefix).open")
+                    }
+                    if session.kind == .jellyfin, isCurrent() {
+                        NavigationLink { [isCurrent] in
+                            AdministrationJellyfinTunersView(client: client, isCurrent: isCurrent)
+                        } label: {
+                            Label("Live TV", systemImage: "tv")
+                        }
+                        .accessibilityIdentifier("admin.livetv.tuners")
                     }
                     if client.supportsBranding, isCurrent() {
                         NavigationLink { [isCurrent] in
