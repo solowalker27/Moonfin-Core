@@ -1773,13 +1773,13 @@ final class ServerAdministrationTests: XCTestCase {
                 .init(code: "CA", title: "Canada"), .init(code: "AU", title: "Australia"),
             ])
 
-            let unchanged = try await client.saveLibraryMetadataSettings([.language: ""], from: original, isCurrent: { true })
+            let unchanged = try await client.saveLibraryMetadataSettings([.language: .string("")], from: original, isCurrent: { true })
             XCTAssertEqual(unchanged.text(.language), "")
-            let countrySaved = try await client.saveLibraryMetadataSettings([.country: "CA"], from: original, isCurrent: { true })
+            let countrySaved = try await client.saveLibraryMetadataSettings([.country: .string("CA")], from: original, isCurrent: { true })
             XCTAssertEqual(countrySaved.text(.language), "")
             XCTAssertEqual(countrySaved.text(.country), "CA")
             XCTAssertEqual(countrySaved.library.locations, ["/srv/films", "/srv/new, folder"])
-            let languageSaved = try await client.saveLibraryMetadataSettings([.language: "jpn"], from: countrySaved, isCurrent: { true })
+            let languageSaved = try await client.saveLibraryMetadataSettings([.language: .string("jpn")], from: countrySaved, isCurrent: { true })
             XCTAssertEqual(languageSaved.text(.language), "jpn")
             XCTAssertEqual(languageSaved.text(.country), "CA")
             let calls = await trace.paths.filter { !$0.hasSuffix(user) }
@@ -1843,7 +1843,7 @@ final class ServerAdministrationTests: XCTestCase {
                 throw MediaServerError.invalidResponse
             } : client
             do {
-                let verified = try await sender.saveLibraryMetadataSettings([.language: proposed], from: original,
+                let verified = try await sender.saveLibraryMetadataSettings([.language: .string(proposed)], from: original,
                                                                          isCurrent: { scenario != "retired scope" })
                 XCTAssertEqual(scenario, "already desired")
                 XCTAssertEqual(verified.text(.language), "fr")
@@ -1895,7 +1895,7 @@ final class ServerAdministrationTests: XCTestCase {
             let original = try await client.libraryMetadataSettings(for: XCTUnwrap(list.first), isCurrent: { true })
             XCTAssertEqual(original.text(.country), "")
             do {
-                _ = try await client.saveLibraryMetadataSettings([.language: ""], from: original, isCurrent: { true })
+                _ = try await client.saveLibraryMetadataSettings([.language: .string("")], from: original, isCurrent: { true })
                 XCTFail("The retired or unchanged readback must not report success: \(scenario).")
             } catch AdministrationLibraryError.metadataOptionsUnconfirmed {
                 XCTAssertNotEqual(scenario, "readback permission revoked")
@@ -1905,6 +1905,142 @@ final class ServerAdministrationTests: XCTestCase {
             let calls = await trace.paths
             XCTAssertEqual(calls.filter { $0 == "POST \(write)" }.count, 1, scenario)
             XCTAssertEqual(calls.filter { $0 == "GET \(inventory)" }.count, scenario == "readback permission revoked" ? 3 : 4, scenario)
+        }
+    }
+
+    func testLibraryEmbeddedInfoMergesOnlySupportedExplicitChanges() async throws {
+        let cultures = "/media/Localization/Cultures"
+        let countries = "/media/Localization/Countries"
+        let catalogPayload = Data("[]".utf8)
+        for (kind, collection) in [(ServerKind.jellyfin, "movies"), (.jellyfin, "tvshows"), (.emby, "movies"), (.emby, "tvshows")] {
+            let emby = kind == .emby
+            let episodes = !emby && collection == "tvshows"
+            let user = emby ? "/media/Users/current" : "/media/Users/Me"
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let write = "/media/Library/VirtualFolders/LibraryOptions"
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: kind) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                let writes = calls.filter { $0 == "POST \(write)" }.count
+                let paths = [["Path": "/srv/example", "NetworkPath": reads > 2 ? "/fresh" : "/previous"]]
+                let options: [String: Any] = [
+                    "EnableEmbeddedTitles": !episodes && writes == 1,
+                    "EnableEmbeddedExtrasTitles": emby || (!episodes && writes > 0),
+                    "EnableEmbeddedEpisodeInfos": !episodes || writes > 0,
+                    "Future": [NSNull(), reads > 2 ? 8 : 7], "PathInfos": paths,
+                    "PreferredMetadataLanguage": "jpn", "MetadataCountryCode": "ZZ",
+                    "MetadataSavers": ["Nfo", "Retired"], "TypeOptions": [["Type": "Movie", "MetadataFetcherOrder": [NSNull(), "Keep"]]],
+                ]
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", user): return Self.adminPolicy
+                case ("GET", cultures), ("GET", countries): return catalogPayload
+                case ("GET", inventory):
+                    let selected: [String: Any] = ["ItemId": "exact+media", "Name": "Video Library", "CollectionType": collection,
+                                                  "Locations": ["/srv/example"], "LibraryOptions": options]
+                    let peer: [String: Any] = ["ItemId": "other", "Name": "Other Media", "CollectionType": "music",
+                                              "Locations": ["/srv/peer"], "LibraryOptions": ["EnableEmbeddedTitles": true]]
+                    let rows = [selected, peer]
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": rows, "TotalRecordCount": 2] as Any : rows)
+                case ("POST", write):
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary)
+                    XCTAssertEqual(body, ["Id": "exact+media", "LibraryOptions": options] as NSDictionary)
+                    XCTAssertNil(request.url?.query)
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    throw URLError(.timedOut)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let inventoryRows = try await client.managedLibraries()
+            let previous = try await client.libraryMetadataSettings(for: XCTUnwrap(inventoryRows.first), isCurrent: { true })
+            XCTAssertEqual(previous.embedded(.embeddedTitles), false)
+            XCTAssertEqual(previous.embedded(.embeddedExtrasTitles), emby ? nil : false)
+            XCTAssertEqual(previous.embedded(.embeddedEpisodeInfos), episodes ? false : nil)
+            let edits: [AdministrationLibraryMetadataField: AdministrationConfigurationEdit] = if episodes {
+                [.embeddedEpisodeInfos: .bool(true)]
+            } else if emby {
+                [.embeddedTitles: .bool(true)]
+            } else {
+                [.embeddedTitles: .bool(true), .embeddedExtrasTitles: .bool(true)]
+            }
+            let confirmed = try await client.saveLibraryMetadataSettings(edits, from: previous, isCurrent: { true })
+            XCTAssertEqual(confirmed.embedded(.embeddedTitles), !episodes)
+            XCTAssertEqual(confirmed.embedded(.embeddedExtrasTitles), emby ? nil : !episodes)
+            XCTAssertEqual(confirmed.embedded(.embeddedEpisodeInfos), episodes ? true : nil)
+            if !emby && !episodes {
+                let disabled = try await client.saveLibraryMetadataSettings([.embeddedTitles: .bool(false)], from: confirmed, isCurrent: { true })
+                XCTAssertEqual(disabled.embedded(.embeddedTitles), false)
+                XCTAssertEqual(disabled.embedded(.embeddedExtrasTitles), true)
+            }
+            let calls = await trace.paths.filter { !$0.hasSuffix(user) }
+            XCTAssertEqual(calls.filter { $0 == "GET \(cultures)" }.count, 1)
+            XCTAssertEqual(calls.filter { $0 == "GET \(countries)" }.count, 1)
+            let mutationCalls = calls.filter { $0 != "GET \(cultures)" && $0 != "GET \(countries)" }
+            let expected = ["GET \(inventory)", "GET \(inventory)", "GET \(inventory)", "POST \(write)", "GET \(inventory)"]
+            XCTAssertEqual(mutationCalls, !emby && !episodes ? expected + Array(expected.suffix(3)) : expected)
+        }
+    }
+
+    func testLibraryEmbeddedInfoRejectsStaleTitlesAndUnavailableFields() async throws {
+        let cultures = "/media/Localization/Cultures"
+        let countries = "/media/Localization/Countries"
+        for scenario in ["stale Titles", "dependent Extras", "Emby Extras", "Emby Episodes", "Movie Episodes", "Music Titles",
+                         "malformed Titles", "absent Titles", "non-Boolean edit", "role", "profile"] {
+            let emby = scenario.hasPrefix("Emby")
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let user = emby ? "/media/Users/current" : "/media/Users/Me"
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: emby ? .emby : .jellyfin) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", user):
+                    if scenario == "role" && calls.contains("GET \(cultures)") && calls.contains("GET \(countries)") {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", cultures), ("GET", countries): return Data("[]".utf8)
+                case ("GET", inventory):
+                    let collection = scenario == "Music Titles" ? "music" : scenario == "Emby Episodes" ? "tvshows" : "movies"
+                    var options: [String: Any] = ["PathInfos": [["Path": "/srv/media"]], "EnableEmbeddedExtrasTitles": false,
+                                                  "EnableEmbeddedEpisodeInfos": false, "MetadataCountryCode": "ZZ"]
+                    if scenario == "malformed Titles" {
+                        options["EnableEmbeddedTitles"] = "true"
+                    } else if scenario != "absent Titles" {
+                        options["EnableEmbeddedTitles"] = scenario != "dependent Extras" && !(scenario == "stale Titles" && reads > 2)
+                    }
+                    let row: [String: Any] = ["ItemId": "exact", "Name": "Library", "CollectionType": collection,
+                                              "Locations": ["/srv/media"], "LibraryOptions": options]
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": [row], "TotalRecordCount": 1] as Any : [row])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let rows = try await client.managedLibraries()
+            let initial = try await client.libraryMetadataSettings(for: XCTUnwrap(rows.first), isCurrent: { true })
+            let edits: [AdministrationLibraryMetadataField: AdministrationConfigurationEdit] = switch scenario {
+            case "stale Titles", "dependent Extras", "Emby Extras": [.embeddedExtrasTitles: .bool(true)]
+            case "Emby Episodes", "Movie Episodes": [.embeddedEpisodeInfos: .bool(true)]
+            case "non-Boolean edit": [.embeddedTitles: .string("true")]
+            default: [.embeddedTitles: .bool(false)]
+            }
+            do {
+                _ = try await client.saveLibraryMetadataSettings(edits, from: initial, isCurrent: { scenario != "profile" })
+                XCTFail("Invalid, stale or denied Embedded Info edits must never write.")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertEqual(scenario, "stale Titles")
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertTrue(["dependent Extras", "Emby Extras", "Emby Episodes", "Movie Episodes", "Music Titles",
+                               "malformed Titles", "absent Titles", "non-Boolean edit"].contains(scenario))
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "profile")
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains(where: { $0.hasPrefix("POST ") }), scenario)
+            if scenario == "stale Titles" {
+                XCTAssertEqual(calls.filter { $0 == "GET \(inventory)" }.count, 3)
+            }
         }
     }
 

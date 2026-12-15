@@ -694,17 +694,26 @@ private struct AdministrationLibraryMetadataView: View {
 
     @State private var original: AdministrationLibraryMetadataSettings?
     @State private var selection: [Field: String] = [:]
+    @State private var embeddedSelection: [Field: Bool] = [:]
     @State private var saved = false
     @State private var issue: Issue?
     @State private var revision = 0
     @State private var saving: Task<Void, Never>?
 
-    private var edits: [Field: String] {
+    private var edits: [Field: AdministrationConfigurationEdit] {
         guard let original else { return [:] }
-        return selection.filter { field, value in
-            guard let stored = original.text(field) else { return false }
-            return !stored.utf8.elementsEqual(value.utf8)
+        var updates: [Field: AdministrationConfigurationEdit] = [:]
+        for (field, value) in selection {
+            if let stored = original.text(field), !stored.utf8.elementsEqual(value.utf8) {
+                updates[field] = .string(value)
+            }
         }
+        for (field, value) in embeddedSelection {
+            if let stored = original.embedded(field), stored != value {
+                updates[field] = .bool(value)
+            }
+        }
+        return updates
     }
 
     var body: some View {
@@ -727,6 +736,20 @@ private struct AdministrationLibraryMetadataView: View {
                         picker(.country, title: LocalizedStringResource("Metadata country code"), identifier: "admin.library.metadata.country", original)
                     }
                     .disabled(saving != nil || issue != nil)
+
+                    if original.embedded(.embeddedTitles) != nil || original.embedded(.embeddedEpisodeInfos) != nil {
+                        Section("Embedded Info") {
+                            embeddedToggle(.embeddedTitles, title: LocalizedStringResource("Use embedded titles"),
+                                           identifier: "admin.library.metadata.embeddedTitles", original)
+                            if (embeddedSelection[.embeddedTitles] ?? original.embedded(.embeddedTitles)) == true {
+                                embeddedToggle(.embeddedExtrasTitles, title: LocalizedStringResource("Use embedded titles for extras"),
+                                               identifier: "admin.library.metadata.embeddedExtrasTitles", original)
+                            }
+                            embeddedToggle(.embeddedEpisodeInfos, title: LocalizedStringResource("Use embedded episode information"),
+                                           identifier: "admin.library.metadata.embeddedEpisodeInfos", original)
+                        }
+                        .disabled(saving != nil || issue != nil)
+                    }
 
                     if !edits.isEmpty {
                         Button("Discard Changes", role: .destructive) { present(original) }
@@ -773,9 +796,26 @@ private struct AdministrationLibraryMetadataView: View {
         }
     }
 
+    @ViewBuilder private func embeddedToggle(_ field: Field, title: LocalizedStringResource, identifier: String,
+                                             _ settings: AdministrationLibraryMetadataSettings) -> some View {
+        if let stored = settings.embedded(field) {
+            Toggle(isOn: Binding(get: { embeddedSelection[field] ?? stored }, set: { enabled in
+                embeddedSelection[field] = enabled == stored ? nil : enabled
+                if field == .embeddedTitles, !enabled {
+                    embeddedSelection[.embeddedExtrasTitles] = nil
+                }
+                saved = false
+            })) {
+                Text(title)
+            }
+            .accessibilityIdentifier(identifier)
+        }
+    }
+
     private func present(_ settings: AdministrationLibraryMetadataSettings) {
         original = settings
         selection = [:]
+        embeddedSelection = [:]
         saved = false
     }
 
@@ -787,7 +827,7 @@ private struct AdministrationLibraryMetadataView: View {
         do {
             let loaded = try await client.libraryMetadataSettings(for: library, isCurrent: isCurrent)
             guard !Task.isCancelled, isCurrent() else { return }
-            guard Field.allCases.contains(where: { loaded.text($0) != nil }) else {
+            guard Field.allCases.contains(where: { loaded.text($0) != nil || loaded.embedded($0) != nil }) else {
                 throw AdministrationConfigurationError.unsupported
             }
             present(loaded)

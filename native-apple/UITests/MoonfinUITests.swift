@@ -2197,6 +2197,238 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testLibraryEmbeddedInfoSavesAdvertisedPreferencesAndRetainsHiddenValues() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let raw = environment["MOONFIN_ADMIN_LIBRARY_EMBEDDED_METADATA_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Embedded Info fixture.")
+        }
+        let emby = environment["MOONFIN_ADMIN_LIBRARY_EMBEDDED_METADATA_PROVIDER"] == "emby"
+        struct Options: Decodable, Equatable {
+            struct Folder: Decodable, Equatable {
+                let path: String
+                let network: String?
+                enum CodingKeys: String, CodingKey { case path = "Path", network = "NetworkPath" }
+            }
+            struct ProviderOptions: Decodable, Equatable {
+                let metadataOrder: [String?]?
+                let artworkOrder: [String?]?
+                enum CodingKeys: String, CodingKey {
+                    case metadataOrder = "MetadataFetcherOrder", artworkOrder = "ImageFetcherOrder"
+                }
+            }
+            struct Future: Decodable, Equatable { let revision: Int }
+            let titles: Bool?
+            let extras: Bool?
+            let episodes: Bool?
+            let language: String?
+            let country: String?
+            let savers: [String]?
+            let days: Int
+            let paths: [Folder]
+            let providers: [ProviderOptions]?
+            let future: Future
+            enum CodingKeys: String, CodingKey {
+                case titles = "EnableEmbeddedTitles", extras = "EnableEmbeddedExtrasTitles", episodes = "EnableEmbeddedEpisodeInfos"
+                case language = "PreferredMetadataLanguage", country = "MetadataCountryCode"
+                case savers = "MetadataSavers", days = "AutomaticRefreshIntervalDays", paths = "PathInfos"
+                case providers = "TypeOptions", future = "FutureOptions"
+            }
+        }
+        struct Change: Decodable {
+            let id: String
+            let options: Options
+            enum CodingKeys: String, CodingKey { case id = "Id", options = "LibraryOptions" }
+        }
+        struct Library: Decodable, Equatable {
+            let id: String
+            let locations: [String]
+            let options: Options
+            enum CodingKeys: String, CodingKey { case id = "ItemId", locations = "Locations", options = "LibraryOptions" }
+        }
+        struct State: Decodable {
+            let events: [String]
+            let posts: [Change]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+            let libraries: [Library]
+        }
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: fixture.appendingPathComponent("library-embedded-metadata-fixture/\(action)"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> State {
+            try JSONDecoder().decode(State.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["Manage Libraries"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
+
+        let screen = app.navigationBars["Library Metadata"]
+        let language = app.buttons["admin.library.metadata.language"].firstMatch
+        let titles = app.switches["admin.library.metadata.embeddedTitles"].firstMatch
+        let extras = app.switches["admin.library.metadata.embeddedExtrasTitles"].firstMatch
+        let episodes = app.switches["admin.library.metadata.embeddedEpisodeInfos"].firstMatch
+        let save = app.buttons["admin.library.metadata.save"].firstMatch
+        let saved = app.staticTexts["Library Metadata Settings Saved"]
+        let changed = app.staticTexts["Library Metadata Settings Changed on the Server"]
+
+        @MainActor func openLibrary(_ name: String) {
+            tap(app.buttons.containing(.staticText, identifier: name).firstMatch, in: app)
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 10))
+            tap(app.buttons["admin.library.metadata"].firstMatch, in: app)
+            XCTAssertTrue(screen.waitForExistence(timeout: 10))
+            XCTAssertTrue(language.waitForExistence(timeout: 10))
+        }
+
+        @MainActor func closeLibrary(_ name: String) {
+            tap(screen.buttons["BackButton"].firstMatch, in: app)
+            tap(app.navigationBars[name].buttons["BackButton"].firstMatch, in: app)
+            XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
+        }
+
+        @MainActor func set(_ control: XCUIElement, to enabled: Bool) async throws {
+            let target = enabled ? "1" : "0"
+            if control.value as? String == target { return }
+            let width = control.frame.width
+            control.coordinate(withNormalizedOffset: CGVector(dx: width > 100 ? (width - 22) / width : 0.5, dy: 0.5)).tap()
+            for _ in 0..<20 {
+                if control.value as? String == target { return }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTAssertEqual(control.value as? String, target)
+        }
+
+        openLibrary("Fixture Movies")
+        guard titles.waitForExistence(timeout: 10) else {
+            return XCTFail("Eligible libraries should offer Use embedded titles in Library Metadata.")
+        }
+        XCTAssertEqual(titles.value as? String, "0")
+        XCTAssertFalse(extras.exists || episodes.exists || save.isEnabled)
+        let initial = try await state()
+        XCTAssertTrue(initial.posts.isEmpty)
+
+        if !emby {
+            try await set(titles, to: true)
+            XCTAssertTrue(extras.waitForExistence(timeout: 10))
+            try await set(extras, to: true)
+            try await set(titles, to: false)
+            XCTAssertTrue(extras.waitForNonExistence(timeout: 10))
+            XCTAssertFalse(save.isEnabled)
+            let reverted = try await state()
+            XCTAssertEqual(reverted.events, initial.events)
+            XCTAssertTrue(reverted.posts.isEmpty)
+        }
+        try await set(titles, to: true)
+        if emby {
+            XCTAssertFalse(extras.exists)
+        } else {
+            XCTAssertTrue(extras.waitForExistence(timeout: 10))
+            XCTAssertEqual(extras.value as? String, "0")
+            try await set(extras, to: true)
+        }
+        _ = try await request("concurrent")
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        let enabled = try await state()
+        XCTAssertEqual(enabled.events, initial.events + ["read", "post", "read"])
+        XCTAssertEqual(enabled.posts.count, 1)
+        let first = try XCTUnwrap(enabled.posts.first)
+        XCTAssertEqual(first.id, "fixture+movies")
+        XCTAssertEqual(first.options.titles, true)
+        XCTAssertEqual(first.options.extras, emby ? nil : true)
+        XCTAssertEqual(first.options.episodes, emby ? nil : true)
+        XCTAssertEqual(first.options.language, "en")
+        XCTAssertEqual(first.options.country, "ZZ-MOONFIN")
+        XCTAssertEqual(first.options.paths.first?.network, "/fixtures/fresh")
+        XCTAssertEqual(first.options.days, 17)
+        XCTAssertEqual(first.options.savers, ["Nfo", "Unknown saver", "Fresh saver"])
+        XCTAssertEqual(first.options.providers?.first?.metadataOrder?.first, "Fresh metadata priority")
+        XCTAssertEqual(first.options.providers?.first?.artworkOrder, ["Preserve Artwork"])
+        XCTAssertEqual(first.options.future.revision, 2)
+        XCTAssertEqual(Array(enabled.libraries.dropFirst()), Array(initial.libraries.dropFirst()))
+
+        try await set(titles, to: false)
+        XCTAssertTrue(extras.waitForNonExistence(timeout: 10))
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        let disabled = try await state()
+        XCTAssertEqual(disabled.events, enabled.events + ["read", "post", "read"])
+        XCTAssertEqual(disabled.posts.count, 2)
+        XCTAssertEqual(disabled.posts.last?.options.titles, false)
+        XCTAssertEqual(disabled.posts.last?.options.extras, emby ? nil : true)
+        XCTAssertEqual(disabled.posts.last?.options.providers, first.options.providers)
+
+        if !emby {
+            try await set(titles, to: true)
+            XCTAssertTrue(extras.waitForExistence(timeout: 10))
+            XCTAssertEqual(extras.value as? String, "1")
+            tap(save, in: app)
+            XCTAssertTrue(saved.waitForExistence(timeout: 10))
+            let reenabled = try await state()
+            XCTAssertEqual(reenabled.events, disabled.events + ["read", "post", "read"])
+            XCTAssertEqual(reenabled.posts.count, 3)
+            try await set(extras, to: false)
+            _ = try await request("stale-titles")
+            tap(save, in: app)
+            XCTAssertTrue(changed.waitForExistence(timeout: 10))
+            let stale = try await state()
+            XCTAssertEqual(stale.events, reenabled.events + ["read"])
+            XCTAssertEqual(stale.posts.count, 3)
+            XCTAssertEqual(stale.libraries.first?.options.titles, false)
+            XCTAssertEqual(stale.libraries.first?.options.extras, true)
+        }
+
+        closeLibrary("Fixture Movies")
+        openLibrary("Fixture Music")
+        XCTAssertFalse(titles.exists || extras.exists || episodes.exists)
+        closeLibrary("Fixture Music")
+        openLibrary("Fixture Series")
+        XCTAssertTrue(titles.waitForExistence(timeout: 10))
+        XCTAssertEqual(titles.value as? String, "0")
+        XCTAssertFalse(extras.exists)
+        let beforeSeries = try await state()
+        if emby {
+            XCTAssertFalse(episodes.exists)
+            try await set(titles, to: true)
+        } else {
+            XCTAssertTrue(episodes.waitForExistence(timeout: 10))
+            try await set(episodes, to: true)
+        }
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        let series = try await state()
+        XCTAssertEqual(series.events, beforeSeries.events + ["read", "post", "read"])
+        XCTAssertEqual(series.posts.count, emby ? 3 : 4)
+        XCTAssertEqual(series.posts.last?.id, "fixture+series")
+        XCTAssertEqual(series.posts.last?.options.titles, emby)
+        XCTAssertEqual(series.posts.last?.options.episodes, emby ? nil : true)
+        XCTAssertEqual(series.libraries.first, beforeSeries.libraries.first)
+        XCTAssertEqual(series.libraries.last, initial.libraries.last)
+        try await set(emby ? titles : episodes, to: false)
+        _ = try await request("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        let denied = try await state()
+        XCTAssertEqual(denied.events, series.events)
+        XCTAssertEqual(denied.posts.count, series.posts.count)
+        XCTAssertTrue(denied.rejected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testLibraryMetadataChoicesSaveExplicitlyAndPreserveFreshLibraryOptions() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let raw = environment["MOONFIN_ADMIN_LIBRARY_METADATA_FIXTURE_URL"],

@@ -73,6 +73,9 @@ struct AdministrationLibraryScanningSettings: Sendable {
 enum AdministrationLibraryMetadataField: String, CaseIterable, Sendable {
     case language = "PreferredMetadataLanguage"
     case country = "MetadataCountryCode"
+    case embeddedTitles = "EnableEmbeddedTitles"
+    case embeddedExtrasTitles = "EnableEmbeddedExtrasTitles"
+    case embeddedEpisodeInfos = "EnableEmbeddedEpisodeInfos"
 }
 
 struct AdministrationLibraryMetadataSettings: Sendable {
@@ -80,18 +83,42 @@ struct AdministrationLibraryMetadataSettings: Sendable {
     let choices: [AdministrationLibraryMetadataField: [AdministrationGeneralOption]]
     fileprivate let accountID: String
     fileprivate let fields: [AdministrationLibraryMetadataField: Data]
+    private let provider: ServerKind
 
-    fileprivate init(_ library: AdministrationLibrary, accountID: String, options: [String: Any],
+    fileprivate init(_ library: AdministrationLibrary, accountID: String, provider: ServerKind, options: [String: Any],
                      choices: [AdministrationLibraryMetadataField: [AdministrationGeneralOption]]) throws {
         self.library = library
         self.accountID = accountID
+        self.provider = provider
         self.choices = choices
         fields = try AdministrationConfigurationDocument.fragments(AdministrationLibraryMetadataField.allCases, in: options)
     }
 
     func text(_ field: AdministrationLibraryMetadataField) -> String? {
+        guard field == .language || field == .country else { return nil }
         guard let fragment = fields[field], fragment != Data("null".utf8) else { return "" }
         return try? JSONDecoder().decode(String.self, from: fragment)
+    }
+
+    func embedded(_ field: AdministrationLibraryMetadataField) -> Bool? {
+        guard library.collectionType == "movies" || library.collectionType == "tvshows" else { return nil }
+        switch field {
+        case .language, .country:
+            return nil
+        case .embeddedTitles:
+            break
+        case .embeddedExtrasTitles:
+            guard provider == .jellyfin, embedded(.embeddedTitles) != nil else { return nil }
+        case .embeddedEpisodeInfos:
+            guard provider == .jellyfin, library.collectionType == "tvshows" else { return nil }
+        }
+        guard let fragment = fields[field] else { return nil }
+        return try? JSONDecoder().decode(Bool.self, from: fragment)
+    }
+
+    fileprivate func titlesEnabled(with edit: AdministrationConfigurationEdit?) -> Bool {
+        if case .bool(let enabled)? = edit { return enabled }
+        return embedded(.embeddedTitles) == true
     }
 
     fileprivate func advertised(_ code: String, for field: AdministrationLibraryMetadataField) -> Bool {
@@ -588,26 +615,38 @@ extension ServerAdministrationClient {
         async let countries = libraryMetadataChoices(for: .country, isCurrent: isCurrent)
         let (languageChoices, countryChoices) = try await (languages, countries)
         guard !Task.isCancelled, await isCurrent() else { throw CancellationError() }
-        return try AdministrationLibraryMetadataSettings(document.library, accountID: currentAccountID, options: document.options,
+        return try AdministrationLibraryMetadataSettings(document.library, accountID: currentAccountID, provider: providerKind, options: document.options,
                                                          choices: [.language: languageChoices, .country: countryChoices])
     }
 
-    func saveLibraryMetadataSettings(_ selections: [AdministrationLibraryMetadataField: String],
+    func saveLibraryMetadataSettings(_ selections: [AdministrationLibraryMetadataField: AdministrationConfigurationEdit],
                                      from previous: AdministrationLibraryMetadataSettings,
                                      isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryMetadataSettings {
         guard isEmby || providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
         guard previous.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
         var edits: [AdministrationLibraryMetadataField: AdministrationConfigurationEdit] = [:]
-        for (field, code) in selections {
-            guard let stored = previous.text(field) else { throw AdministrationConfigurationError.unsupported }
-            if stored.utf8.elementsEqual(code.utf8) { continue }
-            guard code.isEmpty || previous.advertised(code, for: field) else { throw AdministrationConfigurationError.unsupported }
-            edits[field] = .string(code)
+        for (field, selection) in selections {
+            switch selection {
+            case .string(let code):
+                guard let stored = previous.text(field) else { throw AdministrationConfigurationError.unsupported }
+                if stored.utf8.elementsEqual(code.utf8) { continue }
+                guard code.isEmpty || previous.advertised(code, for: field) else { throw AdministrationConfigurationError.unsupported }
+            case .bool(let enabled):
+                guard let stored = previous.embedded(field) else { throw AdministrationConfigurationError.unsupported }
+                if stored == enabled { continue }
+            default:
+                throw AdministrationConfigurationError.unsupported
+            }
+            edits[field] = selection
         }
         guard !edits.isEmpty else { return previous }
+        if edits[.embeddedExtrasTitles] != nil, !previous.titlesEnabled(with: edits[.embeddedTitles]) {
+            throw AdministrationConfigurationError.unsupported
+        }
+
         var choices = previous.choices
         for field in AdministrationLibraryMetadataField.allCases {
-            guard edits[field] != nil, let code = selections[field], !code.isEmpty else { continue }
+            guard case .string(let code)? = edits[field], !code.isEmpty else { continue }
             let advertised = try await libraryMetadataChoices(for: field, isCurrent: isCurrent)
             guard advertised.contains(where: { $0.code.utf8.elementsEqual(code.utf8) }) else {
                 throw AdministrationConfigurationError.changed
@@ -616,16 +655,18 @@ extension ServerAdministrationClient {
         }
 
         let current = try await readLibraryOptionsDocument(for: previous.library, isCurrent: isCurrent)
-        var merged = current.options
-        guard try AdministrationConfigurationDocument.merge(edits, baseline: previous.fields, into: &merged) else {
-            return try AdministrationLibraryMetadataSettings(current.library, accountID: currentAccountID, options: current.options,
-                                                             choices: choices)
+        let refreshed = try AdministrationLibraryMetadataSettings(current.library, accountID: currentAccountID, provider: providerKind,
+                                                                  options: current.options, choices: choices)
+        if edits[.embeddedExtrasTitles] != nil, !refreshed.titlesEnabled(with: edits[.embeddedTitles]) {
+            throw AdministrationConfigurationError.changed
         }
+        var merged = current.options
+        guard try AdministrationConfigurationDocument.merge(edits, baseline: previous.fields, into: &merged) else { return refreshed }
         let requested = try AdministrationConfigurationDocument.fragments(Array(edits.keys), in: merged)
         try await submitLibraryOptions(merged, for: current.library, isCurrent: isCurrent)
         do {
             let document = try await readLibraryOptionsDocument(for: current.library, isCurrent: isCurrent)
-            let confirmed = try AdministrationLibraryMetadataSettings(document.library, accountID: currentAccountID, options: document.options,
+            let confirmed = try AdministrationLibraryMetadataSettings(document.library, accountID: currentAccountID, provider: providerKind, options: document.options,
                                                                        choices: choices)
             guard requested.allSatisfy({ confirmed.fields[$0.key] == $0.value }) else {
                 throw AdministrationLibraryError.metadataOptionsUnconfirmed
@@ -924,6 +965,7 @@ extension ServerAdministrationClient {
         switch field {
         case .language: try await metadataLanguageOptions(isCurrent: isCurrent, cacheControl: "no-store")
         case .country: try await metadataCountryOptions(isCurrent: isCurrent, cacheControl: "no-store")
+        default: throw AdministrationConfigurationError.unsupported
         }
     }
 
