@@ -99,6 +99,100 @@ struct AdministrationLibraryMetadataSettings: Sendable {
     }
 }
 
+struct AdministrationMovieMetadataProvider: Decodable, Identifiable, Sendable {
+    let name: String
+    let defaultEnabled: Bool?
+
+    var id: Data { Data(name.utf8) }
+
+    private enum CodingKeys: String, CodingKey {
+        case name = "Name", defaultEnabled = "DefaultEnabled"
+    }
+}
+
+struct AdministrationMovieMetadataSettings: Sendable {
+    fileprivate enum Field: String { case enabled = "MetadataFetchers" }
+
+    let library: AdministrationLibrary
+    let providers: [AdministrationMovieMetadataProvider]
+    let canEdit: Bool
+    fileprivate let accountID: String
+    fileprivate let enabled: [String]
+    fileprivate let fields: [Field: Data]
+
+    fileprivate init(_ library: AdministrationLibrary, accountID: String, movie: AdministrationMovieTypeOptions,
+                     catalog: [AdministrationMovieMetadataProvider]) throws {
+        self.library = library
+        self.accountID = accountID
+        canEdit = movie.hasStoredMovie
+        let names = movie.options["MetadataFetcherOrder"] as? [String] ?? []
+        let order = names.map { Data($0.utf8) } + catalog.map(\.id)
+        let byID = Dictionary(uniqueKeysWithValues: catalog.map { ($0.id, $0) })
+        var used: Set<Data> = []
+        providers = order.compactMap { id in
+            guard let provider = byID[id], used.insert(id).inserted else { return nil }
+            return provider
+        }
+        fields = try AdministrationConfigurationDocument.fragments([Field.enabled], in: movie.options)
+        if canEdit {
+            guard let names = movie.options[Field.enabled.rawValue] as? [String] else {
+                throw AdministrationConfigurationError.unsupported
+            }
+            enabled = names
+        } else {
+            enabled = catalog.filter { $0.defaultEnabled == true }.map(\.name)
+        }
+    }
+
+    func isEnabled(_ id: Data) -> Bool {
+        enabled.contains { Data($0.utf8) == id }
+    }
+
+    fileprivate var advertisedDefaults: [Data: Bool] {
+        Dictionary(uniqueKeysWithValues: providers.map { ($0.id, $0.defaultEnabled == true) })
+    }
+}
+
+fileprivate struct AdministrationMovieTypeOptions {
+    var options: [String: Any]
+    private let rows: [Any]
+    private let index: Int?
+
+    var hasStoredMovie: Bool { index != nil }
+
+    init(in options: [String: Any]) throws {
+        let storedRows: [Any]
+        if let stored = options["TypeOptions"], !(stored is NSNull) {
+            guard let stored = stored as? [Any] else { throw AdministrationConfigurationError.changed }
+            storedRows = stored
+        } else {
+            storedRows = []
+        }
+        let matches = storedRows.indices.filter { index in
+            let type = (storedRows[index] as? [String: Any])?["Type"] as? String
+            return type?.caseInsensitiveCompare("Movie") == .orderedSame
+        }
+        guard matches.count <= 1 else { throw AdministrationConfigurationError.changed }
+        rows = storedRows
+        index = matches.first
+        if let index = matches.first {
+            guard let row = storedRows[index] as? [String: Any], let type = row["Type"] as? String,
+                  type.utf8.elementsEqual("Movie".utf8) else { throw AdministrationConfigurationError.changed }
+            self.options = row
+        } else {
+            self.options = [:]
+        }
+    }
+
+    func replacingMovie() throws -> [Any] {
+        // Adding the first row can replace inherited provider settings and order.
+        guard let index else { throw AdministrationConfigurationError.changed }
+        var updated = rows
+        updated[index] = options
+        return updated
+    }
+}
+
 extension ServerAdministrationClient {
     private var managedLibraryRoute: [String] {
         isEmby ? ["Library", "VirtualFolders", "Query"] : ["Library", "VirtualFolders"]
@@ -335,6 +429,85 @@ extension ServerAdministrationClient {
             if administrationLiveTVAccessDenied(error) { throw error }
             throw AdministrationLibraryError.metadataOptionsUnconfirmed
         }
+    }
+
+    func supportsMovieMetadata(for library: AdministrationLibrary) -> Bool {
+        (isEmby || providerKind == .jellyfin) && library.collectionType == AdministrationLibraryKind.movies.rawValue
+    }
+
+    func libraryMovieMetadata(for library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
+        -> AdministrationMovieMetadataSettings {
+        guard supportsMovieMetadata(for: library) else { throw AdministrationConfigurationError.unsupported }
+        let document = try await readLibraryOptionsDocument(for: library, isCurrent: isCurrent)
+        let movie = try AdministrationMovieTypeOptions(in: document.options)
+        let catalog = try await movieMetadataCatalog(isCurrent: isCurrent)
+        return try AdministrationMovieMetadataSettings(document.library, accountID: currentAccountID, movie: movie, catalog: catalog)
+    }
+
+    func saveLibraryMovieMetadata(_ selections: [Data: Bool], from previous: AdministrationMovieMetadataSettings,
+                                  isCurrent: @escaping CurrentScope) async throws -> AdministrationMovieMetadataSettings {
+        guard supportsMovieMetadata(for: previous.library) else { throw AdministrationConfigurationError.unsupported }
+        guard previous.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
+        guard previous.canEdit else { throw AdministrationConfigurationError.unsupported }
+        let advertised = previous.advertisedDefaults
+        guard selections.keys.allSatisfy({ advertised[$0] != nil }) else { throw AdministrationConfigurationError.unsupported }
+        let changes = selections.filter { id, enabled in previous.isEnabled(id) != enabled }
+        guard !changes.isEmpty else { return previous }
+
+        let catalog = try await movieMetadataCatalog(isCurrent: isCurrent)
+        let offered = Dictionary(uniqueKeysWithValues: catalog.map { ($0.id, $0.defaultEnabled == true) })
+        guard offered == advertised else { throw AdministrationConfigurationError.changed }
+
+        var desired = previous.enabled.filter { changes[Data($0.utf8)] != false }
+        desired.append(contentsOf: previous.providers.filter { changes[$0.id] == true }.map(\.name))
+        let edits: [AdministrationMovieMetadataSettings.Field: AdministrationConfigurationEdit] = [.enabled: .strings(desired)]
+        let current = try await readLibraryOptionsDocument(for: previous.library, isCurrent: isCurrent)
+        var typeOptions = try AdministrationMovieTypeOptions(in: current.options)
+        guard typeOptions.hasStoredMovie,
+              typeOptions.options[AdministrationMovieMetadataSettings.Field.enabled.rawValue] is [String] else {
+            throw AdministrationConfigurationError.changed
+        }
+        guard try AdministrationConfigurationDocument.merge(edits, baseline: previous.fields, into: &typeOptions.options) else {
+            return try AdministrationMovieMetadataSettings(current.library, accountID: currentAccountID, movie: typeOptions,
+                                                           catalog: catalog)
+        }
+        let requested = try AdministrationConfigurationDocument.fragments([AdministrationMovieMetadataSettings.Field.enabled], in: typeOptions.options)
+        var options = current.options
+        options["TypeOptions"] = try typeOptions.replacingMovie()
+        try await submitLibraryOptions(options, for: current.library, isCurrent: isCurrent)
+        do {
+            let document = try await readLibraryOptionsDocument(for: current.library, isCurrent: isCurrent)
+            let movie = try AdministrationMovieTypeOptions(in: document.options)
+            let confirmed = try AdministrationMovieMetadataSettings(document.library, accountID: currentAccountID, movie: movie, catalog: catalog)
+            guard confirmed.fields == requested else { throw AdministrationLibraryError.movieMetadataFetchersUnconfirmed }
+            return confirmed
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if administrationLiveTVAccessDenied(error) { throw error }
+            throw AdministrationLibraryError.movieMetadataFetchersUnconfirmed
+        }
+    }
+
+    private func movieMetadataCatalog(isCurrent: @escaping CurrentScope) async throws -> [AdministrationMovieMetadataProvider] {
+        let available = try await availableLibraryOptions(type: .movies, isCurrent: isCurrent, cacheControl: "no-store")
+        let movie: [String: Any]
+        do {
+            movie = try AdministrationMovieTypeOptions(in: available).options
+        } catch {
+            throw AdministrationConfigurationError.unsupported
+        }
+        guard let raw = movie["MetadataFetchers"] as? [[String: Any]], !raw.isEmpty else {
+            throw AdministrationConfigurationError.unsupported
+        }
+        let data = try JSONSerialization.data(withJSONObject: raw)
+        guard let catalog = try? JSONDecoder().decode([AdministrationMovieMetadataProvider].self, from: data),
+              catalog.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                  && $0.name.rangeOfCharacter(from: .controlCharacters) == nil }),
+              Set(catalog.map { $0.name.lowercased() }).count == catalog.count else {
+            throw AdministrationConfigurationError.unsupported
+        }
+        return catalog
     }
 
     private func libraryMetadataChoices(for field: AdministrationLibraryMetadataField,
@@ -583,13 +756,15 @@ extension ServerAdministrationClient {
         return query
     }
 
-    private func availableLibraryOptions(type: AdministrationLibraryKind) async throws -> [String: Any] {
+    private func availableLibraryOptions(type: AdministrationLibraryKind, isCurrent: CurrentScope? = nil,
+                                         cacheControl: String? = nil) async throws -> [String: Any] {
         var query = [URLQueryItem(name: isEmby ? "IsNewLibrary" : "isNewLibrary", value: "false")]
         if type != .mixed {
             query.append(URLQueryItem(name: isEmby ? "LibraryContentType" : "libraryContentType", value: type.rawValue))
         }
         do {
-            let response = try await administrationRequest(path: ["Libraries", "AvailableOptions"], query: query)
+            let response = try await administrationRequest(path: ["Libraries", "AvailableOptions"], query: query,
+                                                           isCurrent: isCurrent, cacheControl: cacheControl)
             return try JSONSerialization.jsonObject(with: response) as? [String: Any] ?? [:]
         } catch MediaServerError.http(404) {
             return [:]
@@ -623,6 +798,7 @@ enum AdministrationLibraryError: LocalizedError {
     case folderRemovalUnconfirmed
     case scanningOptionsUnconfirmed
     case metadataOptionsUnconfirmed
+    case movieMetadataFetchersUnconfirmed
     case scanUnavailable
 
     var errorDescription: String? {
@@ -636,6 +812,7 @@ enum AdministrationLibraryError: LocalizedError {
         case .folderRemovalUnconfirmed: "The server did not confirm the folder removal. Refresh the folders before trying again."
         case .scanningOptionsUnconfirmed: "The server did not confirm the library scanning settings."
         case .metadataOptionsUnconfirmed: "The server did not confirm the library metadata settings."
+        case .movieMetadataFetchersUnconfirmed: "The server did not confirm the movie metadata downloaders."
         case .scanUnavailable: "The server did not provide a library scan task."
         }
     }

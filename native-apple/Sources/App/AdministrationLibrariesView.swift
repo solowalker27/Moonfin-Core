@@ -210,6 +210,18 @@ private struct AdministrationLibraryDetail: View {
                     .disabled(library.serverID == nil || busy || !isCurrent())
                     .accessibilityIdentifier("admin.library.metadata")
                 }
+                if client.supportsMovieMetadata(for: library) {
+                    NavigationLink {
+                        AdministrationLibraryMovieMetadataView(client: client, library: library, isCurrent: isCurrent) { updated in
+                            library = updated
+                            foldersChanged(updated)
+                        }
+                    } label: {
+                        Label("Metadata Downloaders", systemImage: "arrow.down.circle")
+                    }
+                    .disabled(library.serverID == nil || busy || !isCurrent())
+                    .accessibilityIdentifier("admin.library.metadataFetchers")
+                }
                 Button("Scan Library", systemImage: "arrow.clockwise") { scanning = true }
                     .disabled(library.serverID == nil || busy)
                 Button("Rename Library", systemImage: "pencil") {
@@ -793,6 +805,149 @@ private struct AdministrationLibraryMetadataView: View {
             defer { saving = nil }
             do {
                 let confirmed = try await client.saveLibraryMetadataSettings(changes, from: original, isCurrent: isCurrent)
+                guard !Task.isCancelled, isCurrent() else { return }
+                present(confirmed)
+                updated(confirmed.library)
+                saved = true
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                issue = Issue(error)
+            }
+        }
+    }
+}
+
+private struct AdministrationLibraryMovieMetadataView: View {
+    private enum Issue {
+        case permission, changed, unconfirmed, unavailable, failed
+
+        init(_ error: any Error) {
+            if administrationLiveTVAccessDenied(error) { self = .permission }
+            else if case AdministrationConfigurationError.changed = error { self = .changed }
+            else if case AdministrationLibraryError.libraryChanged = error { self = .changed }
+            else if case AdministrationLibraryError.movieMetadataFetchersUnconfirmed = error { self = .unconfirmed }
+            else if case AdministrationConfigurationError.unsupported = error { self = .unavailable }
+            else { self = .failed }
+        }
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .permission: "Administrator Access Required"
+            case .changed: "Movie Metadata Downloaders Changed on the Server"
+            case .unconfirmed: "The server did not confirm the movie metadata downloaders."
+            case .unavailable: LocalizedStringResource("This server exposes no downloaders for this library type.")
+            case .failed: "Couldn’t Load Movie Metadata Downloaders"
+            }
+        }
+    }
+
+    let client: ServerAdministrationClient
+    let library: AdministrationLibrary
+    let isCurrent: ServerAdministrationClient.CurrentScope
+    let updated: (AdministrationLibrary) -> Void
+
+    @State private var original: AdministrationMovieMetadataSettings?
+    @State private var selection: [Data: Bool] = [:]
+    @State private var saved = false
+    @State private var issue: Issue?
+    @State private var revision = 0
+    @State private var saving: Task<Void, Never>?
+
+    private var edits: [Data: Bool] {
+        guard let original else { return [:] }
+        return selection.filter { id, enabled in original.isEnabled(id) != enabled }
+    }
+
+    var body: some View {
+        Form {
+            if !isCurrent() {
+                Label("Administrator Access Required", systemImage: "lock")
+            } else {
+                if let issue {
+                    Section {
+                        Label(issue.title, systemImage: issue == .permission ? "lock" : "exclamationmark.triangle")
+                        if issue != .permission {
+                            Button("Reload Settings") { revision += 1 }
+                        }
+                    }
+                }
+                if saved && edits.isEmpty { Label("Movie Metadata Downloaders Saved", systemImage: "checkmark.circle") }
+                if let original, issue != .permission {
+                    if !original.canEdit, issue == nil {
+                        Section {
+                            Text("This library uses the server’s default metadata downloaders.").foregroundStyle(.secondary)
+                            Button("Reload Settings") { revision += 1 }
+                        }
+                    }
+                    Section {
+                        ForEach(original.providers) { provider in
+                            Toggle(provider.name, isOn: Binding(
+                                get: { selection[provider.id] ?? original.isEnabled(provider.id) },
+                                set: { selection[provider.id] = $0 }
+                            ))
+                            .accessibilityIdentifier("admin.library.metadataFetchers.\(provider.name)")
+                        }
+                    }
+                    .disabled(!original.canEdit || saving != nil || issue != nil)
+
+                    if !edits.isEmpty {
+                        Button("Discard Changes", role: .destructive) { present(original) }
+                            .accessibilityIdentifier("admin.library.metadataFetchers.discard")
+                            .disabled(saving != nil || issue != nil)
+                    }
+                } else if issue == nil {
+                    ProgressView("Loading Settings…")
+                }
+            }
+        }
+        .navigationTitle("Movie Metadata Downloaders")
+        .toolbar {
+            if original != nil, isCurrent(), issue != .permission {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: save)
+                        .accessibilityIdentifier("admin.library.metadataFetchers.save")
+                        .disabled(original?.canEdit != true || saving != nil || issue != nil || edits.isEmpty)
+                }
+            }
+        }
+        .task(id: revision) { await load() }
+        .onDisappear { saving?.cancel() }
+    }
+
+    private func present(_ settings: AdministrationMovieMetadataSettings) {
+        original = settings
+        selection = [:]
+        saved = false
+    }
+
+    private func load() async {
+        guard isCurrent() else { return }
+        issue = nil
+        original = nil
+        saved = false
+        do {
+            let loaded = try await client.libraryMovieMetadata(for: library, isCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent() else { return }
+            present(loaded)
+            updated(loaded.library)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, isCurrent() else { return }
+            issue = Issue(error)
+        }
+    }
+
+    private func save() {
+        let changes = edits
+        guard let original, isCurrent(), saving == nil, issue == nil, !changes.isEmpty else { return }
+        saved = false
+        saving = Task {
+            defer { saving = nil }
+            do {
+                let confirmed = try await client.saveLibraryMovieMetadata(changes, from: original, isCurrent: isCurrent)
                 guard !Task.isCancelled, isCurrent() else { return }
                 present(confirmed)
                 updated(confirmed.library)

@@ -1908,6 +1908,202 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testMovieMetadataFetchersUseExactProviderDefaultsAndPreserveFreshRawOptions() async throws {
+        let tmdb = "TheMovieDb"
+        let omdb = "The Open Movie Database"
+        let retired = "Retired Movie Provider"
+        for kind in [ServerKind.jellyfin, .emby] {
+            let emby = kind == .emby
+            let user = emby ? "/media/Users/current" : "/media/Users/Me"
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let catalog = "/media/Libraries/AvailableOptions"
+            let write = "/media/Library/VirtualFolders/LibraryOptions"
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: kind) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                let writes = calls.filter { $0 == "POST \(write)" }.count
+                let paths: [[String: Any]] = reads > 2
+                    ? [["Path": "/srv/films", "NetworkPath": "/fresh"], ["Path": "/srv/extra", "Unknown": ["values": [2, 1]]]]
+                    : [["Path": "/srv/films", "NetworkPath": "/original"]]
+                let sibling: [String: Any] = ["Type": "Trailer", "MetadataFetchers": ["Trailer Provider"],
+                                              "MetadataFetcherOrder": ["Trailer Provider"], "Unknown": ["child": [NSNull(), 4]]]
+                var rows: [[String: Any]] = [sibling]
+                if emby {
+                    let enabled = writes == 0 ? [retired] : writes == 1 ? [retired, tmdb] : [retired, tmdb, omdb]
+                    rows.insert(["Type": "Movie", "MetadataFetchers": enabled, "MetadataFetcherOrder": [retired, omdb, tmdb],
+                                 "ImageFetcherOrder": ["Working image provider"],
+                                 "ImageOptions": [["Type": "Primary", "Limit": reads > 2 ? 4 : 2,
+                                                   "Unknown": ["item": "keep"]]]], at: 0)
+                } else {
+                    let enabled = writes == 0 ? [tmdb, omdb] : writes == 1 ? [omdb] : []
+                    rows.append(["Type": "Movie", "MetadataFetchers": enabled, "MetadataFetcherOrder": [tmdb, omdb],
+                                 "ImageFetchers": ["Configured image provider"], "ImageFetcherOrder": ["Image priority"],
+                                 "ImageOptions": [["Type": "Primary", "Limit": reads > 2 ? 4 : 2]]])
+                }
+                let options: [String: Any] = ["PathInfos": paths, "TypeOptions": rows, "AutomaticRefreshIntervalDays": 17,
+                                              "Future": ["values": [NSNull(), true, "retained"]]]
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", user): return Self.adminPolicy
+                case ("GET", catalog):
+                    let expected = emby ? ["LibraryContentType": "movies", "IsNewLibrary": "false"] :
+                                          ["libraryContentType": "movies", "isNewLibrary": "false"]
+                    let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+                    XCTAssertEqual(query.count, 2)
+                    XCTAssertEqual(Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") }), expected)
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    var providers: [[String: Any]] = [["Name": tmdb, "DefaultEnabled": true]]
+                    if emby { providers.append(["Name": "TheTVDB", "DefaultEnabled": true]) }
+                    providers.append(["Name": omdb, "DefaultEnabled": !emby])
+                    return try JSONSerialization.data(withJSONObject: ["TypeOptions": [["Type": "Movie", "MetadataFetchers": providers]]])
+                case ("GET", inventory):
+                    let movie: [String: Any] = ["ItemId": "library+exact", "Name": "Films", "CollectionType": "movies",
+                                               "Locations": paths.compactMap { $0["Path"] as? String }, "LibraryOptions": options]
+                    let peer: [String: Any] = ["ItemId": "peer", "Name": "Films Archive", "CollectionType": "movies",
+                                              "Locations": [], "LibraryOptions": ["PathInfos": [[String: Any]]()]]
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": [movie, peer], "TotalRecordCount": 2] as Any : [movie, peer])
+                case ("POST", write):
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                    XCTAssertNil(request.url?.query)
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary)
+                    XCTAssertEqual(body, ["Id": "library+exact", "LibraryOptions": options] as NSDictionary)
+                    if writes == 1 { throw URLError(.timedOut) }
+                    return Data()
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.managedLibraries()
+            let initial = try await client.libraryMovieMetadata(for: XCTUnwrap(libraries.first), isCurrent: { true })
+            XCTAssertTrue(initial.canEdit)
+            XCTAssertEqual(initial.providers.map(\.name), emby ? [omdb, tmdb, "TheTVDB"] : [tmdb, omdb])
+            XCTAssertEqual(initial.isEnabled(Data(tmdb.utf8)), !emby)
+            XCTAssertEqual(initial.isEnabled(Data(omdb.utf8)), !emby)
+            XCTAssertFalse(initial.providers.contains { $0.name == retired })
+            let first = try await client.saveLibraryMovieMetadata([Data(tmdb.utf8): emby], from: initial, isCurrent: { true })
+            XCTAssertEqual(first.library.locations, ["/srv/films", "/srv/extra"])
+            XCTAssertEqual(first.isEnabled(Data(tmdb.utf8)), emby)
+            let second = try await client.saveLibraryMovieMetadata([Data(omdb.utf8): emby], from: first, isCurrent: { true })
+            XCTAssertEqual(second.isEnabled(Data(omdb.utf8)), emby)
+            XCTAssertFalse(second.isEnabled(Data("TheTVDB".utf8)))
+            let calls = await trace.paths.filter { !$0.hasSuffix(user) }
+            XCTAssertEqual(calls, [
+                "GET \(inventory)", "GET \(inventory)", "GET \(catalog)",
+                "GET \(catalog)", "GET \(inventory)", "POST \(write)", "GET \(inventory)",
+                "GET \(catalog)", "GET \(inventory)", "POST \(write)", "GET \(inventory)",
+            ])
+        }
+    }
+
+    func testMovieMetadataFetchersDistinguishExplicitEmptyMalformedAndUnrelatedCollections() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let catalog = "/media/Libraries/AvailableOptions"
+        let cases = [
+            ("absent", "movies", "{}", #"{"TypeOptions":[{"Type":"Movie","MetadataFetchers":[{"Name":"Fetcher","DefaultEnabled":true}]}]}"#, true),
+            ("empty", "movies", #"{"TypeOptions":[{"Type":"Movie","MetadataFetchers":[]}]}"#, #"{"TypeOptions":[{"Type":"Movie","MetadataFetchers":[{"Name":"Fetcher","DefaultEnabled":true}]}]}"#, false),
+            ("missing enabled list", "movies", #"{"TypeOptions":[{"Type":"Movie","ImageFetchers":["Protected"]}]}"#, #"{"TypeOptions":[{"Type":"Movie","MetadataFetchers":[{"Name":"Fetcher","DefaultEnabled":true}]}]}"#, false),
+            ("malformed", "movies", #"{"TypeOptions":[{"Type":"Movie","MetadataFetchers":[true]}]}"#, #"{"TypeOptions":[{"Type":"Movie","MetadataFetchers":[{"Name":"Fetcher","DefaultEnabled":true}]}]}"#, false),
+            ("duplicate row", "movies", #"{"TypeOptions":[{"Type":"Movie"},{"Type":"movie"}]}"#, #"{"TypeOptions":[{"Type":"Movie","MetadataFetchers":[{"Name":"Fetcher","DefaultEnabled":true}]}]}"#, false),
+            ("ambiguous catalog", "movies", "{}", #"{"TypeOptions":[{"Type":"Movie","MetadataFetchers":[{"Name":"Fetcher","DefaultEnabled":true},{"Name":"fetcher","DefaultEnabled":true}]}]}"#, false),
+            ("catalog missing", "movies", "{}", #"{"TypeOptions":[{"Type":"Trailer","MetadataFetchers":[{"Name":"Fetcher","DefaultEnabled":true}]}]}"#, false),
+            ("music", "music", "{}", "{}", false),
+        ]
+        for (scenario, collection, raw, catalogRaw, expectedEnabled) in cases {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                await trace.record(request)
+                XCTAssertEqual(request.httpMethod, "GET", scenario)
+                switch request.url?.path {
+                case "/media/Users/Me": return Self.adminPolicy
+                case catalog: return Data(catalogRaw.utf8)
+                case inventory:
+                    var options = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
+                    options["PathInfos"] = [["Path": "/srv/main"]]
+                    let row: [String: Any] = ["ItemId": "exact", "Name": "Library", "CollectionType": collection,
+                                              "Locations": ["/srv/main"], "LibraryOptions": options]
+                    return try JSONSerialization.data(withJSONObject: [row])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.managedLibraries()
+            do {
+                let settings = try await client.libraryMovieMetadata(for: XCTUnwrap(libraries.first), isCurrent: { true })
+                XCTAssertTrue(["absent", "empty"].contains(scenario), scenario)
+                XCTAssertEqual(settings.isEnabled(Data("Fetcher".utf8)), expectedEnabled)
+                XCTAssertEqual(settings.canEdit, scenario == "empty")
+                do {
+                    let id = Data((scenario == "absent" ? "Fetcher" : "fetcher").utf8)
+                    _ = try await client.saveLibraryMovieMetadata([id: !expectedEnabled], from: settings, isCurrent: { true })
+                    XCTFail("Inherited options and provider IDs outside the exact catalog cannot be saved.")
+                } catch AdministrationConfigurationError.unsupported {}
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertTrue(["missing enabled list", "malformed", "ambiguous catalog", "catalog missing", "music"].contains(scenario), scenario)
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertEqual(scenario, "duplicate row")
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") }, scenario)
+            if scenario == "music" { XCTAssertFalse(calls.contains("GET \(catalog)")) }
+        }
+    }
+
+    func testMovieMetadataFetchersRejectStaleCatalogChangesAndUnconfirmedReadback() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let catalog = "/media/Libraries/AvailableOptions"
+        let write = "/media/Library/VirtualFolders/LibraryOptions"
+        for scenario in ["retired provider", "changed enabled list", "removed movie row", "role revoked", "profile retired", "already desired", "lost readback", "old readback"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                let catalogs = calls.filter { $0 == "GET \(catalog)" }.count
+                let posted = calls.contains("POST \(write)")
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if scenario == "role revoked" && catalogs > 0 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case ("GET", catalog):
+                    let name = scenario == "retired provider" && catalogs > 1 ? "Replacement" : "Fetcher"
+                    return try JSONSerialization.data(withJSONObject: ["TypeOptions": [
+                        ["Type": "Movie", "MetadataFetchers": [["Name": name, "DefaultEnabled": true]]],
+                    ]])
+                case ("GET", inventory):
+                    if scenario == "lost readback" && posted { throw MediaServerError.http(503) }
+                    let enabled: [String] = if scenario == "already desired" && reads > 2 { [] }
+                        else if scenario == "changed enabled list" && reads > 2 { ["Fetcher", "Unknown concurrent"] }
+                        else { ["Fetcher"] }
+                    let movie: [[String: Any]] = scenario == "removed movie row" && reads > 2
+                        ? [] : [["Type": "Movie", "MetadataFetchers": enabled]]
+                    let row: [String: Any] = ["ItemId": "exact", "Name": "Films", "CollectionType": "movies", "Locations": ["/srv/films"],
+                        "LibraryOptions": ["PathInfos": [["Path": "/srv/films"]], "TypeOptions": movie]]
+                    return try JSONSerialization.data(withJSONObject: [row])
+                case ("POST", write):
+                    XCTAssertTrue(["lost readback", "old readback"].contains(scenario), scenario)
+                    throw URLError(.timedOut)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.managedLibraries()
+            let original = try await client.libraryMovieMetadata(for: XCTUnwrap(libraries.first), isCurrent: { true })
+            do {
+                let latest = try await client.saveLibraryMovieMetadata([Data("Fetcher".utf8): false], from: original,
+                                                                       isCurrent: { scenario != "profile retired" })
+                XCTAssertEqual(scenario, "already desired")
+                XCTAssertFalse(latest.isEnabled(Data("Fetcher".utf8)))
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["retired provider", "changed enabled list", "removed movie row"].contains(scenario), scenario)
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "profile retired")
+            } catch AdministrationLibraryError.movieMetadataFetchersUnconfirmed {
+                XCTAssertTrue(["lost readback", "old readback"].contains(scenario), scenario)
+            }
+            let calls = await trace.paths
+            XCTAssertEqual(calls.filter { $0 == "POST \(write)" }.count, ["lost readback", "old readback"].contains(scenario) ? 1 : 0, scenario)
+        }
+    }
+
     func testEmbyLibraryThumbnailsKeepTheLegacyIntervalUntilAnExactExplicitSave() async throws {
         let inventory = "/media/Library/VirtualFolders/Query"
         let write = "/media/Library/VirtualFolders/LibraryOptions"
