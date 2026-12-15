@@ -1908,6 +1908,169 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testSeriesMetadataDownloadersUseTheirOwnCatalogAndPreserveSiblingRows() async throws {
+        let first = "TheMovieDb"
+        let second = "TheTVDB"
+        let retired = "Retired Series Provider"
+        for kind in [ServerKind.jellyfin, .emby] {
+            let emby = kind == .emby
+            let user = emby ? "/media/Users/current" : "/media/Users/Me"
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let catalog = "/media/Libraries/AvailableOptions"
+            let write = "/media/Library/VirtualFolders/LibraryOptions"
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: kind) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                let posted = calls.contains("POST \(write)")
+                let season: [String: Any] = ["Type": "Season", "MetadataFetchers": ["Season Provider"],
+                    "MetadataFetcherOrder": ["Season Provider"], "ImageOptions": [["Future": [NSNull(), 3]]]]
+                let episode: [String: Any] = ["Type": "Episode", "MetadataFetchers": [first],
+                    "MetadataFetcherOrder": ["Episode Provider"], "ImageFetcherOrder": ["Episode Artwork"]]
+                let series: [String: Any] = ["Type": "Series", "MetadataFetchers": [retired, first],
+                    "MetadataFetcherOrder": posted ? ["", second, NSNull(), retired, first] : ["", first, NSNull(), retired],
+                    "ImageFetcherOrder": reads > 2 ? ["Fresh Series Artwork"] : ["Original Series Artwork"]]
+                let options: [String: Any] = ["PathInfos": [["Path": "/srv/tv"]], "TypeOptions": [season, series, episode],
+                    "Future": ["Value": [true, NSNull()]]]
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", user): return Self.adminPolicy
+                case ("GET", catalog):
+                    let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
+                    XCTAssertEqual(query, [
+                        URLQueryItem(name: emby ? "IsNewLibrary" : "isNewLibrary", value: "false"),
+                        URLQueryItem(name: emby ? "LibraryContentType" : "libraryContentType", value: "tvshows"),
+                    ])
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    return try JSONSerialization.data(withJSONObject: ["TypeOptions": [
+                        ["Type": "Season", "MetadataFetchers": [["Name": "Season Provider"]]],
+                        ["Type": "Series", "MetadataFetchers": [["Name": second, "DefaultEnabled": emby],
+                            ["Name": first, "DefaultEnabled": true]]],
+                        ["Type": "Episode", "MetadataFetchers": [["Name": "Episode Provider"]]],
+                    ]])
+                case ("GET", inventory):
+                    let row: [String: Any] = ["ItemId": "series+exact", "Name": "TV", "CollectionType": "tvshows",
+                        "Locations": ["/srv/tv"], "LibraryOptions": options]
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": [row], "TotalRecordCount": 1] as Any : [row])
+                case ("POST", write):
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary)
+                    XCTAssertEqual(body, ["Id": "series+exact", "LibraryOptions": options] as NSDictionary)
+                    throw URLError(.timedOut)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.managedLibraries()
+            let initial = try await client.libraryMetadataDownloaders(for: XCTUnwrap(libraries.first), isCurrent: { true })
+            XCTAssertEqual(initial.providers.map(\.name), [first, second])
+            XCTAssertTrue(initial.isEnabled(Data(first.utf8)))
+            XCTAssertFalse(initial.isEnabled(Data(second.utf8)))
+            let confirmed = try await client.saveLibraryMetadataDownloaders([:], order: [second, first].map { Data($0.utf8) },
+                                                                            from: initial, isCurrent: { true })
+            XCTAssertEqual(confirmed.providers.map(\.name), [second, first])
+            XCTAssertFalse(confirmed.isEnabled(Data(second.utf8)))
+            let calls = await trace.paths.filter { !$0.hasSuffix(user) }
+            XCTAssertEqual(calls, ["GET \(inventory)", "GET \(inventory)", "GET \(catalog)",
+                                   "GET \(catalog)", "GET \(inventory)", "POST \(write)", "GET \(inventory)"])
+        }
+    }
+
+    func testSeriesMetadataDownloadersRejectIneligibleCollectionsAndAmbiguousOrInheritedRows() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let catalog = "/media/Libraries/AvailableOptions"
+        let cases: [(String, String, String)] = [
+            ("tvshows", #"[{"Type":"Season","MetadataFetchers":["Season Provider"]}]"#, "inherited"),
+            ("tvshows", #"[{"Type":"series","MetadataFetchers":[]}]"#, "changed"),
+            ("tvshows", #"[{"Type":"Series","MetadataFetchers":[]},{"Type":"series","MetadataFetchers":[]}]"#, "changed"),
+            ("tvshows", #"[{"Type":"Series","MetadataFetchers":1}]"#, "unsupported"),
+            ("music", #"[{"Type":"Series","MetadataFetchers":[]}]"#, "unsupported"),
+            ("mixed", #"[{"Type":"Series","MetadataFetchers":[]}]"#, "unsupported"),
+        ]
+        for (collection, rows, expected) in cases {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                _ = await trace.record(request)
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"): return Self.adminPolicy
+                case ("GET", catalog):
+                    return Data(#"{"TypeOptions":[{"Type":"Series","MetadataFetchers":[{"Name":"Series Provider","DefaultEnabled":true}]}]}"#.utf8)
+                case ("GET", inventory):
+                    return Data("""
+                        [{"ItemId":"series","Name":"TV","CollectionType":"\(collection)","Locations":["/srv/tv"],
+                        "LibraryOptions":{"PathInfos":[{"Path":"/srv/tv"}],"TypeOptions":\(rows)}}]
+                        """.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let inventoryRows = try await client.managedLibraries()
+            do {
+                let snapshot = try await client.libraryMetadataDownloaders(for: XCTUnwrap(inventoryRows.first), isCurrent: { true })
+                XCTAssertEqual(expected, "inherited")
+                XCTAssertFalse(snapshot.canEdit || snapshot.canReorder)
+                XCTAssertTrue(snapshot.isEnabled(Data("Series Provider".utf8)))
+                _ = try await client.saveLibraryMetadataDownloaders([Data("Series Provider".utf8): false], from: snapshot,
+                                                                    isCurrent: { true })
+                XCTFail("An inherited Series row must remain read-only.")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertEqual(expected, "changed")
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertTrue(["inherited", "unsupported"].contains(expected))
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") })
+            XCTAssertEqual(calls.contains("GET \(catalog)"), collection == "tvshows" && expected != "changed")
+        }
+    }
+
+    func testSeriesMetadataDownloadersRejectReplacedLibrariesAndRetiredProfilesWithoutWriting() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let catalog = "/media/Libraries/AvailableOptions"
+        for scenario in ["row removed", "collection changed", "catalog changed", "role revoked", "profile retired"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                let catalogs = calls.filter { $0 == "GET \(catalog)" }.count
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if scenario == "role revoked" && catalogs > 0 {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", catalog):
+                    let provider = scenario == "catalog changed" && catalogs > 1 ? "Replacement" : "Series Provider"
+                    return Data("""
+                        {"TypeOptions":[{"Type":"Series","MetadataFetchers":[{"Name":"\(provider)","DefaultEnabled":true}]}]}
+                        """.utf8)
+                case ("GET", inventory):
+                    let collection = scenario == "collection changed" && reads > 2 ? "movies" : "tvshows"
+                    let type = scenario == "row removed" && reads > 2 ? "Season" : "Series"
+                    return Data("""
+                        [{"ItemId":"series","Name":"TV","CollectionType":"\(collection)","Locations":["/srv/tv"],
+                        "LibraryOptions":{"PathInfos":[{"Path":"/srv/tv"}],"TypeOptions":[{"Type":"\(type)",
+                        "MetadataFetchers":["Series Provider"],"MetadataFetcherOrder":[]}]}}]
+                        """.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.managedLibraries()
+            let snapshot = try await client.libraryMetadataDownloaders(for: XCTUnwrap(libraries.first), isCurrent: { true })
+            do {
+                _ = try await client.saveLibraryMetadataDownloaders([Data("Series Provider".utf8): false], from: snapshot,
+                                                                    isCurrent: { scenario != "profile retired" })
+                XCTFail("A stale or retired Series edit should be refused.")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["row removed", "catalog changed"].contains(scenario))
+            } catch AdministrationLibraryError.libraryChanged {
+                XCTAssertEqual(scenario, "collection changed")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "profile retired")
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") }, scenario)
+        }
+    }
+
     func testMovieMetadataOrderPreservesOpaqueSlotsEnabledNamesAndFreshArtworkOptions() async throws {
         let tmdb = "TheMovieDb"
         let omdb = "The Open Movie Database"
@@ -1962,13 +2125,13 @@ final class ServerAdministrationTests: XCTestCase {
                 }
             }
             let libraries = try await client.managedLibraries()
-            let original = try await client.libraryMovieMetadata(for: XCTUnwrap(libraries.first), isCurrent: { true })
+            let original = try await client.libraryMetadataDownloaders(for: XCTUnwrap(libraries.first), isCurrent: { true })
             XCTAssertEqual(original.providers.map(\.name), names)
             XCTAssertTrue(original.canReorder)
             XCTAssertFalse(original.isEnabled(Data(finalNames[0].utf8)))
-            let unchanged = try await client.saveLibraryMovieMetadata([:], order: names.map { Data($0.utf8) }, from: original, isCurrent: { true })
+            let unchanged = try await client.saveLibraryMetadataDownloaders([:], order: names.map { Data($0.utf8) }, from: original, isCurrent: { true })
             XCTAssertEqual(unchanged.providers.map(\.name), names)
-            let confirmed = try await client.saveLibraryMovieMetadata([:], order: finalNames.map { Data($0.utf8) }, from: original, isCurrent: { true })
+            let confirmed = try await client.saveLibraryMetadataDownloaders([:], order: finalNames.map { Data($0.utf8) }, from: original, isCurrent: { true })
             XCTAssertEqual(confirmed.providers.map(\.name), finalNames)
             XCTAssertFalse(confirmed.isEnabled(Data(finalNames[0].utf8)))
             XCTAssertTrue(confirmed.isEnabled(Data("New server-side enabled value".utf8)))
@@ -2013,7 +2176,7 @@ final class ServerAdministrationTests: XCTestCase {
                 }
             }
             let list = try await client.managedLibraries()
-            let settings = try await client.libraryMovieMetadata(for: XCTUnwrap(list.first), isCurrent: { true })
+            let settings = try await client.libraryMetadataDownloaders(for: XCTUnwrap(list.first), isCurrent: { true })
             XCTAssertEqual(settings.canReorder, item.canReorder, item.description)
             XCTAssertEqual(settings.canEdit, item.description != "inherited", item.description)
             XCTAssertEqual(settings.providers.map(\.name), item.order, item.description)
@@ -2021,7 +2184,7 @@ final class ServerAdministrationTests: XCTestCase {
                                              [Array(item.order.reversed())]
             for order in attempts {
                 do {
-                    _ = try await client.saveLibraryMovieMetadata([:], order: order.map { Data($0.utf8) }, from: settings, isCurrent: { true })
+                    _ = try await client.saveLibraryMetadataDownloaders([:], order: order.map { Data($0.utf8) }, from: settings, isCurrent: { true })
                     XCTFail("Invalid order must be rejected before the server receives a mutation: \(item.description).")
                 } catch AdministrationConfigurationError.unsupported {}
             }
@@ -2068,9 +2231,9 @@ final class ServerAdministrationTests: XCTestCase {
                 }
             }
             let list = try await client.managedLibraries()
-            let original = try await client.libraryMovieMetadata(for: XCTUnwrap(list.first), isCurrent: { true })
+            let original = try await client.libraryMetadataDownloaders(for: XCTUnwrap(list.first), isCurrent: { true })
             do {
-                let confirmed = try await client.saveLibraryMovieMetadata([:], order: [Data("Second".utf8), Data("First".utf8)],
+                let confirmed = try await client.saveLibraryMetadataDownloaders([:], order: [Data("Second".utf8), Data("First".utf8)],
                                                                           from: original, isCurrent: { scenario != "profile retired" })
                 XCTAssertEqual(scenario, "already desired")
                 XCTAssertEqual(confirmed.providers.map(\.name), ["Second", "First"])
@@ -2080,7 +2243,7 @@ final class ServerAdministrationTests: XCTestCase {
                 XCTAssertEqual(scenario, "role revoked")
             } catch is CancellationError {
                 XCTAssertEqual(scenario, "profile retired")
-            } catch AdministrationLibraryError.movieMetadataFetchersUnconfirmed {
+            } catch AdministrationLibraryError.metadataDownloadersUnconfirmed {
                 XCTAssertEqual(scenario, "unconfirmed")
             }
             let calls = await trace.paths
@@ -2155,16 +2318,16 @@ final class ServerAdministrationTests: XCTestCase {
                 }
             }
             let libraries = try await client.managedLibraries()
-            let initial = try await client.libraryMovieMetadata(for: XCTUnwrap(libraries.first), isCurrent: { true })
+            let initial = try await client.libraryMetadataDownloaders(for: XCTUnwrap(libraries.first), isCurrent: { true })
             XCTAssertTrue(initial.canEdit)
             XCTAssertEqual(initial.providers.map(\.name), emby ? [omdb, tmdb, "TheTVDB"] : [tmdb, omdb])
             XCTAssertEqual(initial.isEnabled(Data(tmdb.utf8)), !emby)
             XCTAssertEqual(initial.isEnabled(Data(omdb.utf8)), !emby)
             XCTAssertFalse(initial.providers.contains { $0.name == retired })
-            let first = try await client.saveLibraryMovieMetadata([Data(tmdb.utf8): emby], from: initial, isCurrent: { true })
+            let first = try await client.saveLibraryMetadataDownloaders([Data(tmdb.utf8): emby], from: initial, isCurrent: { true })
             XCTAssertEqual(first.library.locations, ["/srv/films", "/srv/extra"])
             XCTAssertEqual(first.isEnabled(Data(tmdb.utf8)), emby)
-            let second = try await client.saveLibraryMovieMetadata([Data(omdb.utf8): emby], from: first, isCurrent: { true })
+            let second = try await client.saveLibraryMetadataDownloaders([Data(omdb.utf8): emby], from: first, isCurrent: { true })
             XCTAssertEqual(second.isEnabled(Data(omdb.utf8)), emby)
             XCTAssertFalse(second.isEnabled(Data("TheTVDB".utf8)))
             let calls = await trace.paths.filter { !$0.hasSuffix(user) }
@@ -2208,13 +2371,13 @@ final class ServerAdministrationTests: XCTestCase {
             }
             let libraries = try await client.managedLibraries()
             do {
-                let settings = try await client.libraryMovieMetadata(for: XCTUnwrap(libraries.first), isCurrent: { true })
+                let settings = try await client.libraryMetadataDownloaders(for: XCTUnwrap(libraries.first), isCurrent: { true })
                 XCTAssertTrue(["absent", "empty"].contains(scenario), scenario)
                 XCTAssertEqual(settings.isEnabled(Data("Fetcher".utf8)), expectedEnabled)
                 XCTAssertEqual(settings.canEdit, scenario == "empty")
                 do {
                     let id = Data((scenario == "absent" ? "Fetcher" : "fetcher").utf8)
-                    _ = try await client.saveLibraryMovieMetadata([id: !expectedEnabled], from: settings, isCurrent: { true })
+                    _ = try await client.saveLibraryMetadataDownloaders([id: !expectedEnabled], from: settings, isCurrent: { true })
                     XCTFail("Inherited options and provider IDs outside the exact catalog cannot be saved.")
                 } catch AdministrationConfigurationError.unsupported {}
             } catch AdministrationConfigurationError.unsupported {
@@ -2265,9 +2428,9 @@ final class ServerAdministrationTests: XCTestCase {
                 }
             }
             let libraries = try await client.managedLibraries()
-            let original = try await client.libraryMovieMetadata(for: XCTUnwrap(libraries.first), isCurrent: { true })
+            let original = try await client.libraryMetadataDownloaders(for: XCTUnwrap(libraries.first), isCurrent: { true })
             do {
-                let latest = try await client.saveLibraryMovieMetadata([Data("Fetcher".utf8): false], from: original,
+                let latest = try await client.saveLibraryMetadataDownloaders([Data("Fetcher".utf8): false], from: original,
                                                                        isCurrent: { scenario != "profile retired" })
                 XCTAssertEqual(scenario, "already desired")
                 XCTAssertFalse(latest.isEnabled(Data("Fetcher".utf8)))
@@ -2277,7 +2440,7 @@ final class ServerAdministrationTests: XCTestCase {
                 XCTAssertEqual(scenario, "role revoked")
             } catch is CancellationError {
                 XCTAssertEqual(scenario, "profile retired")
-            } catch AdministrationLibraryError.movieMetadataFetchersUnconfirmed {
+            } catch AdministrationLibraryError.metadataDownloadersUnconfirmed {
                 XCTAssertTrue(["lost readback", "old readback"].contains(scenario), scenario)
             }
             let calls = await trace.paths

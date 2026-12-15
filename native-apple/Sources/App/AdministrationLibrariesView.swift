@@ -210,9 +210,9 @@ private struct AdministrationLibraryDetail: View {
                     .disabled(library.serverID == nil || busy || !isCurrent())
                     .accessibilityIdentifier("admin.library.metadata")
                 }
-                if client.supportsMovieMetadata(for: library) {
+                if let scope = client.metadataDownloaderScope(for: library) {
                     NavigationLink {
-                        AdministrationLibraryMovieMetadataView(client: client, library: library, isCurrent: isCurrent) { updated in
+                        AdministrationLibraryMetadataDownloadersView(client: client, library: library, scope: scope, isCurrent: isCurrent) { updated in
                             library = updated
                             foldersChanged(updated)
                         }
@@ -819,7 +819,7 @@ private struct AdministrationLibraryMetadataView: View {
     }
 }
 
-private struct AdministrationLibraryMovieMetadataView: View {
+private struct AdministrationLibraryMetadataDownloadersView: View {
     private enum Issue {
         case permission, changed, unconfirmed, unavailable, failed
 
@@ -827,29 +827,33 @@ private struct AdministrationLibraryMovieMetadataView: View {
             if administrationLiveTVAccessDenied(error) { self = .permission }
             else if case AdministrationConfigurationError.changed = error { self = .changed }
             else if case AdministrationLibraryError.libraryChanged = error { self = .changed }
-            else if case AdministrationLibraryError.movieMetadataFetchersUnconfirmed = error { self = .unconfirmed }
+            else if case AdministrationLibraryError.metadataDownloadersUnconfirmed = error { self = .unconfirmed }
             else if case AdministrationConfigurationError.unsupported = error { self = .unavailable }
             else { self = .failed }
         }
 
-        var title: LocalizedStringResource {
-            switch self {
-            case .permission: "Administrator Access Required"
-            case .changed: "Movie Metadata Downloaders Changed on the Server"
-            case .unconfirmed: "The server did not confirm the movie metadata downloaders."
-            case .unavailable: LocalizedStringResource("This server exposes no downloaders for this library type.")
-            case .failed: "Couldn’t Load Movie Metadata Downloaders"
+        func title(for scope: AdministrationMetadataDownloaderScope) -> LocalizedStringResource {
+            switch (self, scope) {
+            case (.permission, _): "Administrator Access Required"
+            case (.changed, .movie): "Movie Metadata Downloaders Changed on the Server"
+            case (.changed, .series): "Series Metadata Downloaders Changed on the Server"
+            case (.unconfirmed, .movie): "The server did not confirm the movie metadata downloaders."
+            case (.unconfirmed, .series): "The server did not confirm the series metadata downloaders."
+            case (.unavailable, _): LocalizedStringResource("This server exposes no downloaders for this library type.")
+            case (.failed, .movie): "Couldn’t Load Movie Metadata Downloaders"
+            case (.failed, .series): "Couldn’t Load Series Metadata Downloaders"
             }
         }
     }
 
     let client: ServerAdministrationClient
     let library: AdministrationLibrary
+    let scope: AdministrationMetadataDownloaderScope
     let isCurrent: ServerAdministrationClient.CurrentScope
     let updated: (AdministrationLibrary) -> Void
 
-    @State private var original: AdministrationMovieMetadataSettings?
-    @State private var providers: [AdministrationMovieMetadataProvider] = []
+    @State private var original: AdministrationMetadataDownloaderSettings?
+    @State private var providers: [AdministrationMetadataDownloader] = []
     @State private var selection: [Data: Bool] = [:]
     @State private var saved = false
     @State private var issue: Issue?
@@ -869,6 +873,20 @@ private struct AdministrationLibraryMovieMetadataView: View {
 
     private var hasEdits: Bool { !edits.isEmpty || requestedOrder != nil }
 
+    private var title: LocalizedStringResource {
+        switch scope {
+        case .movie: LocalizedStringResource("Movie Metadata Downloaders")
+        case .series: LocalizedStringResource("Series Metadata Downloaders")
+        }
+    }
+
+    private var savedTitle: LocalizedStringResource {
+        switch scope {
+        case .movie: LocalizedStringResource("Movie Metadata Downloaders Saved")
+        case .series: LocalizedStringResource("Series Metadata Downloaders Saved")
+        }
+    }
+
     var body: some View {
         Form {
             if !isCurrent() {
@@ -876,13 +894,15 @@ private struct AdministrationLibraryMovieMetadataView: View {
             } else {
                 if let issue {
                     Section {
-                        Label(issue.title, systemImage: issue == .permission ? "lock" : "exclamationmark.triangle")
+                        Label(issue.title(for: scope), systemImage: issue == .permission ? "lock" : "exclamationmark.triangle")
                         if issue != .permission {
                             Button("Reload Settings") { revision += 1 }
                         }
                     }
                 }
-                if saved && !hasEdits { Label("Movie Metadata Downloaders Saved", systemImage: "checkmark.circle") }
+                if saved && !hasEdits {
+                    Label(savedTitle, systemImage: "checkmark.circle")
+                }
                 if let original, issue != .permission {
                     if !original.canEdit, issue == nil {
                         Section {
@@ -907,7 +927,7 @@ private struct AdministrationLibraryMovieMetadataView: View {
                 }
             }
         }
-        .navigationTitle("Movie Metadata Downloaders")
+        .navigationTitle(Text(title))
         .toolbar {
             if original != nil, isCurrent(), issue != .permission {
                 ToolbarItem(placement: .confirmationAction) {
@@ -921,7 +941,7 @@ private struct AdministrationLibraryMovieMetadataView: View {
         .onDisappear { saving?.cancel() }
     }
 
-    private func providerRow(_ provider: AdministrationMovieMetadataProvider, in settings: AdministrationMovieMetadataSettings) -> some View {
+    private func providerRow(_ provider: AdministrationMetadataDownloader, in settings: AdministrationMetadataDownloaderSettings) -> some View {
         let identifier = "admin.library.metadataFetchers.\(provider.name)"
         return HStack {
             Toggle(provider.name, isOn: Binding(
@@ -952,7 +972,7 @@ private struct AdministrationLibraryMovieMetadataView: View {
         saved = false
     }
 
-    private func present(_ settings: AdministrationMovieMetadataSettings) {
+    private func present(_ settings: AdministrationMetadataDownloaderSettings) {
         original = settings
         providers = settings.providers
         selection = [:]
@@ -965,7 +985,7 @@ private struct AdministrationLibraryMovieMetadataView: View {
         original = nil
         saved = false
         do {
-            let loaded = try await client.libraryMovieMetadata(for: library, isCurrent: isCurrent)
+            let loaded = try await client.libraryMetadataDownloaders(for: library, isCurrent: isCurrent)
             guard !Task.isCancelled, isCurrent() else { return }
             present(loaded)
             updated(loaded.library)
@@ -985,7 +1005,7 @@ private struct AdministrationLibraryMovieMetadataView: View {
         saving = Task {
             defer { saving = nil }
             do {
-                let confirmed = try await client.saveLibraryMovieMetadata(changes, order: priority, from: original, isCurrent: isCurrent)
+                let confirmed = try await client.saveLibraryMetadataDownloaders(changes, order: priority, from: original, isCurrent: isCurrent)
                 guard !Task.isCancelled, isCurrent() else { return }
                 present(confirmed)
                 updated(confirmed.library)
