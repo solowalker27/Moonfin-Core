@@ -2,6 +2,8 @@ import Foundation
 import XCTest
 
 #if os(iOS)
+import UIKit
+
 final class LiveTVSeriesRecordingUITests: XCTestCase {
     @MainActor
     func testJellyfinEditsSeriesAndKeepsRecordingActions() async throws {
@@ -129,6 +131,164 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
     }
 
     @MainActor
+    func testSavedRecordingsLoadsRecentAndMoviesAndPlaysOnlyTheExactAuthorizedItem() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_DVR_SAVED_SHELVES_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let provider = environment["MOONFIN_DVR_SAVED_SHELVES_PROVIDER"] else {
+            throw XCTSkip("Run with the authenticated saved recordings shelves fixture.")
+        }
+        continueAfterFailure = false
+        let recentID = provider == "Emby" ? "51" : "aaaa0000000000000000000000000001"
+        let movieID = provider == "Emby" ? "52" : "aaaa0000000000000000000000000002"
+        let refusedID = provider == "Emby" ? "53" : "aaaa0000000000000000000000000003"
+        let replacementID = provider == "Emby" ? "54" : "aaaa0000000000000000000000000004"
+        let app = signIn(provider: provider, address: address)
+        openLiveTV(in: app)
+        tap(app.buttons["Recordings"])
+        XCTAssertTrue(app.navigationBars["Recordings"].waitForExistence(timeout: 10))
+
+        let recentHeading = app.staticTexts["Recent Recordings"]
+        let moviesHeading = app.staticTexts["Movies"]
+        let recent = app.buttons["Recent Documentary Recording"]
+        let movie = app.buttons["Archive Movie Recording"]
+        let older = app.buttons["Older Channel Recording"]
+        XCTAssertTrue(recentHeading.waitForExistence(timeout: 8), "The authenticated Recent Recordings shelf is missing.")
+        XCTAssertTrue(moviesHeading.waitForExistence(timeout: 8))
+        XCTAssertTrue(recent.exists)
+        XCTAssertTrue(movie.exists)
+        XCTAssertLessThan(recentHeading.frame.midY, recent.frame.midY)
+        XCTAssertLessThan(recent.frame.midY, moviesHeading.frame.midY)
+        XCTAssertLessThan(moviesHeading.frame.midY, movie.frame.midY)
+        XCTAssertFalse(older.exists)
+        let badge = app.descendants(matching: .any)["dvr.incomplete.badge." + recentID].firstMatch
+        XCTAssertTrue(badge.waitForExistence(timeout: 8))
+
+        let unopened = try await savedRecordingsFixtureState(at: url)
+        XCTAssertEqual(unopened.collections.sorted(), ["movies", "recent"])
+        XCTAssertTrue(unopened.negotiations.isEmpty)
+
+        tap(app.buttons["All Recordings"])
+        let all = app.navigationBars["All Recordings"]
+        XCTAssertTrue(all.waitForExistence(timeout: 8))
+        XCTAssertTrue(older.waitForExistence(timeout: 8))
+        tap(all.buttons.firstMatch)
+        XCTAssertTrue(recentHeading.waitForExistence(timeout: 8))
+        XCTAssertTrue(movie.exists)
+        XCTAssertFalse(older.exists)
+
+        let player = app.descendants(matching: .any)["playback-screen"].firstMatch
+        for label in ["Revoked Movie Recording", "Replaced Movie Recording"] {
+            tap(app.buttons[label])
+            let refused = app.alerts.firstMatch
+            XCTAssertTrue(refused.waitForExistence(timeout: 8))
+            tap(refused.buttons["OK"])
+            XCTAssertFalse(player.exists)
+        }
+        let denied = try await savedRecordingsFixtureState(at: url)
+        XCTAssertEqual(denied.details, [refusedID, replacementID])
+        XCTAssertTrue(denied.negotiations.isEmpty)
+        XCTAssertTrue(denied.streams.isEmpty)
+
+        tap(movie)
+        XCTAssertTrue(player.waitForExistence(timeout: 12), app.debugDescription)
+        let playing: (SavedRecordingsFixtureState) -> Bool = { state in
+            state.reports.contains { $0.phase == "progress" && $0.id == movieID && ($0.position ?? 0) > 1_000_000 }
+        }
+        let playback = try await waitForSavedRecordingsState(at: url, satisfying: playing)
+        XCTAssertEqual(Set(playback.streams), [movieID])
+        XCTAssertEqual(playback.negotiations, [movieID])
+        XCTAssertTrue(playing(playback))
+
+        let screen = app.frame
+        let closeFrame: CGRect
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let close = app.playerCloseControl
+            let information = app.buttons["playback.information.open"]
+            var visibleFrame: CGRect?
+            var capture: XCUIScreenshot?
+            func captureTabletClose() -> Bool {
+                guard close.exists, information.exists else { return false }
+                let frame = close.frame
+                let image = XCUIScreen.main.screenshot()
+                guard let pixels = image.image.cgImage,
+                      app.showsPlaybackControl(in: frame, screenshot: pixels, appBounds: screen),
+                      app.showsPlaybackControl(in: information.frame, screenshot: pixels, appBounds: screen) else { return false }
+                visibleFrame = frame
+                capture = image
+                return true
+            }
+            if !captureTabletClose() {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.54, dy: 0.42)).tap()
+                let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in captureTabletClose() }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 4), .completed, app.debugDescription)
+            }
+            if let capture {
+                let attachment = XCTAttachment(screenshot: capture)
+                attachment.name = "Visible iPad recording Close"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+            closeFrame = try XCTUnwrap(visibleFrame)
+        } else {
+            let close = app.revealPlayerCloseControl()
+            XCTAssertTrue(close.waitForExistence(timeout: 8))
+            closeFrame = close.frame
+        }
+        XCTAssertTrue(screen.contains(CGPoint(x: closeFrame.midX, y: closeFrame.midY)))
+        app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: closeFrame.midX - screen.minX, dy: closeFrame.midY - screen.minY)
+        ).tap()
+        XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(movie.waitForExistence(timeout: 8))
+        XCTAssertTrue(moviesHeading.exists)
+        XCTAssertTrue(badge.exists)
+
+        let stopped: (SavedRecordingsFixtureState) -> Bool = { state in
+            state.reports.contains { $0.phase == "stop" && $0.id == movieID }
+        }
+        let final = try await waitForSavedRecordingsState(at: url, satisfying: stopped)
+        XCTAssertTrue(stopped(final))
+        XCTAssertEqual(final.collections.sorted(), ["all", "movies", "recent"])
+        XCTAssertEqual(final.details, [refusedID, replacementID, movieID])
+        XCTAssertEqual(final.negotiations, [movieID])
+        XCTAssertTrue(final.invalidReads.isEmpty)
+        XCTAssertTrue(final.invalidWrites.isEmpty)
+    }
+
+    private func savedRecordingsFixtureState(at url: URL) async throws -> SavedRecordingsFixtureState {
+        let (data, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/saved-state"))
+        return try JSONDecoder().decode(SavedRecordingsFixtureState.self, from: data)
+    }
+
+    private func waitForSavedRecordingsState(
+        at url: URL, satisfying condition: (SavedRecordingsFixtureState) -> Bool
+    ) async throws -> SavedRecordingsFixtureState {
+        let deadline = ContinuousClock.now + .seconds(20)
+        while ContinuousClock.now < deadline {
+            let state = try await savedRecordingsFixtureState(at: url)
+            if condition(state) { return state }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        return try await savedRecordingsFixtureState(at: url)
+    }
+
+    private struct SavedRecordingsFixtureState: Decodable {
+        struct Report: Decodable {
+            let phase: String
+            let id: String
+            let position: Int64?
+        }
+        let collections: [String]
+        let details: [String]
+        let streams: [String]
+        let negotiations: [String]
+        let reports: [Report]
+        let invalidReads: [String]
+        let invalidWrites: [String]
+    }
+
+    @MainActor
     private func exercise(provider: String, addressKey: String) async throws {
         guard let address = ProcessInfo.processInfo.environment[addressKey],
               let url = URL(string: address), url.host() == "127.0.0.1" else {
@@ -191,9 +351,10 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
 
     @MainActor
     private func openLiveTV(in app: XCUIApplication) {
-        let libraries = app.tabBars.buttons["Libraries"]
+        let tabBarLibraries = app.tabBars.buttons["Libraries"]
+        let libraries = tabBarLibraries.exists ? tabBarLibraries : app.buttons["rectangle.stack"].firstMatch
         let liveTV = app.buttons["Live TV"]
-        XCTAssertTrue(libraries.waitForExistence(timeout: 10))
+        XCTAssertTrue(libraries.waitForExistence(timeout: 10), app.debugDescription)
         for _ in 0..<3 {
             if liveTV.exists { break }
             if !libraries.isHittable { app.swipeDown() }

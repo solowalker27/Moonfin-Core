@@ -897,6 +897,12 @@ For the confirmed Quest reroll UI tests, start disposable fixtures with `--quest
 
 Run `python3 native-apple/Integration/update-native-localizations.py` after changing SwiftUI labels or updating Flutter translations. The script imports exact English literal matches into the native string catalog. Pass `--check` to verify the checked-in catalog.
 
+## Saved recordings shelves
+
+Run `python3 native-apple/Integration/run-dvr-saved-shelves-fixture.py jellyfin` or `python3 native-apple/Integration/run-dvr-saved-shelves-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_DVR_SAVED_SHELVES_URL` to the printed loopback URL and `TEST_RUNNER_MOONFIN_DVR_SAVED_SHELVES_PROVIDER` to `Jellyfin` or `Emby`. Run `LiveTVSeriesRecordingUITests/testSavedRecordingsLoadsRecentAndMoviesAndPlaysOnlyTheExactAuthorizedItem` on an iPhone simulator.
+
+The fixture verifies separate bounded Recent Recordings and Movies reads, explicit All Recordings access, the incomplete badge, and Playback Info and range reads for one selected MP4. It also verifies playback progress and stop reporting, plus refusal of a revoked record and a response for the wrong record.
+
 ## Scheduled recordings
 
 Run `python3 native-apple/Integration/run-dvr-schedule-fixture.py jellyfin` or `python3 native-apple/Integration/run-dvr-schedule-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_LIVE_DVR_SCHEDULE_URL` to the printed loopback URL and `TEST_RUNNER_MOONFIN_LIVE_DVR_SCHEDULE_PROVIDER` to `Jellyfin` or `Emby`. Run `LiveTVSeriesRecordingUITests/testScheduledRecordingsGroupsEligibleTimersAndCancelsOnlyTheConfirmedTimer` on an iPhone simulator.

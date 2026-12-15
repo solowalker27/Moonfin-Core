@@ -89,6 +89,26 @@ struct LiveTVItem: Decodable, Identifiable {
     }
 }
 
+enum LiveTVRecordingShelf: Hashable {
+    case all, recent, movies
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .all: LocalizedStringResource("All Recordings")
+        case .recent: LocalizedStringResource("Recent Recordings")
+        case .movies: LocalizedStringResource("Movies")
+        }
+    }
+
+    var limit: Int? {
+        switch self {
+        case .all: nil
+        case .recent: 40
+        case .movies: 60
+        }
+    }
+}
+
 struct LiveTVClient {
     private struct Response<Item: Decodable>: Decodable {
         let items: [Item]
@@ -444,8 +464,48 @@ struct LiveTVClient {
         return batches
     }
 
-    func recordings() async throws -> [LiveTVItem] {
-        try await items("Recordings")
+    func recordings(in shelf: LiveTVRecordingShelf = .all) async throws -> [LiveTVItem] {
+        var query: [URLQueryItem] = []
+        if let limit = shelf.limit {
+            query = [
+                URLQueryItem(name: "Limit", value: String(limit)),
+                URLQueryItem(name: "Fields", value: "Overview"),
+                URLQueryItem(name: "EnableImages", value: "true"),
+            ]
+        }
+        if shelf == .movies {
+            query.append(URLQueryItem(name: "IsMovie", value: "true"))
+        }
+        let received: [LiveTVItem] = try await items("Recordings", query: query)
+        let page = received.prefix(shelf.limit ?? received.count)
+        var seen = Set<String>()
+        return page.filter { !$0.id.isEmpty && seen.insert($0.id.lowercased()).inserted }
+    }
+
+    func recordedItem(id: String) async throws -> LiveTVItem {
+        var request = try server.request(path: ["LiveTv", "Recordings", id], query: [
+            URLQueryItem(name: "UserId", value: session.userID)
+        ])
+        guard let url = request.url, PlaybackHTTP.sameOrigin(url, session.baseURL) else {
+            throw MediaServerError.invalidURL
+        }
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.httpShouldHandleCookies = false
+        let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+        defer { bytes.task.cancel() }
+        guard response.url == url else { throw MediaServerError.invalidResponse }
+        guard response.statusCode == 200 else { throw MediaServerError.http(response.statusCode) }
+        let data = try await withTaskCancellationHandler {
+            try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
+                                                  limit: 2 * 1024 * 1024, oversizedError: MediaServerError.invalidResponse)
+        } onCancel: {
+            bytes.task.cancel()
+        }
+        let recording = try JSONDecoder().decode(LiveTVItem.self, from: data)
+        guard recording.id.caseInsensitiveCompare(id) == .orderedSame else {
+            throw MediaServerError.invalidResponse
+        }
+        return recording
     }
 
     func seriesTimers() async throws -> [LiveTVItem] {

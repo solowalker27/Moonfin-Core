@@ -31,9 +31,11 @@ class Fixture(DVR["Fixture"]):
             self.server.policy_reads += 1
             return self.reply(200, {"Id": "viewer", "Policy": {"EnableLiveTvManagement": True}})
         if route.path == "/LiveTv/Recordings":
-            if not self.authenticated() or parse_qs(route.query).get("UserId") != ["viewer"]:
+            query = parse_qs(route.query)
+            if not self.authenticated() or query.get("UserId") != ["viewer"]:
                 return self.reply(401)
-            return self.reply(200, {"Items": self.server.recordings})
+            recordings = [] if query.get("IsMovie") == ["true"] else self.server.recordings
+            return self.reply(200, {"Items": recordings})
         if route.path == ROUTE + "/Incomplete":
             if not self.moonbase_auth():
                 return self.reply(401)

@@ -1,43 +1,185 @@
 import SwiftUI
 
 struct LiveTVSavedRecordingsView: View {
+    private struct RecordingSection: Identifiable {
+        let id: LiveTVRecordingShelf
+        let recordings: [LiveTVItem]
+    }
+
+    private struct Collection {
+        let scope: HomeLiveTV.Scope
+        let sections: [RecordingSection]
+
+        var recordingIDs: [String] { sections.flatMap { $0.recordings.map(\.id) } }
+
+        func contains(_ recordingID: String) -> Bool {
+            sections.contains { section in section.recordings.contains { $0.id == recordingID } }
+        }
+    }
+
+    private struct PlaybackSelection: Hashable {
+        let requestID = UUID()
+        let scope: HomeLiveTV.Scope
+        let recordingID: String
+    }
+
     let client: LiveTVClient
+    var showsAllRecordings = false
     let play: (LiveTVItem) -> Void
 
-    @State private var recordingIDs: [String] = []
-    @State private var refreshID = UUID()
-    @State private var snapshot: MoonbaseIncompleteRecordingSnapshot?
+    @Environment(Accounts.self) private var accounts
+    @State private var collection: Collection?
+    @State private var loadRevision = UUID()
+    @State private var loadedError: String?
+    @State private var statusRevision = UUID()
+    @State private var status: MoonbaseIncompleteRecordingSnapshot?
+    @State private var selection: PlaybackSelection?
+    @State private var playbackError: String?
 
     private var moonbase: MoonbaseIncompleteRecordingsClient { .init(session: client.session) }
+    private var scope: HomeLiveTV.Scope? { HomeLiveTV.scope(session: client.session, accounts: accounts) }
 
     var body: some View {
-        LiveTVList(title: "Recordings", empty: "No Recordings", load: loadRecordings) {
-            EmptyView()
-        } row: { recording in
-            VStack(alignment: .leading, spacing: 6) {
-                Button(recording.name, systemImage: "play.circle") { play(recording) }
-                    .buttonStyle(.borderless)
-                if let snapshot {
-                    MoonbaseRecordingStatusView(client: moonbase, snapshot: snapshot, recordingID: recording.id) {
-                        self.snapshot?.remove(recording.id)
-                        refreshID = UUID()
+        List {
+            if let scope {
+                if !showsAllRecordings {
+                    NavigationLink {
+                        LiveTVSavedRecordingsView(client: client, showsAllRecordings: true, play: play)
+                    } label: {
+                        Label("All Recordings", systemImage: "list.bullet")
+                    }
+                }
+                if let collection, collection.scope == scope {
+                    sections(collection)
+                } else if let loadedError {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(loadedError).foregroundStyle(.secondary)
+                        Button("Try Again") { Task { await load(scope) } }
+                    }
+                } else {
+                    ProgressView()
+                }
+            }
+        }
+        .navigationTitle(showsAllRecordings ? Text("All Recordings") : Text("Recordings"))
+        .task(id: scope) {
+            if let scope, collection?.scope != scope {
+                await load(scope)
+            }
+        }
+        .task(id: statusRevision) {
+            await loadIncomplete()
+        }
+        .task(id: selection) {
+            if let selection { await open(selection) }
+        }
+        .onChange(of: scope) { _, _ in
+            selection = nil
+            playbackError = nil
+        }
+        .onDisappear {
+            selection = nil
+            loadRevision = UUID()
+        }
+        #if os(iOS)
+        .refreshable {
+            if let scope { await load(scope) }
+        }
+        #endif
+        .alert("Recordings", isPresented: Binding(
+            get: { playbackError != nil }, set: { if !$0 { playbackError = nil } }
+        )) {
+            Button("OK", role: .cancel) { playbackError = nil }
+        } message: {
+            Text(playbackError ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private func sections(_ collection: Collection) -> some View {
+        if collection.recordingIDs.isEmpty {
+            ContentUnavailableView("No Recordings", systemImage: "record.circle")
+        }
+        ForEach(collection.sections) { section in
+            if !section.recordings.isEmpty {
+                if section.id == .all {
+                    recordingRows(section.recordings, scope: collection.scope)
+                } else {
+                    Section {
+                        recordingRows(section.recordings, scope: collection.scope)
+                    } header: {
+                        Text(section.id.title)
                     }
                 }
             }
         }
-        .task(id: refreshID) {
-            if let value = try? await moonbase.load(recordingIDs: recordingIDs), !Task.isCancelled {
-                snapshot = value
+    }
+
+    private func recordingRows(_ recordings: [LiveTVItem], scope: HomeLiveTV.Scope) -> some View {
+        ForEach(recordings) { recording in
+            VStack(alignment: .leading, spacing: 6) {
+                Button(recording.name, systemImage: "play.circle") {
+                    selection = PlaybackSelection(scope: scope, recordingID: recording.id)
+                }
+                .buttonStyle(.borderless)
+                .disabled(selection != nil)
+                if let status {
+                    MoonbaseRecordingStatusView(client: moonbase, snapshot: status, recordingID: recording.id) {
+                        self.status?.remove(recording.id)
+                        statusRevision = UUID()
+                    }
+                }
             }
         }
     }
 
-    private func loadRecordings() async throws -> [LiveTVItem] {
-        let items = try await client.recordings()
-        try Task.checkCancellation()
-        recordingIDs = items.map(\.id)
-        refreshID = UUID()
-        return items
+    private func load(_ expected: HomeLiveTV.Scope) async {
+        guard scope == expected else { return }
+        let revision = UUID()
+        loadRevision = revision
+        loadedError = nil
+        do {
+            let firstShelf: LiveTVRecordingShelf = showsAllRecordings ? .all : .recent
+            let first = try await client.recordings(in: firstShelf)
+            guard !Task.isCancelled, scope == expected, loadRevision == revision else { return }
+            var sections = [RecordingSection(id: firstShelf, recordings: first)]
+            if !showsAllRecordings, let movies = try? await client.recordings(in: .movies) {
+                sections.append(RecordingSection(id: .movies, recordings: movies))
+            }
+            guard !Task.isCancelled, scope == expected, loadRevision == revision else { return }
+            collection = Collection(scope: expected, sections: sections)
+            status = nil
+            statusRevision = UUID()
+        } catch {
+            guard !Task.isCancelled, scope == expected, loadRevision == revision else { return }
+            loadedError = error.localizedDescription
+        }
+    }
+
+    private func loadIncomplete() async {
+        guard let collection, scope == collection.scope else { return }
+        let revision = statusRevision
+        let confirmed = try? await moonbase.load(recordingIDs: collection.recordingIDs)
+        guard !Task.isCancelled, scope == collection.scope, statusRevision == revision else { return }
+        status = confirmed
+    }
+
+    private func open(_ target: PlaybackSelection) async {
+        defer {
+            if selection == target { selection = nil }
+        }
+        func isCurrent() -> Bool {
+            scope == target.scope && selection == target && collection?.contains(target.recordingID) == true
+        }
+        guard !Task.isCancelled, isCurrent() else { return }
+        do {
+            let recording = try await client.recordedItem(id: target.recordingID)
+            guard !Task.isCancelled, isCurrent() else { return }
+            play(recording)
+        } catch {
+            guard !Task.isCancelled, isCurrent() else { return }
+            playbackError = error.localizedDescription
+        }
     }
 }
 
