@@ -3010,6 +3010,110 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(final.recordingWrites, 0)
     }
 
+    func testSiriRemoteGuideShowsFullSortCaptionAndSortsWithoutRetuning() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_PLAYER_GUIDE_TV_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the seeded Apple TV guide sort and HLS fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openAlpha(in: app, with: remote)
+        openProgramGuide(in: app, with: remote)
+
+        let guide = app.navigationBars["Program Guide"]
+        let preview = app.buttons["playback.guide.preview"]
+        let current = app.buttons["playback.guide.current"]
+        let sort = app.buttons["Sort Channels"]
+        let sortCaption = sort.staticTexts.firstMatch
+        let close = guide.buttons["Close"]
+        let alpha = app.buttons["liveGuide.channel.alpha"]
+        let beta = app.buttons["liveGuide.channel.beta"]
+        let expectedAlpha = ["prepare:alpha", "start:alpha"]
+        XCTAssertTrue(preview.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let header = app.screenshot()
+        let caption = XCTAttachment(screenshot: header)
+        caption.name = "Complete Apple TV guide sort caption"
+        caption.lifetime = .keepAlways
+        add(caption)
+        XCTAssertTrue(sort.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(sort.label, "Sort Channels")
+        XCTAssertTrue(guide.frame.contains(sort.frame), "Sort must remain in the guide navigation bar.")
+        XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(alpha.isSelected)
+        XCTAssertLessThan(alpha.frame.midY, beta.frame.midY, "Channel Number must put Alpha before Beta.")
+        XCTAssertGreaterThan(guide.frame.width - preview.frame.width, 450)
+        try assertRenderedGuideCaption("Sort By", in: sortCaption.exists ? sortCaption.frame : sort.frame,
+                                       screenshot: header, appFrame: app.frame)
+
+        for _ in 0..<3 where !hasFocus(close) && !hasFocus(sort) { remote.press(.up) }
+        if hasFocus(close) && !hasFocus(sort) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(sort), app.debugDescription)
+        remote.press(.select)
+        let byNumber = app.cells.containing(NSPredicate(format: "label == %@", "Channel Number")).firstMatch
+        let byName = app.cells.containing(NSPredicate(format: "label == %@", "Name")).firstMatch
+        XCTAssertTrue(byNumber.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(byName.exists, app.debugDescription)
+        remote.press(.down)
+        XCTAssertTrue(byName.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(byName.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertLessThan(beta.frame.midY, alpha.frame.midY, "Name must put Earlier Beta before Later Alpha.")
+        XCTAssertTrue(alpha.isSelected)
+        var browsing = try await state(url)
+        XCTAssertEqual(browsing.lifecycle, expectedAlpha)
+        XCTAssertEqual(browsing.media["beta"], 0)
+
+        remote.press(.menu)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+        openProgramGuide(in: app, with: remote)
+        XCTAssertTrue(preview.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(beta.waitForExistence(timeout: 8))
+        XCTAssertTrue(current.waitForExistence(timeout: 8))
+        XCTAssertTrue(current.label.contains("Alpha Program"))
+        XCTAssertLessThan(beta.frame.midY, alpha.frame.midY)
+        for _ in 0..<7 where !hasFocus(beta) { remote.press(.down) }
+        if !hasFocus(beta) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(beta), app.debugDescription)
+        XCTAssertTrue(alpha.isSelected)
+        let focused = app.staticTexts["playback.guide.focus.title"]
+        XCTAssertTrue(focused.wait(for: \.label, toEqual: "Beta Program", timeout: 8), app.debugDescription)
+        browsing = try await state(url)
+        XCTAssertEqual(browsing.lifecycle, expectedAlpha)
+        XCTAssertGreaterThan(browsing.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(browsing.media["beta"], 0)
+
+        remote.press(.select)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+        let expectedBeta = expectedAlpha + ["stop:alpha", "close:alpha", "prepare:beta", "start:beta"]
+        var tuned = try await state(url)
+        for _ in 0..<60 where tuned.lifecycle != expectedBeta || (tuned.media["beta"] ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            tuned = try await state(url)
+        }
+        XCTAssertEqual(tuned.lifecycle, expectedBeta)
+        XCTAssertGreaterThan(tuned.media["beta"] ?? 0, 0)
+
+        openProgramGuide(in: app, with: remote)
+        XCTAssertTrue(preview.wait(for: \.hasFocus, toEqual: true, timeout: 8))
+        XCTAssertTrue(current.waitForExistence(timeout: 8))
+        XCTAssertTrue(current.label.contains("Beta Program"))
+        remote.press(.menu)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8))
+        remote.press(.menu)
+        var closed = try await state(url)
+        for _ in 0..<50 where closed.lifecycle.last != "close:beta" {
+            try await Task.sleep(for: .milliseconds(100))
+            closed = try await state(url)
+        }
+        XCTAssertEqual(closed.lifecycle, expectedBeta + ["stop:beta", "close:beta"])
+        XCTAssertEqual(closed.invalidRequests, 0)
+        XCTAssertEqual(closed.favoriteChanges, [])
+        XCTAssertEqual(closed.recordingWrites, 0)
+    }
+
     func testSiriRemoteGuideShowsTheFocusedChannelAndAiringWithoutTuning() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_PLAYER_GUIDE_TV_URL"],
               let url = URL(string: address), url.host == "127.0.0.1" else {
@@ -3243,6 +3347,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
 
     private struct FixtureState: Decodable {
         let lifecycle: [String]
+        let favoriteChanges: [String]
         let media: [String: Int]
         let artwork: [String: Int]?
         let invalidRequests: Int

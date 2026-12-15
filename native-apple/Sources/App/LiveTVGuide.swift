@@ -1,5 +1,8 @@
 import Foundation
 import SwiftUI
+#if os(tvOS)
+import UIKit
+#endif
 
 struct LiveTVGuideWindow: Hashable {
     static let interval: TimeInterval = 30 * 60
@@ -833,13 +836,13 @@ struct LiveTVGuideView: View {
         .navigationTitle("Program Guide")
         .toolbar {
             ToolbarItem {
+                #if os(tvOS)
+                LiveTVGuideTVSortMenu(selection: channelSort, select: changeChannelSort)
+                    .fixedSize(horizontal: true, vertical: false)
+                #else
                 Menu("Sort Channels", systemImage: "arrow.up.arrow.down") {
                     ForEach(LiveTVChannelSort.allCases) { order in
-                        Button {
-                            var preferences = LiveTVChannelSortPreferences(data: channelSortData)
-                            preferences.set(order, for: client.session.accountID)
-                            channelSortData = preferences.data
-                        } label: {
+                        Button { changeChannelSort(order) } label: {
                             if channelSort == order {
                                 Label { Text(order.title) } icon: { Image(systemName: "checkmark") }
                             } else {
@@ -849,6 +852,7 @@ struct LiveTVGuideView: View {
                     }
                 }
                 .accessibilityIdentifier("liveGuide.sort")
+                #endif
             }
         }
         .task(id: loadIdentity) {
@@ -902,6 +906,12 @@ struct LiveTVGuideView: View {
         }
         .onDisappear { onFocusedDetailsChanged?(nil) }
         #endif
+    }
+
+    private func changeChannelSort(_ order: LiveTVChannelSort) {
+        var preferences = LiveTVChannelSortPreferences(data: channelSortData)
+        preferences.set(order, for: client.session.accountID)
+        channelSortData = preferences.data
     }
 
     private func guideContents(offersLayout: Bool = false) -> some View {
@@ -1490,6 +1500,48 @@ private struct LiveTVGuideChannelRail: ViewModifier {
             .zIndex(offset > 0 ? 1 : 0)
     }
 }
+
+#if os(tvOS)
+private struct LiveTVGuideTVSortMenu: UIViewRepresentable {
+    let selection: LiveTVChannelSort
+    let select: (LiveTVChannelSort) -> Void
+
+    final class Coordinator {
+        var menuSelection: LiveTVChannelSort?
+        var select: ((LiveTVChannelSort) -> Void)?
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> UIButton {
+        var configuration = UIButton.Configuration.glass()
+        configuration.title = String(localized: "Sort By")
+        let button = UIButton(configuration: configuration)
+        button.showsMenuAsPrimaryAction = true
+        // The SwiftUI TV toolbar synthesizes the accessible name from the visible caption.
+        button.accessibilityLabel = String(localized: "Sort Channels")
+        button.accessibilityIdentifier = "liveGuide.sort"
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.select = select
+        // Keep the presented menu and its focus across live guide updates.
+        guard coordinator.menuSelection != selection else { return }
+        coordinator.menuSelection = selection
+
+        let actions = LiveTVChannelSort.allCases.map { order in
+            UIAction(title: String(localized: order.title), state: selection == order ? .on : .off) { [weak coordinator] _ in
+                coordinator?.select?(order)
+            }
+        }
+        button.menu = UIMenu(options: .singleSelection, children: actions)
+    }
+}
+#endif
 
 private struct PickerRow: View {
     @Binding var window: LiveTVGuideWindow

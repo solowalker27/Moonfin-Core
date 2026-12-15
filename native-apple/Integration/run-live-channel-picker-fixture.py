@@ -438,6 +438,7 @@ def main():
     parser.add_argument("--guide-gaps", action="store_true")
     parser.add_argument("--standalone-guide-gap", action="store_true")
     parser.add_argument("--guide-focus", action="store_true")
+    parser.add_argument("--guide-sort", action="store_true")
     parser.add_argument("--guide-now-next-profile", choices=["first", "second"])
     parser.add_argument("--guide-date", action="store_true")
     parser.add_argument("--guide-paging", action="store_true")
@@ -447,7 +448,7 @@ def main():
     with TemporaryDirectory(prefix="moonfin-channel-picker-") as temp:
         folder = Path(temp)
         # A real rolling stream must outlast native Picker accessibility transitions.
-        duration = 600 if args.guide_extra_categories or args.guide_premiere_paging else 180
+        duration = 600 if args.guide_extra_categories or args.guide_premiere_paging or args.guide_sort else 180
         segments = generate_segments(folder, duration=duration)
         with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
             server.provider = args.provider
@@ -458,7 +459,7 @@ def main():
             server.guide_extra_categories = args.guide_extra_categories
             server.guide_gaps = args.guide_gaps or args.standalone_guide_gap
             server.standalone_guide_gap = args.standalone_guide_gap
-            server.guide_focus = args.guide_focus
+            server.guide_focus = args.guide_focus or args.guide_sort
             server.guide_now_next_profile = args.guide_now_next_profile
             server.guide_date = args.guide_date
             server.guide_paging = args.guide_paging or args.guide_favorites_paging
@@ -488,6 +489,11 @@ def main():
                     dict(CHANNELS[0], Name="Later Alpha Channel", ChannelNumber="10.10"),
                     dict(CHANNELS[1], Name="Earlier Beta Channel", ChannelNumber="10.2"),
                 )
+            if args.guide_sort:
+                server.channels = (
+                    dict(CHANNELS[0], Name="Later Alpha Channel"),
+                    dict(CHANNELS[1], Name="Earlier Beta Channel"),
+                )
             if args.guide_favorites_paging:
                 server.favorites = {"guide-007", "guide-103"}
             elif args.guide_paging:
@@ -505,7 +511,7 @@ def main():
             server.end = now + (timedelta(minutes=25) if shortened_window else timedelta(hours=1))
             server.state = dict(lifecycle=[], favoriteChanges=[], invalidRequests=0, recordingWrites=0,
                                 media={"alpha": 0, "beta": 0}, artwork={"alpha": 0, "beta": 0})
-            if args.guide_focus:
+            if server.guide_focus:
                 server.state["focusSchedule"] = dict(
                     start=server.start.isoformat(), end=server.end.isoformat(),
                     upcomingEnd=(server.end + timedelta(hours=1)).isoformat(),

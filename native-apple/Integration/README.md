@@ -971,6 +971,8 @@ For a standalone guide's genuine No Program cell, use `--standalone-guide-gap` a
 
 For Apple TV, run the same fixture and use `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUIDE_TV_URL` with `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUIDE_TV_SEED=1`. Run the hosted `testSeedAppleTVPlayerGuideAccount` followed by the signed UI `testSiriRemoteGuideShowsMovingVideoAndKeepsOneTunerUntilRetune` in the same simulator run. The UI test captures moving pixels before and after the Siri Remote retune and verifies that using Select and Back keeps the original tuner active.
 
+For the Apple TV guide Sort control, add `--guide-sort` and run `testSiriRemoteGuideShowsFullSortCaptionAndSortsWithoutRetuning` after the same hosted seed. Its channel names and numbers produce distinct orders. The test recognizes the full visible Sort caption, drives the native menu with the Siri Remote, confirms the order when reopening the guide, and checks the single authorized retune from Alpha to Beta.
+
 For the Apple TV focus header, run the same Jellyfin fixture with `--guide-focus` and the guide TV URL and seed variables above. Run `testSiriRemoteGuideShowsTheFocusedChannelAndAiringWithoutTuning` to check the visible title, local time, episode and overview separately from the still-playing miniature and tuner lifecycle.
 
 ## Live TV bitrate
