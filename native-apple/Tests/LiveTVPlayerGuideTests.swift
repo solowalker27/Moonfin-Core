@@ -6,6 +6,23 @@ import XCTest
 final class LiveTVPlayerGuideTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 21_600)
 
+    func testGuideProgramCategoriesRequireAnExplicitMatchingProviderFlag() throws {
+        let programs = try JSONDecoder().decode([LiveTVProgram].self, from: Data("""
+            [
+                {"Id":"movie","Name":"Movie","IsMovie":true,"IsSeries":false},
+                {"Id":"series","Name":"Series","IsMovie":false,"IsSeries":true},
+                {"Id":"both","Name":"Both","IsMovie":true,"IsSeries":true},
+                {"Id":"unclassified","Name":"Movie Series Premiere","EpisodeTitle":"Episode","IndexNumber":1},
+                {"Id":"neither","Name":"Neither","IsMovie":false,"IsSeries":false}
+            ]
+            """.utf8))
+
+        XCTAssertEqual(programs.filter(LiveTVGuideFilter.movies.includes).map(\.id), ["movie", "both"])
+        XCTAssertEqual(programs.filter(LiveTVGuideFilter.series.includes).map(\.id), ["series", "both"])
+        XCTAssertEqual(programs.filter(LiveTVGuideFilter.all.includes).map(\.id), programs.map(\.id))
+        XCTAssertEqual(programs.filter(LiveTVGuideFilter.favorites.includes).map(\.id), programs.map(\.id))
+    }
+
     func testAuthenticatedNowAndNextRequestUsesThePlaybackGuideWindow() throws {
         for kind in [ServerKind.jellyfin, .emby] {
             let session = ServerSession(baseURL: URL(string: "https://fixture.test/prefix")!, serverName: "Fixture",

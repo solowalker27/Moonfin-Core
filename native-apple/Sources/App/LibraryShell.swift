@@ -591,10 +591,16 @@ struct MoonfinLibraryShell: View {
                                 if kidsModePolicy.allows(.liveTV), let session, session.kind != .plex {
                                     ToolbarItem {
                                         NavigationLink {
-                                            LiveTVView(session: session) { id, title, runtime, live in
-                                                guard kidsModePolicy.allows(.liveTV) else { return }
+                                            let revision = accounts.activeProfileRevision
+                                            let authorized = {
+                                                accounts.active == session && accounts.activeProfileRevision == revision
+                                                    && kidsModePolicy.allows(.liveTV)
+                                            }
+                                            LiveTVView(session: session, authorizesFilteredChannelWatch: authorized) { id, title, runtime, live in
+                                                guard authorized() else { return }
                                                 play(itemID: id, title: title, runtimeTicks: runtime, isLive: live)
                                             }
+                                            .id(revision)
                                         } label: {
                                             Label("Live TV", systemImage: "tv")
                                         }

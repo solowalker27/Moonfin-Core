@@ -190,7 +190,8 @@ struct HomeLiveTVHub: View {
                 ForEach(LiveTVDestination.allCases) { destination in
                     NavigationLink {
                         if authorized() {
-                            LiveTVDestinationView(destination: destination, client: client) { item, isLive in
+                            LiveTVDestinationView(destination: destination, client: client,
+                                                  authorizesFilteredChannelWatch: authorized) { item, isLive in
                                 if authorized() { play(item, isLive) }
                             }
                         }

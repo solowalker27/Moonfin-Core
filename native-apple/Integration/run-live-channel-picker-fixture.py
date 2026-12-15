@@ -125,7 +125,7 @@ class Fixture(DVR["Fixture"]):
                 ):
                     return self.reject()
                 with self.server.lock:
-                    if self.server.guide_filter and "EnableTotalRecordCount" not in query:
+                    if (self.server.guide_filter or self.server.guide_categories) and "EnableTotalRecordCount" not in query:
                         start = query.get("MinEndDate", [""])[0]
                         end = query.get("MaxStartDate", [""])[0]
                         try:
@@ -173,6 +173,11 @@ class Fixture(DVR["Fixture"]):
             "Overview": "Description for the current program.",
             "ChannelId": channel, "StartDate": self.server.start.isoformat(), "EndDate": self.server.end.isoformat(),
         }
+        if self.server.guide_categories:
+            program["IsMovie"] = channel == "alpha"
+            program["IsSeries"] = False
+            if channel == "beta":
+                program["Name"] = "Beta Movie Marathon"
         if self.server.guide_focus and channel == "beta":
             program.update(Overview="About the current Beta airing.", EpisodeTitle="Evening News",
                            ParentIndexNumber=2, IndexNumber=3, IsSeries=True, TimerId="shown-beta-recording")
@@ -189,6 +194,9 @@ class Fixture(DVR["Fixture"]):
             "StartDate": self.server.end.isoformat(), "EndDate": (self.server.end + timedelta(hours=1)).isoformat(),
             "Overview": "Description for the next program.",
         }
+        if self.server.guide_categories:
+            upcoming.update(IsMovie=False, IsSeries=True,
+                            EndDate=(self.server.end + timedelta(minutes=30)).isoformat())
         if self.server.guide_focus and channel == "beta":
             upcoming.update(Overview="About the next Beta airing.", EpisodeTitle="Night Edition",
                             ParentIndexNumber=2, IndexNumber=4, IsSeries=True)
@@ -354,6 +362,7 @@ def main():
     parser.add_argument("--guide-cancel", action="store_true")
     parser.add_argument("--guide-favorite", action="store_true")
     parser.add_argument("--guide-filter", action="store_true")
+    parser.add_argument("--guide-categories", action="store_true")
     parser.add_argument("--guide-gaps", action="store_true")
     parser.add_argument("--guide-focus", action="store_true")
     args = parser.parse_args()
@@ -365,6 +374,7 @@ def main():
             server.guide_cancel = args.guide_cancel
             server.guide_favorite = args.guide_favorite or args.guide_filter
             server.guide_filter = args.guide_filter
+            server.guide_categories = args.guide_categories
             server.guide_gaps = args.guide_gaps
             server.guide_focus = args.guide_focus
             server.gap_beta_replaced = False
@@ -387,7 +397,7 @@ def main():
             server.airing_changed = False
             server.beta_in_lineup = True
             server.start = now - timedelta(minutes=5)
-            server.end = now + timedelta(hours=1)
+            server.end = now + (timedelta(minutes=25) if server.guide_categories else timedelta(hours=1))
             server.state = dict(lifecycle=[], favoriteChanges=[], invalidRequests=0, recordingWrites=0,
                                 media={"alpha": 0, "beta": 0}, artwork={"alpha": 0, "beta": 0})
             if args.guide_focus:
@@ -397,7 +407,7 @@ def main():
                 )
             if server.guide_favorite:
                 server.state["favoriteReadbackFailures"] = 0
-            if server.guide_filter:
+            if server.guide_filter or server.guide_categories:
                 server.state["guideWindows"] = []
             if args.guide_cancel:
                 server.state["guideCancellation"] = dict(

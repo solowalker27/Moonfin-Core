@@ -877,6 +877,8 @@ For guide favorites, run a fresh Jellyfin fixture and set `TEST_RUNNER_MOONFIN_L
 
 For the mobile guide filters, run a fresh Jellyfin fixture with `--guide-filter` and set `TEST_RUNNER_MOONFIN_LIVE_GUIDE_FILTER_URL` for `LiveTVChannelPickerUITests/testGuideFiltersConfirmedFavoritesAndKeepsThePlayingChannel`. The fixture records exact guide windows and verifies confirmed favorite changes, revoked channels, and an uninterrupted active tuner.
 
+For the mobile guide program categories, run a Jellyfin fixture with `--guide-categories` and set `TEST_RUNNER_MOONFIN_LIVE_GUIDE_CATEGORIES_URL` for `LiveTVChannelPickerUITests/testGuideMoviesAndSeriesKeepFilteredCellsDistinctFromEmptySlots`. This supplies exact movie and series flags and an explicitly non-movie title named Movie Marathon. It records the unchanged guide window and both explicit channel handoffs.
+
 For guide gaps, use a fresh Jellyfin fixture with `TEST_RUNNER_MOONFIN_LIVE_GUIDE_GAP_URL` for `LiveTVChannelPickerUITests/testEmptyGuideCellWatchesOnlyItsExactAuthorizedChannel`. The signed test checks empty schedule cells, an unauthorized or replaced channel, and one ordered switch to the restored channel.
 
 For Apple TV, run the same fixture and use `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUIDE_TV_URL` with `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUIDE_TV_SEED=1`. Run the hosted `testSeedAppleTVPlayerGuideAccount` followed by the signed UI `testSiriRemoteGuideShowsMovingVideoAndKeepsOneTunerUntilRetune` in the same simulator run. The UI test captures moving pixels before and after the Siri Remote retune and verifies that using Select and Back keeps the original tuner active.

@@ -13,12 +13,14 @@ struct LiveTVProgram: Decodable, Identifiable {
     let timerID: String?
     let seriesTimerID: String?
     let channelID: String?
+    let isMovie: Bool?
     let isSeries: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", episodeTitle = "EpisodeTitle", season = "ParentIndexNumber"
         case episode = "IndexNumber", overview = "Overview", startDate = "StartDate", endDate = "EndDate"
-        case timerID = "TimerId", seriesTimerID = "SeriesTimerId", channelID = "ChannelId", isSeries = "IsSeries"
+        case timerID = "TimerId", seriesTimerID = "SeriesTimerId", channelID = "ChannelId"
+        case isMovie = "IsMovie", isSeries = "IsSeries"
     }
 
     var episodeLine: String {
@@ -333,12 +335,15 @@ enum LiveTVDestination: String, CaseIterable, Identifiable {
 struct LiveTVDestinationView: View {
     let destination: LiveTVDestination
     let client: LiveTVClient
+    var authorizesFilteredChannelWatch: (() -> Bool)? = nil
     let play: (LiveTVItem, Bool) -> Void
 
     var body: some View {
         switch destination {
         case .guide:
-            LiveTVGuideView(client: client) { play($0, true) }
+            LiveTVGuideView(client: client, authorizesFilteredChannelWatch: authorizesFilteredChannelWatch) {
+                play($0, true)
+            }
         case .recordings:
             LiveTVSavedRecordingsView(client: client) { play($0, false) }
         case .schedule:
@@ -359,6 +364,7 @@ struct LiveTVDestinationView: View {
 
 struct LiveTVView: View {
     let session: ServerSession
+    var authorizesFilteredChannelWatch: (() -> Bool)? = nil
     let play: (_ id: String, _ title: String, _ runtimeTicks: Int64?, _ isLive: Bool) -> Void
     private var client: LiveTVClient { LiveTVClient(session: session) }
 
@@ -398,7 +404,8 @@ struct LiveTVView: View {
 
     private func link(_ destination: LiveTVDestination) -> some View {
         NavigationLink {
-            LiveTVDestinationView(destination: destination, client: client) { item, isLive in
+            LiveTVDestinationView(destination: destination, client: client,
+                                  authorizesFilteredChannelWatch: authorizesFilteredChannelWatch) { item, isLive in
                 if isLive { tune(item) }
                 else { play(item.id, item.name, item.runtimeTicks, false) }
             }

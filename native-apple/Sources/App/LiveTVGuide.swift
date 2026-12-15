@@ -51,6 +51,20 @@ struct LiveTVGuideCell: Identifiable {
     }
 }
 
+enum LiveTVGuideFilter: Hashable {
+    case all, movies, series, favorites
+
+    var filtersPrograms: Bool { self == .movies || self == .series }
+
+    func includes(_ program: LiveTVProgram) -> Bool {
+        switch self {
+        case .movies: program.isMovie == true
+        case .series: program.isSeries == true
+        case .all, .favorites: true
+        }
+    }
+}
+
 struct LiveTVGuideFocusDetails: Equatable {
     enum Target: Hashable {
         case channel(String)
@@ -287,6 +301,7 @@ struct LiveTVGuideView: View {
     let client: LiveTVClient
     var currentChannelID: String? = nil
     var authorizesChannelWatch: (() -> Bool)? = nil
+    var authorizesFilteredChannelWatch: (() -> Bool)? = nil
     var recordingRevision = 0
     var lineupRevision = 0
     var onRecordingChanged: (() -> Void)? = nil
@@ -302,7 +317,7 @@ struct LiveTVGuideView: View {
     @State private var error: String?
     @State private var guideChannels: [LiveTVItem]?
     @State private var loadedLineupRevision: Int?
-    @State private var favoritesOnly = false
+    @State private var filter = LiveTVGuideFilter.all
     @State private var channelWatch: ChannelWatch?
     @State private var watchError: String?
     @AppStorage(LiveTVChannelSortPreferences.storageKey) private var channelSortData = Data()
@@ -328,11 +343,15 @@ struct LiveTVGuideView: View {
         var refreshIfUnavailable = false
     }
 
-    private var allowsGuideRead: Bool { authorizesChannelWatch?() != false }
+    private var filteredChannelAuthorization: (() -> Bool)? {
+        authorizesChannelWatch ?? authorizesFilteredChannelWatch
+    }
+
+    private var allowsGuideRead: Bool { filteredChannelAuthorization?() != false }
 
     private var visiblePage: Page? {
         guard let page, page.window == window,
-              !favoritesOnly || loadedLineupRevision == lineupRevision else { return nil }
+              filter == .all || loadedLineupRevision == lineupRevision else { return nil }
         return page
     }
 
@@ -353,12 +372,14 @@ struct LiveTVGuideView: View {
             PickerRow(window: $window)
             #if os(iOS)
             if allowsGuideRead {
-                Picker("Channels", selection: $favoritesOnly) {
-                    Text("All").tag(false)
-                    Text("Favorites").tag(true)
+                Picker("Filter", selection: $filter) {
+                    Text("All").tag(LiveTVGuideFilter.all)
+                    Text("Movies").tag(LiveTVGuideFilter.movies)
+                    Text("Series").tag(LiveTVGuideFilter.series)
+                    Text("Favorites").tag(LiveTVGuideFilter.favorites)
                 }
                 .pickerStyle(.segmented)
-                .accessibilityIdentifier("liveGuide.filter")
+                .accessibilityIdentifier(currentChannelID == nil ? "liveGuide.standalone.filter" : "liveGuide.filter")
                 .disabled(channelWatch != nil)
                 .padding(.horizontal)
                 .padding(.bottom, 8)
@@ -408,10 +429,9 @@ struct LiveTVGuideView: View {
             await load(window, refreshChannels: loadedLineupRevision != lineupRevision)
         }
         .task(id: channelWatch) {
-            guard let selection = channelWatch, let authorizesChannelWatch else { return }
+            guard let selection = channelWatch, let authorized = filteredChannelAuthorization else { return }
             defer { channelWatch = nil }
-            let action = LiveTVGuideProgramWatch(channelID: selection.channelID,
-                                                 authorized: authorizesChannelWatch, tune: tune)
+            let action = LiveTVGuideProgramWatch(channelID: selection.channelID, authorized: authorized, tune: tune)
             do {
                 try await action.watchChannel(in: client.channels)
             } catch where Task.isCancelled {
@@ -465,10 +485,13 @@ struct LiveTVGuideView: View {
 
     @ViewBuilder
     private func schedule(_ page: Page) -> some View {
-        let channels = LiveTVChannelLineup.visible(channelSort.ordered(page.channels),
-                                                  query: "", favoritesOnly: favoritesOnly)
+        let ordered = LiveTVChannelLineup.visible(channelSort.ordered(page.channels),
+                                                  query: "", favoritesOnly: filter == .favorites)
+        let channels = filter.filtersPrograms ? ordered.filter { channel in
+            page.cells[channel.id]?.contains { $0.program.map(filter.includes) == true } == true
+        } : ordered
         if channels.isEmpty {
-            ContentUnavailableView(favoritesOnly && !page.channels.isEmpty ? "No Favorite Channels" : "No Live TV Channels",
+            ContentUnavailableView(filter == .favorites && !page.channels.isEmpty ? "No Favorite Channels" : "No Live TV Channels",
                                    systemImage: "tv")
         } else {
             ScrollView([.horizontal, .vertical]) {
@@ -482,6 +505,7 @@ struct LiveTVGuideView: View {
                 .padding(.horizontal)
                 .padding(.bottom)
             }
+            .accessibilityIdentifier(currentChannelID == nil ? "liveGuide.standalone.schedule" : "liveGuide.schedule")
         }
     }
 
@@ -504,7 +528,8 @@ struct LiveTVGuideView: View {
     private func channelRow(_ channel: LiveTVItem, cells: [LiveTVGuideCell]) -> some View {
         HStack(spacing: 0) {
             Button {
-                if favoritesOnly, authorizesChannelWatch != nil {
+                if (filter == .favorites && authorizesChannelWatch != nil)
+                    || (filter.filtersPrograms && filteredChannelAuthorization != nil) {
                     channelWatch = ChannelWatch(channelID: channel.id, refreshIfUnavailable: true)
                 } else {
                     tune(channel)
@@ -530,7 +555,7 @@ struct LiveTVGuideView: View {
             ForEach(cells) { cell in
                 let width = CGFloat(cell.end.timeIntervalSince(cell.start) / LiveTVGuideWindow.interval) * columnWidth
                 Group {
-                    if let program = cell.program {
+                    if let program = cell.program, filter.includes(program) {
                         NavigationLink {
                             LiveTVProgramView(client: client, program: program, tune: { tune(channel) },
                                               requiresFreshSchedule: currentChannelID != nil,
@@ -554,7 +579,7 @@ struct LiveTVGuideView: View {
                         .accessibilityValue(Text(cell.start..<cell.end, format: Date.IntervalFormatStyle(date: .omitted, time: .shortened)))
                         .background(.fill.secondary)
                     } else {
-                        gapCell(cell, channel: channel, width: width)
+                        placeholderCell(cell, channel: channel, width: width)
                             .background(.fill.quaternary)
                     }
                 }
@@ -570,12 +595,18 @@ struct LiveTVGuideView: View {
     }
 
     @ViewBuilder
-    private func gapCell(_ cell: LiveTVGuideCell, channel: LiveTVItem, width: CGFloat) -> some View {
+    private func placeholderCell(_ cell: LiveTVGuideCell, channel: LiveTVItem, width: CGFloat) -> some View {
+        let filteredProgram = cell.program
         let label = Color.clear.overlay(alignment: .leading) {
-            if width > 58 { Text("No Program").font(.caption).foregroundStyle(.secondary).padding(5) }
+            if filteredProgram == nil, width > 58 {
+                Text("No Program").font(.caption).foregroundStyle(.secondary).padding(5)
+            }
         }
-        if authorizesChannelWatch != nil, !channel.id.isEmpty {
-            Button { channelWatch = ChannelWatch(channelID: channel.id) } label: {
+        let authorized = filteredProgram == nil ? authorizesChannelWatch : filteredChannelAuthorization
+        if authorized != nil, !channel.id.isEmpty {
+            Button {
+                channelWatch = ChannelWatch(channelID: channel.id, refreshIfUnavailable: filteredProgram != nil)
+            } label: {
                 label.contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
@@ -584,9 +615,12 @@ struct LiveTVGuideView: View {
             #endif
             .disabled(channelWatch != nil)
             .accessibilityLabel(Text(channel.label))
-            .accessibilityValue(Text("No Program"))
+            .accessibilityValue(filteredProgram == nil
+                                ? Text("No Program")
+                                : Text(cell.start..<cell.end, format: Date.IntervalFormatStyle(date: .omitted, time: .shortened)))
             .accessibilityHint("Watch Channel Live")
-            .accessibilityIdentifier("liveGuide.gap.\(channel.id).\(cell.start.timeIntervalSince1970)")
+            .accessibilityIdentifier(filteredProgram.map { "liveGuide.filtered.\(channel.id).\($0.id)" }
+                                     ?? "liveGuide.gap.\(channel.id).\(cell.start.timeIntervalSince1970)")
         } else {
             label
         }
