@@ -13,6 +13,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
     var videoFit = PlaybackVideoFit.fit
     var scrubPreviewImage: CGImage?
     var onInteraction: ((PlaybackSurfaceInteraction) -> Void)?
+    var onDisplayReadiness: ((Bool) -> Void)?
 
     static func isEligible(isAudio: Bool, synchronized: Bool) -> Bool {
         !isAudio && !synchronized
@@ -24,6 +25,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
         controller.allowsPictureInPicturePlayback = true
         controller.speeds = []
         controller.canStartPictureInPictureAutomaticallyFromInline = false
+        coordinator?.onDisplayReadiness = onDisplayReadiness
         coordinator?.observeDisplayReadiness(of: controller, fit: videoFit)
         coordinator?.onInteraction = onInteraction
         if onInteraction != nil { coordinator?.observeInteraction(in: controller.view) }
@@ -38,6 +40,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
         context.coordinator.fit = videoFit
         context.coordinator.onInteraction = onInteraction
+        context.coordinator.onDisplayReadiness = onDisplayReadiness
         updateController(controller)
         context.coordinator.updateScrubPreview(scrubPreviewImage, in: controller)
     }
@@ -64,6 +67,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
     final class Coordinator: NSObject, AVPlayerViewControllerDelegate, UIGestureRecognizerDelegate {
         var fit: PlaybackVideoFit = .fit
         var onInteraction: ((PlaybackSurfaceInteraction) -> Void)?
+        var onDisplayReadiness: ((Bool) -> Void)?
         private var displayReadiness: NSKeyValueObservation?
         private var tapStartedOnControl = false
         private var scrubPreviewHost: UIHostingController<VideoTimelineFullStoryboardCover>?
@@ -151,12 +155,15 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
 
         func observeDisplayReadiness(of controller: AVPlayerViewController, fit: PlaybackVideoFit) {
             self.fit = fit
-            displayReadiness = controller.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] controller, change in
-                guard change.newValue == true else { return }
+            displayReadiness = controller.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] controller, _ in
                 Task { @MainActor [weak self, weak controller] in
                     guard let self, let controller else { return }
-                    // AVKit can ignore a gravity change before its first item has a visible frame.
-                    NativePictureInPictureSurface.apply(self.fit, to: controller)
+                    let ready = controller.isReadyForDisplay
+                    self.onDisplayReadiness?(ready)
+                    if ready {
+                        // AVKit can ignore a gravity change before its first item has a visible frame.
+                        NativePictureInPictureSurface.apply(self.fit, to: controller)
+                    }
                 }
             }
         }

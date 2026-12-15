@@ -32,7 +32,7 @@ final class PlaybackSkipPreferencesUITests: XCTestCase {
         tap(back)
         XCTAssertEqual(seconds(in: elapsed), initial + 2)
         tap(app.buttons["Jump to Position"])
-        XCTAssertTrue(app.buttons["playback-close"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.playerCloseControl.waitForExistence(timeout: 8))
     }
 
     @MainActor

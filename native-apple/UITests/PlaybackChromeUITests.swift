@@ -3,7 +3,7 @@ import XCTest
 
 @MainActor
 final class PlaybackChromeUITests: XCTestCase {
-    private let actionIDs = ["playback.information.open", "playback.speed", "playback.videoFit", "playback-close"]
+    private let actionIDs = ["playback.information.open", "playback.speed", "playback.videoFit"]
 
     // Flutter hides the playing video controls after idle and toggles them
     // from the picture. Exercise the normal Featured -> Details -> Play path.
@@ -12,10 +12,10 @@ final class PlaybackChromeUITests: XCTestCase {
         let app = openVideo()
         let actions = app.buttons.matching(NSPredicate(format: "identifier IN %@", actionIDs))
         let nativePause = app.buttons["Pause"].firstMatch
-        tapVideo(in: app)
+        if !nativePause.exists { tapVideo(in: app) }
         XCTAssertTrue(nativePause.waitForExistence(timeout: 4), app.debugDescription)
         XCTAssertEqual(actions.count, actionIDs.count, app.debugDescription)
-        let close = app.buttons["playback-close"].frame
+        let close = app.playerCloseControl.frame
         XCTAssertFalse(close.isEmpty)
         XCTAssertTrue(app.showsPlaybackControl(in: close))
 
@@ -34,20 +34,23 @@ final class PlaybackChromeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 5), app.debugDescription)
     }
 
-    func testPausingNativeVideoKeepsTheMoonfinCloseActionAvailable() {
+    func testPausingNativeVideoKeepsTheCloseActionAvailable() async throws {
         continueAfterFailure = false
         let app = openVideo()
         XCTAssertFalse(app.sliders["playback.videoTimeline.slider"].exists)
-        app.typeKey(" ", modifierFlags: [])
-        let nativePlay = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "Play", "detail.play")).firstMatch
-        tapVideo(in: app)
-        XCTAssertTrue(nativePlay.waitForExistence(timeout: 4), app.debugDescription)
-        let close = app.buttons["playback-close"].frame
-        XCTAssertFalse(close.isEmpty)
-        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !app.showsPlaybackControl(in: close) }, object: nil)
-        hidden.isInverted = true
-        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 6), .completed)
-        tapClose(in: app, frame: close)
+        let transport = app.buttons.matching(NSPredicate(format: "identifier == %@", "Play/Pause"))
+        let pause = transport.matching(NSPredicate(format: "label == %@", "Pause")).firstMatch
+        let play = transport.matching(NSPredicate(format: "label == %@", "Play")).firstMatch
+        if !pause.exists { tapVideo(in: app) }
+        tapNativeTransport(pause, until: play, in: app)
+        XCTAssertTrue(play.isHittable, app.debugDescription)
+        try await Task.sleep(for: .seconds(6))
+        XCTAssertTrue(play.isHittable, app.debugDescription)
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.isHittable, app.debugDescription)
+        let frame = close.frame
+        XCTAssertTrue(app.showsPlaybackControl(in: frame))
+        tapClose(in: app, frame: frame)
         XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 5), app.debugDescription)
     }
 
@@ -231,6 +234,19 @@ final class PlaybackChromeUITests: XCTestCase {
 }
 
 extension XCUIApplication {
+    var playerCloseControl: XCUIElement {
+        if UIDevice.current.userInterfaceIdiom == .pad { return buttons["playback-close"] }
+        return buttons.matching(NSPredicate(format: "identifier IN %@", ["playback-close", "Close Button"])).firstMatch
+    }
+
+    func revealPlayerCloseControl() -> XCUIElement {
+        let close = playerCloseControl
+        if !close.exists {
+            coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60)).tap()
+        }
+        return close
+    }
+
     func showsPlaybackControl(in frame: CGRect) -> Bool {
         guard let pixels = screenshot().image.cgImage else { return false }
         return showsPlaybackControl(in: frame, screenshot: pixels)

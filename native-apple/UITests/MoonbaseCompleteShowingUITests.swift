@@ -66,7 +66,7 @@ final class MoonbaseCompleteShowingUITests: XCTestCase {
         XCTAssertEqual(beforeClose.stopped, 0)
         XCTAssertGreaterThan(beforeClose.mediaReads, 0)
 
-        tap(app.buttons["playback-close"])
+        tap(app.playerCloseControl)
         var final = try await state(url)
         for _ in 0..<50 where final.tunersClosed == 0 {
             try await Task.sleep(for: .milliseconds(100))

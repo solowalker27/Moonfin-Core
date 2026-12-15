@@ -27,7 +27,7 @@ final class RemoteSubtitleDownloadUITests: XCTestCase {
         if environment["MOONFIN_REMOTE_SUBTITLE_FIXTURE_PROVIDER"] != "emby" {
             XCTAssertEqual(state.edlSources, ["99999999999999999999999999999999"])
         }
-        tap(app.buttons["playback-close"])
+        tap(app.playerCloseControl)
     }
 
     @MainActor
@@ -71,7 +71,7 @@ final class RemoteSubtitleDownloadUITests: XCTestCase {
                       || app.staticTexts["playback.primarySubtitleDelay.timeline"].exists)
         XCTAssertTrue(caption.exists)
         tap(app.buttons["playback.primarySubtitleDelay.done"])
-        XCTAssertTrue(app.buttons["playback-close"].exists)
+        XCTAssertTrue(app.playerCloseControl.exists)
         let state = try await fixtureState(address)
         XCTAssertEqual(state.sessions, 1)
     }

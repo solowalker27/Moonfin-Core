@@ -12,7 +12,7 @@ final class PlaybackVideoFitUITests: XCTestCase {
         tap(app.buttons["detail.play"])
 
         let menu = app.buttons["playback.videoFit"]
-        let close = app.buttons["playback-close"]
+        let close = app.playerCloseControl
         XCTAssertTrue(menu.waitForExistence(timeout: 8))
         app.typeKey(" ", modifierFlags: [])
         choose("Fit", from: menu, app: app)

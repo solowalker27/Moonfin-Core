@@ -50,7 +50,7 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(codec.value as? String, "H.264")
         XCTAssertEqual(resolution.value as? String, "960 × 540")
         app.buttons["Done"].tap()
-        XCTAssertTrue(app.buttons["playback-close"].exists)
+        XCTAssertTrue(app.playerCloseControl.exists)
     }
 }
 #endif

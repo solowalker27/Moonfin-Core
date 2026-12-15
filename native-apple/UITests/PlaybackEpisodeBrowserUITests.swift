@@ -62,7 +62,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertTrue(app.buttons["playback.queue.item.episode-next"].waitForExistence(timeout: 8))
         tap(app.navigationBars["Playback Queue"].buttons["Done"])
 
-        tap(openEpisodes)
+        openEpisodesSheet(in: app)
         let planDenied = app.buttons["playback.episodes.item.episode-plan-denied"]
         tap(planDenied)
         XCTAssertTrue(app.staticTexts["Playback Unavailable"].waitForExistence(timeout: 10), app.debugDescription)
@@ -91,7 +91,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let afterPick = try await receipt(at: address) { $0.transport.last == "start/episode-mid" }
         XCTAssertEqual(afterPick.transport, initial.transport + ["stop/episode-current", "negotiate/episode-mid", "start/episode-mid"])
         XCTAssertEqual(Double(afterPick.events.last(where: { $0.event == "start" })?.ticks ?? -1), 0, accuracy: 1_000_000)
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
     }
 
     func testEmbyOffersTheNativeIntroButtonAndSeeksToItsAuthorizedChapter() async throws {
@@ -101,7 +101,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertTrue(intro.waitForExistence(timeout: 8), app.debugDescription)
         intro.tap()
         XCTAssertTrue(intro.waitForNonExistence(timeout: 8))
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
         let reports = try await receipt(at: address) { $0.transport.last == "stop/episode-current" }
         let position = try XCTUnwrap(reports.events.last(where: { $0.event == "stop" })?.ticks)
         XCTAssertGreaterThanOrEqual(position, 80_000_000)
@@ -133,7 +133,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", secondTitle), object: queue)
         XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 15), .completed, app.debugDescription)
         XCTAssertTrue(app.buttons["playback.speed"].waitForExistence(timeout: 12), app.debugDescription)
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
         XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8))
     }
 
@@ -184,7 +184,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertTrue(manualNext.label.contains(successor))
         XCTAssertFalse(app.staticTexts["playback.next-up.episode-number"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch.exists)
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
 
         openAutomationSettings(in: app)
         openAccountSwitch(in: app)
@@ -195,7 +195,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         expectValue(successor, on: app.buttons["playback.queue"])
         XCTAssertFalse(manualNext.exists)
         XCTAssertTrue(app.buttons["playback.speed"].waitForExistence(timeout: 10), app.debugDescription)
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
     }
 
     private func selectSavedFixtureProfile(_ name: String, in app: XCUIApplication) {
@@ -246,7 +246,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         tap(app.buttons["catalog.library.\(library)"].firstMatch)
         tap(app.buttons["catalog.item.\(series)"].firstMatch)
         tap(app.buttons["detail.play-container"])
-        XCTAssertTrue(app.buttons["playback-close"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.descendants(matching: .any)["playback-screen"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
     }
 
     func testCarriesExplicitAudioAndFullCaptionsToNewAuthorizedStreamIDs() async throws {
@@ -283,7 +283,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let delivered = try await receipt(at: address)
         XCTAssertEqual(delivered.events.filter { $0.event == "caption" }.map(\.item),
                        ["episode-current/12", "episode-picked/32"])
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
     }
 
     func testStockPlexEpisodePickerCarriesTheExplicitAudioToTheReorderedDirectFile() async throws {
@@ -304,12 +304,12 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
 
     func testStockPlexPortraitEpisodeToolbarKeepsAirPlayAndSpeedSeparate() async throws {
         XCUIDevice.shared.orientation = .portrait
-        let app = try await openStockPlexToolbarEpisode()
+        let app = try await openStockPlexToolbarEpisode(showsTimeline: true)
         try await verifyStockPlexToolbarFrames(in: app, landscape: false)
     }
 
     func testStockPlexLandscapeEpisodeToolbarKeepsAirPlayAndSpeedSeparate() async throws {
-        let app = try await openStockPlexToolbarEpisode()
+        let app = try await openStockPlexToolbarEpisode(showsTimeline: true)
         defer { XCUIDevice.shared.orientation = .portrait }
         XCUIDevice.shared.orientation = .landscapeLeft
         try await verifyStockPlexToolbarFrames(in: app, landscape: true)
@@ -318,7 +318,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
     func testStockPlexEpisodeAirPlayTapDoesNotOpenSpeed() async throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
-        let app = try await openStockPlexToolbarEpisode()
+        let app = try await openStockPlexToolbarEpisode(showsTimeline: true)
         let route = app.descendants(matching: .any)["playback.airPlay"].firstMatch
         let nativeButton = route.buttons["AirPlay"].firstMatch
         let speed = app.buttons["playback.speed"]
@@ -334,7 +334,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
     func testStockPlexEpisodeSpeedAndOneTapPlayerChrome() async throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
-        let app = try await openStockPlexToolbarEpisode()
+        let app = try await openStockPlexToolbarEpisode(showsTimeline: true)
         let route = app.descendants(matching: .any)["playback.airPlay"].firstMatch
         let speed = app.buttons["playback.speed"]
         let close = app.buttons["playback-close"]
@@ -369,6 +369,127 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         }
     }
 
+    func testStockPlexPlaybackOffersOneAirPlayAndCloseWithNativeTransport() async throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = try await openStockPlexToolbarEpisode()
+        try await revealSystemVideoControls(in: app)
+        assertOnlySystemVideoActions(in: app)
+        XCTAssertTrue(app.buttons["playback.speed"].isHittable)
+        XCTAssertTrue(app.buttons["playback.queue"].isHittable)
+        let route = app.buttons["AirPlay"].firstMatch
+        XCTAssertTrue(route.isHittable)
+        captureStockToolbar("Native transport and video toolbar actions")
+        route.tap()
+        XCTAssertFalse(app.buttons["1.5×"].firstMatch.exists)
+    }
+
+    func testStockPlexSystemCloseReturnsToOriginalDetails() async throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = try await openStockPlexToolbarEpisode()
+        try await revealSystemVideoControls(in: app)
+        try await verifyOneTapSystemVideoActionsAfterIdle(in: app)
+        captureStockToolbar("Before Apple Close tap")
+        app.buttons["Close Button"].firstMatch.tap()
+        captureStockToolbar("After Apple Close tap")
+        try await expectToolbar("Apple Close should return to the original episode details.") {
+            app.buttons["detail.play"].isHittable
+        }
+    }
+
+    func testJellyfinSystemCloseReportsOneStopForTheCurrentEpisode() async throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let address = try fixture("MOONFIN_EPISODE_TRACK_CARRY_FIXTURE_URL")
+        let app = openPlayer(at: address, provider: "Jellyfin")
+        try await revealSystemVideoControls(in: app)
+        let started = try await receipt(at: address) { $0.transport.contains("start/episode-current") }
+        XCTAssertEqual(started.transport, ["negotiate/episode-current", "start/episode-current"])
+        try await verifyOneTapSystemVideoActionsAfterIdle(in: app)
+        captureStockToolbar("Before Apple Close on Jellyfin")
+        app.buttons["Close Button"].firstMatch.tap()
+        captureStockToolbar("After Apple Close on Jellyfin")
+        let stopped = try await receipt(at: address) { $0.transport.contains("stop/episode-current") }
+        XCTAssertEqual(stopped.transport, ["negotiate/episode-current", "start/episode-current", "stop/episode-current"])
+        try await expectToolbar("Apple Close should return to the original Jellyfin episode details.") {
+            app.buttons["detail.play-container"].isHittable
+        }
+    }
+
+    func testStockPlexCappedHLSKeepsOneSystemRouteAndClose() async throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let endpoint = try fixture("MOONFIN_STOCK_PLEX_TIMELINE_URL")
+        let inspector = try fixture("MOONFIN_STOCK_PLEX_TIMELINE_INSPECTOR")
+        struct StockTitle: Decodable { let item: String }
+        let (data, response) = try await URLSession.shared.data(from: inspector.appending(path: "fixture/title"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let title = try JSONDecoder().decode(StockTitle.self, from: data)
+        let app = XCUIApplication()
+        app.launchArguments += ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                                "-alwaysAuthenticateSavedProfiles", "NO", "-mergeOpenServerLibraries", "NO",
+                                "-preferredStartupAccount", "plex|\(endpoint.absoluteString)|plex-stock-timeline",
+                                "-maximumBitrate", "8000000", "-resumePlayback", "YES"]
+        app.launch()
+        selectAutomationTab("Home", in: app)
+        tap(app.buttons["catalog.item.\(title.item)"].firstMatch)
+        let play = app.buttons["detail.play"]
+        for _ in 0..<6 where !play.isHittable { app.swipeDown() }
+        tap(play)
+
+        try await revealSystemVideoControls(in: app)
+        assertOnlySystemVideoActions(in: app)
+        tap(app.buttons["playback.information.open"])
+        let method = app.descendants(matching: .any)["playback.information.method"].firstMatch
+        XCTAssertTrue(method.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(method.value as? String, "Transcoding")
+        tap(app.buttons["Done"].firstMatch)
+        try await verifyOneTapSystemVideoActionsAfterIdle(in: app)
+        app.buttons["Close Button"].firstMatch.tap()
+        try await expectToolbar("Apple Close should return from capped Plex to the original Details.") { play.isHittable }
+    }
+
+    private func assertOnlySystemVideoActions(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let routes = app.buttons.matching(NSPredicate(format: "identifier == %@", "AirPlay"))
+            .allElementsBoundByIndex.filter(\.isHittable)
+        let closes = [app.buttons["Close Button"].firstMatch, app.buttons["playback-close"]]
+            .filter { $0.exists && $0.isHittable }
+        XCTAssertEqual(routes.count, 1, "AirPlay action frames: \(routes.map(\.frame))", file: file, line: line)
+        XCTAssertEqual(closes.count, 1, "Close action frames: \(closes.map(\.frame))", file: file, line: line)
+    }
+
+    private func verifyOneTapSystemVideoActionsAfterIdle(in app: XCUIApplication) async throws {
+        let nativePause = app.buttons["Pause"].firstMatch
+        let nativeClose = app.buttons["Close Button"].firstMatch
+        let appClose = app.buttons["playback-close"]
+        let appRoute = app.descendants(matching: .any)["playback.airPlay"].firstMatch
+        try await expectToolbar("AVKit transport should hide while the video plays.", timeout: 9) {
+            !nativePause.exists && !nativeClose.exists
+        }
+        captureStockToolbar("Native video actions after idle")
+        XCTAssertFalse(appClose.exists || appRoute.exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60)).tap()
+        try await expectToolbar("One tap should reveal AVKit transport.") {
+            XCTAssertFalse(appClose.exists || appRoute.exists, "A picture tap exposed a second action during AVKit's transition.")
+            return nativePause.exists && nativeClose.exists
+        }
+        assertOnlySystemVideoActions(in: app)
+    }
+
+    private func revealSystemVideoControls(in app: XCUIApplication) async throws {
+        let systemClose = app.buttons["Close Button"].firstMatch
+        let nativePause = app.buttons["Pause"].firstMatch
+        try await expectToolbar("The player should be ready before revealing native controls.") {
+            app.buttons["playback.information.open"].isHittable
+        }
+        if !nativePause.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60)).tap()
+        }
+        try await expectToolbar("Standard Close and Pause should be visible in AVKit.") {
+            systemClose.isHittable && nativePause.isHittable
+        }
+    }
+
     private func verifyStockPlexToolbarFrames(in app: XCUIApplication, landscape: Bool) async throws {
         let window = app.windows.firstMatch
         try await expectToolbar("The playback window should use the requested orientation.") {
@@ -378,11 +499,14 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let route = app.descendants(matching: .any)["playback.airPlay"].firstMatch
         let speed = app.buttons["playback.speed"]
         let close = app.buttons["playback-close"]
+        let timeline = app.sliders["playback.videoTimeline.slider"]
         let controls = [app.buttons["playback.episodes.open"], app.buttons["playback.audioTracks"],
                         app.buttons["playback.externalSubtitles"], app.buttons["playback.information.open"], route,
                         app.buttons["playback.queue"], speed, app.buttons["playback.videoFit"], close]
         if !close.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60)).tap() }
-        try await expectToolbar("All nine episode actions should be present in the player.") { controls.allSatisfy(\.exists) }
+        try await expectToolbar("The optional timeline and all nine app actions should be present.") {
+            timeline.exists && controls.allSatisfy(\.exists)
+        }
         let frame = window.frame
         let pairs = controls.map { ($0.identifier, $0.frame) }
         print("Stock episode toolbar in \(frame) with frames \(pairs).")
@@ -414,7 +538,10 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertTrue(condition(), message)
     }
 
-    private func openStockPlexToolbarEpisode() async throws -> XCUIApplication {
+    private func openStockPlexToolbarEpisode(showsTimeline: Bool = false) async throws -> XCUIApplication {
+        if showsTimeline, ProcessInfo.processInfo.environment["MOONFIN_STOCK_PLEX_EPISODE_TOOLBAR_TIMELINE"] != "YES" {
+            throw XCTSkip("Seed the disposable stock profile with its application-owned timeline.")
+        }
         let address = try fixture("MOONFIN_STOCK_PLEX_EPISODE_EMBEDDED_CARRY_URL")
         let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
@@ -547,7 +674,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             XCTAssertFalse(current.events.contains { $0.event == "caption" })
         }
         XCTAssertFalse(current.events.contains { $0.event == "preference-write" })
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
     }
 
     private struct StockPlexEpisodeAudio: Decodable {
@@ -610,7 +737,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         expectValue("English", on: audio)
         expectValue("Off", on: subtitle)
         XCTAssertEqual(changed.events.filter { $0.event == "caption" }.map(\.item), ["episode-picked/32"])
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
     }
 
     func testZeroTimeoutHoldsTheEditedEndUntilPlayNextAndWaitsForTheOldStop() async throws {
@@ -642,7 +769,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(changed.transport, ending.transport + ["stop/\(first)", "negotiate/\(next)", "start/\(next)"])
         XCTAssertEqual(changed.events.last { $0.event == "start" }?.ticks, 0)
         expectValue("A Later Tide", on: app.buttons["playback.queue"])
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
         XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8))
     }
 
@@ -658,7 +785,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertTrue(play.waitForNonExistence(timeout: 8))
         let dismissed = try await receipt(at: address)
         XCTAssertEqual(dismissed.transport, ended.transport)
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
         XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8))
         let closed = try await receipt(at: address)
         XCTAssertEqual(closed.transport, ended.transport)
@@ -692,7 +819,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(changed.transport, ending.transport + ["stop/\(first)", "negotiate/\(next)", "start/\(next)"])
         XCTAssertEqual(changed.events.last { $0.event == "start" }?.ticks, 0)
         expectValue("A Later Tide", on: app.buttons["playback.queue"])
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
     }
 
     func testCustomTimeoutWithAutoplayOffReturnsToTheTitleWithoutAnotherRequest() async throws {
@@ -701,7 +828,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: false, nextUpTimeout: 5_000)
         XCTAssertTrue(app.buttons["playback.next-up.play"].waitForExistence(timeout: 14), app.debugDescription)
         XCTAssertTrue(nextUpCountdown(in: app, autoplay: false).waitForExistence(timeout: 4), app.debugDescription)
-        XCTAssertTrue(app.buttons["playback-close"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8))
         XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8), app.debugDescription)
 
         let ended = try await receipt(at: address) { $0.transport.last == "stop/\(first)" }
@@ -723,7 +850,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let ended = try await receipt(at: address) { $0.transport.last == "stop/\(first)" }
         XCTAssertEqual(ended.transport, ["negotiate/\(first)", "start/\(first)", "stop/\(first)"])
         XCTAssertEqual(ended.events.last { $0.event == "stop" }?.ticks, 1_200_000_000)
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
     }
 
     // next_up_overlay.dart starts the timeout when the prompt appears. A seek
@@ -774,7 +901,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let changed = try await receipt(at: address) { $0.transport.last == "start/\(next)" }
         XCTAssertEqual(changed.transport, preview.transport + ["stop/\(first)", "negotiate/\(next)", "start/\(next)"])
         XCTAssertEqual(changed.events.last { $0.event == "start" }?.ticks, 0)
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
     }
 
     func testPreviewCountdownWithAutoplayOffCompletesThePausedEpisodeAndCloses() async throws {
@@ -785,7 +912,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try await setTransportPaused(true, in: app, at: address)
         jumpToPreviewChapter(1, in: app)
         XCTAssertTrue(nextUpCountdown(in: app, autoplay: false).waitForExistence(timeout: 4))
-        XCTAssertTrue(app.buttons["playback-close"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8))
         XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8))
         let ended = try await receipt(at: address) { $0.transport.last == "stop/\(first)" }
         XCTAssertEqual(ended.transport, ["negotiate/\(first)", "start/\(first)", "stop/\(first)"])
@@ -821,7 +948,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try await releaseNextUpStop(at: address)
         let changed = try await receipt(at: address) { $0.transport.last == "start/\(next)" }
         XCTAssertEqual(changed.transport, beforeRelease.transport + ["stop/\(first)", "negotiate/\(next)", "start/\(next)"])
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
     }
 
     func testPreviewCountdownDoesNotOpenASuccessorAfterTheServerRejectsStop() async throws {
@@ -844,7 +971,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let ended = try await receipt(at: address)
         XCTAssertEqual(ended.transport, rejected.transport)
         XCTAssertFalse(timer.exists)
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
     }
 
     private func nextUpCountdown(in app: XCUIApplication, autoplay: Bool = true) -> XCUIElement {
@@ -890,7 +1017,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try await releaseNextUpStop(at: address)
         let changed = try await receipt(at: address) { $0.transport.last == "start/\(next)" }
         XCTAssertEqual(changed.transport, stopped.transport + ["stop/\(first)", "negotiate/\(next)", "start/\(next)"])
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
     }
 
     func testMinimalNextUpUsesTheLastHalfSecondOnAnUneditedSource() async throws {
@@ -913,7 +1040,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertFalse(play.exists)
         let preview = try await receipt(at: address)
         XCTAssertEqual(preview.transport, ["negotiate/\(first)", "start/\(first)"])
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
     }
 
     func testDisabledNextUpAutoplaysAfterNaturalEndWithoutShowingACard() async throws {
@@ -934,7 +1061,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let changed = try await receipt(at: address) { $0.transport.last == "start/\(next)" }
         XCTAssertFalse(play.exists)
         XCTAssertEqual(changed.transport, stopped.transport + ["stop/\(first)", "negotiate/\(next)", "start/\(next)"])
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
     }
 
     func testDisabledNextUpWithAutoplayOffReturnsToTheTitleAtNaturalEnd() async throws {
@@ -945,7 +1072,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         jumpToPreviewChapter(2, in: app)
         XCTAssertFalse(app.buttons["playback.next-up.play"].exists)
         try await setTransportPaused(false, in: app, at: address)
-        XCTAssertTrue(app.buttons["playback-close"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8))
         XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8))
         let ended = try await receipt(at: address) { $0.transport.last == "stop/\(first)" }
         XCTAssertEqual(ended.transport, ["negotiate/\(first)", "start/\(first)", "stop/\(first)"])
@@ -978,7 +1105,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(completed.events.first(where: { $0.event == "stop" })?.ticks, 1_200_000_000)
         XCTAssertTrue(done.waitForExistence(timeout: 8), "The Upcoming card retains the completed frame until Done.")
         tap(done)
-        XCTAssertTrue(app.buttons["playback-close"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8))
         let closed = try await receipt(at: address)
         XCTAssertEqual(closed.transport, ["negotiate/\(first)", "start/\(first)", "stop/\(first)"])
         XCTAssertFalse(closed.events.contains { $0.event.hasPrefix("unexpected-upcoming") })
@@ -1014,7 +1141,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         _ = try await receipt(at: address) { $0.events.contains { $0.event == "reminder-read" } }
         XCTAssertFalse(app.buttons["playback.upcoming-air-date.reminder"].exists)
         tap(app.buttons["playback.upcoming-air-date.dismiss"])
-        XCTAssertTrue(app.buttons["playback-close"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8))
         var release = URLRequest(url: address.appending(path: "player-upcoming-fixture/release-reminders"))
         release.httpMethod = "POST"
         release.setValue("release-upcoming-reminders", forHTTPHeaderField: "X-Moonfin-Fixture")
@@ -1064,7 +1191,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["playback.upcoming-air-date"].firstMatch.exists)
         let state = try await receipt(at: address)
         XCTAssertFalse(state.events.contains { $0.event.contains("upcoming-") })
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
     }
 
     func testDisabledNextUpPreventsAnyUpcomingMetadataRead() async throws {
@@ -1073,7 +1200,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try await setTransportPaused(true, in: app, at: address)
         jumpToPreviewChapter(1, in: app)
         try await setTransportPaused(false, in: app, at: address)
-        XCTAssertTrue(app.buttons["playback-close"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8))
         let state = try await receipt(at: address)
         XCTAssertFalse(state.events.contains { $0.event.contains("upcoming-") })
     }
@@ -1082,8 +1209,8 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let address = try fixture("MOONFIN_PLAYER_UPCOMING_HELD_FIXTURE_URL")
         let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: false, nextUpDisplay: "minimal")
         _ = try await receipt(at: address) { $0.events.contains { $0.event == "upcoming-calendar" } }
-        tap(app.buttons["playback-close"])
-        XCTAssertTrue(app.buttons["playback-close"].waitForNonExistence(timeout: 8))
+        tap(app.revealPlayerCloseControl())
+        XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8))
         try await releaseUpcomingCalendar(at: address)
         XCTAssertFalse(app.descendants(matching: .any)["playback.upcoming-air-date"].firstMatch.exists)
         XCTAssertTrue(app.buttons["detail.play-container"].exists)
@@ -1107,7 +1234,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertFalse(countdown.exists)
         try await setUpcomingKeyboardPaused(false, in: app, at: address)
         XCTAssertTrue(countdown.waitForExistence(timeout: 5), "The close timer starts after the original source ends.")
-        XCTAssertTrue(app.buttons["playback-close"].waitForNonExistence(timeout: 12))
+        XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 12))
         let stopped = try await receipt(at: address)
         XCTAssertEqual(stopped.transport, ["negotiate/\(first)", "start/\(first)", "stop/\(first)"])
         XCTAssertEqual(stopped.events.first(where: { $0.event == "stop" })?.ticks, 1_200_000_000)
@@ -1131,7 +1258,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let state = try await receipt(at: address)
         XCTAssertEqual(state.events.filter { $0.event == "upcoming-calendar" }.count, 1)
         XCTAssertFalse(state.events.contains { $0.event.hasPrefix("unexpected-upcoming") })
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
     }
 
     func testUpcomingAirDateUsesTheAuthorizedParentTMDbWhenSonarrHasNoAiring() async throws {
@@ -1147,7 +1274,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let open = try await receipt(at: address)
         XCTAssertEqual(open.events.filter { $0.event.hasPrefix("upcoming-") }.map { "\($0.event)/\($0.item)" },
                        ["upcoming-parent/gallery-first", "upcoming-calendar/sonarr", "upcoming-tmdb/734"])
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
         let stopped = try await receipt(at: address) { $0.events.contains { $0.event == "stop" } }
         XCTAssertEqual(stopped.transport.map { $0.components(separatedBy: "/").first }, ["negotiate", "start", "stop"])
         XCTAssertFalse(stopped.events.contains { $0.event.hasPrefix("unexpected-upcoming") })
@@ -1163,7 +1290,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(open.events.filter { $0.event.hasPrefix("upcoming-") }.map { "\($0.event)/\($0.item)" },
                        ["upcoming-parent/gallery-first", "upcoming-tmdb/734"])
         XCTAssertFalse(open.events.contains { $0.event.hasPrefix("unexpected-upcoming") })
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
     }
 
     func testNonAdjacentEarliestSonarrAiringNeverTriggersTMDbFallback() async throws {
@@ -1177,7 +1304,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let ended = try await receipt(at: address) { $0.events.contains { $0.event == "stop" } }
         XCTAssertFalse(ended.events.contains { $0.event == "upcoming-tmdb" || $0.event.hasPrefix("unexpected-upcoming") })
         XCTAssertFalse(app.descendants(matching: .any)["playback.upcoming-air-date"].firstMatch.exists)
-        tap(app.buttons["playback-close"])
+        tap(app.revealPlayerCloseControl())
     }
 
     private func setUpcomingKeyboardPaused(_ paused: Bool, in app: XCUIApplication, at address: URL) async throws {
@@ -1326,7 +1453,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(featured.label, "Tide Lines")
         tap(featured)
         tap(app.buttons["detail.play-container"])
-        XCTAssertTrue(app.buttons["playback-close"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.descendants(matching: .any)["playback-screen"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         return app
     }
 

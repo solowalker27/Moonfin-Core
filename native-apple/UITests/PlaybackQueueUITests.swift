@@ -14,7 +14,7 @@ final class PlaybackQueueUITests: XCTestCase {
         let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Night Watch"), object: queue)
         XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 12), .completed)
 
-        let close = app.buttons["playback-close"]
+        let close = app.playerCloseControl
         close.tap()
         XCTAssertTrue(app.staticTexts["Landfall"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["detail.play"].exists)
@@ -31,7 +31,7 @@ final class PlaybackQueueUITests: XCTestCase {
         next.tap()
         let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Night Watch"), object: queue)
         XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 8), .completed)
-        app.buttons["playback-close"].tap()
+        app.playerCloseControl.tap()
         XCTAssertTrue(app.staticTexts["Landfall"].waitForExistence(timeout: 8))
     }
 
@@ -41,7 +41,7 @@ final class PlaybackQueueUITests: XCTestCase {
         let queue = app.buttons["playback.queue"]
         let speed = app.buttons["playback.speed"]
         let fit = app.buttons["playback.videoFit"]
-        let close = app.buttons["playback-close"]
+        let close = app.playerCloseControl
         for control in [queue, speed, fit, close] {
             XCTAssertTrue(control.waitForExistence(timeout: 8) && control.isHittable)
         }

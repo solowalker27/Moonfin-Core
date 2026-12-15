@@ -297,10 +297,10 @@ final class MoonfinUITests: XCTestCase {
 
     private func openAndCloseNativePlayback(in app: XCUIApplication, play: XCUIElement, inspectPlayback: () -> Void = {}) {
         play.tap()
-        let close = element("playback-close", in: app)
-        XCTAssertTrue(close.waitForExistence(timeout: timeout))
         XCTAssertTrue(app.buttons["playback.timeline.open"].waitForExistence(timeout: timeout))
         inspectPlayback()
+        let close = app.revealPlayerCloseControl()
+        XCTAssertTrue(close.waitForExistence(timeout: timeout))
         close.tap()
         XCTAssertTrue(close.waitForNonExistence(timeout: timeout))
         XCTAssertTrue(play.waitForExistence(timeout: timeout))
@@ -775,7 +775,7 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(element("playback.information.method", in: app).value as? String, "Direct Play")
         app.navigationBars["Playback Info"].buttons["Done"].tap()
 
-        let close = element("playback-close", in: app)
+        let close = app.playerCloseControl
         XCTAssertTrue(close.waitForExistence(timeout: timeout), app.debugDescription)
         close.tap()
         XCTAssertTrue(close.waitForNonExistence(timeout: timeout))
@@ -790,7 +790,9 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(play.waitForExistence(timeout: timeout))
         play.tap()
 
-        let close = element("playback-close", in: app)
+        let player = app.descendants(matching: .any)["playback-screen"].firstMatch
+        XCTAssertTrue(player.waitForExistence(timeout: timeout))
+        let close = app.revealPlayerCloseControl()
         XCTAssertTrue(close.waitForExistence(timeout: timeout))
         close.tap()
         XCTAssertTrue(close.waitForNonExistence(timeout: timeout))
@@ -806,10 +808,12 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(play.waitForExistence(timeout: timeout))
         play.tap()
 
-        let close = app.buttons["playback-close"]
+        let close = UIDevice.current.userInterfaceIdiom == .phone ? app.buttons["Close Button"].firstMatch
+            : app.playerCloseControl
         let information = app.buttons["playback.information.open"]
-        XCTAssertTrue(close.waitForExistence(timeout: timeout))
         XCTAssertTrue(information.waitForExistence(timeout: timeout))
+        if !close.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.54, dy: 0.42)).tap() }
+        XCTAssertTrue(close.waitForExistence(timeout: timeout))
         let closePoint = CGPoint(x: close.frame.midX, y: close.frame.midY)
         XCTAssertTrue(try screenshotColor(in: app, at: closePoint).allSatisfy { $0 > 120 })
         let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == false"), object: close)
@@ -941,7 +945,7 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(featured.label, movie)
         remote.press(.playPause)
 
-        let close = element("playback-close", in: app)
+        let close = app.playerCloseControl
         XCTAssertTrue(close.waitForExistence(timeout: timeout), app.debugDescription)
         remote.press(.menu)
         XCTAssertTrue(close.waitForNonExistence(timeout: timeout),
@@ -979,7 +983,7 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(play.hasFocus)
         remote.press(.select)
 
-        let close = element("playback-close", in: app)
+        let close = app.playerCloseControl
         XCTAssertTrue(close.waitForExistence(timeout: timeout))
         remote.press(.menu)
         XCTAssertTrue(close.waitForNonExistence(timeout: timeout))

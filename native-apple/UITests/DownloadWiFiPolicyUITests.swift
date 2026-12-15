@@ -31,7 +31,7 @@ final class DownloadWiFiPolicyUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 8), app.debugDescription)
         let saved = app.buttons["downloads.item.silent-coast"].firstMatch
         tap(saved, in: app)
-        let close = app.buttons["playback-close"].firstMatch
+        let close = app.playerCloseControl.firstMatch
         tap(close, in: app)
 
         if !wasEnabled {

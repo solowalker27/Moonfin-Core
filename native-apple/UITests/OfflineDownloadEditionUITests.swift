@@ -54,7 +54,7 @@ final class OfflineDownloadEditionUITests: XCTestCase {
         let saved = app.buttons["downloads.item.\(item)"].firstMatch
         XCTAssertTrue(saved.waitForExistence(timeout: 30), app.debugDescription)
         tap(saved, in: app)
-        tap(app.buttons["playback-close"].firstMatch, in: app)
+        tap(app.playerCloseControl.firstMatch, in: app)
     }
 
     @MainActor

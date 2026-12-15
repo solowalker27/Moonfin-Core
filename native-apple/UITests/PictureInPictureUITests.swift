@@ -47,7 +47,7 @@ final class PictureInPictureUITests: XCTestCase {
         let origin = springboard.coordinate(withNormalizedOffset: .zero)
         origin.withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
         XCTAssertTrue(floating.waitForNonExistence(timeout: 8))
-        XCTAssertTrue(app.buttons["playback-close"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.playerCloseControl.waitForExistence(timeout: 8))
     }
 }
 #endif

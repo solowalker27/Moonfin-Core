@@ -15,7 +15,7 @@ final class ContainerPlaybackUITests: XCTestCase {
         let queue = app.buttons["playback.queue"]
         XCTAssertTrue(queue.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertEqual(queue.value as? String, "Landfall")
-        app.buttons["playback-close"].tap()
+        app.playerCloseControl.tap()
         XCTAssertTrue(play.waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["Harbor Lights"].exists)
     }
@@ -48,7 +48,7 @@ final class ContainerPlaybackUITests: XCTestCase {
         let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Return Current"), object: queue)
         XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 8), .completed)
 
-        app.buttons["playback-close"].tap()
+        app.playerCloseControl.tap()
         XCTAssertTrue(play.waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["Soundings"].exists)
     }

@@ -52,7 +52,7 @@ final class PlaybackResumeRewindUITests: XCTestCase {
         XCTAssertTrue(resume.waitForExistence(timeout: 10))
         XCTAssertEqual(resume.label, "Resume")
         tap(resume)
-        XCTAssertTrue(app.buttons["playback-close"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.playerCloseControl.waitForExistence(timeout: 10))
         let ticks = try await reportedPosition(at: url, authorization: authorization)
         XCTContext.runActivity(named: "Jellyfin received an initial position of \(ticks) ticks") { _ in
             XCTAssertTrue((139_500_000..<170_000_000).contains(ticks),

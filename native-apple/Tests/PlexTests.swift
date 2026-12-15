@@ -359,7 +359,8 @@ final class PlexTests: XCTestCase {
         defaults.set(style.data, forKey: NativeDetailStylePreferences.storageKey)
         let storageKey = VideoPlaybackTimePreferences.storageKey
         var layouts = defaults.data(forKey: storageKey).flatMap { try? JSONDecoder().decode([String: [String: String]].self, from: $0) } ?? [:]
-        layouts[session.accountID] = ["enabled": "true", "storyboardMode": "single", "plexSeekPreview": "true"]
+        let timelineEnabled = environment["MOONFIN_STOCK_PLEX_TIMELINE_HIDE_OVERLAY"] != "YES"
+        layouts[session.accountID] = ["enabled": String(timelineEnabled), "storyboardMode": "single", "plexSeekPreview": "true"]
         defaults.set(try JSONEncoder().encode(layouts), forKey: storageKey)
         defaults.set("useThisProfile", forKey: "startupAccountBehavior")
         defaults.set(session.accountID, forKey: "preferredStartupAccount")

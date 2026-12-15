@@ -68,7 +68,7 @@ final class ReleaseCalendarActionsUITests: XCTestCase {
         back(from: "Details")
         let baseline = try await receipt()["mediaRequests"] ?? 0
         play.tap()
-        let close = app.buttons["playback-close"]
+        let close = app.playerCloseControl
         XCTAssertTrue(close.waitForExistence(timeout: 8), app.debugDescription)
         let manualStream = try await waitForStream(after: baseline)
         close.tap()

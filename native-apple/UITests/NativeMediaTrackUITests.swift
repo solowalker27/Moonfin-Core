@@ -69,7 +69,7 @@ final class NativeMediaTrackUITests: XCTestCase {
         let castingCover = app.staticTexts["cast.cover.receiver"]
         XCTAssertTrue(castingCover.waitForExistence(timeout: 8), "The receiver must own playback after the chooser closes.")
         XCTAssertEqual(castingCover.label, "Casting to Fixture Receiver")
-        XCTAssertFalse(app.buttons["playback-close"].exists)
+        XCTAssertFalse(app.playerCloseControl.exists)
         XCTAssertFalse(app.buttons["Play/Pause"].exists)
         tap(app.buttons["cast.cover.controls"], in: app)
 
@@ -103,7 +103,7 @@ final class NativeMediaTrackUITests: XCTestCase {
         tap(app.buttons["cast.stop"], in: app)
         XCTAssertTrue(selected.waitForExistence(timeout: 10))
         tap(app.buttons["Done"], in: app)
-        XCTAssertTrue(app.buttons["playback-close"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.playerCloseControl.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertFalse(castingCover.exists)
         let stopped = try await receipt()
         XCTAssertEqual(stopped.loads.count, 1)
@@ -142,7 +142,7 @@ final class NativeMediaTrackUITests: XCTestCase {
         app.buttons["Off"].tap()
         XCTAssertTrue(awaitSelection(on: subtitle, containing: "Off"))
 
-        let close = app.buttons["playback-close"]
+        let close = app.playerCloseControl
         XCTAssertTrue(close.isHittable)
         close.tap()
         let details = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: app.buttons["detail.play"])
@@ -371,7 +371,7 @@ final class NativeMediaTrackUITests: XCTestCase {
         XCTAssertTrue(result.captions.isEmpty)
         XCTAssertTrue(result.writes.isEmpty)
         XCTAssertTrue(result.unauthorized.isEmpty)
-        let close = app.buttons["playback-close"]
+        let close = app.playerCloseControl
         if !close.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.42)).tap() }
         tap(close, in: app)
     }
@@ -431,7 +431,7 @@ final class NativeMediaTrackUITests: XCTestCase {
         XCTAssertTrue(result.decisions.isEmpty)
         XCTAssertTrue(result.captions.isEmpty)
         XCTAssertTrue(result.unauthorized.isEmpty)
-        let close = app.buttons["playback-close"]
+        let close = app.playerCloseControl
         if !close.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.42)).tap() }
         tap(close, in: app)
     }
@@ -496,7 +496,7 @@ final class NativeMediaTrackUITests: XCTestCase {
         XCTAssertEqual(Double(try XCTUnwrap(result.playing["41"])), 17_000, accuracy: 2_000)
         XCTAssertTrue(result.writes.isEmpty)
         XCTAssertTrue(result.unauthorized.isEmpty)
-        let close = app.buttons["playback-close"]
+        let close = app.playerCloseControl
         if !close.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.42)).tap() }
         tap(close, in: app)
     }
@@ -535,7 +535,7 @@ final class NativeMediaTrackUITests: XCTestCase {
         let subtitles = app.descendants(matching: .any)["detail.premiere.subtitles"].firstMatch
         let audio = app.descendants(matching: .any)["detail.premiere.audio"].firstMatch
         let play = app.buttons["detail.play"]
-        let close = app.buttons["playback-close"]
+        let close = app.playerCloseControl
         choose("1080", from: version, in: app)
         tap(subtitles, in: app)
         XCTAssertFalse(app.buttons["Standard English"].exists)
@@ -598,7 +598,7 @@ final class NativeMediaTrackUITests: XCTestCase {
         for _ in 0..<6 where !play.isHittable { app.swipeDown() }
         tap(play, in: app)
         XCTAssertTrue(app.buttons["playback.audioTracks"].waitForExistence(timeout: 12))
-        tap(app.buttons["playback-close"], in: app)
+        tap(app.playerCloseControl, in: app)
         XCTAssertTrue(app.staticTexts["Alternate Japanese"].exists)
     }
 
@@ -655,7 +655,7 @@ final class NativeMediaTrackUITests: XCTestCase {
         choose("Alternate", from: version, in: app)
         XCTAssertFalse(app.buttons["Standard Opening"].exists)
         tap(app.buttons["Inside the Edit"], in: app)
-        XCTAssertTrue(app.buttons["playback-close"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.playerCloseControl.waitForExistence(timeout: 12))
 
         let result = try await chapterReport(from: url)
         let playing = try XCTUnwrap(result.startReports.first)
@@ -664,7 +664,7 @@ final class NativeMediaTrackUITests: XCTestCase {
         let position = try XCTUnwrap(playing.position)
         XCTAssertTrue((239_000_000..<260_000_000).contains(position),
                       "Expected playback to start at the edited boundary at 24 seconds, received \(position) ticks.")
-        tap(app.buttons["playback-close"], in: app)
+        tap(app.playerCloseControl, in: app)
     }
 
     private struct ChapterReport: Decodable {
@@ -702,7 +702,7 @@ final class NativeMediaTrackUITests: XCTestCase {
         for _ in 0..<6 where !play.isHittable { app.swipeDown() }
         tap(play, in: app)
         XCTAssertTrue(app.buttons["playback.timeline.open"].waitForExistence(timeout: 12))
-        tap(app.buttons["playback-close"], in: app)
+        tap(app.playerCloseControl, in: app)
     }
 
     @MainActor

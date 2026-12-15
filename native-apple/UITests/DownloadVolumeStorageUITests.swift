@@ -43,7 +43,7 @@ final class DownloadVolumeStorageUITests: XCTestCase {
         let limited = app.buttons["downloads.item.volume-small"].firstMatch
         XCTAssertTrue(limited.waitForExistence(timeout: 20), app.debugDescription)
         tap(limited, in: app)
-        tap(app.buttons["playback-close"].firstMatch, in: app)
+        tap(app.playerCloseControl.firstMatch, in: app)
 
         struct RequestState: Decodable { let downloads: [String] }
         let (payload, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/requests"))

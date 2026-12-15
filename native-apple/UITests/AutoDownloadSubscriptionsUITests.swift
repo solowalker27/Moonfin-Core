@@ -57,7 +57,7 @@ final class AutoDownloadSubscriptionsUITests: XCTestCase {
         let premiere = app.buttons["downloads.item.follow-premiere"].firstMatch
         XCTAssertTrue(imported.waitForExistence(timeout: 10), app.debugDescription)
         tap(premiere, in: app)
-        tap(app.buttons["playback-close"].firstMatch, in: app)
+        tap(app.playerCloseControl.firstMatch, in: app)
         tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
 
         let launched = try await state(at: url)

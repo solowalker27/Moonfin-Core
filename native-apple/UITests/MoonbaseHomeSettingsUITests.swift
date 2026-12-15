@@ -1716,7 +1716,7 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
         XCTAssertGreaterThan(playing.streams, 0)
         XCTAssertEqual(playing.starts.first?.id, "fixture-audiobook")
         XCTAssertEqual(playing.starts.first?.ticks, 160_000_000)
-        tap(app.buttons["playback-close"])
+        tap(app.playerCloseControl)
     }
 
     private struct HomeListeningState: Decodable {

@@ -27,7 +27,7 @@ final class PlaybackKeyboardFocusUITests: XCTestCase {
         let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "1.25×"), object: speed)
         XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 6), .completed)
         app.typeKey("h", modifierFlags: [])
-        XCTAssertTrue(app.buttons["playback-close"].waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8))
         XCTAssertTrue(play.waitForExistence(timeout: 8))
     }
 }

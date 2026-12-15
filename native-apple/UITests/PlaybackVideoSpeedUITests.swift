@@ -73,7 +73,7 @@ final class PlaybackVideoSpeedUITests: XCTestCase {
         }
         remote.press(.menu)
 
-        let close = app.buttons["playback-close"].firstMatch
+        let close = app.playerCloseControl.firstMatch
         XCTAssertTrue(close.waitForNonExistence(timeout: 10), app.debugDescription)
         let detailPlay = app.buttons["detail.play"].firstMatch
         XCTAssertTrue(detailPlay.waitForExistence(timeout: 10), app.debugDescription)

@@ -53,7 +53,7 @@ final class CinemaModeUITests: XCTestCase {
             Event(phase: "start", item: "11111111111111111111111111111111", source: "selected-version"),
         ])
         XCTAssertFalse(skip.exists)
-        tap(app.buttons["playback-close"])
+        tap(app.playerCloseControl)
     }
 
     @MainActor
@@ -71,7 +71,7 @@ final class CinemaModeUITests: XCTestCase {
         XCTAssertFalse(app.buttons["playback.cinema.skip"].exists)
         let current = try await state(address)
         XCTAssertFalse(current.introRequests.contains("22222222222222222222222222222222"))
-        tap(app.buttons["playback-close"])
+        tap(app.playerCloseControl)
     }
 
     private struct Event: Codable, Equatable {

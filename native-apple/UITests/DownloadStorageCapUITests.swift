@@ -30,7 +30,7 @@ final class DownloadStorageCapUITests: XCTestCase {
         selectTab("Downloads", in: app)
         let saved = app.buttons["downloads.item.silent-coast"].firstMatch
         tap(saved, in: app)
-        tap(app.buttons["playback-close"].firstMatch, in: app)
+        tap(app.playerCloseControl.firstMatch, in: app)
 
         if previousChoice != "1 GB" {
             let preference = openSettings(in: app)

@@ -53,7 +53,7 @@ final class SmartDownloadQualityUITests: XCTestCase {
         let visibleText = ([episode.label] + episode.staticTexts.allElementsBoundByIndex.map(\.label)).joined(separator: " ")
         XCTAssertTrue(visibleText.contains("Mobile (360p)"), app.debugDescription)
         tap(episode, in: app)
-        tap(app.buttons["playback-close"].firstMatch, in: app)
+        tap(app.playerCloseControl.firstMatch, in: app)
         struct State: Decodable { let transfers: [String] }
         let (payload, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/transfers"))
         XCTAssertEqual(try JSONDecoder().decode(State.self, from: payload).transfers, ["mobile360p"])

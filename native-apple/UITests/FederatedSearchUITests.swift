@@ -1573,7 +1573,7 @@ final class FederatedSearchUITests: XCTestCase {
         tap(app.buttons["Play immediately"].firstMatch)
         tap(app.buttons["Done"])
 
-        let close = app.buttons["playback-close"]
+        let close = app.playerCloseControl
         let resume = app.buttons["Alpha Resume Film"]
         for _ in 0..<4 where !resume.isHittable { app.swipeUp() }
         resume.press(forDuration: 0.85)
@@ -1739,7 +1739,7 @@ final class FederatedSearchUITests: XCTestCase {
         }
         XCTAssertEqual(playing.starts, [.init(origin: "alpha", item: "shared-audio", ticks: 210_000_000)])
         XCTAssertEqual(Set(playing.streams), ["alpha:shared-audio"])
-        tap(app.buttons["playback-close"])
+        tap(app.playerCloseControl)
 
         tap(app.navigationBars["Details"].buttons["BackButton"].firstMatch)
         enableListening()

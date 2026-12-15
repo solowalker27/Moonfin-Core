@@ -38,7 +38,7 @@ final class StreamingQualityUITests: XCTestCase {
         quality.tap()
         app.buttons["Automatic"].tap()
         XCTAssertTrue(awaitValue(of: quality, containing: "Automatic"))
-        XCTAssertTrue(app.buttons["playback-close"].exists)
+        XCTAssertTrue(app.playerCloseControl.exists)
 
         let (data, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/quality-state"))
         let fixture = try JSONDecoder().decode(FixtureState.self, from: data)

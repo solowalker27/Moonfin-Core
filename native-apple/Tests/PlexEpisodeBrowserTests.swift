@@ -173,6 +173,12 @@ final class PlexEpisodeBrowserTests: XCTestCase {
         var styles = NativeDetailStylePreferences(data: defaults.data(forKey: NativeDetailStylePreferences.storageKey) ?? Data())
         styles.set(.classic, for: viewer.accountID)
         defaults.set(styles.data, forKey: NativeDetailStylePreferences.storageKey)
+        let timelineKey = VideoPlaybackTimePreferences.storageKey
+        var timelinePreferences = VideoPlaybackTimePreferences(data: defaults.data(forKey: timelineKey) ?? Data())
+        var timeline = timelinePreferences.layout(for: viewer.accountID)
+        timeline.isEnabled = ProcessInfo.processInfo.environment["MOONFIN_STOCK_PLEX_EPISODE_TOOLBAR_TIMELINE"] == "YES"
+        timelinePreferences.set(timeline, for: viewer.accountID)
+        defaults.set(timelinePreferences.data, forKey: timelineKey)
         let accounts = Accounts(demo: false, defaults: defaults)
         try accounts.add(viewer)
         XCTAssertEqual(accounts.active, viewer)

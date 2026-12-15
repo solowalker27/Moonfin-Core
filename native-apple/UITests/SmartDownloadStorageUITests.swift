@@ -70,7 +70,7 @@ final class SmartDownloadStorageUITests: XCTestCase {
         XCTAssertTrue(app.buttons["downloads.item.budget-heavy"].waitForExistence(timeout: 12), app.debugDescription)
         let last = app.buttons["downloads.item.budget-small"].firstMatch
         tap(last, in: app)
-        tap(app.buttons["playback-close"].firstMatch, in: app)
+        tap(app.playerCloseControl.firstMatch, in: app)
         let state = try await requestState(at: url)
         XCTAssertEqual(state.transfers, ["budget-heavy", "budget-small"])
         if previousLimit != "5 GB" {

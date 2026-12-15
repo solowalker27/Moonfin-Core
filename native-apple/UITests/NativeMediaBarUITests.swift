@@ -821,7 +821,7 @@ final class NativeMediaBarUITests: XCTestCase {
 
         let featured = app.buttons["catalog.featured"]
         let detailsBack = app.navigationBars["Details"].buttons["BackButton"]
-        let close = app.buttons["playback-close"]
+        let close = app.playerCloseControl
         let play = app.buttons["home.mediaBar.play"]
         func verifyStarted(_ itemID: String, near expected: Int64) async throws {
             let status = url.appending(path: "activation-state")
@@ -905,7 +905,7 @@ final class NativeMediaBarUITests: XCTestCase {
         let episode = app.buttons["catalog.item.featured-next"].firstMatch
         let series = app.buttons["catalog.item.gallery-next"].firstMatch
         let detailsBack = app.navigationBars["Details"].buttons["BackButton"].firstMatch
-        let close = app.buttons["playback-close"]
+        let close = app.playerCloseControl
         let activityPicker = element("home.activity.default-action", in: app)
         let playback = app.buttons["playback.videoFit"]
 
@@ -988,7 +988,7 @@ final class NativeMediaBarUITests: XCTestCase {
         app.launch()
         tap(app.buttons["catalog.item.41"].firstMatch, in: app)
         tap(app.buttons["detail.play"], in: app)
-        XCTAssertTrue(app.buttons["playback-close"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.playerCloseControl.waitForExistence(timeout: 10))
         let cast = app.buttons["playback.googleCast"]
         if !cast.waitForExistence(timeout: 4) || !cast.isHittable {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap()
@@ -1020,13 +1020,13 @@ final class NativeMediaBarUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Casting to Fixture Receiver"].waitForExistence(timeout: 15), app.debugDescription)
         tap(app.buttons["Done"], in: app)
         XCTAssertTrue(app.staticTexts["cast.cover.receiver"].waitForExistence(timeout: 8))
-        XCTAssertFalse(app.buttons["playback-close"].exists)
+        XCTAssertFalse(app.playerCloseControl.exists)
         tap(app.buttons["cast.cover.controls"], in: app)
         tap(app.buttons["cast.pause"], in: app)
         tap(app.buttons["cast.stop"], in: app)
         XCTAssertTrue(app.buttons["cast.receiver.fixture-receiver"].waitForExistence(timeout: 8))
         tap(app.buttons["Done"], in: app)
-        XCTAssertTrue(app.buttons["playback-close"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.playerCloseControl.waitForExistence(timeout: 8))
 
         let stopped = try await receipt()
         let encoder = try XCTUnwrap(stopped.encoderSession)
@@ -1056,7 +1056,7 @@ final class NativeMediaBarUITests: XCTestCase {
         let denied = app.buttons["catalog.item.43"].firstMatch
         let detail = app.buttons["detail.play"]
         let detailsBack = app.navigationBars["Details"].buttons["BackButton"].firstMatch
-        let close = app.buttons["playback-close"]
+        let close = app.playerCloseControl
         XCTAssertTrue(movie.waitForExistence(timeout: 14), app.debugDescription)
         tap(movie, in: app)
         XCTAssertTrue(detail.waitForExistence(timeout: 10), app.debugDescription)
@@ -1177,7 +1177,7 @@ final class NativeMediaBarUITests: XCTestCase {
         XCTAssertLessThan(film.frame.minX, episode.frame.minX)
         tap(episode, in: app)
         XCTAssertTrue(app.staticTexts["Paged Plex Episode"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertFalse(app.buttons["playback-close"].exists)
+        XCTAssertFalse(app.playerCloseControl.exists)
         let after = try await plexActivityReceipt(fixture)
         let route = "/plex/hubs/continueWatching/items"
         XCTAssertGreaterThan(after.paths.filter { $0 == route }.count, before.paths.filter { $0 == route }.count)

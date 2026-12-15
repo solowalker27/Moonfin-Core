@@ -32,6 +32,7 @@ struct NativePlayerView: View {
     @State private var isTransportDragging = false
     @State private var fullPlexStoryboardFrame: VideoTimelineFullStoryboardFrame?
     @State private var hasTappedVideoSurface = false
+    @State private var nativeVideoReady = false
     @Environment(Accounts.self) private var accounts: Accounts?
     @State private var googleCastSelection: GoogleCastCoordinator.Selection?
     @State private var castingSelection: GoogleCastCoordinator.Selection?
@@ -80,6 +81,21 @@ struct NativePlayerView: View {
         return false
         #endif
     }
+    private var usesAVKitVideoActions: Bool {
+        #if os(iOS)
+        // The ready standalone iPhone player can dismiss its enclosing full-screen presentation.
+        UIDevice.current.userInterfaceIdiom == .phone && usesPictureInPictureSurface && nativeVideoReady
+            && session.player.allowsExternalPlayback && castReceiver == nil
+            && !session.request.isLive && session.request.cinemaPreroll == nil && !isPresentingNextUp
+            && !session.isLoading && !session.isFinished && session.prompt == nil
+            && session.liveRecoveryAttempt == nil && channelSwitch == nil
+            && session.subtitleError == nil && session.streamingQualityError == nil && !showsPrimarySubtitleDelay
+            && !VideoPlaybackTimePreferences(data: videoTimelineData).layout(for: session.request.accountID).isEnabled
+        #else
+        false
+        #endif
+    }
+
     let remoteSignal: RemotePlaybackSignal?
     let liveTVSession: ServerSession?
     let authorizesLiveChannelSelection: () -> Bool
@@ -194,6 +210,7 @@ struct NativePlayerView: View {
         let hasPlaybackInformation = session.playbackInformation != nil
         let showsNowPlaying = showsAudioNowPlaying
         let playerActionsTopInset: CGFloat = usesPictureInPictureSurface ? 44 : 0
+        let usesAVKitVideoActions = self.usesAVKitVideoActions
         let content = ZStack {
             Color.black.ignoresSafeArea()
             playbackSurface
@@ -307,7 +324,8 @@ struct NativePlayerView: View {
                         .accessibilityIdentifier("playback.information.open")
                 }
                 #if os(iOS)
-                if !hasCompatibilityPlayback && !session.isLoading && !session.isFinished && session.prompt == nil {
+                if !usesAVKitVideoActions && !hasCompatibilityPlayback && !session.isLoading && !session.isFinished
+                    && session.prompt == nil {
                     AirPlayRoutePicker(prioritizesVideo: !session.request.isAudio)
                         .frame(width: 44, height: 44)
                         .glassEffect(.regular.interactive(), in: .circle)
@@ -364,22 +382,24 @@ struct NativePlayerView: View {
                     videoFitMenu
                 }
                 #endif
-                Button(action: close) {
-                    Label("Close Player", systemImage: "xmark")
-                        .labelStyle(.iconOnly)
-                        #if os(iOS)
-                        .frame(width: 44, height: 44)
-                        .glassEffect(.regular.interactive(), in: .circle)
-                        .contentShape(.interaction, Rectangle())
-                        #endif
+                if !usesAVKitVideoActions {
+                    Button(action: close) {
+                        Label("Close Player", systemImage: "xmark")
+                            .labelStyle(.iconOnly)
+                            #if os(iOS)
+                            .frame(width: 44, height: 44)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                            .contentShape(.interaction, Rectangle())
+                            #endif
+                    }
+                    #if os(iOS)
+                    .buttonStyle(.plain)
+                    .contentShape(.interaction, Rectangle())
+                    #else
+                    .buttonStyle(.glass)
+                    #endif
+                    .accessibilityIdentifier("playback-close")
                 }
-                #if os(iOS)
-                .buttonStyle(.plain)
-                .contentShape(.interaction, Rectangle())
-                #else
-                .buttonStyle(.glass)
-                #endif
-                .accessibilityIdentifier("playback-close")
             }
             #if os(iOS)
             .modifier(NativePlayerActionVisibility(visible: showsPlayerActions,
@@ -815,7 +835,9 @@ struct NativePlayerView: View {
         #if os(iOS)
         if usesPictureInPictureSurface {
             NativePictureInPictureSurface(player: session.player, videoFit: videoFitMode,
-                                          scrubPreviewImage: fullPlexPreviewImage, onInteraction: playerSurfaceInteracted)
+                                          scrubPreviewImage: fullPlexPreviewImage, onInteraction: playerSurfaceInteracted,
+                                          onDisplayReadiness: UIDevice.current.userInterfaceIdiom == .phone
+                                            ? { nativeVideoReady = $0 } : nil)
         } else {
             VideoPlayer(player: session.player)
         }
