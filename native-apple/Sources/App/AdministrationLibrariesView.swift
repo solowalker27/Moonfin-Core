@@ -822,8 +822,170 @@ private struct AdministrationLibraryMetadataView: View {
     }
 }
 
+private struct AdministrationMovieImageTypesView: View {
+    private typealias ImageType = AdministrationMovieImageType
+
+    private enum Issue {
+        case permission, changed, unconfirmed, unavailable, failed
+
+        init(_ error: any Error) {
+            if administrationLiveTVAccessDenied(error) { self = .permission }
+            else if case AdministrationConfigurationError.changed = error { self = .changed }
+            else if case AdministrationLibraryError.libraryChanged = error { self = .changed }
+            else if case AdministrationLibraryError.movieImageTypesUnconfirmed = error { self = .unconfirmed }
+            else if case AdministrationConfigurationError.unsupported = error { self = .unavailable }
+            else { self = .failed }
+        }
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .permission: "Administrator Access Required"
+            case .changed: "Movie Image Types Changed on the Server"
+            case .unconfirmed: "The server did not confirm the movie image types."
+            case .unavailable: "Movie Image Types Are Unavailable"
+            case .failed: "Couldn’t Load Movie Image Types"
+            }
+        }
+    }
+
+    let client: ServerAdministrationClient
+    let library: AdministrationLibrary
+    let isCurrent: ServerAdministrationClient.CurrentScope
+    let updated: (AdministrationLibrary) -> Void
+
+    @State private var original: AdministrationMovieImageTypeSettings?
+    @State private var draft: [ImageType: Bool] = [:]
+    @State private var saved = false
+    @State private var issue: Issue?
+    @State private var revision = 0
+    @State private var saving: Task<Void, Never>?
+
+    var body: some View {
+        Form {
+            if !isCurrent() {
+                Label("Administrator Access Required", systemImage: "lock")
+            } else {
+                if let issue {
+                    Section {
+                        Label(issue.title, systemImage: issue == .permission ? "lock" : "exclamationmark.triangle")
+                        if issue != .permission {
+                            Button("Reload Settings") { revision += 1 }
+                        }
+                    }
+                }
+                if saved && draft.isEmpty { Label("Movie Image Types Saved", systemImage: "checkmark.circle") }
+                if let original, issue != .permission {
+                    Section {
+                        ForEach(ImageType.allCases) { type in
+                            if let row = original.rows[type] { imageRow(type, row: row) }
+                        }
+                    }
+                    .disabled(saving != nil || issue != nil)
+                    if original.rows.values.contains(where: { if case .inherited = $0 { true } else { false } }), issue == nil {
+                        Section {
+                            Text("Inherited image settings are read-only.").foregroundStyle(.secondary)
+                            Button("Reload Settings") { revision += 1 }
+                            .disabled(!draft.isEmpty || saving != nil)
+                        }
+                    }
+                    if !draft.isEmpty {
+                        Button("Discard Changes", role: .destructive) { draft = [:] }
+                            .accessibilityIdentifier("admin.library.imageTypes.discard")
+                            .disabled(saving != nil || issue != nil)
+                    }
+                } else if issue == nil {
+                    ProgressView("Loading Settings…")
+                }
+            }
+        }
+        .navigationTitle("Movie Image Types")
+        .toolbar {
+            if original != nil, isCurrent(), issue != .permission {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: save)
+                        .accessibilityIdentifier("admin.library.imageTypes.save")
+                        .disabled(saving != nil || issue != nil || draft.isEmpty)
+                }
+            }
+        }
+        .task(id: revision) { await load() }
+        .onDisappear { saving?.cancel() }
+    }
+
+    @ViewBuilder
+    private func imageRow(_ type: ImageType, row: AdministrationMovieImageTypeSettings.Row) -> some View {
+        let identifier = "admin.library.imageTypes.\(type.rawValue)"
+        switch row {
+        case .configured(let enabled):
+            Toggle(isOn: Binding(get: { draft[type] ?? enabled }, set: {
+                draft[type] = $0 == enabled ? nil : $0
+                saved = false
+            })) { Text(title(type)) }
+            .accessibilityIdentifier(identifier)
+        case .inherited(let enabled):
+            Toggle(isOn: .constant(enabled)) { Text(title(type)) }
+                .disabled(true)
+                .accessibilityIdentifier(identifier)
+        case .unavailable:
+            LabeledContent { Text("Unavailable") } label: { Text(title(type)) }
+                .accessibilityIdentifier(identifier)
+        }
+    }
+
+    private func title(_ type: ImageType) -> LocalizedStringResource {
+        switch type {
+        case .primary: LocalizedStringResource("Primary")
+        case .art: LocalizedStringResource("Clearart")
+        case .banner: LocalizedStringResource("Banner")
+        case .disc: LocalizedStringResource("Disc")
+        case .logo: LocalizedStringResource("Logo")
+        case .thumb: LocalizedStringResource("Thumb")
+        }
+    }
+
+    private func load() async {
+        guard isCurrent() else { return }
+        issue = nil
+        original = nil
+        draft = [:]
+        saved = false
+        do {
+            let loaded = try await client.movieImageTypeSettings(for: library, isCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent() else { return }
+            original = loaded
+            updated(loaded.library)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, isCurrent() else { return }
+            issue = Issue(error)
+        }
+    }
+
+    private func save() {
+        guard let original, isCurrent(), saving == nil, issue == nil, !draft.isEmpty else { return }
+        let changes = draft
+        saving = Task {
+            defer { saving = nil }
+            do {
+                let confirmed = try await client.saveMovieImageTypeSettings(changes, from: original, isCurrent: isCurrent)
+                guard !Task.isCancelled, isCurrent() else { return }
+                self.original = confirmed
+                draft = [:]
+                updated(confirmed.library)
+                saved = true
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                issue = Issue(error)
+            }
+        }
+    }
+}
+
 private struct AdministrationMovieBackdropSettingsView: View {
-    private typealias Field = AdministrationLibraryBackdropField
+    private typealias Field = AdministrationLibraryImageOptionField
 
     private enum Issue {
         case permission, changed, unconfirmed, unavailable, failed
@@ -1200,6 +1362,14 @@ private struct AdministrationLibraryDownloadersView: View {
                         }
                         .disabled(hasEdits || saving != nil || issue != nil)
                         .accessibilityIdentifier("admin.library.backdrops")
+                        NavigationLink {
+                            AdministrationMovieImageTypesView(client: client, library: original.library,
+                                                               isCurrent: { [isCurrent] in isCurrent() }, updated: updated)
+                        } label: {
+                            Label("Image Types", systemImage: "photo.stack")
+                        }
+                        .disabled(hasEdits || saving != nil || issue != nil)
+                        .accessibilityIdentifier("admin.library.imageTypes")
                     }
 
                     if hasEdits {

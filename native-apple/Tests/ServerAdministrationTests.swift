@@ -1908,6 +1908,152 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testMovieImageTypeToggleUsesOnlyTheChangedLimitAndPreservesFreshRawSettings() async throws {
+        for kind in [ServerKind.jellyfin, .emby] {
+            let emby = kind == .emby
+            let user = emby ? "/media/Users/current" : "/media/Users/Me"
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let catalog = "/media/Libraries/AvailableOptions"
+            let write = "/media/Library/VirtualFolders/LibraryOptions"
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: kind) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                let writes = calls.filter { $0 == "POST \(write)" }.count
+                let updated = reads > 2
+                let paths = [["Path": "/srv/movie", "NetworkPath": updated ? "/fresh" : "/old"]]
+                let limit = switch writes { case 0: 4; case 1: 0; default: 1 }
+                let primary: [String: Any] = ["Type": "Primary", "Limit": limit, "MinWidth": updated ? 360 : 200,
+                    "Future": ["opaque": [NSNull(), updated ? 7 : 2]]]
+                let logo: [String: Any] = ["Type": "Logo", "Limit": writes > 1 ? 1 : -2, "MinWidth": 230]
+                let backdrop: [String: Any] = ["Type": "Backdrop", "Limit": 3, "MinWidth": updated ? 960 : 720]
+                let unknown: [String: Any] = ["Type": "BoxRear", "Limit": 2, "MinWidth": 375, "Future": [NSNull(), true]]
+                let art: [String: Any] = ["Type": "Art", "Limit": writes > 1 && emby ? 1 : 0, "MinWidth": 310]
+                let movie: [String: Any] = ["Type": "Movie", "ImageOptions": [primary, backdrop, logo, unknown, art],
+                    "ImageFetchers": updated ? ["Movie Art", "Fresh Art"] : ["Movie Art"],
+                    "ImageFetcherOrder": ["", NSNull(), "Movie Art"], "MetadataFetchers": ["Movie Metadata"],
+                    "MetadataFetcherOrder": [NSNull(), "Movie Metadata"]]
+                let trailer: [String: Any] = ["Type": "Trailer", "ImageOptions": [["Type": "Primary", "Limit": 2, "MinWidth": 177]],
+                    "ImageFetchers": ["Trailer Art"], "Future": [NSNull(), 5]]
+                let options: [String: Any] = ["TypeOptions": [trailer, movie], "PathInfos": paths, "Future": [false, NSNull()]]
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", user): return Self.adminPolicy
+                case ("GET", catalog):
+                    let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
+                    XCTAssertEqual(query, [
+                        URLQueryItem(name: emby ? "IsNewLibrary" : "isNewLibrary", value: "false"),
+                        URLQueryItem(name: emby ? "LibraryContentType" : "libraryContentType", value: "movies"),
+                    ])
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    let types = ["Primary", "Logo", "Thumb", "Backdrop"] + (emby ? ["Art", "Disc"] : [])
+                    return try JSONSerialization.data(withJSONObject: ["TypeOptions": [
+                        ["Type": "Movie", "ImageFetchers": [["Name": "Movie Art"]], "SupportedImageTypes": types,
+                         "DefaultImageOptions": [["Type": "Thumb", "Limit": 1, "MinWidth": 0]]],
+                        ["Type": "Trailer", "SupportedImageTypes": ["BoxRear"]],
+                    ]])
+                case ("GET", inventory):
+                    let row: [String: Any] = ["ItemId": "movie+exact", "Name": "Films", "CollectionType": "movies",
+                        "Locations": ["/srv/movie"], "LibraryOptions": options]
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": [row], "TotalRecordCount": 1] as Any : [row])
+                case ("POST", write):
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary)
+                    XCTAssertEqual(body, ["Id": "movie+exact", "LibraryOptions": options] as NSDictionary)
+                    throw URLError(.timedOut)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.managedLibraries()
+            let initial = try await client.movieImageTypeSettings(for: XCTUnwrap(libraries.first), isCurrent: { true })
+            XCTAssertEqual(initial.rows[.primary], .configured(true))
+            XCTAssertEqual(initial.rows[.logo], .configured(false))
+            XCTAssertEqual(initial.rows[.thumb], .inherited(true))
+            XCTAssertEqual(initial.rows[.art], emby ? .configured(false) : nil)
+            XCTAssertEqual(initial.rows[.disc], emby ? .inherited(false) : nil)
+            let unchanged = try await client.saveMovieImageTypeSettings([.primary: true, .logo: false], from: initial,
+                                                                        isCurrent: { true })
+            XCTAssertEqual(initial.rows, unchanged.rows)
+            let disabled = try await client.saveMovieImageTypeSettings([.primary: false], from: initial, isCurrent: { true })
+            XCTAssertEqual(disabled.rows[.primary], .configured(false))
+            var next: [AdministrationMovieImageType: Bool] = [.primary: true, .logo: true]
+            if emby { next[.art] = true }
+            let enabled = try await client.saveMovieImageTypeSettings(next, from: disabled, isCurrent: { true })
+            XCTAssertEqual(enabled.rows[.primary], .configured(true))
+            XCTAssertEqual(enabled.rows[.logo], .configured(true))
+            let calls = await trace.paths.filter { !$0.hasSuffix(user) }
+            XCTAssertEqual(calls, ["GET \(inventory)", "GET \(inventory)", "GET \(catalog)",
+                "GET \(catalog)", "GET \(inventory)", "POST \(write)", "GET \(inventory)",
+                "GET \(catalog)", "GET \(inventory)", "POST \(write)", "GET \(inventory)"])
+        }
+    }
+
+    func testMovieImageTypeToggleKeepsInheritedMalformedUnavailableAndRevokedRowsReadOnly() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let catalog = "/media/Libraries/AvailableOptions"
+        for scenario in ["inherited Movie", "absent images", "malformed row", "known alias", "not advertised", "wrong collection", "stale", "retired offer", "role revoked"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .jellyfin) { request in
+                let calls = await trace.record(request)
+                let catalogs = calls.filter { $0 == "GET \(catalog)" }.count
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", "/media/Users/Me"):
+                    if scenario == "role revoked" && catalogs > 0 {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case ("GET", catalog):
+                    let primary = scenario == "retired offer" && catalogs > 1 ? "Backdrop" : "Primary"
+                    let types = scenario == "not advertised" ? ["Primary"] : [primary, "Logo"]
+                    return try JSONSerialization.data(withJSONObject: ["TypeOptions": [
+                        ["Type": "Movie", "ImageFetchers": [["Name": "Movie Art"]], "SupportedImageTypes": types,
+                         "DefaultImageOptions": [["Type": "Primary", "Limit": 1, "MinWidth": 0]]],
+                    ]])
+                case ("GET", inventory):
+                    let collection = scenario == "wrong collection" ? "tvshows" : "movies"
+                    let typeOptions = switch scenario {
+                    case "inherited Movie": "[]"
+                    case "absent images": #"[{"Type":"Movie","ImageOptions":null}]"#
+                    case "malformed row": #"[{"Type":"Movie","ImageOptions":[{"Type":"Primary","Limit":null,"MinWidth":200}]}]"#
+                    case "known alias": #"[{"Type":"Movie","ImageOptions":[{"Type":"Primary","Limit":4,"MinWidth":200},{"Type":"primary","Limit":1,"MinWidth":0}]}]"#
+                    default: """
+                        [{"Type":"Movie","ImageOptions":[{"Type":"Primary","Limit":\(scenario == "stale" && reads > 2 ? 6 : 4),
+                        "MinWidth":200},{"Type":"Logo","Limit":0,"MinWidth":180}]}]
+                        """
+                    }
+                    return Data("""
+                        [{"ItemId":"exact","Name":"Films","CollectionType":"\(collection)","Locations":["/srv/movie"],
+                        "LibraryOptions":{"PathInfos":[{"Path":"/srv/movie"}],"TypeOptions":\(typeOptions)}}]
+                        """.utf8)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let rows = try await client.managedLibraries()
+            do {
+                let settings = try await client.movieImageTypeSettings(for: XCTUnwrap(rows.first), isCurrent: { true })
+                if ["inherited Movie", "absent images"].contains(scenario) {
+                    XCTAssertEqual(settings.rows[.primary], .inherited(true))
+                    XCTAssertEqual(settings.rows[.logo], .inherited(false))
+                } else if ["malformed row", "known alias"].contains(scenario) {
+                    XCTAssertEqual(settings.rows[.primary], .unavailable)
+                    XCTAssertEqual(settings.rows[.logo], .inherited(false))
+                } else if scenario == "not advertised" {
+                    XCTAssertNil(settings.rows[.logo])
+                }
+                let edit: [AdministrationMovieImageType: Bool] = scenario == "not advertised" ? [.logo: true] : [.primary: false]
+                _ = try await client.saveMovieImageTypeSettings(edit, from: settings, isCurrent: { true })
+                XCTFail("This unavailable or stale image type edit should refuse Save.")
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertTrue(["inherited Movie", "absent images", "malformed row", "known alias", "not advertised", "wrong collection"].contains(scenario))
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["stale", "retired offer"].contains(scenario))
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "role revoked")
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") })
+        }
+    }
+
     func testMovieBackdropLimitSavesOnlyTheEditedSignedIntegerAndPreservesFreshOptions() async throws {
         for kind in [ServerKind.jellyfin, .emby] {
             let emby = kind == .emby

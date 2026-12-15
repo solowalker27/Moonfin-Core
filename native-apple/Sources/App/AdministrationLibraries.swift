@@ -99,39 +99,105 @@ struct AdministrationLibraryMetadataSettings: Sendable {
     }
 }
 
-enum AdministrationLibraryBackdropField: String, CaseIterable, Sendable {
+enum AdministrationLibraryImageOptionField: String, CaseIterable, Sendable {
     case limit = "Limit"
     case minWidth = "MinWidth"
+
+    fileprivate static func number(_ fragment: Data?) -> Int32? {
+        fragment.flatMap { Int32(String(decoding: $0, as: UTF8.self)) }
+    }
 }
 
 struct AdministrationLibraryBackdropSettings: Sendable {
     let library: AdministrationLibrary
     let canEdit: Bool
     fileprivate let accountID: String
-    fileprivate let fields: [AdministrationLibraryBackdropField: Data]
+    fileprivate let fields: [AdministrationLibraryImageOptionField: Data]
     private let limit: Int32
     private let minWidth: Int32
 
     fileprivate init(_ library: AdministrationLibrary, accountID: String, backdrop: AdministrationLibraryTypeOptions,
-                     defaults: [AdministrationLibraryBackdropField: Data]) throws {
+                     defaults: [AdministrationLibraryImageOptionField: Data]) throws {
         self.library = library
         self.accountID = accountID
         canEdit = backdrop.hasStoredRow
-        fields = try AdministrationConfigurationDocument.fragments(AdministrationLibraryBackdropField.allCases, in: backdrop.options)
+        fields = try AdministrationConfigurationDocument.fragments(AdministrationLibraryImageOptionField.allCases, in: backdrop.options)
         let displayed = canEdit ? fields : defaults
-        guard let limit = displayed[.limit].flatMap({ Int32(String(decoding: $0, as: UTF8.self)) }),
-              let minWidth = displayed[.minWidth].flatMap({ Int32(String(decoding: $0, as: UTF8.self)) }) else {
+        guard let limit = AdministrationLibraryImageOptionField.number(displayed[.limit]),
+              let minWidth = AdministrationLibraryImageOptionField.number(displayed[.minWidth]) else {
             throw AdministrationConfigurationError.unsupported
         }
         self.limit = limit
         self.minWidth = minWidth
     }
 
-    func value(_ field: AdministrationLibraryBackdropField) -> Int32 {
+    func value(_ field: AdministrationLibraryImageOptionField) -> Int32 {
         switch field {
         case .limit: limit
         case .minWidth: minWidth
         }
+    }
+}
+
+enum AdministrationMovieImageType: String, CaseIterable, Identifiable, Sendable {
+    case primary = "Primary"
+    case art = "Art"
+    case banner = "Banner"
+    case disc = "Disc"
+    case logo = "Logo"
+    case thumb = "Thumb"
+
+    var id: Self { self }
+}
+
+struct AdministrationMovieImageTypeSettings: Sendable {
+    enum Row: Equatable, Sendable {
+        case configured(Bool)
+        case inherited(Bool)
+        case unavailable
+    }
+
+    let library: AdministrationLibrary
+    let rows: [AdministrationMovieImageType: Row]
+    fileprivate let accountID: String
+    fileprivate let limits: [AdministrationMovieImageType: Data]
+
+    fileprivate init(_ library: AdministrationLibrary, accountID: String, movie: AdministrationLibraryTypeOptions,
+                     catalog: [String: Any], advertised: [AdministrationMovieImageType]) {
+        self.library = library
+        self.accountID = accountID
+        var rows: [AdministrationMovieImageType: Row] = [:]
+        var limits: [AdministrationMovieImageType: Data] = [:]
+        for type in advertised {
+            guard let row = try? AdministrationLibraryTypeOptions(type: type.rawValue, arrayKey: "ImageOptions", in: movie.options) else {
+                rows[type] = .unavailable
+                continue
+            }
+            if row.hasStoredRow {
+                guard let values = try? AdministrationConfigurationDocument.fragments(AdministrationLibraryImageOptionField.allCases, in: row.options),
+                      let fragment = values[.limit],
+                      let limit = AdministrationLibraryImageOptionField.number(fragment),
+                      AdministrationLibraryImageOptionField.number(values[.minWidth]) != nil else {
+                    rows[type] = .unavailable
+                    continue
+                }
+                rows[type] = .configured(limit > 0)
+                limits[type] = fragment
+            } else if let defaults = try? AdministrationLibraryTypeOptions(type: type.rawValue, arrayKey: "DefaultImageOptions", in: catalog) {
+                if !defaults.hasStoredRow {
+                    rows[type] = .inherited(type == .primary)
+                } else if let values = try? AdministrationConfigurationDocument.fragments([AdministrationLibraryImageOptionField.limit], in: defaults.options),
+                          let limit = AdministrationLibraryImageOptionField.number(values[.limit]) {
+                    rows[type] = .inherited(limit > 0)
+                } else {
+                    rows[type] = .unavailable
+                }
+            } else {
+                rows[type] = .unavailable
+            }
+        }
+        self.rows = rows
+        self.limits = limits
     }
 }
 
@@ -569,7 +635,7 @@ extension ServerAdministrationClient {
                                                          defaults: defaults)
     }
 
-    func saveMovieBackdropSettings(_ selections: [AdministrationLibraryBackdropField: Int32], from previous: AdministrationLibraryBackdropSettings,
+    func saveMovieBackdropSettings(_ selections: [AdministrationLibraryImageOptionField: Int32], from previous: AdministrationLibraryBackdropSettings,
                                    isCurrent: @escaping CurrentScope) async throws -> AdministrationLibraryBackdropSettings {
         guard downloaderScope(for: previous.library) == .movie, previous.canEdit else {
             throw AdministrationConfigurationError.unsupported
@@ -578,7 +644,7 @@ extension ServerAdministrationClient {
         let edits = selections.filter { previous.value($0.key) != $0.value }.mapValues { AdministrationConfigurationEdit.integer(Int($0)) }
         guard !edits.isEmpty else { return previous }
 
-        let defaults: [AdministrationLibraryBackdropField: Data]
+        let defaults: [AdministrationLibraryImageOptionField: Data]
         do {
             defaults = try await movieBackdropDefaults(isCurrent: isCurrent)
         } catch AdministrationConfigurationError.unsupported {
@@ -617,16 +683,95 @@ extension ServerAdministrationClient {
         }
     }
 
-    private func movieBackdropDefaults(isCurrent: @escaping CurrentScope) async throws -> [AdministrationLibraryBackdropField: Data] {
+    func movieImageTypeSettings(for library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
+        -> AdministrationMovieImageTypeSettings {
+        guard downloaderScope(for: library) == .movie else { throw AdministrationConfigurationError.unsupported }
+        let document = try await readLibraryOptionsDocument(for: library, isCurrent: isCurrent)
+        let movie = try AdministrationLibraryTypeOptions(.movie, in: document.options)
+        let catalog = try await movieImageOptionsCatalog(isCurrent: isCurrent)
+        let advertised = Self.advertisedMovieImageTypes(catalog.types)
+        guard !advertised.isEmpty else { throw AdministrationConfigurationError.unsupported }
+        return AdministrationMovieImageTypeSettings(document.library, accountID: currentAccountID, movie: movie,
+                                                    catalog: catalog.row, advertised: advertised)
+    }
+
+    func saveMovieImageTypeSettings(_ selections: [AdministrationMovieImageType: Bool], from previous: AdministrationMovieImageTypeSettings,
+                                    isCurrent: @escaping CurrentScope) async throws -> AdministrationMovieImageTypeSettings {
+        guard downloaderScope(for: previous.library) == .movie,
+              selections.keys.allSatisfy({ previous.limits[$0] != nil }) else {
+            throw AdministrationConfigurationError.unsupported
+        }
+        guard previous.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
+        let edits = selections.filter { previous.rows[$0.key] != .configured($0.value) }
+        guard !edits.isEmpty else { return previous }
+
+        let catalog: (row: [String: Any], types: [String])
+        do {
+            catalog = try await movieImageOptionsCatalog(isCurrent: isCurrent)
+        } catch AdministrationConfigurationError.unsupported {
+            throw AdministrationConfigurationError.changed
+        }
+        let advertised = Self.advertisedMovieImageTypes(catalog.types)
+        guard edits.keys.allSatisfy({ advertised.contains($0) }) else { throw AdministrationConfigurationError.changed }
+        let current = try await readLibraryOptionsDocument(for: previous.library, isCurrent: isCurrent)
+        var movie = try AdministrationLibraryTypeOptions(.movie, in: current.options)
+        let settings = AdministrationMovieImageTypeSettings(current.library, accountID: currentAccountID, movie: movie,
+                                                            catalog: catalog.row, advertised: advertised)
+        guard edits.keys.allSatisfy({ settings.limits[$0] != nil }) else { throw AdministrationConfigurationError.changed }
+        var changed = false
+        for (type, enabled) in edits {
+            var row = try AdministrationLibraryTypeOptions(type: type.rawValue, arrayKey: "ImageOptions", in: movie.options)
+            guard let limit = previous.limits[type] else { throw AdministrationConfigurationError.unsupported }
+            let baseline: [AdministrationLibraryImageOptionField: Data] = [.limit: limit]
+            if try AdministrationConfigurationDocument.merge([.limit: .integer(enabled ? 1 : 0)], baseline: baseline, into: &row.options) {
+                movie.options["ImageOptions"] = try row.replacingStoredRow()
+                changed = true
+            }
+        }
+        guard changed else { return settings }
+        var options = current.options
+        options["TypeOptions"] = try movie.replacingStoredRow()
+        try await submitLibraryOptions(options, for: current.library, isCurrent: isCurrent)
+        do {
+            let document = try await readLibraryOptionsDocument(for: current.library, isCurrent: isCurrent)
+            let movie = try AdministrationLibraryTypeOptions(.movie, in: document.options)
+            let confirmed = AdministrationMovieImageTypeSettings(document.library, accountID: currentAccountID, movie: movie,
+                                                                 catalog: catalog.row, advertised: advertised)
+            guard edits.allSatisfy({ AdministrationLibraryImageOptionField.number(confirmed.limits[$0.key]) == ($0.value ? 1 : 0) }) else {
+                throw AdministrationLibraryError.movieImageTypesUnconfirmed
+            }
+            return confirmed
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if administrationLiveTVAccessDenied(error) { throw error }
+            throw AdministrationLibraryError.movieImageTypesUnconfirmed
+        }
+    }
+
+    private static func advertisedMovieImageTypes(_ types: [String]) -> [AdministrationMovieImageType] {
+        AdministrationMovieImageType.allCases.filter { type in
+            types.contains(where: { $0.utf8.elementsEqual(type.rawValue.utf8) })
+        }
+    }
+
+    private func movieImageOptionsCatalog(isCurrent: @escaping CurrentScope) async throws -> (row: [String: Any], types: [String]) {
         let available = try await availableLibraryOptions(type: .movies, isCurrent: isCurrent, cacheControl: "no-store")
         let movie = try AdministrationLibraryTypeOptions(.movie, in: available)
         guard let types = movie.options["SupportedImageTypes"] as? [String],
-              types.contains(where: { $0.utf8.elementsEqual("Backdrop".utf8) }),
               let providers = movie.options["ImageFetchers"] as? [[String: Any]], !providers.isEmpty else {
             throw AdministrationConfigurationError.unsupported
         }
-        let backdrop = try AdministrationLibraryTypeOptions(type: "Backdrop", arrayKey: "DefaultImageOptions", in: movie.options)
-        return try AdministrationConfigurationDocument.fragments(AdministrationLibraryBackdropField.allCases, in: backdrop.options)
+        return (movie.options, types)
+    }
+
+    private func movieBackdropDefaults(isCurrent: @escaping CurrentScope) async throws -> [AdministrationLibraryImageOptionField: Data] {
+        let catalog = try await movieImageOptionsCatalog(isCurrent: isCurrent)
+        guard catalog.types.contains(where: { $0.utf8.elementsEqual("Backdrop".utf8) }) else {
+            throw AdministrationConfigurationError.unsupported
+        }
+        let backdrop = try AdministrationLibraryTypeOptions(type: "Backdrop", arrayKey: "DefaultImageOptions", in: catalog.row)
+        return try AdministrationConfigurationDocument.fragments(AdministrationLibraryImageOptionField.allCases, in: backdrop.options)
     }
 
     func downloaderScope(for library: AdministrationLibrary) -> AdministrationLibraryDownloaderScope? {
@@ -1027,6 +1172,7 @@ enum AdministrationLibraryError: LocalizedError {
     case metadataOptionsUnconfirmed
     case libraryDownloadersUnconfirmed
     case backdropSettingsUnconfirmed
+    case movieImageTypesUnconfirmed
     case scanUnavailable
 
     var errorDescription: String? {
@@ -1042,6 +1188,7 @@ enum AdministrationLibraryError: LocalizedError {
         case .metadataOptionsUnconfirmed: "The server did not confirm the library metadata settings."
         case .libraryDownloadersUnconfirmed: "The server did not confirm the library downloaders."
         case .backdropSettingsUnconfirmed: "The server did not confirm the backdrop settings."
+        case .movieImageTypesUnconfirmed: "The server did not confirm the movie image types."
         case .scanUnavailable: "The server did not provide a library scan task."
         }
     }
