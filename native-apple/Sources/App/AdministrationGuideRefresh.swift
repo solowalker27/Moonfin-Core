@@ -1,11 +1,11 @@
 import Foundation
 import SwiftUI
 
-enum AdministrationJellyfinGuideRefreshError: Error {
+enum AdministrationGuideRefreshError: Error {
     case unavailable
 }
 
-struct AdministrationJellyfinGuideRefreshTask: Sendable {
+struct AdministrationGuideRefreshTask: Sendable {
     let task: AdministrationTask
     fileprivate let accountID: String
 
@@ -18,20 +18,21 @@ struct AdministrationJellyfinGuideRefreshTask: Sendable {
     }
 
     func hasNewExecution(since previous: Self) -> Bool {
-        guard task.id == previous.task.id, accountID == previous.accountID, let end = task.lastEnded else { return false }
+        guard task.id.utf8.elementsEqual(previous.task.id.utf8), accountID == previous.accountID,
+              let end = task.lastEnded else { return false }
         return previous.task.lastEnded.map { end > $0 } ?? true
     }
 }
 
-enum AdministrationJellyfinGuideRefreshStart: Sendable {
-    case started(AdministrationJellyfinGuideRefreshTask)
-    case running(AdministrationJellyfinGuideRefreshTask)
-    case unconfirmed(AdministrationJellyfinGuideRefreshTask)
+enum AdministrationGuideRefreshStart: Sendable {
+    case started(AdministrationGuideRefreshTask)
+    case running(AdministrationGuideRefreshTask)
+    case unconfirmed(AdministrationGuideRefreshTask)
 }
 
 extension ServerAdministrationClient {
-    func jellyfinGuideRefreshTask(isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationJellyfinGuideRefreshTask? {
-        guard providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
+    func guideRefreshTask(isCurrent: @escaping CurrentScope = { true }) async throws -> AdministrationGuideRefreshTask? {
+        guard isEmby || providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
         struct Entry: Decodable {
             let task: AdministrationTask
             let isHidden: Bool?
@@ -45,26 +46,31 @@ extension ServerAdministrationClient {
             }
         }
         let data = try await administrationRequest(path: ["ScheduledTasks"],
-            query: [URLQueryItem(name: "isHidden", value: "false")], isCurrent: isCurrent, cacheControl: "no-store")
+            query: [URLQueryItem(name: isEmby ? "IsHidden" : "isHidden", value: "false")],
+            isCurrent: isCurrent, cacheControl: "no-store")
         let tasks = try JSONDecoder().decode(AdministrationRecords<Entry>.self, from: data).items
         let matching = tasks.filter { $0.isHidden != true && $0.task.key == "RefreshGuide" }
         guard matching.count == 1, let task = matching.first?.task,
-              !task.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              tasks.filter({ $0.task.id == task.id }).count == 1 else { return nil }
-        return AdministrationJellyfinGuideRefreshTask(task: task, accountID: currentAccountID)
+              !task.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let sameID = tasks.filter {
+            if isEmby { return $0.task.id.caseInsensitiveCompare(task.id) == .orderedSame }
+            return $0.task.id == task.id
+        }
+        guard sameID.count == 1 else { return nil }
+        return AdministrationGuideRefreshTask(task: task, accountID: currentAccountID)
     }
 
-    func startJellyfinGuideRefresh(_ expected: AdministrationJellyfinGuideRefreshTask,
+    func startGuideRefresh(_ expected: AdministrationGuideRefreshTask,
                                    isCurrent: @escaping CurrentScope = { true }) async throws
-        -> AdministrationJellyfinGuideRefreshStart {
-        guard providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
+        -> AdministrationGuideRefreshStart {
+        guard isEmby || providerKind == .jellyfin else { throw AdministrationConfigurationError.unsupported }
         guard expected.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
-        guard let latest = try await jellyfinGuideRefreshTask(isCurrent: isCurrent) else {
-            throw AdministrationJellyfinGuideRefreshError.unavailable
+        guard let latest = try await guideRefreshTask(isCurrent: isCurrent) else {
+            throw AdministrationGuideRefreshError.unavailable
         }
-        guard latest.task.id == expected.task.id else { throw AdministrationConfigurationError.changed }
+        guard latest.task.id.utf8.elementsEqual(expected.task.id.utf8) else { throw AdministrationConfigurationError.changed }
         if latest.isRunning { return .running(latest) }
-        guard latest.isIdle else { throw AdministrationJellyfinGuideRefreshError.unavailable }
+        guard latest.isIdle else { throw AdministrationGuideRefreshError.unavailable }
 
         do {
             _ = try await administrationRequest(path: ["ScheduledTasks", "Running", latest.task.id],
@@ -78,12 +84,17 @@ extension ServerAdministrationClient {
     }
 }
 
-struct AdministrationJellyfinGuideRefreshView: View {
+struct AdministrationGuideRefreshView: View {
+    private struct PendingStart {
+        let snapshot: AdministrationGuideRefreshTask
+        let automaticReadLimit: Int
+    }
+
     let client: ServerAdministrationClient
     let isCurrent: ServerAdministrationClient.CurrentScope
 
-    @State private var snapshot: AdministrationJellyfinGuideRefreshTask?
-    @State private var pendingStart: AdministrationJellyfinGuideRefreshTask?
+    @State private var snapshot: AdministrationGuideRefreshTask?
+    @State private var pendingStart: PendingStart?
     @State private var starting: Task<Void, Never>?
     @State private var status: LocalizedStringResource?
     @State private var checking = true
@@ -123,7 +134,7 @@ struct AdministrationJellyfinGuideRefreshView: View {
     }
 
     @ViewBuilder
-    private func progress(_ snapshot: AdministrationJellyfinGuideRefreshTask) -> some View {
+    private func progress(_ snapshot: AdministrationGuideRefreshTask) -> some View {
         if let fraction = snapshot.progressFraction {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -145,11 +156,11 @@ struct AdministrationJellyfinGuideRefreshView: View {
         checking = true
         defer { checking = false }
         do {
-            let current = try await client.jellyfinGuideRefreshTask(isCurrent: isCurrent)
+            let current = try await client.guideRefreshTask(isCurrent: isCurrent)
             guard !Task.isCancelled, isCurrent() else { return }
             if let pending = pendingStart {
-                if let current, current.task.id == pending.task.id {
-                    if current.isRunning || current.hasNewExecution(since: pending) {
+                if let current, current.task.id.utf8.elementsEqual(pending.snapshot.task.id.utf8) {
+                    if current.isRunning || current.hasNewExecution(since: pending.snapshot) {
                         pendingStart = nil
                         status = "Guide data refresh started"
                     } else if manually {
@@ -182,9 +193,9 @@ struct AdministrationJellyfinGuideRefreshView: View {
             do { try await Task.sleep(for: .seconds(1)) } catch { return }
             guard shouldObserve else { return }
             await readStatus(manually: false)
-            if pendingStart != nil, !requiresCheck, !Task.isCancelled {
+            if let pendingStart, !requiresCheck, !Task.isCancelled {
                 pendingReads += 1
-                if pendingReads == 5 {
+                if pendingReads == pendingStart.automaticReadLimit {
                     requiresCheck = true
                     status = "The server did not confirm the guide refresh. Check the current status."
                 }
@@ -198,18 +209,18 @@ struct AdministrationJellyfinGuideRefreshView: View {
         starting = Task {
             defer { starting = nil }
             do {
-                let result = try await client.startJellyfinGuideRefresh(snapshot, isCurrent: isCurrent)
+                let result = try await client.startGuideRefresh(snapshot, isCurrent: isCurrent)
                 guard !Task.isCancelled, isCurrent() else { return }
                 switch result {
                 case .started(let baseline):
                     self.snapshot = baseline
-                    pendingStart = baseline
+                    pendingStart = PendingStart(snapshot: baseline, automaticReadLimit: 5)
                     status = "Guide data refresh started"
                 case .running(let current):
                     self.snapshot = current
                 case .unconfirmed(let baseline):
                     self.snapshot = baseline
-                    pendingStart = baseline
+                    pendingStart = PendingStart(snapshot: baseline, automaticReadLimit: client.isEmby ? 1 : 5)
                     status = "Checking whether the server started the guide refresh…"
                 }
             } catch is CancellationError {
@@ -220,7 +231,7 @@ struct AdministrationJellyfinGuideRefreshView: View {
                 requiresCheck = true
                 if administrationLiveTVAccessDenied(error) { status = "Administrator Access Required" }
                 else if case AdministrationConfigurationError.changed = error { status = "Guide refresh task changed on the server" }
-                else if error is AdministrationJellyfinGuideRefreshError { status = "Guide refresh task is not available on this server." }
+                else if error is AdministrationGuideRefreshError { status = "Guide refresh task is not available on this server." }
                 else { status = "Could not start the guide refresh" }
             }
         }

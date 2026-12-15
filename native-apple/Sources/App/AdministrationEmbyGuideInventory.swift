@@ -134,6 +134,7 @@ struct AdministrationEmbyGuideInventoryView: View {
                     if removal != nil { ProgressView("Removing guide provider…") }
                     configuredProviders(inventory.configured, canEditXMLTV: inventory.advertised.contains(.xmltv))
                     advertisedTypes(inventory.advertised)
+                    AdministrationGuideRefreshView(client: client, isCurrent: isCurrent)
                 case .denied:
                     accessDenied
                 case .failed:

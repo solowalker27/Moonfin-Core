@@ -1713,6 +1713,144 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testEmbyGuideRefreshReadsOnlyVisibleExactTaskAndConfirmsUncertainExecutionWithoutRepeating() async throws {
+        let tasks = "/media/ScheduledTasks"
+        let target = tasks + "/Running/emby+guide refresh"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .emby) { request in
+            let calls = await trace.record(request)
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("authenticated-token") == true)
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/current"): return Self.adminPolicy
+            case ("GET", tasks):
+                let parts = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)
+                XCTAssertEqual(parts?.queryItems, [URLQueryItem(name: "IsHidden", value: "false")])
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                let reads = calls.filter { $0 == "GET \(tasks)" }.count
+                var task: [String: Any] = ["Id": "emby+guide refresh", "Name": "Refresh Guide", "Key": "RefreshGuide",
+                                           "State": reads == 1 ? "Running" : "Idle", "IsHidden": false]
+                if reads == 1 { task["CurrentProgressPercentage"] = 37 }
+                if calls.contains("POST \(target)") {
+                    task["LastExecutionResult"] = ["Status": "Completed", "StartTimeUtc": "2026-12-14T12:05:00Z",
+                                                   "EndTimeUtc": "2026-12-14T12:05:06Z"]
+                }
+                let entries: [[String: Any]] = [
+                    ["Id": "similar", "Name": "Refresh Guide", "Key": "RefreshLibrary", "State": "Idle"],
+                    ["Id": "hidden", "Name": "Refresh Guide", "Key": "RefreshGuide", "State": "Idle", "IsHidden": true],
+                    task,
+                ]
+                return try JSONSerialization.data(withJSONObject: entries)
+            case ("POST", target):
+                let parts = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)
+                XCTAssertEqual(parts?.percentEncodedPath, "/media/ScheduledTasks/Running/emby%2Bguide%20refresh")
+                XCTAssertNil(parts?.queryItems)
+                XCTAssertNil(request.httpBody)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                throw MediaServerError.http(503)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let running = try await client.guideRefreshTask()
+        let selectedRunning = try XCTUnwrap(running)
+        XCTAssertEqual(selectedRunning.task.id, "emby+guide refresh")
+        XCTAssertEqual(selectedRunning.progressFraction, 0.37)
+        let runningCalls = await trace.paths
+        XCTAssertFalse(runningCalls.contains { $0.hasPrefix("POST ") })
+
+        let ready = try await client.guideRefreshTask()
+        let selectedIdle = try XCTUnwrap(ready)
+        guard case let .unconfirmed(previous) = try await client.startGuideRefresh(selectedIdle) else {
+            return XCTFail("Emby's uncertain response must retain the exact visible task baseline.")
+        }
+        let readback = try await client.guideRefreshTask()
+        let latest = try XCTUnwrap(readback)
+        XCTAssertEqual(latest.task.lastStatus, "Completed")
+        XCTAssertTrue(latest.hasNewExecution(since: previous))
+        let calls = await trace.paths
+        XCTAssertEqual(calls.filter { $0.hasPrefix("POST ") }, ["POST \(target)"])
+        let write = try XCTUnwrap(calls.firstIndex(of: "POST \(target)"))
+        XCTAssertEqual(Array(calls[write...]), ["POST \(target)", "GET /media/Users/current", "GET \(tasks)"])
+    }
+
+    func testEmbyGuideRefreshRefusesHiddenReplacedRevokedOrRetiredTasks() async throws {
+        let tasks = "/media/ScheduledTasks"
+        for scenario in ["wrong account", "revoked", "retired", "hidden", "changed ID", "case alias", "running", "unavailable"] {
+            let trace = EncodingConfigurationTrace()
+            let scope = await MainActor.run { MediaSummaryScope() }
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(tasks)" }.count
+                XCTAssertEqual(request.httpMethod, "GET")
+                switch request.url?.path {
+                case "/media/Users/current":
+                    if reads == 1 && scenario == "revoked" {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case tasks:
+                    var results: [[String: Any]] = [["Id": "exactTask", "Name": "Refresh Guide", "Key": "RefreshGuide", "State": "Idle"]]
+                    if reads == 2 {
+                        switch scenario {
+                        case "retired": await scope.retire()
+                        case "hidden": results[0]["IsHidden"] = true
+                        case "changed ID": results[0]["Id"] = "ExactTask"
+                        case "case alias":
+                            results.append(["Id": "ExactTask", "Name": "Other", "Key": "RefreshLibrary", "State": "Idle"])
+                        case "running":
+                            results[0]["State"] = "Running"
+                            results[0]["CurrentProgressPercentage"] = 59
+                        default: break
+                        }
+                    }
+                    if scenario == "unavailable" { results = [] }
+                    return try JSONSerialization.data(withJSONObject: results)
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let current = try await client.guideRefreshTask(isCurrent: { scope.current })
+            if scenario == "unavailable" {
+                XCTAssertNil(current)
+                continue
+            }
+            let selected = try XCTUnwrap(current)
+            if scenario == "wrong account" {
+                let otherTrace = EncodingConfigurationTrace()
+                let other = ServerAdministrationClient(session: ServerSession(
+                    baseURL: URL(string: "https://example.test/media")!, serverName: "Another Emby account", kind: .emby,
+                    userID: "other", userName: "Other", token: "different-token", deviceID: "test-device"
+                )) { request in
+                    await otherTrace.record(request)
+                    throw MediaServerError.invalidResponse
+                }
+                do {
+                    _ = try await other.startGuideRefresh(selected)
+                    XCTFail("A guide task selected on another Emby account cannot start here.")
+                } catch is CancellationError {}
+                let otherCalls = await otherTrace.paths
+                XCTAssertTrue(otherCalls.isEmpty)
+                continue
+            }
+            do {
+                let outcome = try await client.startGuideRefresh(selected, isCurrent: { scope.current })
+                guard case let .running(snapshot) = outcome else {
+                    return XCTFail("A refreshed task-state check must not start when \(scenario).")
+                }
+                XCTAssertEqual(scenario, "running")
+                XCTAssertEqual(snapshot.progressFraction, 0.59)
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            } catch is CancellationError {
+                XCTAssertEqual(scenario, "retired")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertEqual(scenario, "changed ID")
+            } catch AdministrationGuideRefreshError.unavailable {
+                XCTAssertTrue(["hidden", "case alias"].contains(scenario))
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") }, scenario)
+        }
+    }
+
     func testJellyfinGuideRefreshUsesVisibleExactTaskAndRunningProgress() async throws {
         let tasks = "/media/ScheduledTasks"
         let target = tasks + "/Running/guide+ exact"
@@ -1746,20 +1884,20 @@ final class ServerAdministrationTests: XCTestCase {
             }
         }
 
-        let running = try await client.jellyfinGuideRefreshTask()
+        let running = try await client.guideRefreshTask()
         let first = try XCTUnwrap(running)
         XCTAssertEqual(first.task.id, "guide+ exact")
         XCTAssertEqual(first.progressFraction, 0.4)
-        guard case .running = try await client.startJellyfinGuideRefresh(first) else {
+        guard case .running = try await client.startGuideRefresh(first) else {
             return XCTFail("An already-running guide refresh should report running without submitting again.")
         }
-        let idle = try await client.jellyfinGuideRefreshTask()
+        let idle = try await client.guideRefreshTask()
         let ready = try XCTUnwrap(idle)
         XCTAssertNil(ready.progressFraction)
-        guard case .started = try await client.startJellyfinGuideRefresh(ready) else {
+        guard case .started = try await client.startGuideRefresh(ready) else {
             return XCTFail("A fresh idle guide task should accept one explicit start.")
         }
-        guard case let .running(current) = try await client.startJellyfinGuideRefresh(ready) else {
+        guard case let .running(current) = try await client.startGuideRefresh(ready) else {
             return XCTFail("Rechecking the now-running task should not submit another start.")
         }
         XCTAssertEqual(current.progressFraction, 0.65)
@@ -1800,10 +1938,10 @@ final class ServerAdministrationTests: XCTestCase {
                 default: throw MediaServerError.invalidResponse
                 }
             }
-            let read = try await client.jellyfinGuideRefreshTask(isCurrent: { scope.current })
+            let read = try await client.guideRefreshTask(isCurrent: { scope.current })
             let selected = try XCTUnwrap(read)
             do {
-                _ = try await client.startJellyfinGuideRefresh(selected, isCurrent: { scope.current })
+                _ = try await client.startGuideRefresh(selected, isCurrent: { scope.current })
                 XCTFail("A stale or unauthorized guide refresh must not start: \(scenario).")
             } catch MediaServerError.http(403) {
                 XCTAssertEqual(scenario, "revoked")
@@ -1811,7 +1949,7 @@ final class ServerAdministrationTests: XCTestCase {
                 XCTAssertEqual(scenario, "retired")
             } catch AdministrationConfigurationError.changed {
                 XCTAssertEqual(scenario, "changed")
-            } catch AdministrationJellyfinGuideRefreshError.unavailable {
+            } catch AdministrationGuideRefreshError.unavailable {
                 XCTAssertTrue(["hidden", "duplicate-key", "duplicate-id", "missing", "stopping"].contains(scenario))
             }
             let calls = await trace.paths
@@ -1836,7 +1974,7 @@ final class ServerAdministrationTests: XCTestCase {
             default: throw MediaServerError.invalidResponse
             }
         }
-        let lookup = try await client.jellyfinGuideRefreshTask()
+        let lookup = try await client.guideRefreshTask()
         let selected = try XCTUnwrap(lookup)
 
         let otherTrace = EncodingConfigurationTrace()
@@ -1848,32 +1986,32 @@ final class ServerAdministrationTests: XCTestCase {
             throw MediaServerError.invalidResponse
         }
         do {
-            _ = try await other.startJellyfinGuideRefresh(selected)
+            _ = try await other.startGuideRefresh(selected)
             XCTFail("A snapshot from a different account cannot start its scheduled task.")
         } catch is CancellationError {}
         let otherCalls = await otherTrace.paths
         XCTAssertTrue(otherCalls.isEmpty)
 
-        guard case let .unconfirmed(previous) = try await client.startJellyfinGuideRefresh(selected) else {
+        guard case let .unconfirmed(previous) = try await client.startGuideRefresh(selected) else {
             return XCTFail("A timed-out start should remain unconfirmed.")
         }
-        let latest = try await client.jellyfinGuideRefreshTask()
+        let latest = try await client.guideRefreshTask()
         let completed = try XCTUnwrap(latest)
         XCTAssertTrue(completed.hasNewExecution(since: previous))
         let calls = await trace.paths
         XCTAssertEqual(calls.filter { $0.hasPrefix("POST ") }, ["POST \(target)"])
 
-        let embyTrace = EncodingConfigurationTrace()
-        let emby = makeClient(kind: .emby) { request in
-            await embyTrace.record(request)
+        let unsupportedTrace = EncodingConfigurationTrace()
+        let unsupported = makeClient(kind: .plex) { request in
+            await unsupportedTrace.record(request)
             throw MediaServerError.invalidResponse
         }
         do {
-            _ = try await emby.jellyfinGuideRefreshTask()
-            XCTFail("Emby cannot use the Jellyfin guide refresh route.")
+            _ = try await unsupported.guideRefreshTask()
+            XCTFail("Plex cannot use the Jellyfin and Emby guide refresh route.")
         } catch AdministrationConfigurationError.unsupported {}
-        let embyCalls = await embyTrace.paths
-        XCTAssertTrue(embyCalls.isEmpty)
+        let unsupportedCalls = await unsupportedTrace.paths
+        XCTAssertTrue(unsupportedCalls.isEmpty)
     }
 
     func testEmbyServerFilePickerUsesExactEmbyFlagsAndKeepsFolderValidationSeparate() async throws {

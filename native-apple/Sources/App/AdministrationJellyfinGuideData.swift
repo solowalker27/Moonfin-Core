@@ -387,7 +387,7 @@ struct AdministrationJellyfinGuideDataView: View {
                         .accessibilityIdentifier("admin.livetv.guide.schedulesDirect.countries")
                     }
                 }
-                AdministrationJellyfinGuideRefreshView(client: client, isCurrent: isCurrent)
+                AdministrationGuideRefreshView(client: client, isCurrent: isCurrent)
             } else if let failure {
                 guideErrorLabel(failure)
             } else {

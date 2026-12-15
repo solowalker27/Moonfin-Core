@@ -2147,6 +2147,96 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyGuideRefreshReconcilesOneUncertainStartAndRevokesAdministratorAccess() async throws {
+        guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_EMBY_GUIDE_REFRESH_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Emby guide refresh fixture.")
+        }
+        struct RefreshReceipt: Decodable {
+            let events: [String]
+            let starts: [String]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+            let guideWrites: [String]
+        }
+        func request(_ action: String) async throws -> Data {
+            let route = fixture.appendingPathComponent("emby-guide-refresh-fixture/\(action)")
+            let (data, response) = try await URLSession.shared.data(from: route)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> RefreshReceipt {
+            try JSONDecoder().decode(RefreshReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        tap(app.buttons["login.type"], in: app)
+        tap(app.buttons["Emby"].firstMatch, in: app)
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["admin.emby.livetv.guide"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Guide Data Providers"].waitForExistence(timeout: 10))
+        let refresh = app.buttons["admin.livetv.guide.refreshTask"].firstMatch
+        for _ in 0..<5 where !refresh.exists { app.swipeUp() }
+        guard refresh.waitForExistence(timeout: 10) else {
+            return XCTFail("Emby Guide Data Providers should offer the configured server's guide refresh.")
+        }
+        let progress = app.staticTexts["admin.livetv.guide.refreshProgress"].firstMatch
+        guard progress.waitForExistence(timeout: 10) else { return XCTFail("Expected Emby's reported refresh progress.") }
+        XCTAssertEqual(progress.label, "37%")
+        XCTAssertFalse(refresh.isEnabled)
+        let running = try await state()
+        XCTAssertTrue(running.starts.isEmpty)
+
+        func waitUntilReady() async throws {
+            for _ in 0..<40 {
+                if refresh.isEnabled { return }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTAssertTrue(refresh.isEnabled)
+        }
+
+        _ = try await request("idle")
+        try await waitUntilReady()
+        tap(refresh, in: app)
+        let check = app.buttons["Check Guide Refresh Status"].firstMatch
+        XCTAssertTrue(check.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["The server did not confirm the guide refresh. Check the current status."].exists)
+        XCTAssertFalse(refresh.isEnabled)
+        let uncertain = try await state()
+        XCTAssertEqual(uncertain.starts, ["emby+guide refresh"])
+        let start = try XCTUnwrap(uncertain.events.firstIndex(of: "start"))
+        XCTAssertGreaterThan(start, 0)
+        XCTAssertEqual(Array(uncertain.events[(start - 1)...]), ["read", "start", "read"])
+        try await Task.sleep(for: .seconds(1.3))
+        let stillUncertain = try await state()
+        XCTAssertEqual(stillUncertain.events, uncertain.events)
+        XCTAssertEqual(stillUncertain.starts, uncertain.starts)
+
+        _ = try await request("complete")
+        tap(check, in: app)
+        try await waitUntilReady()
+        XCTAssertTrue(app.staticTexts["Guide data refresh started"].exists)
+        let confirmed = try await state()
+        XCTAssertEqual(confirmed.events, uncertain.events + ["read"])
+        XCTAssertEqual(confirmed.starts, uncertain.starts)
+
+        _ = try await request("revoke")
+        tap(refresh, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(refresh.isEnabled)
+        let denied = try await state()
+        XCTAssertEqual(denied.events, confirmed.events)
+        XCTAssertEqual(denied.starts, confirmed.starts)
+        XCTAssertTrue(denied.rejected.isEmpty && denied.otherWrites.isEmpty && denied.guideWrites.isEmpty)
+    }
+
+    @MainActor
     func testJellyfinGuideRefreshShowsServerProgressAndStartsOnlyTheExactVisibleTask() async throws {
         guard let raw = ProcessInfo.processInfo.environment["MOONFIN_ADMIN_GUIDE_REFRESH_FIXTURE_URL"],
               let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
