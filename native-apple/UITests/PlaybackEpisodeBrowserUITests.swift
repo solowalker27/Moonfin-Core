@@ -209,7 +209,9 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
     }
 
     private func selectAutomationTab(_ name: String, in app: XCUIApplication) {
-        let tab = app.tabBars.buttons[name].firstMatch
+        let tab = UIDevice.current.userInterfaceIdiom == .pad
+            ? app.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch
+            : app.tabBars.buttons[name].firstMatch
         for _ in 0..<4 where !tab.isHittable { app.swipeDown() }
         XCTAssertTrue(tab.isHittable, app.debugDescription)
         let destination = app.navigationBars[name]
