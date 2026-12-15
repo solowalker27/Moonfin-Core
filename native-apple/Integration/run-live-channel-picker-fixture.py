@@ -107,10 +107,17 @@ class Fixture(DVR["Fixture"]):
                         for channel in self.server.channels
                         if channel["Id"] != "beta" or self.server.beta_in_lineup
                     ]
+                    if self.server.gap_beta_replaced:
+                        for row in rows:
+                            if row["Id"] == "beta":
+                                row["Id"] = "beta-replacement"
                 return self.reply(200, {"Items": rows})
             if route.path == "/LiveTv/Programs":
                 channels = query.get("ChannelIds", [""])[0].split(",")
-                if any(channel not in ("alpha", "beta") for channel in channels):
+                known_channels = {"alpha", "beta"}
+                if self.server.guide_gaps:
+                    known_channels.add("beta-replacement")
+                if any(channel not in known_channels for channel in channels):
                     return self.reject()
                 if "EnableTotalRecordCount" in query and (
                     len(channels) != 1 or query.get("EnableTotalRecordCount") != ["false"]
@@ -118,10 +125,18 @@ class Fixture(DVR["Fixture"]):
                 ):
                     return self.reject()
                 with self.server.lock:
-                    rows = [
-                        program for channel in channels for program in self.programs(channel)
-                        if not self.server.guide_cancel or channel != "beta" or self.server.beta_in_lineup
-                    ]
+                    if self.server.guide_gaps:
+                        # Alpha has no timetable. Beta has a future airing after a real gap.
+                        rows = (
+                            [self.programs("beta")[-1]]
+                            if "beta" in channels and self.server.beta_in_lineup and not self.server.gap_beta_replaced
+                            else []
+                        )
+                    else:
+                        rows = [
+                            program for channel in channels for program in self.programs(channel)
+                            if not self.server.guide_cancel or channel != "beta" or self.server.beta_in_lineup
+                        ]
                 return self.reply(200, {"Items": rows})
             with self.server.lock:
                 receipt = self.server.state.get("guideCancellation")
@@ -198,6 +213,12 @@ class Fixture(DVR["Fixture"]):
             with self.server.lock:
                 self.server.beta_in_lineup = path.endswith("/restore-beta")
             return self.reply(204)
+        if path in ("/fixture/replace-gap-channel", "/fixture/restore-gap-channel"):
+            if not self.server.guide_gaps:
+                return self.reply(404)
+            with self.server.lock:
+                self.server.gap_beta_replaced = path.endswith("/replace-gap-channel")
+            return self.reply(204)
         if path in ("/fixture/replace-guide-timer", "/fixture/restore-guide-timer"):
             if not self.server.guide_cancel:
                 return self.reply(404)
@@ -223,6 +244,8 @@ class Fixture(DVR["Fixture"]):
         payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or "{}")
         if path == "/LiveStreams/Close":
             return self.close_tuner(route.query)
+        if self.server.guide_gaps and path == "/Items/beta-replacement/PlaybackInfo":
+            return self.reject()
         with self.server.lock:
             state = self.server.state
             channel = self.server.active
@@ -233,7 +256,7 @@ class Fixture(DVR["Fixture"]):
                 requested = path.split("/")[2]
                 ordered = state["lifecycle"] in ([], ["prepare:alpha", "start:alpha", "stop:alpha", "close:alpha"])
                 expected = "alpha" if not state["lifecycle"] else "beta"
-                allowed = requested != "beta" or self.server.beta_in_lineup
+                allowed = requested != "beta" or (self.server.beta_in_lineup and not self.server.gap_beta_replaced)
                 if channel is None and ordered and expected == requested and allowed and payload.get("AutoOpenLiveStream") is True:
                     self.server.active = requested
                     self.server.clock = time.monotonic()
@@ -308,6 +331,7 @@ def main():
     parser.add_argument("--player-order", choices=["iphone", "tvos"])
     parser.add_argument("--guide-cancel", action="store_true")
     parser.add_argument("--guide-favorite", action="store_true")
+    parser.add_argument("--guide-gaps", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-channel-picker-") as temp:
         folder = Path(temp)
@@ -316,6 +340,8 @@ def main():
             server.provider = args.provider
             server.guide_cancel = args.guide_cancel
             server.guide_favorite = args.guide_favorite
+            server.guide_gaps = args.guide_gaps
+            server.gap_beta_replaced = False
             server.arm_favorite_readback_hold = False
             server.favorite_readback_held = False
             server.reject_close = args.reject_close

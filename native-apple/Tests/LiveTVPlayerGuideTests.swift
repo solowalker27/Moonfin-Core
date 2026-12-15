@@ -536,6 +536,42 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         XCTAssertEqual(favorite, .confirmed(false))
     }
 
+    @MainActor
+    func testEmptyGuideSlotCanTuneItsExactChannelWithoutAProgram() async throws {
+        let window = LiveTVGuideWindow(start: now)
+        let alpha = try onNowChannel("alpha")
+        let beta = try onNowChannel("beta")
+        let future = try program("beta-upcoming", channel: "beta", from: 3600, to: 7200)
+        let slots = LiveTVGuideCell.build([future], channelID: "beta", in: window)
+        let empty = try XCTUnwrap(slots.first)
+        XCTAssertNil(empty.program)
+        XCTAssertEqual(empty.start, now)
+        XCTAssertEqual(empty.end, future.start)
+        XCTAssertEqual(slots.dropFirst().first?.program?.id, future.id)
+
+        var tuned: [String] = []
+        let scope = LiveTVGuideProgramWatch(channelID: "beta", authorized: { true }, tune: { tuned.append($0.id) })
+        try await scope.watchChannel(in: { [alpha, beta] })
+        XCTAssertEqual(tuned, ["beta"])
+    }
+
+    @MainActor
+    func testEmptyGuideSlotRejectsAReplacementChannelEvenWhenItsNameMatches() async throws {
+        let original = try onNowChannel("beta")
+        let replacement = try JSONDecoder().decode(LiveTVItem.self, from: JSONEncoder().encode(
+            ["Id": "new-beta", "Name": original.name]
+        ))
+        var tuned: [String] = []
+        let scope = LiveTVGuideProgramWatch(channelID: original.id, authorized: { true }, tune: { tuned.append($0.id) })
+        do {
+            try await scope.watchChannel(in: { [replacement] })
+            XCTFail("A different channel ID cannot satisfy a selection from a gap.")
+        } catch let error as LiveTVGuideProgramWatch.Unavailable {
+            XCTAssertEqual(error, .channel)
+        }
+        XCTAssertTrue(tuned.isEmpty)
+    }
+
     private func program(_ id: String, channel: String = "alpha", from: TimeInterval, to: TimeInterval,
                          timer: String? = nil) throws -> LiveTVProgram {
         var fields = [

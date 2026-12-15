@@ -93,6 +93,7 @@ struct LiveTVGuideProgramWatch {
     @MainActor
     func confirmedChannel(in channels: () async throws -> [LiveTVItem]) async throws -> LiveTVItem {
         try requireAuthorization()
+        guard !channelID.isEmpty else { throw Unavailable.channel }
         let matching = try await channels().filter { $0.id == channelID }
         try requireAuthorization()
         guard matching.count == 1, let channel = matching.first else { throw Unavailable.channel }
@@ -103,6 +104,11 @@ struct LiveTVGuideProgramWatch {
     func watch(_ program: LiveTVProgram, channels: () async throws -> [LiveTVItem]) async throws {
         try requireAuthorization()
         guard action(for: program, at: .now) != nil else { throw Unavailable.channel }
+        try await watchChannel(in: channels)
+    }
+
+    @MainActor
+    func watchChannel(in channels: () async throws -> [LiveTVItem]) async throws {
         let channel = try await confirmedChannel(in: channels)
         try requireAuthorization()
         tune(channel)
@@ -232,6 +238,8 @@ struct LiveTVGuideView: View {
     @State private var error: String?
     @State private var guideChannels: [LiveTVItem]?
     @State private var loadedLineupRevision: Int?
+    @State private var gapChannelID: String?
+    @State private var gapError: String?
     @AppStorage(LiveTVChannelSortPreferences.storageKey) private var channelSortData = Data()
 
     private var channelSort: LiveTVChannelSort {
@@ -320,6 +328,23 @@ struct LiveTVGuideView: View {
                                lineupRevision: lineupRevision)) {
             await load(window, refreshChannels: loadedLineupRevision != lineupRevision)
         }
+        .task(id: gapChannelID) {
+            guard let selected = gapChannelID, let authorizesChannelWatch else { return }
+            defer { gapChannelID = nil }
+            let action = LiveTVGuideProgramWatch(channelID: selected, authorized: authorizesChannelWatch, tune: tune)
+            do {
+                try await action.watchChannel(in: client.channels)
+            } catch where Task.isCancelled {
+                return
+            } catch {
+                gapError = error.localizedDescription
+            }
+        }
+        .alert("Live TV Channel", isPresented: Binding(
+            get: { gapError != nil }, set: { if !$0 { gapError = nil } }
+        )) {
+            Button("OK", role: .cancel) { gapError = nil }
+        } message: { Text(gapError ?? "") }
     }
 
     private func timelineHeader(window: LiveTVGuideWindow) -> some View {
@@ -377,11 +402,8 @@ struct LiveTVGuideView: View {
                         .accessibilityValue(Text(cell.start..<cell.end, format: Date.IntervalFormatStyle(date: .omitted, time: .shortened)))
                         .background(.fill.secondary)
                     } else {
-                        Group {
-                            if width > 58 { Text("No Program").font(.caption).foregroundStyle(.secondary).padding(5) }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                        .background(.fill.quaternary)
+                        gapCell(cell, channel: channel, width: width)
+                            .background(.fill.quaternary)
                     }
                 }
                 .frame(width: width, height: rowHeight - 4)
@@ -393,6 +415,26 @@ struct LiveTVGuideView: View {
         #if os(tvOS)
         .focusSection()
         #endif
+    }
+
+    @ViewBuilder
+    private func gapCell(_ cell: LiveTVGuideCell, channel: LiveTVItem, width: CGFloat) -> some View {
+        let label = Color.clear.overlay(alignment: .leading) {
+            if width > 58 { Text("No Program").font(.caption).foregroundStyle(.secondary).padding(5) }
+        }
+        if authorizesChannelWatch != nil, !channel.id.isEmpty {
+            Button { gapChannelID = channel.id } label: {
+                label.contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(gapChannelID != nil)
+            .accessibilityLabel(Text(channel.label))
+            .accessibilityValue(Text("No Program"))
+            .accessibilityHint("Watch Channel Live")
+            .accessibilityIdentifier("liveGuide.gap.\(channel.id).\(cell.start.timeIntervalSince1970)")
+        } else {
+            label
+        }
     }
 
     private func nowLine(in window: LiveTVGuideWindow) -> some View {

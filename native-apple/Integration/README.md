@@ -863,6 +863,8 @@ For future-airing cancellation, run a fresh Jellyfin fixture with `TEST_RUNNER_M
 
 For guide favorites, run a fresh Jellyfin fixture and set `TEST_RUNNER_MOONFIN_LIVE_GUIDE_FAVORITE_URL` for `LiveTVChannelPickerUITests/testGuideFavoriteConfirmsItsExactChannelWithoutTuningOrReplaying`. The signed test checks exact channel identity, read-only recovery from an unconfirmed write, updated picker order, and continued playback.
 
+For guide gaps, use a fresh Jellyfin fixture with `TEST_RUNNER_MOONFIN_LIVE_GUIDE_GAP_URL` for `LiveTVChannelPickerUITests/testEmptyGuideCellWatchesOnlyItsExactAuthorizedChannel`. The signed test checks empty schedule cells, an unauthorized or replaced channel, and one ordered switch to the restored channel.
+
 For Apple TV, run the same fixture and use `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUIDE_TV_URL` with `TEST_RUNNER_MOONFIN_LIVE_PLAYER_GUIDE_TV_SEED=1`. Run the hosted `testSeedAppleTVPlayerGuideAccount` followed by the signed UI `testSiriRemoteGuideShowsMovingVideoAndKeepsOneTunerUntilRetune` in the same simulator run. The UI test captures moving pixels before and after the Siri Remote retune and verifies that using Select and Back keeps the original tuner active.
 
 ## Live TV bitrate

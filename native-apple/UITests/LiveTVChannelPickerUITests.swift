@@ -549,6 +549,106 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmptyGuideCellWatchesOnlyItsExactAuthorizedChannel() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_GAP_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authorized guide gap and rolling HLS fixture.")
+        }
+        continueAfterFailure = false
+        let app = launchChannel(provider: "Jellyfin", address: address)
+        let preview = app.buttons["playback.guide.preview"]
+        let guideBar = app.navigationBars["Program Guide"]
+        let alert = app.alerts["Live TV Channel"]
+        let alphaTuner = ["prepare:alpha", "start:alpha"]
+
+        func gap(_ channel: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "liveGuide.gap." + channel + ".")).firstMatch
+        }
+
+        func changeFixture(_ action: String) async throws {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+
+        func assertStillPlayingAlpha() async throws {
+            let receipt = try await state(url)
+            XCTAssertEqual(receipt.lifecycle, alphaTuner)
+            XCTAssertEqual(receipt.media["beta"], 0)
+            XCTAssertEqual(receipt.recordingWrites, 0)
+            XCTAssertEqual(receipt.favoriteChanges, [])
+            XCTAssertEqual(receipt.invalidRequests, 0)
+        }
+
+        tapVisibleLivePlaybackButton("playback.liveGuide", in: app)
+        let alpha = gap("alpha")
+        let beta = gap("beta")
+        XCTAssertTrue(preview.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons["playback.guide.current"].exists)
+        XCTAssertFalse(app.buttons["playback.guide.next"].exists)
+        XCTAssertTrue(alpha.waitForExistence(timeout: 8), "The empty timetable should offer Alpha live. \(app.debugDescription)")
+        XCTAssertTrue(beta.exists, "A gap before a later program should also be actionable.")
+        tap(alpha)
+        XCTAssertTrue(guideBar.waitForNonExistence(timeout: 8), app.debugDescription)
+        try await assertStillPlayingAlpha()
+
+        tapVisibleLivePlaybackButton("playback.liveGuide", in: app)
+        XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["liveGuide.channel.alpha"].isSelected)
+        try await changeFixture("revoke-beta")
+        tap(beta)
+        XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(alert.staticTexts["This channel is no longer available."].exists)
+        XCTAssertTrue(guideBar.exists)
+        try await assertStillPlayingAlpha()
+        tap(alert.buttons["OK"])
+
+        try await changeFixture("restore-beta")
+        try await changeFixture("replace-gap-channel")
+        tap(beta)
+        XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(alert.staticTexts["This channel is no longer available."].exists)
+        try await assertStillPlayingAlpha()
+        tap(alert.buttons["OK"])
+
+        try await changeFixture("restore-gap-channel")
+        tap(beta)
+        XCTAssertTrue(guideBar.waitForNonExistence(timeout: 8), app.debugDescription)
+        let retuned = alphaTuner + ["stop:alpha", "close:alpha", "prepare:beta", "start:beta"]
+        var receipt = try await state(url)
+        for _ in 0..<60 where receipt.lifecycle != retuned || (receipt.media["beta"] ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            receipt = try await state(url)
+        }
+        XCTAssertEqual(receipt.lifecycle, retuned)
+        XCTAssertGreaterThan(receipt.media["beta"] ?? 0, 0)
+
+        tapVisibleLivePlaybackButton("playback.liveGuide", in: app)
+        XCTAssertTrue(beta.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["liveGuide.channel.beta"].isSelected)
+        XCTAssertFalse(app.buttons["playback.guide.current"].exists)
+        let upcoming = app.buttons["playback.guide.next"]
+        XCTAssertTrue(upcoming.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(upcoming.label.contains("Beta Upcoming"))
+        tap(beta)
+        XCTAssertTrue(guideBar.waitForNonExistence(timeout: 8), app.debugDescription)
+        let returned = try await state(url)
+        XCTAssertEqual(returned.lifecycle, retuned)
+
+        tapVisibleLivePlaybackButton("playback-close", in: app)
+        for _ in 0..<50 where receipt.lifecycle.last != "close:beta" {
+            try await Task.sleep(for: .milliseconds(100))
+            receipt = try await state(url)
+        }
+        XCTAssertEqual(receipt.lifecycle, retuned + ["stop:beta", "close:beta"])
+        XCTAssertGreaterThan(receipt.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(receipt.recordingWrites, 0)
+        XCTAssertEqual(receipt.favoriteChanges, [])
+        XCTAssertEqual(receipt.invalidRequests, 0)
+    }
+
+    @MainActor
     private func openBetaUpcoming(in app: XCUIApplication) {
         let upcoming = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Beta Upcoming")).firstMatch
         let grid = app.scrollViews.containing(.button, identifier: "liveGuide.channel.beta").firstMatch
