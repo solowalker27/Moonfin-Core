@@ -8,6 +8,8 @@ func administrationIsAbsoluteServerPath(_ path: String) -> Bool {
 enum AdministrationLibraryScanningField: String, CaseIterable, Sendable {
     case monitor = "EnableRealtimeMonitor"
     case refreshDays = "AutomaticRefreshIntervalDays"
+    case extractChapterImages = "EnableChapterImageExtraction"
+    case extractChapterImagesDuringScan = "ExtractChapterImagesDuringLibraryScan"
 }
 
 struct AdministrationLibraryScanningSettings: Sendable {
@@ -19,6 +21,18 @@ struct AdministrationLibraryScanningSettings: Sendable {
 
     var monitor: Bool? { value(.monitor) }
     var refreshDays: Int? { value(.refreshDays) }
+    var extractChapterImages: Bool? { supportsChapterImages ? value(.extractChapterImages) : nil }
+    var extractChapterImagesDuringScan: Bool? { supportsChapterImages ? value(.extractChapterImagesDuringScan) : nil }
+    var hasEditableSettings: Bool {
+        monitor != nil || refreshDays != nil || extractChapterImages != nil || extractChapterImagesDuringScan != nil
+    }
+
+    private var supportsChapterImages: Bool {
+        switch library.collectionType {
+        case nil, "", "homevideos", "movies", "musicvideos", "tvshows": true
+        default: false
+        }
+    }
 
     fileprivate init(_ library: AdministrationLibrary, accountID: String, options: [String: Any]) throws {
         self.library = library
@@ -195,6 +209,10 @@ extension ServerAdministrationClient {
             switch (field, edit) {
             case (.monitor, .bool):
                 return previous.monitor != nil
+            case (.extractChapterImages, .bool):
+                return previous.extractChapterImages != nil
+            case (.extractChapterImagesDuringScan, .bool):
+                return previous.extractChapterImagesDuringScan != nil
             case (.refreshDays, .integer(let days)):
                 return previous.refreshDays != nil && (AdministrationLibraryScanningSettings.refreshPresets.contains(days)
                     || previous.refreshDays == days)

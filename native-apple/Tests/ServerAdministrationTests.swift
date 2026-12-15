@@ -1908,6 +1908,178 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testLibraryChapterImagesUseIndependentOfferedFieldsAndPreserveOtherOptions() async throws {
+        for kind in [ServerKind.emby, .jellyfin] {
+            let emby = kind == .emby
+            let user = emby ? "/media/Users/current" : "/media/Users/Me"
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let write = "/media/Library/VirtualFolders/LibraryOptions"
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: kind) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                let writes = calls.filter { $0 == "POST \(write)" }.count
+                let paths: [[String: Any]] = reads > 2
+                    ? [["Path": "/srv/main", "NetworkPath": "/fresh"], ["Path": "/srv/extra", "Future": [true, NSNull()]]]
+                    : [["Path": "/srv/main", "NetworkPath": "/old"]]
+                var options: [String: Any] = [
+                    "PathInfos": paths, "EnableChapterImageExtraction": writes == 1, "ExtractChapterImagesDuringLibraryScan": writes == 2,
+                    "EnableRealtimeMonitor": false, "AutomaticRefreshIntervalDays": 17,
+                    "PreferredMetadataLanguage": reads > 2 ? "fr" : "en", "OfflineOptions": ["mixed": [NSNull(), true, "legacy"]],
+                ]
+                if emby { options["ThumbnailImagesIntervalSeconds"] = 17 }
+                else { options["EnableTrickplayImageExtraction"] = true }
+                switch (request.httpMethod, request.url?.path) {
+                case ("GET", user): return Self.adminPolicy
+                case ("GET", inventory):
+                    let selected: [String: Any] = ["ItemId": "library+exact", "Name": "Films", "CollectionType": "movies",
+                                                  "Locations": paths.compactMap { $0["Path"] as? String }, "LibraryOptions": options]
+                    let peer: [String: Any] = ["ItemId": "music", "Name": "Music", "CollectionType": "music", "Locations": ["/srv/peer"],
+                                              "LibraryOptions": ["EnableChapterImageExtraction": true, "PathInfos": [["Path": "/srv/peer"]]]]
+                    let rows = [selected, peer]
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": rows, "TotalRecordCount": 2] as Any : rows)
+                case ("POST", write):
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+                    XCTAssertNil(request.url?.query)
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary)
+                    XCTAssertEqual(body, ["Id": "library+exact", "LibraryOptions": options] as NSDictionary)
+                    if writes == 1 { throw URLError(.timedOut) }
+                    return Data()
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.managedLibraries()
+            let original = try await client.libraryScanningSettings(for: XCTUnwrap(libraries.first), isCurrent: { true })
+            XCTAssertEqual(original.extractChapterImages, false)
+            XCTAssertEqual(original.extractChapterImagesDuringScan, false)
+            let first = try await client.saveLibraryScanningSettings([.extractChapterImages: .bool(true)], from: original, isCurrent: { true })
+            XCTAssertEqual(first.extractChapterImages, true)
+            XCTAssertEqual(first.extractChapterImagesDuringScan, false)
+            XCTAssertEqual(first.library.locations, ["/srv/main", "/srv/extra"])
+            let final = try await client.saveLibraryScanningSettings(
+                [.extractChapterImages: .bool(false), .extractChapterImagesDuringScan: .bool(true)], from: first, isCurrent: { true }
+            )
+            XCTAssertEqual(final.extractChapterImages, false)
+            XCTAssertEqual(final.extractChapterImagesDuringScan, true)
+            XCTAssertEqual(final.monitor, false)
+            XCTAssertEqual(final.refreshDays, 17)
+            let calls = await trace.paths.filter { !$0.hasSuffix(user) }
+            XCTAssertEqual(calls, [
+                "GET \(inventory)", "GET \(inventory)", "GET \(inventory)", "POST \(write)", "GET \(inventory)",
+                "GET \(inventory)", "POST \(write)", "GET \(inventory)",
+            ])
+        }
+    }
+
+    func testLibraryChapterImagesOfferExactFlutterTypesAndOnlyValidAdvertisedBooleans() async throws {
+        let inventory = "/media/Library/VirtualFolders"
+        let scenarios: [(type: String?, raw: String, extract: Bool?, during: Bool?)] = [
+            ("movies", #"{"EnableChapterImageExtraction":false,"ExtractChapterImagesDuringLibraryScan":true}"#, false, true),
+            ("homevideos", #"{"EnableChapterImageExtraction":true}"#, true, nil),
+            ("musicvideos", #"{"ExtractChapterImagesDuringLibraryScan":false}"#, nil, false),
+            ("tvshows", #"{"EnableChapterImageExtraction":1,"ExtractChapterImagesDuringLibraryScan":"true"}"#, nil, nil),
+            (nil, #"{"EnableChapterImageExtraction":true}"#, true, nil),
+            ("", #"{"ExtractChapterImagesDuringLibraryScan":true}"#, nil, true),
+            ("mixed", #"{"EnableChapterImageExtraction":true,"ExtractChapterImagesDuringLibraryScan":true}"#, nil, nil),
+            ("music", #"{"EnableChapterImageExtraction":true}"#, nil, nil),
+            ("books", #"{"ExtractChapterImagesDuringLibraryScan":true}"#, nil, nil),
+        ]
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .jellyfin) { request in
+            await trace.record(request)
+            XCTAssertEqual(request.httpMethod, "GET")
+            switch request.url?.path {
+            case "/media/Users/Me": return Self.adminPolicy
+            case inventory:
+                let rows = try scenarios.enumerated().map { index, scenario -> [String: Any] in
+                    var row: [String: Any] = ["ItemId": "library-\(index)", "Name": "Library \(index)", "Locations": ["/srv/main"]]
+                    row["CollectionType"] = scenario.type
+                    var options = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(scenario.raw.utf8)) as? [String: Any])
+                    options["PathInfos"] = [["Path": "/srv/main"]]
+                    row["LibraryOptions"] = options
+                    return row
+                }
+                return try JSONSerialization.data(withJSONObject: rows)
+            default: throw MediaServerError.invalidResponse
+            }
+        }
+        let libraries = try await client.managedLibraries()
+        XCTAssertEqual(libraries.count, scenarios.count)
+        for (library, scenario) in zip(libraries, scenarios) {
+            let settings = try await client.libraryScanningSettings(for: library, isCurrent: { true })
+            XCTAssertEqual(settings.extractChapterImages, scenario.extract, library.name)
+            XCTAssertEqual(settings.extractChapterImagesDuringScan, scenario.during, library.name)
+            if scenario.extract == nil {
+                do {
+                    _ = try await client.saveLibraryScanningSettings([.extractChapterImages: .bool(true)], from: settings, isCurrent: { true })
+                    XCTFail("Unavailable chapter-image extraction cannot be enabled for \(library.name).")
+                } catch AdministrationConfigurationError.unsupported {}
+            }
+            if scenario.during == nil {
+                do {
+                    _ = try await client.saveLibraryScanningSettings([.extractChapterImagesDuringScan: .bool(true)], from: settings, isCurrent: { true })
+                    XCTFail("Unavailable during-scan extraction cannot be enabled for \(library.name).")
+                } catch AdministrationConfigurationError.unsupported {}
+            }
+        }
+        let calls = await trace.paths
+        XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") })
+    }
+
+    func testLibraryChapterImagesDeclineRetiredFieldsAndRevokedRolesWithoutWriting() async throws {
+        let inventory = "/media/Library/VirtualFolders/Query"
+        for scenario in ["missing", "malformed", "changed type", "revoked", "wrong data type", "already desired"] {
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: .emby) { request in
+                let calls = await trace.record(request)
+                let count = calls.filter { $0 == "GET \(inventory)" }.count
+                XCTAssertEqual(request.httpMethod, "GET", scenario)
+                switch request.url?.path {
+                case "/media/Users/current":
+                    if scenario == "revoked", count > 1 { return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8) }
+                    return Self.adminPolicy
+                case inventory:
+                    var type = "movies"
+                    var options: [String: Any] = ["EnableChapterImageExtraction": false, "ExtractChapterImagesDuringLibraryScan": false,
+                                                  "PathInfos": [["Path": "/srv/films"]]]
+                    if count > 2 {
+                        switch scenario {
+                        case "missing": options.removeValue(forKey: "ExtractChapterImagesDuringLibraryScan")
+                        case "malformed": options["ExtractChapterImagesDuringLibraryScan"] = 1
+                        case "changed type": type = "music"
+                        case "already desired": options["ExtractChapterImagesDuringLibraryScan"] = true
+                        default: break
+                        }
+                    }
+                    let row: [String: Any] = ["ItemId": "exact", "Name": "Films", "CollectionType": type,
+                                              "Locations": ["/srv/films"], "LibraryOptions": options]
+                    return try JSONSerialization.data(withJSONObject: ["Items": [row], "TotalRecordCount": 1])
+                default: throw MediaServerError.invalidResponse
+                }
+            }
+            let list = try await client.managedLibraries()
+            let original = try await client.libraryScanningSettings(for: XCTUnwrap(list.first), isCurrent: { true })
+            let edit: AdministrationConfigurationEdit = scenario == "wrong data type" ? .integer(1) : .bool(true)
+            do {
+                let verified = try await client.saveLibraryScanningSettings([.extractChapterImagesDuringScan: edit], from: original, isCurrent: { true })
+                XCTAssertEqual(scenario, "already desired")
+                XCTAssertEqual(verified.extractChapterImages, false)
+                XCTAssertEqual(verified.extractChapterImagesDuringScan, true)
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertEqual(scenario, "wrong data type")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["missing", "malformed"].contains(scenario), scenario)
+            } catch AdministrationLibraryError.libraryChanged {
+                XCTAssertEqual(scenario, "changed type")
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked")
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") }, scenario)
+        }
+    }
+
     func testLibraryScanningSettingsKeepFreshNestedPathsAndLegacyIntervalAfterUncertainMonitoringSave() async throws {
         for kind in [ServerKind.emby, .jellyfin] {
             let emby = kind == .emby

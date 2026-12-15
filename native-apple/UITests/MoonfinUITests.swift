@@ -2332,6 +2332,192 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
 
 
     @MainActor
+    func testLibraryChapterImagesSaveIndependentlyAndRequireFreshOptions() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let raw = environment["MOONFIN_ADMIN_LIBRARY_CHAPTER_IMAGES_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable chapter-image settings fixture.")
+        }
+        let emby = environment["MOONFIN_ADMIN_LIBRARY_CHAPTER_IMAGES_PROVIDER"] == "emby"
+        struct Options: Decodable, Equatable {
+            struct Path: Decodable, Equatable {
+                let path: String
+                let network: String?
+                enum CodingKeys: String, CodingKey { case path = "Path", network = "NetworkPath" }
+            }
+            struct Future: Decodable, Equatable { let revision: Int }
+            let extract: Bool?
+            let duringScan: Bool?
+            let monitor: Bool
+            let refresh: Int
+            let metadataLanguage: String?
+            let trickplay: Bool?
+            let thumbnailInterval: Int?
+            let paths: [Path]
+            let future: Future
+            enum CodingKeys: String, CodingKey {
+                case extract = "EnableChapterImageExtraction", duringScan = "ExtractChapterImagesDuringLibraryScan"
+                case monitor = "EnableRealtimeMonitor", refresh = "AutomaticRefreshIntervalDays", metadataLanguage = "PreferredMetadataLanguage"
+                case trickplay = "EnableTrickplayImageExtraction", thumbnailInterval = "ThumbnailImagesIntervalSeconds"
+                case paths = "PathInfos", future = "FutureOptions"
+            }
+        }
+        struct Change: Decodable {
+            let id: String
+            let options: Options
+            enum CodingKeys: String, CodingKey { case id = "Id", options = "LibraryOptions" }
+        }
+        struct Library: Decodable, Equatable {
+            let id: String
+            let locations: [String]
+            let options: Options
+            enum CodingKeys: String, CodingKey { case id = "ItemId", locations = "Locations", options = "LibraryOptions" }
+        }
+        struct ChapterReceipt: Decodable {
+            let events: [String]
+            let posts: [Change]
+            let rejected: [String]
+            let otherWrites: [Receipt.Write]
+            let libraries: [Library]
+        }
+        func request(_ action: String) async throws -> Data {
+            let route = fixture.appendingPathComponent("library-chapter-images-fixture/\(action)")
+            let (data, response) = try await URLSession.shared.data(from: route)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func state() async throws -> ChapterReceipt {
+            try JSONDecoder().decode(ChapterReceipt.self, from: try await request("state"))
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 {
+            if address.exists && address.isHittable { break }
+            app.swipeUp(velocity: .fast)
+        }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["Manage Libraries"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
+
+        let extract = app.switches["admin.library.scanning.chapterImages"].firstMatch
+        let duringScan = app.switches["admin.library.scanning.chapterImagesDuringScan"].firstMatch
+        let screen = app.navigationBars["Library Scanning"]
+
+        @MainActor func openLibrary(_ name: String) {
+            tap(app.buttons.containing(.staticText, identifier: name).firstMatch, in: app)
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 10))
+            tap(app.buttons["admin.library.scanning"].firstMatch, in: app)
+            XCTAssertTrue(screen.waitForExistence(timeout: 10))
+        }
+
+        openLibrary("Fixture Music")
+        XCTAssertTrue(app.switches["admin.library.scanning.monitor"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(extract.exists || duringScan.exists)
+        tap(screen.buttons["BackButton"].firstMatch, in: app)
+        tap(app.navigationBars["Fixture Music"].buttons["BackButton"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
+
+        openLibrary("Fixture Movies")
+        guard extract.waitForExistence(timeout: 10) else {
+            return XCTFail("A movie library with chapter-image capability should expose the extraction switch.")
+        }
+        XCTAssertTrue(duringScan.exists)
+        XCTAssertEqual(extract.value as? String, "0")
+        XCTAssertEqual(duringScan.value as? String, "0")
+        let save = app.buttons["admin.library.scanning.save"].firstMatch
+        let discard = app.buttons["admin.library.scanning.discard"].firstMatch
+        let saved = app.staticTexts["Library Scanning Settings Saved"]
+        let changed = app.staticTexts["Library Scanning Settings Changed on the Server"]
+        XCTAssertFalse(save.isEnabled)
+
+        @MainActor func set(_ toggle: XCUIElement, to enabled: Bool) async throws {
+            let value = enabled ? "1" : "0"
+            guard toggle.value as? String != value else { return }
+            for _ in 0..<3 where !toggle.isHittable { app.swipeUp() }
+            XCTAssertTrue(toggle.isEnabled && toggle.isHittable)
+            let width = toggle.frame.width
+            // SwiftUI reports the full row. Tap the trailing switch track.
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: width > 100 ? (width - 48) / width : 0.5, dy: 0.5)).tap()
+            for _ in 0..<20 {
+                if toggle.value as? String == value { return }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTAssertEqual(toggle.value as? String, value)
+        }
+
+        try await set(duringScan, to: true)
+        XCTAssertEqual(extract.value as? String, "0", "The two server settings are independent.")
+        tap(discard, in: app)
+        XCTAssertEqual(duringScan.value as? String, "0")
+        XCTAssertFalse(save.isEnabled)
+        let discarded = try await state()
+        XCTAssertTrue(discarded.posts.isEmpty)
+
+        try await set(extract, to: true)
+        _ = try await request("concurrent")
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        let enabled = try await state()
+        let first = try XCTUnwrap(enabled.posts.first)
+        XCTAssertEqual(enabled.events, discarded.events + ["read", "post", "read"])
+        XCTAssertEqual(enabled.posts.count, 1)
+        XCTAssertEqual(first.id, "fixture+movies")
+        XCTAssertEqual(first.options.extract, true)
+        XCTAssertEqual(first.options.duringScan, false)
+        XCTAssertEqual(first.options.monitor, false)
+        XCTAssertEqual(first.options.refresh, 17)
+        XCTAssertEqual(first.options.metadataLanguage, "fr")
+        XCTAssertEqual(first.options.trickplay, emby ? nil : true)
+        XCTAssertEqual(first.options.thumbnailInterval, emby ? 17 : nil)
+        XCTAssertEqual(first.options.future.revision, 2)
+        XCTAssertEqual(first.options.paths.first?.network, "/fixtures/fresh")
+        XCTAssertEqual(enabled.libraries.first?.locations, ["/fixture-media/Original", "/new/chapter"])
+        XCTAssertEqual(enabled.libraries.last, discarded.libraries.last)
+
+        try await set(duringScan, to: true)
+        try await set(extract, to: false)
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        let independent = try await state()
+        XCTAssertEqual(independent.events, enabled.events + ["read", "post", "read"])
+        XCTAssertEqual(independent.posts.count, 2)
+        XCTAssertEqual(independent.posts.last?.options.extract, false)
+        XCTAssertEqual(independent.posts.last?.options.duringScan, true)
+
+        try await set(extract, to: true)
+        _ = try await request("stale")
+        tap(save, in: app)
+        XCTAssertTrue(changed.waitForExistence(timeout: 10))
+        let stale = try await state()
+        XCTAssertEqual(stale.events, independent.events + ["read"])
+        XCTAssertEqual(stale.posts.count, 2)
+        XCTAssertNil(stale.libraries.first?.options.extract)
+        tap(app.buttons["Reload Settings"].firstMatch, in: app)
+        XCTAssertTrue(changed.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(duringScan.waitForExistence(timeout: 10))
+        XCTAssertFalse(extract.exists)
+        XCTAssertEqual(duringScan.value as? String, "1")
+
+        try await set(duringScan, to: false)
+        let beforeDenial = try await state()
+        _ = try await request("revoke")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Administrator Access Required"].waitForExistence(timeout: 10))
+        XCTAssertFalse(duringScan.exists)
+        let denied = try await state()
+        XCTAssertEqual(denied.events, beforeDenial.events)
+        XCTAssertEqual(denied.posts.count, 2)
+        XCTAssertEqual(denied.libraries.last, discarded.libraries.last)
+        XCTAssertTrue(denied.rejected.isEmpty && denied.otherWrites.isEmpty)
+    }
+
+    @MainActor
     func testLibraryScanningOptionsSaveExplicitlyAndPreserveTheFreshLibraryOptions() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let raw = environment["MOONFIN_ADMIN_LIBRARY_SCANNING_FIXTURE_URL"],

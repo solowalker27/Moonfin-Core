@@ -440,6 +440,8 @@ private struct AdministrationLibraryScanningView: View {
     @State private var original: AdministrationLibraryScanningSettings?
     @State private var monitor = false
     @State private var refreshDays = 0
+    @State private var extractChapterImages = false
+    @State private var extractChapterImagesDuringScan = false
     @State private var saved = false
     @State private var issue: Issue?
     @State private var revision = 0
@@ -450,6 +452,12 @@ private struct AdministrationLibraryScanningView: View {
         var changes: [AdministrationLibraryScanningField: AdministrationConfigurationEdit] = [:]
         if let old = original.monitor, monitor != old { changes[.monitor] = .bool(monitor) }
         if let old = original.refreshDays, refreshDays != old { changes[.refreshDays] = .integer(refreshDays) }
+        if let old = original.extractChapterImages, extractChapterImages != old {
+            changes[.extractChapterImages] = .bool(extractChapterImages)
+        }
+        if let old = original.extractChapterImagesDuringScan, extractChapterImagesDuringScan != old {
+            changes[.extractChapterImagesDuringScan] = .bool(extractChapterImagesDuringScan)
+        }
         return changes
     }
 
@@ -494,6 +502,19 @@ private struct AdministrationLibraryScanningView: View {
                         }
                         .disabled(saving != nil || issue != nil)
                     }
+                    if original.extractChapterImages != nil || original.extractChapterImagesDuringScan != nil {
+                        Section("Images") {
+                            if original.extractChapterImages != nil {
+                                Toggle("Extract chapter images", isOn: $extractChapterImages)
+                                    .accessibilityIdentifier("admin.library.scanning.chapterImages")
+                            }
+                            if original.extractChapterImagesDuringScan != nil {
+                                Toggle("Extract chapter images during the library scan", isOn: $extractChapterImagesDuringScan)
+                                    .accessibilityIdentifier("admin.library.scanning.chapterImagesDuringScan")
+                            }
+                        }
+                        .disabled(saving != nil || issue != nil)
+                    }
                     if !edits.isEmpty {
                         Button("Discard Changes", role: .destructive) { present(original) }
                             .accessibilityIdentifier("admin.library.scanning.discard")
@@ -522,6 +543,8 @@ private struct AdministrationLibraryScanningView: View {
         original = settings
         monitor = settings.monitor ?? false
         refreshDays = settings.refreshDays ?? 0
+        extractChapterImages = settings.extractChapterImages ?? false
+        extractChapterImagesDuringScan = settings.extractChapterImagesDuringScan ?? false
         saved = false
     }
 
@@ -533,7 +556,7 @@ private struct AdministrationLibraryScanningView: View {
         do {
             let loaded = try await client.libraryScanningSettings(for: library, isCurrent: isCurrent)
             guard !Task.isCancelled, isCurrent() else { return }
-            guard loaded.monitor != nil || loaded.refreshDays != nil else { throw AdministrationConfigurationError.unsupported }
+            guard loaded.hasEditableSettings else { throw AdministrationConfigurationError.unsupported }
             present(loaded)
             updated(loaded.library)
         } catch is CancellationError {
