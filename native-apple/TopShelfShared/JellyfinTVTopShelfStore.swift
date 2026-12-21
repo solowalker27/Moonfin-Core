@@ -6,6 +6,14 @@ struct JellyfinTVTopShelfManifest: Codable {
         let title: String
         let displayURL: URL
         let imageName: String?
+        let offersPlay: Bool?
+
+        var playURL: URL? {
+            guard offersPlay == true,
+                  var components = URLComponents(url: displayURL, resolvingAgainstBaseURL: false) else { return nil }
+            components.host = "play"
+            return components.url
+        }
     }
 
     let version: Int
@@ -23,6 +31,7 @@ struct JellyfinTVTopShelfStore {
         let title: String
         let displayURL: URL
         let artwork: Data?
+        var offersPlay = false
     }
 
     static let maximumItems = 15
@@ -65,7 +74,8 @@ struct JellyfinTVTopShelfStore {
                     imageName = name
                 }
                 return JellyfinTVTopShelfManifest.Tile(id: entry.id, title: entry.title,
-                                                      displayURL: entry.displayURL, imageName: imageName)
+                                                      displayURL: entry.displayURL, imageName: imageName,
+                                                      offersPlay: entry.offersPlay ? true : nil)
             }
             guard tiles.allSatisfy({ Self.isDisplayLink($0.displayURL, itemID: $0.id) }) else {
                 throw CocoaError(.fileWriteInvalidFileName)

@@ -935,8 +935,13 @@ final class MoonfinUITests: XCTestCase {
             throw XCTSkip("Run with the dedicated simulator and signed Jellyfin Top Shelf fixture.")
         }
         struct Receipt: Decodable {
+            struct Playback: Decodable {
+                let event: String
+            }
+
             let topShelfArtwork: [String]
             let details: [String]
+            let playback: [Playback]
         }
         func receipt() async throws -> Receipt {
             let (data, _) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/title-link-state"))
@@ -947,6 +952,7 @@ final class MoonfinUITests: XCTestCase {
         let app = XCUIApplication()
         let system = XCUIApplication(bundleIdentifier: "com.apple.PineBoard")
         let homeScreen = XCUIApplication(bundleIdentifier: "com.apple.HeadBoard")
+        continueAfterFailure = false
         app.launch()
         XCTAssertTrue(element("Home", in: app).waitForExistence(timeout: 12), app.debugDescription)
         for _ in 0..<24 {
@@ -958,6 +964,158 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(published.details.isEmpty)
         remote.press(.menu)
 
+        try await focusJellyfinTopShelfTile(on: homeScreen, remote: remote)
+        let moreInfo = homeScreen.buttons["More Info"].firstMatch
+        XCTAssertTrue(moreInfo.waitForExistence(timeout: 8), homeScreen.debugDescription)
+        if !moreInfo.hasFocus { remote.press(.down) }
+        XCTAssertTrue(moreInfo.hasFocus, homeScreen.debugDescription)
+        remote.press(.select)
+        let openPrompt = system.buttons["Open"].firstMatch
+        if openPrompt.waitForExistence(timeout: 3) {
+            if !openPrompt.hasFocus { remote.press(.left) }
+            XCTAssertTrue(openPrompt.hasFocus, system.debugDescription)
+            remote.press(.select)
+        }
+        let detail = app.staticTexts["Fixture Top Shelf Movie verified synopsis"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(element("detail.play", in: app).wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.playerCloseControl.exists, app.debugDescription)
+        let selected = try await receipt()
+        XCTAssertEqual(Set(selected.details), [identifier])
+        XCTAssertTrue(selected.playback.isEmpty)
+        remote.press(.menu)
+        XCTAssertTrue(detail.waitForNonExistence(timeout: 8), app.debugDescription)
+    }
+
+    @MainActor
+    // The Flutter Top Shelf extension has separate Play and Display actions.
+    func testAppleTVTopShelfPlayOpensOnlyTheExactAuthorizedJellyfinVideo() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_TOP_SHELF_FIXTURE"],
+              let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run on the dedicated Apple TV simulator with the Jellyfin Top Shelf Play fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Event: Decodable, Equatable {
+                let event: String
+                let item: String
+                let source: String
+            }
+
+            let links: [String]
+            let details: [String]
+            let playback: [Event]
+            let streams: [String]
+            let topShelfArtwork: [String]
+            let invalid: [String]
+        }
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let system = XCUIApplication(bundleIdentifier: "com.apple.PineBoard")
+        let homeScreen = XCUIApplication(bundleIdentifier: "com.apple.HeadBoard")
+        let coldID = "11111111111111111111111111111111"
+        let warmID = "22222222222222222222222222222222"
+
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/title-link-state"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func until(_ condition: (Receipt) -> Bool) async throws -> Receipt {
+            var snapshot = try await receipt()
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !condition(snapshot), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                snapshot = try await receipt()
+            }
+            XCTAssertTrue(condition(snapshot), "Unexpected Jellyfin activity: \(snapshot.playback)")
+            return snapshot
+        }
+        func acceptSystemOpen() {
+            let open = system.buttons["Open"].firstMatch
+            if open.waitForExistence(timeout: 2) {
+                if !open.hasFocus { remote.press(.left) }
+                XCTAssertTrue(open.hasFocus, system.debugDescription)
+                remote.press(.select)
+            }
+        }
+        func openLink(_ name: String) async throws {
+            var request = URLRequest(url: baseURL.appending(path: "fixture/open/" + name))
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            acceptSystemOpen()
+        }
+        func assertPlaying(_ item: String) async throws {
+            XCTAssertTrue(app.playerCloseControl.waitForExistence(timeout: 12), app.debugDescription)
+            let status = try await until { $0.playback.contains(.init(event: "start", item: item, source: "source-" + item)) }
+            XCTAssertEqual(status.playback.last, .init(event: "start", item: item, source: "source-" + item))
+            XCTAssertTrue(status.streams.contains(item))
+        }
+        func closePlayback(to title: String) {
+            for _ in 0..<3 where app.playerCloseControl.exists { remote.press(.menu) }
+            XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8), app.debugDescription)
+            let detail = app.staticTexts[title + " verified synopsis"]
+            XCTAssertTrue(detail.waitForExistence(timeout: 8), app.debugDescription)
+            let play = element("detail.play", in: app)
+            XCTAssertTrue(play.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(detail.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+
+        continueAfterFailure = false
+        app.launch()
+        XCTAssertTrue(element("Home", in: app).waitForExistence(timeout: 12), app.debugDescription)
+        _ = try await until { $0.topShelfArtwork.contains(coldID) }
+        remote.press(.menu)
+        app.terminate()
+        XCTAssertEqual(app.state, .notRunning)
+        try await focusJellyfinTopShelfTile(on: homeScreen, remote: remote)
+        let playAction = homeScreen.buttons["Play"].firstMatch
+        XCTAssertTrue(playAction.waitForExistence(timeout: 8), homeScreen.debugDescription)
+        for _ in 0..<3 where !playAction.hasFocus { remote.press(.left) }
+        XCTAssertTrue(playAction.hasFocus, homeScreen.debugDescription)
+        let actions = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        actions.name = "System Top Shelf Play and More Info actions"
+        actions.lifetime = .keepAlways
+        add(actions)
+        remote.press(.select)
+        acceptSystemOpen()
+        try await assertPlaying(coldID)
+
+        let active = try await receipt()
+        try await openLink("play-while-playing")
+        XCTAssertTrue(app.playerCloseControl.exists, app.debugDescription)
+        let stillActive = try await receipt()
+        XCTAssertEqual(stillActive.playback, active.playback)
+        XCTAssertFalse(stillActive.details.contains(warmID))
+        closePlayback(to: "Fixture Top Shelf Movie")
+
+        try await openLink("play-warm")
+        try await assertPlaying(warmID)
+        closePlayback(to: "Fixture Warm Arrival")
+        let accepted = try await until {
+            $0.playback.contains(.init(event: "stop", item: warmID, source: "source-" + warmID))
+        }
+        XCTAssertEqual(accepted.playback, [coldID, warmID].flatMap { item in
+            ["negotiate", "start", "stop"].map { Receipt.Event(event: $0, item: item, source: "source-" + item) }
+        })
+
+        for rejected in ["play-denied", "play-wrong-item", "play-other-viewer", "play-other-server",
+                         "play-series", "play-missing-scope", "play-duplicate"] {
+            try await openLink(rejected)
+            XCTAssertFalse(app.playerCloseControl.exists, app.debugDescription)
+        }
+        let refused = try await receipt()
+        XCTAssertEqual(refused.playback, accepted.playback)
+        XCTAssertEqual(Set(refused.streams), [coldID, warmID])
+        let refusedDetails = Array(refused.details.dropFirst(accepted.details.count))
+        XCTAssertEqual(refusedDetails, ["3", "4", "6"].map { String(repeating: $0, count: 32) })
+        XCTAssertTrue(refused.invalid.isEmpty, "\(refused.invalid)")
+        XCTAssertEqual(refused.links, ["play-while-playing", "play-warm", "play-denied", "play-wrong-item",
+                                       "play-other-viewer", "play-other-server", "play-series",
+                                       "play-missing-scope", "play-duplicate"])
+    }
+
+    private func focusJellyfinTopShelfTile(on homeScreen: XCUIApplication, remote: XCUIRemote) async throws {
         let appIcon = homeScreen.descendants(matching: .any).matching(NSPredicate(
             format: "identifier == %@ OR label == %@", "org.moonfin.native.tv", "Moonfin"
         )).firstMatch
@@ -977,20 +1135,8 @@ final class MoonfinUITests: XCTestCase {
         add(screenshot)
         remote.press(.up)
         try await Task.sleep(for: .milliseconds(750))
-        remote.press(.select)
-        let openPrompt = system.buttons["Open"].firstMatch
-        if openPrompt.waitForExistence(timeout: 3) {
-            if !openPrompt.hasFocus { remote.press(.left) }
-            XCTAssertTrue(openPrompt.hasFocus, system.debugDescription)
-            remote.press(.select)
-        }
-        XCTAssertTrue(app.staticTexts["Fixture Top Shelf Movie verified synopsis"].waitForExistence(timeout: 12),
-                      app.debugDescription)
-        let selected = try await receipt()
-        XCTAssertEqual(Set(selected.details), [identifier])
     }
 
-    @MainActor
     func testAppleTVTitleLinksOpenExactDetailsColdAndWarmForTheSelectedViewer() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_TITLE_LINK_FIXTURE"],
               let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {

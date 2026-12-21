@@ -46,9 +46,15 @@ final class JellyfinTVTopShelfTests: XCTestCase {
         let scope = context(session: try session(viewer: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
         publisher.select(scope)
         let title = item(1)
-        await publisher.publish([row("Recently Added", HomeLayout.latest, [title])], in: scope, artwork: { _ in Data([1, 2, 3]) })
+        let series = MediaItem(id: item(2).id, name: "Series", type: "Series")
+        await publisher.publish([row("Recently Added", HomeLayout.latest, [title, series])], in: scope, artwork: { _ in Data([1, 2, 3]) })
         let published = try XCTUnwrap(store.read())
         let tile = try XCTUnwrap(published.items.first)
+        let play = try XCTUnwrap(URLComponents(url: XCTUnwrap(tile.playURL), resolvingAgainstBaseURL: false))
+        XCTAssertEqual(play.host, "play")
+        XCTAssertEqual(play.queryItems, URLComponents(url: tile.displayURL, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(published.items.last?.id, series.id)
+        XCTAssertNil(published.items.last?.playURL)
         let components = try XCTUnwrap(URLComponents(url: tile.displayURL, resolvingAgainstBaseURL: false))
         XCTAssertEqual(components.scheme, "moonfin")
         XCTAssertEqual(components.host, "item")
@@ -64,6 +70,21 @@ final class JellyfinTVTopShelfTests: XCTestCase {
         XCTAssertFalse(encoded.contains("fixture-private-token"))
         XCTAssertFalse(encoded.contains("api_key"))
         XCTAssertFalse(encoded.contains("\"playURL\""))
+    }
+
+    // The Flutter URL parser treats Play as distinct from opening the same Details.
+    func testPlayLinkRequiresTheExactSavedJellyfinViewerAndServer() throws {
+        let viewer = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let current = try session(viewer: viewer)
+        let id = item(1).id
+        let display = try XCTUnwrap(JellyfinTVTopShelfSelection.displayLink(itemID: id, session: current))
+        var fields = try XCTUnwrap(URLComponents(url: display, resolvingAgainstBaseURL: false))
+        fields.host = "play"
+        let play = try XCTUnwrap(JellyfinTVTitleLink(XCTUnwrap(fields.url)))
+        XCTAssertTrue(play.permits(current))
+        XCTAssertFalse(play.permits(try session(viewer: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")))
+        fields.queryItems?.removeAll { $0.name == "userId" }
+        XCTAssertNil(JellyfinTVTitleLink(try XCTUnwrap(fields.url)))
     }
 
     func testTopShelfClearsImmediatelyAndRejectsACompletedOldRequestAfterAuthorizationChanges() async throws {

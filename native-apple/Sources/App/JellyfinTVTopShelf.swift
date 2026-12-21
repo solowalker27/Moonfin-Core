@@ -29,6 +29,11 @@ enum JellyfinTVTopShelfSelection {
         return items
     }
 
+    static func offersPlay(for item: MediaItem) -> Bool {
+        ["Movie", "Episode", "Video", "MusicVideo"].contains(item.type) && !item.isTrailer
+            && !item.hasChildren && item.mediaType != "Audio" && item.isVirtualItem != true && item.isMissing != true && item.isPlaceholder != true
+    }
+
     static func displayLink(itemID: String, session: ServerSession) -> URL? {
         guard let id = JellyfinTVTitleLink.identifier(itemID),
               let endpoint = try? ServerAddress.parse(session.baseURL.absoluteString) else { return nil }
@@ -101,7 +106,8 @@ final class JellyfinTVTopShelfPublisher {
             let image = await artwork(item)
             guard mayPublish() else { return }
             let title = String(item.name.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.prefix(160))
-            entries.append(.init(id: id, title: title, displayURL: link, artwork: image))
+            entries.append(.init(id: id, title: title, displayURL: link, artwork: image,
+                                 offersPlay: JellyfinTVTopShelfSelection.offersPlay(for: item)))
         }
         guard mayPublish() else { return }
         do {

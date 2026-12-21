@@ -1099,7 +1099,7 @@ For signed player ordering, start a fresh Jellyfin fixture with `--player-order 
 
 Run `python3 native-apple/Integration/run-tvos-title-links-fixture.py <dedicated-simulator-id>` and set `TEST_RUNNER_MOONFIN_TV_TITLE_LINK_FIXTURE` to its printed address. On the same signed Apple TV simulator, run `LiveTVChannelPickerTests/testSeedAppleTVTitleLinkViewers`, `LiveTVChannelPickerTests/testAppleTVTitleLinkDecodesOnlyExactJellyfinDisplayRoutes`, and `MoonfinUITests/testAppleTVTitleLinksOpenExactDetailsColdAndWarmForTheSelectedViewer` with parallel testing disabled. The fixture delivers fixed synthetic URLs through `simctl openurl`. The test checks real cold and warm launch, Siri Remote return and focus, invalid or mismatched scope, denied and mismatched details, and ordinary launch without a title link.
 
-The `moonfin://item?id=<id>` Display route can carry a `serverId` matching the current Jellyfin base URL and a `userId` matching the selected viewer. Only the existing profile startup policy may restore a viewer on cold launch. This route opens title details for display. Latest Media tiles use this Display route. Their separate playback action remains open.
+The `moonfin://item?id=<id>` Display route can carry a `serverId` matching the current Jellyfin base URL and a `userId` matching the selected viewer. Only the existing profile startup policy may restore a viewer on cold launch. This route opens title details for display. Latest Media tiles use the Display route for More Info. Eligible standalone Jellyfin video also exposes Play through a viewer- and server-scoped `moonfin://play` URL. The app resolves the exact title under the active profile and consumes the normal Details playback intent once.
 
 ## Jellyfin Latest Media Top Shelf on Apple TV
 

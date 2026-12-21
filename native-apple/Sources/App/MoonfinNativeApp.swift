@@ -2,6 +2,9 @@ import SwiftUI
 
 #if os(tvOS)
 struct JellyfinTVTitleLink: Equatable {
+    enum Action: String { case display = "item", play }
+
+    let action: Action
     let itemID: String
     let server: URL?
     let viewerID: String?
@@ -9,7 +12,8 @@ struct JellyfinTVTitleLink: Equatable {
     init?(_ url: URL) {
         guard url.absoluteString.utf8.count <= 1024,
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              components.scheme?.lowercased() == "moonfin", components.host?.lowercased() == "item",
+              components.scheme?.lowercased() == "moonfin",
+              let host = components.host?.lowercased(), let action = Action(rawValue: host),
               components.percentEncodedPath.isEmpty, components.fragment == nil,
               components.user == nil, components.password == nil, components.port == nil,
               let query = components.queryItems else { return nil }
@@ -20,6 +24,8 @@ struct JellyfinTVTitleLink: Equatable {
             values[field.name] = value
         }
         guard let id = values["id"].flatMap(Self.identifier) else { return nil }
+        if action == .play, values["serverId"] == nil || values["userId"] == nil { return nil }
+        self.action = action
         itemID = id
         if let address = values["serverId"] {
             guard address == address.trimmingCharacters(in: .whitespacesAndNewlines),

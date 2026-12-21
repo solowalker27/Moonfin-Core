@@ -41,6 +41,7 @@ struct MediaDetailView: View {
     @FocusState private var focusedSpotlightCard: NativeTitleSection?
     #if os(tvOS)
     @Environment(\.opensJellyfinTVTitleLink) private var opensJellyfinTVTitleLink
+    @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     @FocusState private var linkedTitlePlaybackFocused: Bool
     #endif
     @AppStorage("resumePlayback") private var resumePlayback = true
@@ -163,11 +164,13 @@ struct MediaDetailView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #elseif os(tvOS)
-        .task {
-            if opensJellyfinTVTitleLink {
-                await Task.yield()
-                linkedTitlePlaybackFocused = true
-            }
+        .task(id: tvPlaybackIsPresented) {
+            guard opensJellyfinTVTitleLink else { return }
+            linkedTitlePlaybackFocused = false
+            guard !tvPlaybackIsPresented else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            linkedTitlePlaybackFocused = true
         }
         #endif
         .task(id: item.id) { await load() }

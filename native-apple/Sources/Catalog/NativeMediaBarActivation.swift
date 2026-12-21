@@ -1,7 +1,12 @@
 import SwiftUI
 
 enum NativeMediaBarActivation {
-    enum Source { case featured, activity }
+    enum Source {
+        case featured, activity
+        #if os(tvOS)
+        case topShelf
+        #endif
+    }
 
     static func showsVisibleActions(_ mode: NativeMediaBarMode) -> Bool {
         mode == .makd || mode == .bookshelf || mode == .gallery
@@ -22,6 +27,9 @@ enum NativeMediaBarActivation {
         switch source {
         case .featured: return isFeaturedType
         case .activity: return !policy.enabled && !item.isTrailer && (isFeaturedType || item.type == "Episode")
+        #if os(tvOS)
+        case .topShelf: return !policy.enabled && JellyfinTVTopShelfSelection.offersPlay(for: item)
+        #endif
         }
     }
 

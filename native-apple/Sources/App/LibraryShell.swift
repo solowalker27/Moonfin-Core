@@ -8,11 +8,15 @@ private struct NotifiedLibraryItem: Equatable {
     let session: ServerSession
     let companion: PlexMoonbaseEndpoint?
     var profileRevision: UUID? = nil
+    #if os(tvOS)
+    var playbackIntent: NativeMediaBarActivation.Intent? = nil
+    #endif
 }
 
 #if os(tvOS)
 private struct LinkedJellyfinTVTitle: Hashable {
     let item: MediaItem
+    let playbackIntent: NativeMediaBarActivation.Intent?
 }
 #endif
 
@@ -402,6 +406,7 @@ struct MoonfinLibraryShell: View {
         #if os(tvOS)
         ZStack {
             browsingSurface
+                .environment(\.tvPlaybackIsPresented, playback != nil)
                 .disabled(playback != nil)
                 .opacity(playback == nil ? 1 : 0)
                 .accessibilityHidden(playback != nil)
@@ -735,8 +740,17 @@ struct MoonfinLibraryShell: View {
               delivery.profileRevision == nil || delivery.profileRevision == revision,
               let item = try? await delivery.link.resolve(on: session), !Task.isCancelled,
               jellyfinTVTitleDelivery.wrappedValue?.id == delivery.id, playback == nil else { return }
-        let request = NotifiedLibraryItem(item: item, session: session, companion: nil, profileRevision: revision)
+        var request = NotifiedLibraryItem(item: item, session: session, companion: nil, profileRevision: revision)
         guard canOpenNotificationLibraryItem(request) else { return }
+        if delivery.link.action == .play {
+            let intent = NativeMediaBarActivation.Intent(item: item, accountID: session.accountID, source: .topShelf) {
+                accounts.active == session && accounts.activeProfileRevision == revision
+                    && !kidsModePolicy.enabled && !accounts.kidsMode.isEnabled && playback == nil
+                    && syncPlay?.group == nil && watchParties?.playbackSelection == nil
+            }
+            guard intent.eligible(policy: kidsModePolicy) else { return }
+            request.playbackIntent = intent
+        }
         if quickLook != nil { closeQuickLook() }
         let destination = [.home, .libraries, .search].contains(selectedTab) ? selectedTab : .home
         notifiedTab = destination
@@ -1288,6 +1302,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
                 .navigationDestination(for: LinkedJellyfinTVTitle.self) { title in
                     destination(title.item)
                         .environment(\.opensJellyfinTVTitleLink, true)
+                        .environment(\.homePlaybackIntent, title.playbackIntent)
                         .onExitCommand {
                             if !path.isEmpty { path.removeLast() }
                         }
@@ -1320,7 +1335,10 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
             guard canOpenNotifiedItem(request) else { return }
             #if os(tvOS)
             if request.profileRevision != nil {
-                path.append(LinkedJellyfinTVTitle(item: request.item))
+                let title = LinkedJellyfinTVTitle(item: request.item, playbackIntent: request.playbackIntent)
+                var entry = Transaction()
+                entry.disablesAnimations = true
+                withTransaction(entry) { path.append(title) }
                 return
             }
             #endif
@@ -1382,5 +1400,6 @@ extension EnvironmentValues {
     @Entry var catalogIsAtRoot: Bool = true
     #if os(tvOS)
     @Entry var opensJellyfinTVTitleLink = false
+    @Entry var tvPlaybackIsPresented = false
     #endif
 }

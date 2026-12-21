@@ -20,6 +20,9 @@ final class ServiceProvider: TVTopShelfContentProvider {
             item.title = tile.title
             item.contextTitle = "Latest Media"
             item.displayAction = TVTopShelfAction(url: tile.displayURL)
+            if let playURL = tile.playURL {
+                item.playAction = TVTopShelfAction(url: playURL)
+            }
             if let imageURL = store.imageURL(for: tile) {
                 item.setImageURL(imageURL, for: [.screenScale1x, .screenScale2x])
             }

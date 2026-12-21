@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Supply one real Latest item and authorized synthetic art for the native Top Shelf."""
 
+import argparse
 from http.server import ThreadingHTTPServer
+import json
 from pathlib import Path
 from runpy import run_path
+import re
+from tempfile import TemporaryDirectory
 from threading import Lock
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
+from uuid import UUID
 
 
 TITLE = run_path(Path(__file__).with_name("run-tvos-title-links-fixture.py"))
@@ -14,12 +19,17 @@ IDENTIFIER = TITLE["COLD"]
 TOKEN = TITLE["TOKEN"]
 MOVIE = {**TITLE["item"](IDENTIFIER, "Fixture Top Shelf Movie"), "BackdropImageTags": ["fixture-top-shelf-art"]}
 TITLE["TITLES"][IDENTIFIER] = MOVIE
+WARM = TITLE["WARM"]
+SERIES = "66666666666666666666666666666666"
+TITLE["TITLES"][SERIES] = {**TITLE["item"](SERIES, "Fixture Top Shelf Series"), "Type": "Series"}
 IMAGE = SHELVES["primary_png"]((30, 160, 122))
 
 
 class TopShelfFixture(TITLE["Fixture"]):
     def do_GET(self):
         url = urlsplit(self.path)
+        if url.path.startswith("/Videos/"):
+            return self.serve_video(url, headers_only=False)
         if url.path == f"/Items/{IDENTIFIER}/Images/Backdrop/0":
             query = parse_qs(url.query)
             image_url = {"tag": ["fixture-top-shelf-art"], "maxWidth": ["1280"], "maxHeight": ["720"]}
@@ -42,12 +52,114 @@ class TopShelfFixture(TITLE["Fixture"]):
         super().do_GET()
 
 
+    def do_HEAD(self):
+        return self.serve_video(urlsplit(self.path), headers_only=True)
+
+    def do_POST(self):
+        url = urlsplit(self.path)
+        if not self.server.device or not (url.path.endswith("/PlaybackInfo") or url.path.startswith("/Sessions/Playing")):
+            return super().do_POST()
+        authorization = self.headers.get("Authorization", "")
+        if not authorization.startswith("MediaBrowser ") or f'Token="{TOKEN}"' not in authorization:
+            self.track("invalid", url.path)
+            return self.data({}, 401)
+        payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
+        if match := re.fullmatch(r"/Items/([^/]+)/PlaybackInfo", url.path):
+            item = match[1]
+            if (item not in (IDENTIFIER, WARM) or payload.get("UserId") != TITLE["VIEWER"]
+                    or parse_qs(url.query).get("userId") != [TITLE["VIEWER"]]
+                    or not payload.get("EnableDirectPlay")):
+                self.track("invalid", url.path)
+                return self.data({}, 403)
+            self.track("playback", {"event": "negotiate", "item": item, "source": f"source-{item}"})
+            return self.data({"PlaySessionId": f"session-{item}", "MediaSources": [
+                {"Id": f"source-{item}", "Container": "mp4", "SupportsDirectPlay": True, "RunTimeTicks": 900_000_000}
+            ]})
+        item = payload.get("ItemId")
+        if (item not in (IDENTIFIER, WARM) or payload.get("MediaSourceId") != f"source-{item}"
+                or payload.get("PlaySessionId") != f"session-{item}"):
+            self.track("invalid", url.path)
+            return self.data({}, 422)
+        event = {"/Sessions/Playing": "start", "/Sessions/Playing/Stopped": "stop"}.get(url.path)
+        if event:
+            self.track("playback", {"event": event, "item": item, "source": f"source-{item}"})
+        return self.data({})
+
+    def serve_video(self, url, headers_only):
+        match = re.fullmatch(r"/Videos/([^/]+)/stream", url.path)
+        if not self.server.video or not match:
+            return self.send_error(404)
+        item = match[1]
+        query = parse_qs(url.query)
+        if (item not in (IDENTIFIER, WARM) or query.get("api_key") != [TOKEN]
+                or query.get("Static") != ["true"] or query.get("MediaSourceId") != [f"source-{item}"]
+                or query.get("PlaySessionId") != [f"session-{item}"]):
+            self.track("invalid", url.path)
+            return self.send_error(403)
+        video = self.server.video
+        size = len(video)
+        start, end = 0, size - 1
+        interval = self.headers.get("Range")
+        if interval:
+            byte_range = re.fullmatch(r"bytes=(\d+)-(\d*)", interval)
+            if not byte_range:
+                return self.send_error(416)
+            start = int(byte_range[1])
+            if byte_range[2]:
+                end = min(end, int(byte_range[2]))
+            if start > end:
+                return self.send_error(416)
+        self.send_response(206 if interval else 200)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.send_header("Accept-Ranges", "bytes")
+        if interval:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        if not headers_only:
+            self.track("streams", item)
+            try:
+                self.wfile.write(video[start:end + 1])
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+
+def play_links(address):
+    def scoped(item, *, server=address, viewer=TITLE["VIEWER"]):
+        return "moonfin://play?" + urlencode({"id": item, "serverId": server, "userId": viewer})
+
+    return {
+        "play-warm": scoped(WARM),
+        "play-while-playing": scoped(WARM),
+        "play-denied": scoped(TITLE["DENIED"]),
+        "play-wrong-item": scoped(TITLE["WRONG"]),
+        "play-other-viewer": scoped(WARM, viewer=TITLE["OTHER"]),
+        "play-other-server": scoped(WARM, server=address + "/elsewhere"),
+        "play-series": scoped(SERIES),
+        "play-missing-scope": f"moonfin://play?id={WARM}",
+        "play-duplicate": scoped(WARM) + f"&id={IDENTIFIER}",
+    }
+
+
 def main():
-    with ThreadingHTTPServer(("127.0.0.1", 0), TopShelfFixture) as server:
-        server.lock = Lock()
-        server.receipt = {key: [] for key in ("links", "details", "invalid", "writes", "topShelfArtwork")}
-        print(f"http://127.0.0.1:{server.server_port}", flush=True)
-        server.serve_forever()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", type=UUID, help="Run Play tests on a dedicated simulator.")
+    parser.add_argument("--port", type=int, default=0)
+    args = parser.parse_args()
+    with TemporaryDirectory(prefix="moonfin-topshelf-video-") as scratch:
+        video = None
+        if args.device:
+            fixture = run_path(Path(__file__).with_name("run-episode-browser-fixture.py"))
+            video = fixture["generate_movie"](Path(scratch) / "topshelf.mp4", duration=90)
+        with ThreadingHTTPServer(("127.0.0.1", args.port), TopShelfFixture) as server:
+            server.lock = Lock()
+            server.device = str(args.device).upper() if args.device else None
+            server.video = video
+            address = f"http://127.0.0.1:{server.server_port}"
+            server.links = play_links(address) if server.device else {}
+            server.receipt = {key: [] for key in ("links", "details", "invalid", "writes", "topShelfArtwork", "playback", "streams")}
+            print(address, flush=True)
+            server.serve_forever()
 
 
 if __name__ == "__main__":
