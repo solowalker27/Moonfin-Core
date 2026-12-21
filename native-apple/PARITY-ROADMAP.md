@@ -14,7 +14,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV single-file audiobook ending | Translating pinned final Next without a successor | Verify a deliberate finish at the source duration, accepted Stop and no replacement. |
 | Jellyfin iPhone ordinary Calendar preferences | Auditing the pinned layout and Settings tests | Verify an exact scoped viewer preference without changing Home See All or Countdown. |
-| Jellyfin Apple TV collection release order | Translating the pinned Box Set rail ordering | Verify chronological order, tie and missing-date behavior, and exact authorized member Back. |
+| Jellyfin Apple TV whole-collection Play | Translating the pinned recursive Box Set queue | Verify exact playable membership, authorized resume or start and Back. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -159,6 +159,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV Collection Details, `d0e8e218d`. Six signed tests verified stable exact collection navigation, selected member and both Back steps, along with Playlist and Series regression coverage. Dedicated resources were retired.
 
 - Jellyfin Apple TV terminal audiobook Next, `e9437c4ae`. Ten signed tests verified held and refused Stop, exact selected successor, original player recovery, inline steps, automatic continuation and existing playlist handoff. Dedicated resources were retired.
+
+- Jellyfin Apple TV Collection release order, `ba16cd459`. Seven signed checks verified all 67 authorized members across bounded pages, exact Classic chronology and both Back focus levels, plus normal Playlist playback. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
