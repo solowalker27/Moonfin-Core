@@ -124,6 +124,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 - Jellyfin iPhone Clear Filters, `066e5af0a`. Signed stock reset restored results in the saved sort order and persisted the clear state. Library Search, 27 hosted cases and Apple TV build passed. Dedicated resources were retired.
 
+- Jellyfin Apple TV Playlist Details and Play All, `8267b084a`. Signed exact playlist navigation, first source, one Stop, restored Play All focus and Back to the exact row passed. Featured playback passed. Dedicated resources were retired.
+
 ## Jellyfin iPhone and shared implementation
 
 ### 1. Playback, downloads and DVR
