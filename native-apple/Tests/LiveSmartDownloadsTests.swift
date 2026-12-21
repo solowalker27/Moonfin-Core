@@ -29,6 +29,8 @@ final class LiveSmartDownloadsTests: XCTestCase {
         let payload = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_EPISODES"])
         let episodes = try JSONDecoder().decode([String: String].self, from: Data(payload.utf8))
         let library = DownloadLibrary.production
+        let deletingSeason = environment["MOONFIN_SAVED_SHOW_DELETION_KEY"] != nil
+        let bookmarkKey = deletingSeason ? "first" : "secondResume"
 
         for (key, season, episode) in [
             ("special", 0, 1), ("first", 1, 1), ("secondStart", 2, 1),
@@ -60,12 +62,18 @@ final class LiveSmartDownloadsTests: XCTestCase {
             let playable = try await AVURLAsset(url: library.file(for: saved)).load(.isPlayable)
             XCTAssertTrue(playable)
             XCTAssertEqual(saved.mediaSourceID, source)
-            if key == "secondResume" { library.savePosition(240_000_000, for: saved) }
+            if key == bookmarkKey { library.savePosition(240_000_000, for: saved) }
         }
         XCTAssertEqual(library.items(for: owner.accountID).count, 5)
         XCTAssertEqual(library.items(for: foreign.accountID).count, 1)
+        if deletingSeason {
+            for profile in [owner, foreign] {
+                await library.restoreOfflineSubtitles(session: profile)
+                XCTAssertTrue(library.items(for: profile.accountID).allSatisfy { library.offlineSubtitles(for: $0).count == 1 })
+            }
+        }
         await library.refreshOfflinePlaybackProgress(session: owner, includeSynced: false)
-        let resumedID = try XCTUnwrap(episodes["secondResume"])
+        let resumedID = try XCTUnwrap(episodes[bookmarkKey])
         let resumed = try XCTUnwrap(library.items(for: owner.accountID).first { $0.itemID == resumedID })
         XCTAssertEqual(resumed.resumeTicks, 240_000_000)
         let stockBookmark = try await OfflineResumeReader(server: MediaServer(session: owner)).bookmark(for: resumedID)

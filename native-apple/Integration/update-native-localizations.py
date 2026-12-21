@@ -62,6 +62,7 @@ INTERPOLATED_TRANSLATION_KEYS = {
     "Open %@": ("friendsOpenItem", "{title}"),
     "Requested by %@": ("requestedByName", "{name}"),
     "Season %@": ("seasonNumber", "{number}"),
+    "Delete %@": ("savedMediaDeleteSeason", "{season}"),
     "You: %@": ("chatYouSaid", "{text}"),
     "Take back the request you sent to %@?": ("friendsCancelRequestBody", "{name}"),
     "Remove %@ from your friends? You can add them again later.": ("friendsRemoveBody", "{name}"),

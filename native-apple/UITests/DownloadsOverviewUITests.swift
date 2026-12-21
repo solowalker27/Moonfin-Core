@@ -242,6 +242,112 @@ final class DownloadsOverviewUITests: XCTestCase {
         XCTAssertTrue(details.waitForExistence(timeout: 8))
     }
 
+    // SavedShowScreen._openSeasonMenu confirms deletion for the currently selected saved season.
+    @MainActor
+    func testStockDeletesOnlyTheConfirmedOwnedSavedSeason() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_SAVED_SHOW_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let fixtureKey = environment["MOONFIN_SAVED_SHOW_DELETION_KEY"] else {
+            throw XCTSkip("Run the disposable signed Saved Shows fixture with --delete-season.")
+        }
+        continueAfterFailure = false
+        let payload = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_EPISODES"])
+        let episodes = try JSONDecoder().decode([String: String].self, from: Data(payload.utf8))
+        let group = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_GROUP"])
+        let app = try openStockSavedShows(at: address)
+
+        func row(_ name: String) throws -> XCUIElement {
+            let id = try XCTUnwrap(episodes[name])
+            return app.buttons["downloads.item.\(id)"].firstMatch
+        }
+        let retained = try row("first")
+        let special = try row("special")
+        let selected = try row("secondStart")
+        let second = try row("secondResume")
+        let foreign = try row("foreign")
+        selectTab("Downloads", in: app)
+        tap(app.buttons["downloads.series.\(group)"], in: app)
+        XCTAssertTrue(app.navigationBars["Offline Atlas"].waitForExistence(timeout: 8))
+        let picker = app.descendants(matching: .any)["downloads.series.season"].firstMatch
+        tap(picker, in: app)
+        tap(app.buttons["Season 2"].firstMatch, in: app)
+        XCTAssertTrue(selected.waitForExistence(timeout: 8))
+        XCTAssertTrue(second.exists)
+        XCTAssertFalse(foreign.exists)
+        XCTAssertFalse(retained.exists)
+
+        struct Receipt: Decodable {
+            let offline: Bool
+            let deletionRequests: Int
+            let unchanged: Bool?
+        }
+        func receipt(_ route: String, method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + route))
+            request.httpMethod = method
+            request.setValue(fixtureKey, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        let gate = try await receipt("details-offline", method: "POST")
+        XCTAssertTrue(gate.offline)
+        let actions = app.buttons["downloads.series.actions"].firstMatch
+        let title = "Delete Season 2"
+        let confirmation = app.alerts[title]
+        func ask() {
+            XCTAssertTrue(actions.waitForExistence(timeout: 5), "The selected season offers an exact local Delete Season action.")
+            tap(actions, in: app)
+            tap(app.buttons[title].firstMatch, in: app)
+            XCTAssertTrue(confirmation.waitForExistence(timeout: 8))
+            let message = confirmation.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "2 episodes")).firstMatch
+            XCTAssertTrue(message.exists)
+            XCTAssertTrue(message.label.contains(" • "), "The confirmation includes the selected files' combined size.")
+        }
+
+        ask()
+        tap(confirmation.buttons["Cancel"], in: app)
+        XCTAssertTrue(selected.waitForExistence(timeout: 8))
+        XCTAssertTrue(second.exists)
+        XCTAssertFalse(retained.exists)
+        XCTAssertEqual(app.staticTexts["downloads.series.episode-count"].label, "4 episodes")
+        let canceled = try await receipt("season-cancel-receipt")
+        XCTAssertEqual(canceled.unchanged, true, "Cancel must preserve every fixture Original and caption byte.")
+        XCTAssertEqual(canceled.deletionRequests, 0)
+
+        ask()
+        tap(confirmation.buttons["Delete"], in: app)
+        XCTAssertTrue(retained.waitForExistence(timeout: 8), "Removing the selected last season shows the preceding saved season.")
+        XCTAssertTrue(selected.waitForNonExistence(timeout: 8))
+        XCTAssertFalse(second.exists)
+        XCTAssertFalse(foreign.exists)
+        XCTAssertEqual(app.staticTexts["downloads.series.episode-count"].label, "2 episodes")
+        tap(picker, in: app)
+        tap(app.buttons["Specials"].firstMatch, in: app)
+        XCTAssertTrue(special.waitForExistence(timeout: 8))
+        tap(picker, in: app)
+        XCTAssertFalse(app.buttons["Season 2"].firstMatch.exists)
+        tap(app.buttons["Season 1"].firstMatch, in: app)
+        XCTAssertTrue(retained.waitForExistence(timeout: 8))
+
+        tap(retained, in: app)
+        let timeline = app.buttons["playback.timeline.open"]
+        if !timeline.waitForExistence(timeout: 3) { _ = app.revealPlayerCloseControl() }
+        tap(timeline, in: app)
+        let elapsed = app.staticTexts["playback.timeline.elapsed"]
+        XCTAssertTrue(elapsed.waitForExistence(timeout: 10))
+        let seconds = elapsed.label.split(separator: ":").compactMap { Int($0) }.reduce(0) { $0 * 60 + $1 }
+        XCTAssertTrue((23...40).contains(seconds), "The surviving episode resumes from its saved 24-second bookmark.")
+        tap(app.buttons["Done"].firstMatch, in: app)
+        let close = app.revealPlayerCloseControl()
+        if !close.waitForExistence(timeout: 2) { _ = app.revealPlayerCloseControl() }
+        tap(close, in: app)
+        XCTAssertTrue(retained.waitForExistence(timeout: 8))
+        let result = try await receipt("details-receipt")
+        XCTAssertTrue(result.offline)
+        XCTAssertEqual(result.deletionRequests, 0)
+    }
+
     @MainActor
     private func openStockSavedShows(at address: String) throws -> XCUIApplication {
         let environment = ProcessInfo.processInfo.environment

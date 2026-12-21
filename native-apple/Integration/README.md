@@ -579,6 +579,8 @@ Run `python3 native-apple/Integration/run-saved-show-seasons-fixture.py --device
 
 Add `--details` for the signed saved-episode Details check. The relay gates the provider after opening the saved season. The check reads the exact saved synopsis, renders a preview from the local Original, returns to the selected season with Back, and resumes from the saved bookmark while the provider records zero episode, artwork and video requests for that route.
 
+Add `--delete-season` for the signed selected-season action. The fixture hashes the local Jellyfin Originals and text caption sidecars before opening the action. Cancel preserves all files. Confirmation removes the selected viewer's two files and their captions while the other seasons, the second viewer's files, and offline Resume remain available. The provider records zero DELETE requests.
+
 ## Plex original-file contract fixture
 
 Run `python3 native-apple/Integration/run-plex-download-fixture.py` to serve a permission-granted Plex response and a bundled MP4 on loopback. Set `TEST_RUNNER_MOONFIN_PLEX_DOWNLOAD_FIXTURE_URL` to the printed address for `LivePlexPlaybackTests/testPermittedLoopbackPlexProfileDownloadsAndPlaysTheSelectedVersion`. The fixture serves the selected edition only when the authenticated request includes Plex’s download flag.

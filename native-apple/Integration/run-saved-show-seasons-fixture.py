@@ -2,6 +2,7 @@
 """Verify signed Saved Shows season selection with authorized stock Jellyfin originals."""
 
 import argparse
+import hashlib
 from contextlib import contextmanager, nullcontext
 from http.server import ThreadingHTTPServer
 import json
@@ -21,6 +22,7 @@ BROWSE = run_path(NATIVE / "Integration/run-live-jellyfin-library-browse-search.
 SEED = "MoonfinNativeTests/LiveSmartDownloadsTests/testSeedStockSavedShowsWithPlayableOriginals"
 SCREEN = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockSavedShowSelectsOneSeasonAndKeepsItAfterOfflineResume"
 DETAILS = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockSavedEpisodeDetailsAndResumeStayLocal"
+DELETE_SEASON = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockDeletesOnlyTheConfirmedOwnedSavedSeason"
 OVERVIEW = "A saved route home from the second survey."
 SHOW = "Offline Atlas"
 SOLO = "One Trail"
@@ -34,7 +36,7 @@ EPISODES = {
 }
 
 
-def make_media(root, *, details=False):
+def make_media(root, *, details=False, delete_season=False):
     shows = root / "media"
     shows.mkdir()
     template = root / "episode.mp4"
@@ -59,6 +61,8 @@ def make_media(root, *, details=False):
             )
         else:
             os.link(template, stem.with_suffix(".mp4"))
+        if delete_season:
+            stem.with_suffix(".en.srt").write_text(f"1\n00:00:01,000 --> 00:00:50,000\nSaved caption for {name}\n")
         plot = f"<plot>{OVERVIEW}</plot>" if name == "Return Point" else ""
         stem.with_suffix(".nfo").write_text(
             f"<episodedetails><title>{name}</title><season>{season}</season><episode>{episode}</episode>{plot}</episodedetails>\n"
@@ -93,6 +97,18 @@ class OfflineDetailsRelay(BROWSE["LibraryRelay"]):
     def exchange(self):
         path = urlsplit(self.path).path
         server = self.server
+        if path == "/fixture/season-cancel-receipt":
+            if (self.headers.get("X-Moonfin-Fixture-Key") != server.fixture_key
+                    or self.command != "GET" or server.cancel_check is None):
+                return self.reply(404)
+            try:
+                unchanged = server.cancel_check()
+            except (OSError, RuntimeError) as error:
+                print(f"Could not check the saved cancellation receipt: {type(error).__name__}", flush=True)
+                unchanged = False
+            with server.lock:
+                return self.reply(200, json.dumps({"offline": server.offline, "unchanged": unchanged, **server.receipt}).encode())
+
         if path in ("/fixture/details-offline", "/fixture/details-receipt"):
             if self.headers.get("X-Moonfin-Fixture-Key") != server.fixture_key:
                 return self.reply(404)
@@ -105,6 +121,8 @@ class OfflineDetailsRelay(BROWSE["LibraryRelay"]):
                 return self.reply(200, json.dumps({"offline": server.offline, **server.receipt}).encode())
 
         with server.lock:
+            if self.command == "DELETE":
+                server.receipt["deletionRequests"] += 1
             if server.offline:
                 if server.episode_id in path.split("/"):
                     server.receipt["episodeReads"] += 1
@@ -121,24 +139,77 @@ class OfflineDetailsRelay(BROWSE["LibraryRelay"]):
     do_GET = exchange
     do_POST = exchange
     do_HEAD = exchange
+    do_DELETE = exchange
 
 
 @contextmanager
-def blocked_details_provider(address, owner, episode_id):
+def blocked_details_provider(address, owner, episode_id, cancel_check=None):
     with ThreadingHTTPServer(("127.0.0.1", 0), OfflineDetailsRelay) as relay:
         relay.upstream = urlsplit(address)
         relay.viewer_id, relay.episode_id = owner, episode_id
         relay.lock, relay.tokens = Lock(), set()
         relay.fixture_key = secrets.token_urlsafe(18)
         relay.offline = False
-        relay.receipt = {"episodeReads": 0, "videoReads": 0, "artworkReads": 0}
+        relay.receipt = {"episodeReads": 0, "videoReads": 0, "artworkReads": 0, "deletionRequests": 0}
+        endpoint = f"http://127.0.0.1:{relay.server_address[1]}"
+        relay.cancel_check = (lambda: cancel_check(endpoint)) if cancel_check else None
         server = Thread(target=relay.serve_forever, daemon=True)
         server.start()
         try:
-            yield f"http://127.0.0.1:{relay.server_address[1]}", relay.fixture_key
+            yield endpoint, relay.fixture_key
         finally:
             relay.shutdown()
             server.join()
+
+
+def downloaded_catalog(device):
+    shell = STOCK["run"]
+    app = Path(shell("xcrun", "simctl", "get_app_container", device, "org.moonfin.native", "data", capture=True))
+    folder = app / "Library/Application Support/MoonfinDownloads"
+    return folder, json.loads((folder / "index.json").read_text())
+
+
+def local_files(folder, record):
+    movie = record["fileName"]
+    if Path(movie).name != movie:
+        raise RuntimeError("A saved fixture filename must remain inside Downloads")
+    paths = [folder / movie]
+    paths += [folder / f"{movie}.caption-{caption['id']}.js" for caption in record.get("offlineCaptions", [])]
+    if len(paths) != 2:
+        raise RuntimeError("Every stock deletion fixture file must have its exact saved caption")
+    # The XCTest runner can relocate the application's data container between test invocations.
+    return {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
+
+
+def snapshot_deletion(device, endpoint, owner_id, foreign_id, episode_ids):
+    folder, records = downloaded_catalog(device)
+    owner = f"jellyfin|{endpoint}|{owner_id}"
+    foreign = f"jellyfin|{endpoint}|{foreign_id}"
+    expected = {(foreign if name == "foreign" else owner, identifier) for name, identifier in episode_ids.items()}
+    indexed = {(item["accountID"], item["itemID"]): item for item in records}
+    if len(records) != len(expected) or set(indexed) != expected:
+        raise RuntimeError("The fixture must contain only the six exact scoped Originals")
+    return {identity: local_files(folder, record) for identity, record in indexed.items()}
+
+
+def verify_deletion(device, endpoint, owner_id, episode_ids, before):
+    folder, records = downloaded_catalog(device)
+    owner = f"jellyfin|{endpoint}|{owner_id}"
+    targets = {(owner, episode_ids[key]) for key in ("secondStart", "secondResume")}
+    after = {(item["accountID"], item["itemID"]): item for item in records}
+    if len(records) != len(after) or set(after) != set(before) - targets:
+        raise RuntimeError("Only the exact selected season's owned local records may be removed")
+    missing = [name for identity in targets for name in before[identity] if (folder / name).exists()]
+    if missing:
+        raise RuntimeError("The removed Originals and their caption sidecars must both be absent")
+    for identity, record in after.items():
+        if local_files(folder, record) != before[identity]:
+            raise RuntimeError("An unselected viewer or season's Original or caption changed")
+    resumed = after[(owner, episode_ids["first"])]
+    if not 240_000_000 < resumed.get("positionTicks", 0) < 600_000_000 or resumed.get("bookmarkCompleted"):
+        raise RuntimeError("The retained Season 1 file must advance from its existing offline bookmark")
+    print("Removed two owned selected-season Originals and two sidecars. Preserved four other Originals, captions, and offline Resume.",
+          flush=True)
 
 
 def main():
@@ -147,11 +218,13 @@ def main():
     parser.add_argument("--xctestrun", required=True, type=Path)
     parser.add_argument("--seed-result", required=True, type=Path)
     parser.add_argument("--result", required=True, type=Path)
-    parser.add_argument("--details", action="store_true", help="Verify local episode Details with the stock backend gated")
+    variants = parser.add_mutually_exclusive_group()
+    variants.add_argument("--details", action="store_true", help="Verify local episode Details with the stock backend gated")
+    variants.add_argument("--delete-season", action="store_true", help="Verify deletion of the exact owned local season")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="moonfin-saved-show-stock-") as work:
         root = Path(work)
-        make_media(root, details=options.details)
+        make_media(root, details=options.details, delete_season=options.delete_season)
         for name in ("config", "cache"):
             (root / name).mkdir()
         run = STOCK["run"]
@@ -184,17 +257,39 @@ def main():
                 "MOONFIN_SAVED_SHOW_OTHER_USER": foreign, "MOONFIN_SAVED_SHOW_OTHER_ID": foreign_id,
                 "MOONFIN_SAVED_SHOW_OTHER_PASSWORD": foreign_password,
             }
-            provider = blocked_details_provider(address, owner_id, episode_ids["secondResume"]) if options.details else nullcontext((address, ""))
+            before = None
+
+            def check_cancel(endpoint):
+                if before is None:
+                    return False
+                after = snapshot_deletion(options.device, endpoint, owner_id, foreign_id, episode_ids)
+                unchanged = after == before
+                if unchanged:
+                    print("Cancel preserved all six owned/retained fixture records and their 12 files byte-for-byte.", flush=True)
+                else:
+                    mismatches = sum(files != before.get(identity) for identity, files in after.items())
+                    print(f"The cancellation receipt found {mismatches} differing file sets.", flush=True)
+                return unchanged
+
+            offline = options.details or options.delete_season
+            cancel_check = check_cancel if options.delete_season else None
+            provider = (blocked_details_provider(address, owner_id, episode_ids["secondResume"], cancel_check=cancel_check)
+                        if offline else nullcontext((address, "")))
             with provider as (endpoint, fixture_key):
                 shared["MOONFIN_SAVED_SHOW_URL"] = seed["MOONFIN_SAVED_SHOW_URL"] = endpoint
                 if options.details:
                     shared["MOONFIN_SAVED_SHOW_DETAILS_KEY"] = fixture_key
+                if options.delete_season:
+                    shared["MOONFIN_SAVED_SHOW_DELETION_KEY"] = seed["MOONFIN_SAVED_SHOW_DELETION_KEY"] = fixture_key
                 STOCK["run_hosted_test"](options.device, options.xctestrun.resolve(), options.seed_result.resolve(), seed, SEED)
+                before = snapshot_deletion(options.device, endpoint, owner_id, foreign_id, episode_ids) if options.delete_season else None
                 environment = os.environ | {"TEST_RUNNER_" + key: value for key, value in shared.items()}
-                test = DETAILS if options.details else SCREEN
+                test = DELETE_SEASON if options.delete_season else (DETAILS if options.details else SCREEN)
                 run("xcodebuild", "test-without-building", "-xctestrun", str(options.xctestrun.resolve()),
                     "-destination", f"id={options.device}", "-parallel-testing-enabled", "NO",
                     f"-only-testing:{test}", "-resultBundlePath", str(options.result.resolve()), environment=environment)
+                if before is not None:
+                    verify_deletion(options.device, endpoint, owner_id, episode_ids, before)
         finally:
             run("docker", "stop", container, capture=True)
 

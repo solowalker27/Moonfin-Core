@@ -1998,7 +1998,7 @@ struct DownloadsView: View {
             case .series(let series):
                 NavigationLink {
                     DownloadSeriesView(library: library, accountID: accountID, series: series,
-                                       showsEpisodeDetails: session?.kind == .jellyfin && UIDevice.current.userInterfaceIdiom == .phone,
+                                       showsSavedShowActions: session?.kind == .jellyfin && UIDevice.current.userInterfaceIdiom == .phone,
                                        play: play)
                 } label: {
                     LabeledContent {
@@ -2048,17 +2048,32 @@ struct DownloadsView: View {
 }
 
 private struct DownloadSeriesView: View {
+    @Environment(\.dismiss) private var dismiss
     let library: DownloadLibrary
     let accountID: String
     let series: DownloadCatalog.Series
-    let showsEpisodeDetails: Bool
+    let showsSavedShowActions: Bool
     let play: (DownloadedMedia) -> Void
     @State private var selectedSeason: Season?
     @State private var detailsEpisodeID: String?
+    @State private var seasonRemoval: SeasonRemoval?
+    @State private var confirmingSeasonRemoval = false
 
     private enum Season: Hashable {
         case numbered(Int)
         case unnumbered
+
+        init(_ number: Int?) {
+            self = number.map(Self.numbered) ?? .unnumbered
+        }
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .numbered(0): LocalizedStringResource("Specials")
+            case .numbered(let number): LocalizedStringResource("Season \(number.formatted())")
+            case .unnumbered: LocalizedStringResource("Episodes")
+            }
+        }
 
         var sortNumber: Int {
             switch self {
@@ -2068,13 +2083,30 @@ private struct DownloadSeriesView: View {
         }
     }
 
-    var body: some View {
-        let current = DownloadCatalog(items: library.items(for: accountID)).series.first { $0.id == series.id }
-        let episodesBySeason = Dictionary(grouping: current?.episodes ?? []) { episode in
-            episode.episodeMetadata?.season.map(Season.numbered) ?? .unnumbered
+    private struct SeasonRemoval {
+        let accountID: String
+        let season: Season
+        let files: [DownloadedMedia]
+        let bytes: Int64
+        let fallback: Season?
+
+        var title: String { String(localized: "Delete \(String(localized: season.title))") }
+        var message: String {
+            let count = DownloadCatalog.Series.episodeCountLabel(files.count)
+            return "\(count) • \(bytes.formatted(.byteCount(style: .file)))"
         }
+    }
+
+    private var currentSeries: DownloadCatalog.Series? {
+        DownloadCatalog(items: library.items(for: accountID)).series.first { $0.id == series.id }
+    }
+
+    var body: some View {
+        let current = currentSeries
+        let episodesBySeason = Dictionary(grouping: current?.episodes ?? []) { Season($0.episodeMetadata?.season) }
         let seasons = episodesBySeason.keys.sorted { $0.sortNumber < $1.sortNumber }
         let season = selectedSeason.flatMap { seasons.contains($0) ? $0 : nil } ?? seasons.first
+        let visibleEpisodes = season.flatMap { episodesBySeason[$0] } ?? []
         List {
             if let current, let season {
                 Section {
@@ -2088,7 +2120,7 @@ private struct DownloadSeriesView: View {
                     if seasons.count > 1 {
                         Picker("Season", selection: Binding(get: { season }, set: { selectedSeason = $0 })) {
                             ForEach(seasons, id: \.self) { option in
-                                seasonLabel(option).tag(option)
+                                Text(option.title).tag(option)
                             }
                         }
                         .pickerStyle(.menu)
@@ -2096,10 +2128,10 @@ private struct DownloadSeriesView: View {
                     }
                 }
                 Section {
-                    ForEach(episodesBySeason[season] ?? []) { episode in
+                    ForEach(visibleEpisodes) { episode in
                         let row = DownloadMediaRow(library: library, item: episode, showSeriesName: false,
                                                    bytes: episode.localFileSize(in: library.folder)) { play(episode) }
-                        if showsEpisodeDetails {
+                        if showsSavedShowActions {
                             row.contextMenu {
                                 Button("Go to details", systemImage: "info.circle") { detailsEpisodeID = episode.id }
                             }
@@ -2114,17 +2146,53 @@ private struct DownloadSeriesView: View {
             if current == nil { ContentUnavailableView("No Downloaded Episodes", systemImage: "tv") }
         }
         .navigationTitle(series.title)
+        .toolbar {
+            if showsSavedShowActions, let season, !visibleEpisodes.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button(role: .destructive) {
+                            requestSeasonRemoval(season, files: visibleEpisodes, seasons: seasons)
+                        } label: {
+                            Label("Delete \(String(localized: season.title))", systemImage: "trash")
+                        }
+                    } label: {
+                        Label("More", systemImage: "ellipsis.circle")
+                    }
+                    .accessibilityIdentifier("downloads.series.actions")
+                }
+            }
+        }
+        .alert(seasonRemoval?.title ?? String(localized: "Delete Selected Downloads"),
+               isPresented: $confirmingSeasonRemoval, presenting: seasonRemoval) { removal in
+            Button("Delete", role: .destructive) { removeSeason(removal) }
+            Button("Cancel", role: .cancel) { seasonRemoval = nil }
+        } message: { removal in
+            Text(removal.message)
+        }
         .navigationDestination(item: $detailsEpisodeID) { id in
             DownloadEpisodeDetailsView(library: library, accountID: accountID, episodeID: id, play: play)
         }
     }
 
-    @ViewBuilder
-    private func seasonLabel(_ season: Season) -> some View {
-        switch season {
-        case .numbered(0): Text("Specials")
-        case .numbered(let number): Text("Season \(number.formatted())")
-        case .unnumbered: Text("Episodes")
+    private func requestSeasonRemoval(_ season: Season, files: [DownloadedMedia], seasons: [Season]) {
+        guard let index = seasons.firstIndex(of: season) else { return }
+        let fallback = seasons.dropFirst(index + 1).first ?? seasons.prefix(index).last
+        let bytes = files.compactMap { $0.localFileSize(in: library.folder) }.reduce(0, +)
+        seasonRemoval = SeasonRemoval(accountID: accountID, season: season, files: files, bytes: bytes, fallback: fallback)
+        confirmingSeasonRemoval = true
+    }
+
+    private func removeSeason(_ removal: SeasonRemoval) {
+        seasonRemoval = nil
+        guard removal.accountID == accountID, let current = currentSeries else { return }
+        let stillInSeason = Set(current.episodes.filter { Season($0.episodeMetadata?.season) == removal.season }.map(\.id))
+        library.removeCompleted(removal.files.filter { stillInSeason.contains($0.id) }, for: accountID)
+        guard let remaining = currentSeries else {
+            dismiss()
+            return
+        }
+        if !remaining.episodes.contains(where: { Season($0.episodeMetadata?.season) == removal.season }) {
+            selectedSeason = removal.fallback
         }
     }
 }

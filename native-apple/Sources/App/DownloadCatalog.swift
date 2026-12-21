@@ -97,8 +97,10 @@ struct DownloadCatalog {
         let title: String
         let episodes: [DownloadedMedia]
 
-        var episodeCountLabel: String {
-            episodes.count == 1 ? String(localized: "1 episode") : String(localized: "\(episodes.count) episodes")
+        var episodeCountLabel: String { Self.episodeCountLabel(episodes.count) }
+
+        static func episodeCountLabel(_ count: Int) -> String {
+            count == 1 ? String(localized: "1 episode") : String(localized: "\(count) episodes")
         }
 
         var savedSubtitle: String {
