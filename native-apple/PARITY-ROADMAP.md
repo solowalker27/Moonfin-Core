@@ -12,9 +12,9 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV folder browsing | Auditing the pinned actual TV folder and library view | Verify exact authorized nested navigation and Back without altering Search or the alphabet. |
-| Jellyfin iPhone saved season deletion | Translating the pinned selected-season action | Verify exact owned local files, Cancel and retained-season offline Resume. |
-| Jellyfin Apple TV edition selection | Auditing the pinned source chooser and existing PlaybackInfo | Verify the exact authorized edition, cancel, native focus and stock/direct playback. |
+| Jellyfin Apple TV per-library Folder View | Translating the pinned Sort and Filter toggle | Verify ordinary Movie flat or folder mode, exact library persistence and Back. |
+| Jellyfin iPhone offline season Queue | Translating the pinned local season playback queue | Verify same-season owned files, local resume, exact explicit Next and no server media reads. |
+| Jellyfin Apple TV pre-play Audio | Translating the pinned exact-edition audio picker | Verify explicit track, source-clock playback, Cancel, Back and unrelated edition isolation. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -219,6 +219,12 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV sorted Collection row Play, `cdd442c56`. Twenty-two signed checks verified exact row start, authorized queue order, Back, withdrawn membership refusal, preroll, normal Play and Resume. Dedicated resources were retired.
 
 - Jellyfin Apple TV in-library Search, `4d5e5bfd0`. Signed stock keyboard, selected-scope later alias, exact Back/focus/query, and Clear with no further pages passed along with previous alphabet and reset paths. Dedicated resources were retired.
+
+- Jellyfin iPhone Delete Season, `99f03d147`. Signed stock verified byte-for-byte cancellation and exact owned selected-season removal with zero server DELETE, plus offline resume of a retained season. Signed Details and whole-show deletion and 36 hosted checks passed. Dedicated resources were retired.
+
+- Jellyfin Apple TV plain-folder browsing, `5da8483bf`. Eight signed stock cases verified exact directory-first and nested browse, later direct page and preserved parent query/Back. Dedicated resources were retired.
+
+- Jellyfin Apple TV Version chooser, `cb51df1c9`. Six signed cases verified named edition technical details, exact cancel/focus, source-specific 9-second EDL, unpinned Automatic at 6 seconds and existing Timeline. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
