@@ -1164,20 +1164,7 @@ final class MoonfinUITests: XCTestCase {
         let remote = XCUIRemote.shared
         let term = "arrival"
         let selectedTitle = "Fixture Warm Arrival"
-        app.launch()
-        let home = element("Home", in: app)
-        let searchTab = app.tabBars.buttons["Search"].firstMatch
-        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
-        for _ in 0..<5 where !home.hasFocus && !searchTab.hasFocus { remote.press(.up) }
-        for _ in 0..<5 where !searchTab.hasFocus { remote.press(.right) }
-        XCTAssertTrue(searchTab.hasFocus, app.debugDescription)
-        let field = app.searchFields.firstMatch
-        if !field.waitForExistence(timeout: 2) { remote.press(.select) }
-        XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
-        remote.press(.down)
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
-        field.typeText(term)
-        XCTAssertEqual(field.value as? String, term)
+        let field = searchAppleTVCatalog(term, in: app, remote: remote)
 
         let first = app.buttons["Fixture Cold Arrival"].firstMatch
         let selected = app.buttons[selectedTitle].firstMatch
@@ -1214,6 +1201,111 @@ final class MoonfinUITests: XCTestCase {
         let repeated = try await receipt()
         XCTAssertEqual(Set(repeated.details.dropFirst(activity.details.count)), ["11111111111111111111111111111111"])
         XCTAssertTrue(repeated.invalid.isEmpty, "\(repeated.invalid)")
+    }
+
+    @MainActor
+    // Translates Flutter's search_late_people_test.dart actual-card focus check.
+    func testAppleTVCatalogSearchKeepsFocusWhenJellyfinPeopleArriveLate() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_LATE_PEOPLE_FIXTURE"],
+              let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the explicitly gated Jellyfin People fixture.")
+        }
+        struct Receipt: Decodable {
+            let peopleRequests: [String]
+            let peopleAnswers: [String]
+            let details: [String]
+            let invalid: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/title-link-state"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func releasePeople(for term: String) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            var state = try await receipt()
+            while !state.peopleRequests.contains(term), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(120))
+                state = try await receipt()
+            }
+            XCTAssertTrue(state.peopleRequests.contains(term))
+            XCTAssertFalse(state.peopleAnswers.contains(term))
+            let url = baseURL.appending(path: "fixture/catalog-people/release").appending(queryItems: [
+                URLQueryItem(name: "term", value: term)
+            ])
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let first = app.buttons["catalog.item.11111111111111111111111111111111"].firstMatch
+        let movie = app.buttons["catalog.item.22222222222222222222222222222222"].firstMatch
+        let personID = "77777777777777777777777777777777"
+        let person = app.buttons["catalog.item." + personID].firstMatch
+        let folder = app.buttons["catalog.item.88888888888888888888888888888888"].firstMatch
+        let peopleHeading = app.staticTexts["People"].firstMatch
+
+        let movieTerm = "arrival"
+        _ = searchAppleTVCatalog(movieTerm, in: app, remote: remote)
+        XCTAssertTrue(movie.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<8 where !first.hasFocus && !movie.hasFocus { remote.press(.down) }
+        if !movie.hasFocus { remote.press(.right) }
+        XCTAssertTrue(movie.hasFocus, app.debugDescription)
+        XCTAssertFalse(peopleHeading.exists, app.debugDescription)
+        try await releasePeople(for: movieTerm)
+        XCTAssertTrue(peopleHeading.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(movie.hasFocus, app.debugDescription)
+        remote.press(.down)
+        XCTAssertTrue(person.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        app.terminate()
+
+        let folderTerm = "arrival cast"
+        let field = searchAppleTVCatalog(folderTerm, in: app, remote: remote)
+        XCTAssertTrue(app.staticTexts["Folders"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<8 where !first.hasFocus && !movie.hasFocus { remote.press(.down) }
+        if !first.hasFocus { remote.press(.left) }
+        XCTAssertTrue(first.hasFocus, app.debugDescription)
+        remote.press(.down)
+        XCTAssertTrue(folder.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertFalse(peopleHeading.exists, app.debugDescription)
+        try await releasePeople(for: folderTerm)
+        XCTAssertTrue(peopleHeading.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(folder.hasFocus, app.debugDescription)
+        remote.press(.up)
+        XCTAssertTrue(person.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.select)
+        let biography = app.staticTexts["Fixture Arrival Performer verified biography"].firstMatch
+        XCTAssertTrue(biography.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(biography.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(person.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(field.value as? String, folderTerm)
+        let final = try await receipt()
+        XCTAssertEqual(Set(final.details), [personID])
+        XCTAssertEqual(Set(final.peopleAnswers), [movieTerm, folderTerm])
+        XCTAssertTrue(final.invalid.isEmpty, "\(final.invalid)")
+    }
+
+    @MainActor
+    private func searchAppleTVCatalog(_ term: String, in app: XCUIApplication, remote: XCUIRemote) -> XCUIElement {
+        app.launch()
+        let home = element("Home", in: app)
+        let searchTab = app.tabBars.buttons["Search"].firstMatch
+        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<5 where !home.hasFocus && !searchTab.hasFocus { remote.press(.up) }
+        for _ in 0..<5 where !searchTab.hasFocus { remote.press(.right) }
+        XCTAssertTrue(searchTab.hasFocus, app.debugDescription)
+        let field = app.searchFields.firstMatch
+        if !field.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.down)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        field.typeText(term)
+        XCTAssertEqual(field.value as? String, term)
+        return field
     }
 
     func testAppleTVTitleLinksOpenExactDetailsColdAndWarmForTheSelectedViewer() async throws {

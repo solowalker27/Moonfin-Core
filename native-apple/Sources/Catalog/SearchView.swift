@@ -437,39 +437,67 @@ struct SearchView: View {
     private func resultGroup(_ group: NativeSearchSections.Group) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(group.category.rawValue).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing, alignment: .top)], spacing: 22) {
-                ForEach(group.matches) { match in
-                    let foreignSession = match.session.flatMap { $0.accountID == accountID ? nil : $0 }
-                    VStack(alignment: .leading, spacing: 4) {
-                        MediaTile(catalog: foreignSession.map(CatalogModel.init(session:)) ?? catalog, item: match.item) { item in
-                            remember(term)
-                            if let foreignSession {
-                                foreignSelection = accounts.federatedTitleSelection(.init(session: foreignSession, item: item))
-                            } else {
-                                #if os(tvOS)
-                                if let session = match.session, session.kind == .jellyfin,
-                                   session == accounts.active, session == catalog.server?.session,
-                                   quickLookRouter?.style.opensQuickLook(for: item.type) != true {
-                                    jellyfinReturnFocus = .init(result: match.id, query: searchQuery, session: session,
-                                                                profileRevision: accounts.activeProfileRevision)
-                                }
-                                #endif
-                                open(item)
-                            }
-                        }
-                        #if os(tvOS)
-                        .focused($focusedResult, equals: match.id)
-                        #endif
-                        .accessibilityHint(match.session?.serverName ?? match.item.metadata)
-                        if !searchQuery.sources.isEmpty, let session = match.session {
-                            Text(session.serverName)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .accessibilityHidden(true)
-                        }
-                    }
+            resultCards(group.matches)
+        }
+        #if os(tvOS)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .focusSection()
+        #endif
+    }
+
+    @ViewBuilder private func resultCards(_ matches: [NativeSearchSections.Match]) -> some View {
+        #if os(tvOS)
+        if matches.count == 1, let match = matches.first {
+            resultTile(match)
+                .containerRelativeFrame(.horizontal) { length, _ in
+                    let available = max(CatalogLayout.gridMinimum, length - 2 * CatalogLayout.inset)
+                    let spacing = CatalogLayout.spacing
+                    let columns = max(1, Int((available + spacing) / (CatalogLayout.gridMinimum + spacing)))
+                    return (available - CGFloat(columns - 1) * spacing) / CGFloat(columns)
                 }
+        } else {
+            resultGrid(matches)
+        }
+        #else
+        resultGrid(matches)
+        #endif
+    }
+
+    private func resultGrid(_ matches: [NativeSearchSections.Match]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing, alignment: .top)], spacing: 22) {
+            ForEach(matches, content: resultTile)
+        }
+    }
+
+    private func resultTile(_ match: NativeSearchSections.Match) -> some View {
+        let foreignSession = match.session.flatMap { $0.accountID == accountID ? nil : $0 }
+        return VStack(alignment: .leading, spacing: 4) {
+            MediaTile(catalog: foreignSession.map(CatalogModel.init(session:)) ?? catalog, item: match.item) { item in
+                remember(term)
+                if let foreignSession {
+                    foreignSelection = accounts.federatedTitleSelection(.init(session: foreignSession, item: item))
+                } else {
+                    #if os(tvOS)
+                    if let session = match.session, session.kind == .jellyfin,
+                       session == accounts.active, session == catalog.server?.session,
+                       quickLookRouter?.style.opensQuickLook(for: item.type) != true {
+                        jellyfinReturnFocus = .init(result: match.id, query: searchQuery, session: session,
+                                                    profileRevision: accounts.activeProfileRevision)
+                    }
+                    #endif
+                    open(item)
+                }
+            }
+            #if os(tvOS)
+            .focused($focusedResult, equals: match.id)
+            #endif
+            .accessibilityHint(match.session?.serverName ?? match.item.metadata)
+            if !searchQuery.sources.isEmpty, let session = match.session {
+                Text(session.serverName)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .accessibilityHidden(true)
             }
         }
     }

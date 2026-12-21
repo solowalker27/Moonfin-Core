@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
 import subprocess
-from threading import Lock
+from threading import Event, Lock
 from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import UUID
 
@@ -22,6 +22,11 @@ DENIED = "33333333333333333333333333333333"
 WRONG = "44444444444444444444444444444444"
 ANCHOR = "55555555555555555555555555555555"
 CATALOG_TERM = "arrival"
+LATE_FOLDER_TERM = "arrival cast"
+SEARCH_PERSON = {"Id": "77777777777777777777777777777777", "Type": "Person",
+                 "Name": "Fixture Arrival Performer", "Overview": "Fixture Arrival Performer verified biography"}
+SEARCH_FOLDER = {"Id": "88888888888888888888888888888888", "Type": "Folder", "IsFolder": True,
+                 "Name": "Fixture Arrival Folder"}
 
 
 def item(identifier, name):
@@ -90,16 +95,30 @@ class Fixture(BaseHTTPRequestHandler):
                 return self.data(TITLES[ANCHOR])
             if identifier in TITLES:
                 return self.data(TITLES[identifier])
+            if getattr(self.server, "people_releases", None) and identifier == SEARCH_PERSON["Id"]:
+                return self.data(SEARCH_PERSON)
             return self.data({}, 403 if identifier == DENIED else 404)
         if path == f"/Users/{VIEWER}/Views":
             return self.page([{"Id": LIBRARY, "Name": "Title Link Library", "Type": "CollectionFolder",
                                "CollectionType": "movies", "IsFolder": True}])
         query = parse_qs(url.query)
+        people_releases = getattr(self.server, "people_releases", {})
+        term_values = query.get("SearchTerm", [])
+        term = term_values[0] if len(term_values) == 1 else ""
+        if path == "/Persons" and term in people_releases:
+            if query.get("UserId") != [VIEWER]:
+                self.track("invalid", path)
+                return self.data({}, 403)
+            self.track("peopleRequests", term)
+            if not people_releases[term].wait(timeout=45):
+                return self.data({}, 504)
+            self.track("peopleAnswers", term)
+            return self.page([SEARCH_PERSON])
         if getattr(self.server, "catalog_search", False) and path == f"/Users/{VIEWER}/Items" and "SearchTerm" in query:
-            term = query["SearchTerm"]
-            if term == [CATALOG_TERM]:
-                self.track("searches", {"term": term[0], "viewer": VIEWER})
-                return self.page([TITLES[COLD], TITLES[WARM]])
+            if term == CATALOG_TERM or term in people_releases:
+                self.track("searches", {"term": term, "viewer": VIEWER})
+                movies = [TITLES[COLD], TITLES[WARM]]
+                return self.page(movies + [SEARCH_FOLDER] if term == LATE_FOLDER_TERM else movies)
             return self.page([])
         if path.endswith("/Items/Latest"):
             return self.data([TITLES[ANCHOR]])
@@ -108,6 +127,15 @@ class Fixture(BaseHTTPRequestHandler):
         return self.page([])
 
     def do_POST(self):
+        url = urlsplit(self.path)
+        if url.path == "/fixture/catalog-people/release":
+            people_releases = getattr(self.server, "people_releases", {})
+            term_values = parse_qs(url.query).get("term", [])
+            term = term_values[0] if len(term_values) == 1 else ""
+            if term not in people_releases:
+                return self.data({}, 404)
+            people_releases[term].set()
+            return self.data({"released": term})
         name = self.path.removeprefix("/fixture/open/")
         if self.path.startswith("/fixture/open/") and name in self.server.links:
             result = subprocess.run(["xcrun", "simctl", "openurl", self.server.device, self.server.links[name]],
@@ -125,7 +153,10 @@ def main():
     parser.add_argument("device", type=UUID)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--catalog-search", action="store_true", help="Supply two scoped catalog Search results.")
+    parser.add_argument("--delayed-people", action="store_true", help="Wait for explicit People release in catalog Search.")
     args = parser.parse_args()
+    if args.delayed_people and not args.catalog_search:
+        parser.error("--delayed-people requires --catalog-search")
     with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
         server.device = str(args.device).upper()
         server.catalog_search = args.catalog_search
@@ -135,6 +166,9 @@ def main():
         server.receipt = {key: [] for key in ("links", "details", "invalid", "writes")}
         if args.catalog_search:
             server.receipt["searches"] = []
+        if args.delayed_people:
+            server.people_releases = {term: Event() for term in (CATALOG_TERM, LATE_FOLDER_TERM)}
+            server.receipt.update(peopleRequests=[], peopleAnswers=[])
         print(address, flush=True)
         server.serve_forever()
 
