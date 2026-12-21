@@ -279,6 +279,12 @@ private struct SeerrDiscoveryView: View {
         SeerrTitleNavigation(client: client, user: issueUser, watchlist: watchlist)
     }
 
+    private var requestAccountIsCurrent: (@MainActor @Sendable () -> Bool)? {
+        guard let shelvesAccess else { return nil }
+        let isCurrent = account.isCurrent
+        return { shelvesAccess.isCurrent(isCurrent) }
+    }
+
     private var canSearchLibraries: Bool {
         account.isCurrent() && !SeerrAccountState.shared.isSignedOut(client.accountScope)
     }
@@ -416,7 +422,8 @@ private struct SeerrDiscoveryView: View {
         Section(query.term.isEmpty ? feed.title : "Search Results") {
             ForEach(visibleTitles) { item in
                 NavigationLink {
-                    SeerrTitleView(client: client, initial: item, issueUser: issueUser, sharedWatchlist: watchlist)
+                    SeerrTitleView(client: client, initial: item, issueUser: issueUser, sharedWatchlist: watchlist,
+                                   requestAccountIsCurrent: requestAccountIsCurrent)
                 } label: {
                     SeerrTitleRow(item: item)
                 }
@@ -541,6 +548,7 @@ struct SeerrTitleView: View {
     let initial: SeerrTitle
     var issueUser: SeerrIssueUser? = nil
     var sharedWatchlist: SeerrWatchlistState? = nil
+    var requestAccountIsCurrent: (@MainActor @Sendable () -> Bool)? = nil
 
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @State private var localWatchlist = SeerrWatchlistState()
@@ -557,6 +565,7 @@ struct SeerrTitleView: View {
     @State private var availableItem: MediaItem?
     @State private var message: String?
     @State private var requestRevision = 0
+    @State private var confirmedCancellation: SeerrOwnedPendingRequest?
     @State private var arrQueue = SeerrArrQueueState()
 
     private var arrClient: SeerrArrQueueClient { client.arrQueueClient }
@@ -581,6 +590,18 @@ struct SeerrTitleView: View {
         guard kidsModePolicy.allows(.requests), let detail, let effectiveUser else { return nil }
         return SeerrRequestPolicy(title: detail.title, user: effectiveUser, settings: publicSettings,
                                   submittedMovies: submittedMovies, submittedSeasons: submittedSeasons)
+    }
+    private var canCancelOwnedRequests: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone && client.server.session.kind == .jellyfin &&
+            kidsModePolicy.allows(.requests) && requestAccountIsCurrent?() == true
+        #else
+        false
+        #endif
+    }
+    private var ownedPendingRequests: [SeerrOwnedPendingRequest] {
+        guard canCancelOwnedRequests, let detail, detail.title.id == initial.id, let effectiveUser else { return [] }
+        return SeerrOwnedPendingRequest.candidates(in: detail.title, for: effectiveUser, account: client.accountScope)
     }
     private var isSaved: Bool {
         watchlist.contains(title, fallback: detail?.title.onUserWatchlist ?? initial.onUserWatchlist ?? false)
@@ -632,7 +653,9 @@ struct SeerrTitleView: View {
             }
 
             if let requestPolicy {
-                SeerrRequestControls(policy: requestPolicy, requestSent: requestSent) { sheet = .request($0) }
+                SeerrRequestControls(policy: requestPolicy, requestSent: requestSent, pendingCancellations: ownedPendingRequests,
+                                     isCancelling: confirmedCancellation != nil, select: { sheet = .request($0) },
+                                     cancel: { confirmedCancellation = $0 })
             }
 
             if effectiveUser?.canCreateIssues == true, title.issueMediaID != nil {
@@ -648,6 +671,9 @@ struct SeerrTitleView: View {
         }
         .navigationTitle(title.name)
         .task(id: requestRevision) { await load() }
+        .task(id: confirmedCancellation) {
+            if let confirmedCancellation { await cancelOwnedRequest(confirmedCancellation) }
+        }
         .task(id: title.mediaInfo?.tracksDownloads == true) {
             guard kidsModePolicy.allows(.requests), title.mediaInfo?.tracksDownloads == true else { return }
             while !Task.isCancelled, title.mediaInfo?.tracksDownloads == true {
@@ -752,6 +778,30 @@ struct SeerrTitleView: View {
         }
         requestSent = true
         requestRevision += 1
+    }
+
+    private func cancelOwnedRequest(_ request: SeerrOwnedPendingRequest) async {
+        defer { if confirmedCancellation == request { confirmedCancellation = nil } }
+        guard canCancelOwnedRequests, ownedPendingRequests.contains(request) else { return }
+        do {
+            let updated = try await client.cancelOwnedPendingRequest(request) {
+                canCancelOwnedRequests && initial.id == request.titleID && confirmedCancellation == request
+            }
+            detail = updated
+            switch request.kind {
+            case .movie:
+                submittedMovies.remove(request.quality)
+            case .tv:
+                let remaining = (submittedSeasons[request.quality] ?? []).subtracting(request.seasons)
+                submittedSeasons[request.quality] = request.seasons.isEmpty || remaining.isEmpty ? nil : remaining
+            }
+            requestSent = !submittedMovies.isEmpty || !submittedSeasons.isEmpty
+            requestRevision += 1
+        } catch is CancellationError {
+        } catch where !Task.isCancelled && canCancelOwnedRequests {
+            requestRevision += 1
+            message = error.localizedDescription
+        } catch {}
     }
 
     private func updateWatchlist() async {

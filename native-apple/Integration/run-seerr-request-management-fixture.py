@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise Seerr request management through a signed Jellyfin account on loopback."""
 
+import argparse
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -59,9 +60,25 @@ TITLES[("tv", 602)] = {"id": 602, "mediaType": "tv", "name": "Arr Series",
                        "externalIds": {"tvdbId": 921}, "mediaInfo": {"status": 4}}
 RADARR_REMOVED = set()
 LOCK = Lock()
+TITLE_CANCELLATION = {
+    "id": 719, "mediaType": "tv", "name": "Returning Fixture Series", "status": "Returning Series",
+    "seasons": [{"seasonNumber": number} for number in range(1, 7)],
+}
+
+
+def title_request(entry_id, owner, season, is4k=False):
+    return {"id": entry_id, "type": "tv", "status": 1, "requestedBy": owner, "is4k": is4k,
+            "seasons": [{"seasonNumber": season}],
+            "media": {"tmdbId": 719, "name": TITLE_CANCELLATION["name"], "status": 4, "status4k": 4}}
+
 
 
 class Fixture(BaseHTTPRequestHandler):
+    title_cancellation = False
+    title_cancellation_deletes = []
+    title_cancellation_preflights = []
+    title_cancellation_reads = 0
+
     def send(self, value, status=200):
         payload = json.dumps(value).encode()
         self.send_response(status)
@@ -114,6 +131,8 @@ class Fixture(BaseHTTPRequestHandler):
         request_id = int(parts[1])
         with LOCK:
             source = STATES[account]
+            if self.title_cancellation and self.command == "DELETE":
+                self.title_cancellation_deletes.append({"account": account, "id": request_id})
             entry = source.get(request_id)
             if not entry:
                 self.send({}, 404)
@@ -180,16 +199,39 @@ class Fixture(BaseHTTPRequestHandler):
                             f"/Users/{account}/Items", f"/Users/{account}/Views")):
             self.send({"Items": [], "TotalRecordCount": 0})
             return
+        if self.title_cancellation and path == "/fixture/title-cancellation-state" and account == "viewer":
+            with LOCK:
+                self.send({"deleteAttempts": self.title_cancellation_deletes,
+                           "preflights": self.title_cancellation_preflights,
+                           "titleReads": type(self).title_cancellation_reads,
+                           "remaining": sorted(entry["id"] for entry in STATES[account].values()
+                                               if entry["media"]["tmdbId"] == 719)})
+            return
         route = path.removeprefix(ROOT)
         if route == "/auth/me":
             self.send(ACCOUNTS[account])
         elif route == "/discover/trending":
-            self.send({"page": 1, "totalPages": 1, "results": [TITLES[("movie", 117)]]})
+            titles = [TITLE_CANCELLATION, TITLES[("movie", 117)]] if self.title_cancellation else [TITLES[("movie", 117)]]
+            self.send({"page": 1, "totalPages": 1, "results": titles})
+        elif self.title_cancellation and route == "/tv/719" and account == "viewer":
+            with LOCK:
+                type(self).title_cancellation_reads += 1
+                requests = [{key: entry[key] for key in ("id", "requestedBy", "status", "is4k", "seasons")}
+                            for entry in STATES[account].values() if entry["media"]["tmdbId"] == 719]
+                self.send(dict(TITLE_CANCELLATION, mediaInfo={"status": 4, "status4k": 4, "requests": requests,
+                               "seasons": [{"seasonNumber": 1, "status": 5, "status4k": 5}]}))
         elif route == "/request":
             self.requests(account, parse_qs(url.query))
         elif route.startswith("/request/") and route.rsplit("/", 1)[-1].isdigit():
             with LOCK:
-                entry = STATES[account].get(int(route.rsplit("/", 1)[-1]))
+                request_id = int(route.rsplit("/", 1)[-1])
+                entry = STATES[account].get(request_id)
+                if self.title_cancellation and account == "viewer" and request_id == 141 and entry:
+                    # The request is approved after the title was shown and before confirmation can mutate it.
+                    entry["status"] = 2
+                if self.title_cancellation:
+                    self.title_cancellation_preflights.append({"account": account, "id": request_id,
+                                                              "status": entry["status"] if entry else None})
                 if entry is not None and (account == "manager" or entry["requestedBy"]["id"] == ACCOUNTS[account]["id"]):
                     if account == "tracker":
                         entry["media"]["downloadStatus4k"][0]["sizeLeft"] = 100
@@ -223,6 +265,17 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--title-cancellation", action="store_true")
+    args = parser.parse_args()
+    Fixture.title_cancellation = args.title_cancellation
+    if args.title_cancellation:
+        STATES["viewer"].update({
+            141: title_request(141, ACCOUNTS["viewer"], 2),
+            142: title_request(142, ACCOUNTS["viewer"], 4),
+            143: title_request(143, ACCOUNTS["viewer"], 5, is4k=True),
+            144: title_request(144, OTHER, 3),
+        })
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         print(f"MOONFIN_SEERR_REQUEST_MANAGEMENT_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}",
               flush=True)

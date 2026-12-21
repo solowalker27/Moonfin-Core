@@ -3,11 +3,16 @@ import SwiftUI
 struct SeerrRequestControls: View {
     let policy: SeerrRequestPolicy
     let requestSent: Bool
+    let pendingCancellations: [SeerrOwnedPendingRequest]
+    let isCancelling: Bool
     let select: (SeerrRequestQuality) -> Void
+    let cancel: (SeerrOwnedPendingRequest) -> Void
+
+    @State private var proposedCancellation: SeerrOwnedPendingRequest?
 
     var body: some View {
         let qualities = SeerrRequestQuality.allCases.filter(policy.canRequest)
-        if !qualities.isEmpty || requestSent {
+        if !qualities.isEmpty || requestSent || !pendingCancellations.isEmpty {
             Section("Request") {
                 ForEach(qualities) { quality in
                     Button(buttonTitle(for: quality), systemImage: "plus.circle") { select(quality) }
@@ -17,6 +22,34 @@ struct SeerrRequestControls: View {
                     Label("Request Sent", systemImage: "checkmark.circle")
                         .accessibilityIdentifier("seerr.request.sent")
                 }
+                ForEach(pendingCancellations) { request in
+                    Button(role: .destructive) { proposedCancellation = request } label: {
+                        Label {
+                            VStack(alignment: .leading) {
+                                Text(request.actionTitle)
+                                if !request.seasons.isEmpty {
+                                    HStack(spacing: 4) {
+                                        Text("Seasons")
+                                        Text(request.seasons.sorted().map(String.init).joined(separator: ", "))
+                                    }
+                                    .font(.caption)
+                                }
+                            }
+                        } icon: {
+                            Image(systemName: "xmark.circle")
+                        }
+                    }
+                    .accessibilityIdentifier("seerr.title.cancel-request.\(request.id)")
+                }
+            }
+            .disabled(isCancelling)
+            .alert(Text(proposedCancellation?.actionTitle ?? LocalizedStringResource("Cancel Request")),
+                   isPresented: Binding(get: { proposedCancellation != nil }, set: { if !$0 { proposedCancellation = nil } }),
+                   presenting: proposedCancellation) { request in
+                Button("Keep Request", role: .cancel) {}
+                Button(role: .destructive) { cancel(request) } label: { Text(request.actionTitle) }
+            } message: { _ in
+                Text(policy.title.name)
             }
         }
     }

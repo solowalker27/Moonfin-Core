@@ -63,12 +63,27 @@ struct SeerrRequestSeasonAvailability: Decodable, Sendable {
 struct SeerrRequestCoverage: Decodable, Sendable {
     struct Season: Decodable, Sendable { let seasonNumber: Int? }
 
+    private enum CodingKeys: String, CodingKey { case id, status, is4k, seasons, requestedBy }
+
+    let id: Int?
     private let status: Int?
     private let is4k: Bool?
     private let seasons: [Season]?
+    private let requestedBy: SeerrIssueUser?
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try? values.decode(Int.self, forKey: .id)
+        status = try values.decodeIfPresent(Int.self, forKey: .status)
+        is4k = try values.decodeIfPresent(Bool.self, forKey: .is4k)
+        seasons = try values.decodeIfPresent([Season].self, forKey: .seasons)
+        requestedBy = try? values.decode(SeerrIssueUser.self, forKey: .requestedBy)
+    }
 
     var quality: SeerrRequestQuality { is4k == true ? .ultraHD : .hd }
     var isOpen: Bool { status == 1 || status == 2 }
+    var isPending: Bool { status == 1 }
+    var ownerID: Int? { requestedBy?.id }
     var coveredSeasons: Set<Int> { Set((seasons ?? []).compactMap(\.seasonNumber).filter { $0 > 0 }) }
 }
 

@@ -55,6 +55,43 @@ final class SeerrRequestManagementTests: XCTestCase {
         XCTAssertEqual(try entry(status: 49, owner: 42).actions(for: owner), [])
     }
 
+    // test/ui/widgets/seerr/seerr_request_action_test.dart
+    func testDiscoverCancellationIsOwnedPendingAndConfirmsTheExactTitleQualityAndSeasons() throws {
+        let owner = try user(id: 42, permissions: 0)
+        let manager = try user(id: 42, permissions: 16)
+        let series = try fixture(SeerrTitle.self, """
+            {"id":719,"mediaType":"tv","name":"Series","mediaInfo":{"status":4,"status4k":2,"requests":[
+              {"id":142,"status":1,"requestedBy":{"id":42},"seasons":[{"seasonNumber":4}]},
+              {"id":143,"status":1,"is4k":true,"requestedBy":{"id":42}},
+              {"id":144,"status":1,"requestedBy":{"id":88}},
+              {"id":145,"status":2,"requestedBy":{"id":42}},
+              {"id":146,"status":1},
+              {"id":147,"status":1,"requestedBy":{"id":42}},
+              {"id":147,"status":1,"requestedBy":{"id":42}}
+            ]}}
+            """)
+        let targets = SeerrOwnedPendingRequest.candidates(in: series, for: owner, account: client.accountScope)
+        XCTAssertEqual(targets.map(\.id), [142, 143])
+        XCTAssertEqual(targets.map(\.quality), [.hd, .ultraHD])
+        XCTAssertTrue(SeerrOwnedPendingRequest.candidates(in: series, for: manager, account: client.accountScope).isEmpty)
+        let target = try XCTUnwrap(targets.first)
+
+        func entry(kind: String = "tv", titleID: Int = 719, ownerID: Int = 42, status: Int = 1,
+                   is4k: Bool = false, season: Int = 4) throws -> SeerrRequestEntry {
+            try fixture(SeerrRequestEntry.self, """
+                {"id":142,"type":"\(kind)","status":\(status),"is4k":\(is4k),"requestedBy":{"id":\(ownerID)},
+                 "media":{"tmdbId":\(titleID)},"seasons":[{"seasonNumber":\(season)}]}
+                """)
+        }
+        XCTAssertTrue(target.matches(try entry(), viewer: owner))
+        XCTAssertFalse(target.matches(try entry(kind: "movie"), viewer: owner))
+        XCTAssertFalse(target.matches(try entry(titleID: 720), viewer: owner))
+        XCTAssertFalse(target.matches(try entry(ownerID: 88), viewer: owner))
+        XCTAssertFalse(target.matches(try entry(status: 2), viewer: owner))
+        XCTAssertFalse(target.matches(try entry(is4k: true), viewer: owner))
+        XCTAssertFalse(target.matches(try entry(season: 2), viewer: owner))
+    }
+
     func testMutationsUseRequestIdentityMethodsAndRoutes() throws {
         let root = "/moonbox/Moonfin/Seerr/Api/request/29"
         for (action, method, path) in [

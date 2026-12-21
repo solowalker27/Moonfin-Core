@@ -193,3 +193,76 @@ struct SeerrRequestEntry: Decodable, Identifiable {
         }
     }
 }
+
+struct SeerrOwnedPendingRequest: Equatable, Identifiable, Sendable {
+    let account: SeerrAccountScope
+    let id: Int
+    let viewerID: Int
+    let kind: SeerrKind
+    let tmdbID: Int
+    let quality: SeerrRequestQuality
+    let seasons: Set<Int>
+
+    var titleID: String { "\(kind.rawValue):\(tmdbID)" }
+    var actionTitle: LocalizedStringResource {
+        quality.is4K ? LocalizedStringResource("Cancel 4K Request") : LocalizedStringResource("Cancel Request")
+    }
+
+    static func candidates(in title: SeerrTitle, for viewer: SeerrIssueUser, account: SeerrAccountScope) -> [Self] {
+        guard viewer.id > 0, !viewer.canManageRequests, let kind = title.kind, title.tmdbID > 0,
+              let media = title.mediaInfo, media.status != 6 else { return [] }
+        let requests = media.requests ?? []
+        let counts = Dictionary(requests.compactMap { $0.id.map { ($0, 1) } }, uniquingKeysWith: +)
+        return requests.compactMap { request in
+            let status = request.quality.is4K ? media.status4k : media.status
+            guard let id = request.id, id > 0, counts[id] == 1, request.isPending,
+                  request.ownerID == viewer.id, status != 5, status != 6 else { return nil }
+            return Self(account: account, id: id, viewerID: viewer.id, kind: kind, tmdbID: title.tmdbID,
+                        quality: request.quality, seasons: request.coveredSeasons)
+        }
+    }
+
+    func matches(_ request: SeerrRequestEntry, viewer: SeerrIssueUser) -> Bool {
+        viewer.id == viewerID && !viewer.canManageRequests && request.id == id && request.titleKey == titleID &&
+            request.quality == quality && request.qualityMediaStatus != 5 && request.qualityMediaStatus != 6 &&
+            (seasons.isEmpty || Set(request.seasonNumbers) == seasons) && request.actions(for: viewer).contains(.cancel)
+    }
+}
+
+extension SeerrClient {
+    @MainActor
+    func cancelOwnedPendingRequest(_ target: SeerrOwnedPendingRequest, whileCurrent: () -> Bool) async throws -> SeerrTitleDetails {
+        func checkCurrent() throws {
+            try Task.checkCancellation()
+            guard accountScope == target.account, whileCurrent() else { throw CancellationError() }
+        }
+
+        try checkCurrent()
+        let viewer = try await send(.issueUser, as: SeerrIssueUser.self)
+        try checkCurrent()
+        guard viewer.id == target.viewerID, !viewer.canManageRequests else { throw SeerrOwnedCancellationError.changed }
+        let current = try await send(.requestDetails(id: target.id), as: SeerrRequestEntry.self)
+        try checkCurrent()
+        guard target.matches(current, viewer: viewer) else { throw SeerrOwnedCancellationError.changed }
+        _ = try await send(.requestAction(id: target.id, action: .cancel))
+        try checkCurrent()
+        let updated = try await send(.detail(kind: target.kind, id: target.tmdbID), as: SeerrTitleDetails.self)
+        try checkCurrent()
+        guard updated.title.id == target.titleID,
+              updated.title.mediaInfo?.requests?.contains(where: { $0.id == target.id }) != true else {
+            throw SeerrOwnedCancellationError.unconfirmed
+        }
+        return updated
+    }
+}
+
+private enum SeerrOwnedCancellationError: LocalizedError {
+    case changed, unconfirmed
+
+    var errorDescription: String? {
+        switch self {
+        case .changed: "This request has changed. Review the current details."
+        case .unconfirmed: "The cancellation could not be confirmed. Review the current details."
+        }
+    }
+}

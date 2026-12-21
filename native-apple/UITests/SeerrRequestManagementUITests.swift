@@ -63,6 +63,87 @@ final class SeerrRequestManagementUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["No Requests"].waitForExistence(timeout: 8), app.debugDescription)
     }
 
+    // test/ui/widgets/seerr/seerr_request_action_test.dart
+    @MainActor
+    func testDiscoverTitleCancelsOnlyTheConfirmedOwnedPendingRequest() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_SEERR_TITLE_CANCELLATION_FIXTURE"] == "1",
+              let address = ProcessInfo.processInfo.environment["MOONFIN_SEERR_REQUEST_MANAGEMENT_FIXTURE_URL"],
+              let origin = URL(string: address), origin.host == "127.0.0.1" else {
+            throw XCTSkip("Run the disposable Seerr request management fixture with --title-cancellation.")
+        }
+        struct Receipt: Decodable {
+            struct Write: Decodable, Equatable { let account: String; let id: Int }
+            struct Preflight: Decodable, Equatable { let account: String; let id: Int; let status: Int? }
+            let deleteAttempts: [Write]
+            let preflights: [Preflight]
+            let titleReads: Int
+            let remaining: [Int]
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: origin.appending(path: "fixture/title-cancellation-state"))
+            request.setValue("MediaBrowser Token=\"fixture-viewer\"", forHTTPHeaderField: "Authorization")
+            let (payload, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: payload)
+        }
+        func tap(_ element: XCUIElement, in app: XCUIApplication) {
+            for _ in 0..<5 where !element.isHittable { app.swipeUp() }
+            XCTAssertTrue(element.isHittable)
+            element.tap()
+        }
+
+        let app = try openDiscover(username: "viewer")
+        let series = app.buttons["seerr.discovery.item.tv:719"]
+        XCTAssertTrue(series.waitForExistence(timeout: 12))
+        tap(series, in: app)
+        let details = app.navigationBars["Returning Fixture Series"]
+        XCTAssertTrue(details.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["seerr.request.hd"].waitForExistence(timeout: 8), "Another eligible season can still be requested.")
+        let stale = app.buttons["seerr.title.cancel-request.141"]
+        let exact = app.buttons["seerr.title.cancel-request.142"]
+        let ultraHD = app.buttons["seerr.title.cancel-request.143"]
+        XCTAssertTrue(exact.waitForExistence(timeout: 8), "Discover Details offers the viewer’s own pending request to cancel.")
+        XCTAssertTrue(stale.exists)
+        XCTAssertTrue(exact.label.contains("Seasons") && exact.label.contains("4"))
+        XCTAssertTrue(ultraHD.exists)
+        XCTAssertTrue(ultraHD.label.contains("Cancel 4K Request"))
+        XCTAssertFalse(app.buttons["seerr.title.cancel-request.144"].exists)
+        let initial = try await receipt()
+        XCTAssertTrue(initial.deleteAttempts.isEmpty)
+
+        tap(exact, in: app)
+        let dialog = app.alerts.firstMatch
+        XCTAssertTrue(dialog.waitForExistence(timeout: 8))
+        tap(dialog.buttons["Keep Request"], in: app)
+        let kept = try await receipt()
+        XCTAssertEqual(kept.preflights, initial.preflights)
+        XCTAssertTrue(kept.deleteAttempts.isEmpty)
+
+        tap(stale, in: app)
+        XCTAssertTrue(dialog.waitForExistence(timeout: 8))
+        tap(dialog.buttons["Cancel Request"], in: app)
+        XCTAssertTrue(app.alerts["Discover"].waitForExistence(timeout: 8), "A stale pending request reports its changed status.")
+        tap(app.alerts["Discover"].buttons["OK"], in: app)
+        XCTAssertTrue(stale.waitForNonExistence(timeout: 8))
+        let changed = try await receipt()
+        XCTAssertTrue(changed.deleteAttempts.isEmpty)
+        XCTAssertEqual(changed.preflights, [.init(account: "viewer", id: 141, status: 2)])
+
+        tap(exact, in: app)
+        XCTAssertTrue(dialog.waitForExistence(timeout: 8))
+        tap(dialog.buttons["Cancel Request"], in: app)
+        XCTAssertTrue(exact.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(ultraHD.exists)
+        XCTAssertTrue(details.exists)
+        let confirmed = try await receipt()
+        XCTAssertEqual(confirmed.deleteAttempts, [.init(account: "viewer", id: 142)])
+        XCTAssertEqual(confirmed.preflights, [.init(account: "viewer", id: 141, status: 2), .init(account: "viewer", id: 142, status: 1)])
+        XCTAssertEqual(confirmed.remaining, [141, 143, 144])
+        XCTAssertGreaterThan(confirmed.titleReads, changed.titleReads)
+        tap(details.buttons["BackButton"], in: app)
+        XCTAssertTrue(series.waitForExistence(timeout: 8))
+    }
+
     @MainActor
     func testShowsQualitySpecificDownloadProgressAndRefreshesTheOpenRequest() throws {
         let app = try openRequests(username: "tracker")
@@ -131,6 +212,15 @@ final class SeerrRequestManagementUITests: XCTestCase {
 
     @MainActor
     private func openRequests(username: String) throws -> XCUIApplication {
+        let app = try openDiscover(username: username)
+        let requests = app.buttons["seerr.requests"]
+        XCTAssertTrue(requests.waitForExistence(timeout: 12), app.debugDescription)
+        requests.tap()
+        return app
+    }
+
+    @MainActor
+    private func openDiscover(username: String) throws -> XCUIApplication {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_SEERR_REQUEST_MANAGEMENT_FIXTURE_URL"],
               URL(string: address)?.host == "127.0.0.1" else {
             throw XCTSkip("Run with the loopback Seerr request management fixture.")
@@ -159,9 +249,6 @@ final class SeerrRequestManagementUITests: XCTestCase {
         let discover = app.buttons["catalog.seerr"]
         XCTAssertTrue(discover.waitForExistence(timeout: 12), app.debugDescription)
         discover.tap()
-        let requests = app.buttons["seerr.requests"]
-        XCTAssertTrue(requests.waitForExistence(timeout: 12), app.debugDescription)
-        requests.tap()
         return app
     }
 
