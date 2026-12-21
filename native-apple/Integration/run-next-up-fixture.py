@@ -176,12 +176,17 @@ def main():
                         help="Serve short complete episodes and hold the second Stop for the After 2 Episodes workflow.")
     parser.add_argument("--tv-timeline", action="store_true",
                         help="Start a Jellyfin episode early with known source-time chapters for Apple TV navigation.")
+    parser.add_argument("--tv-clickpad-interval", action="store_true",
+                        help="Start unedited Jellyfin video at 50 seconds and record Apple TV clickpad progress.")
     parser.add_argument("--tv-secondary-captions", action="store_true",
                         help="Serve source-timed subtitles after an earlier cut, followed by an episode without captions.")
     parser.add_argument("--tv-secondary-preferences", action="store_true",
                         help="Serve secondary subtitles in source order with mixed Japanese language tags.")
     args = parser.parse_args()
     args.tv_secondary_captions |= args.tv_secondary_preferences
+    if args.tv_clickpad_interval and (args.tv_timeline or args.tv_secondary_captions or args.preview_windows
+                                     or args.still_watching or args.hold_stop or args.reject_stop):
+        parser.error("--tv-clickpad-interval uses its own bookmark and unedited source")
     if args.tv_secondary_captions and (args.tv_timeline or args.preview_windows or args.still_watching):
         parser.error("--tv-secondary-captions uses its own playback and subtitle metadata")
     if args.tv_timeline and (args.preview_windows or args.still_watching):
@@ -199,10 +204,11 @@ def main():
             server.different_audio_default = False
             server.event_lock = Lock()
             server.events = []
-            server.edl = None if args.unedited or args.still_watching else EDL
+            server.edl = None if args.unedited or args.still_watching or args.tv_clickpad_interval else EDL
             server.runtime = duration * 10_000_000
             server.preview_windows = args.preview_windows
-            server.records_progress = args.preview_windows or args.still_watching or args.tv_timeline or args.tv_secondary_captions
+            server.records_progress = (args.preview_windows or args.still_watching or args.tv_timeline
+                                       or args.tv_secondary_captions or args.tv_clickpad_interval)
             server.tv_secondary_captions = args.tv_secondary_captions
             server.caption_streams = CAPTION_STREAMS + (PREFERRED_CAPTION_STREAMS if args.tv_secondary_preferences else [])
             server.caption_cues = {**CAPTIONS, **({104: "Source clock Japanese regional", 79: "Source clock Japanese"}
@@ -222,6 +228,8 @@ def main():
                     for name, before_end in [("Before Next Up", 12_000_000), ("Inside Extended", 8_000_000),
                                              ("Inside Minimal", 3_000_000)]
                 ]
+            if args.tv_clickpad_interval:
+                server.rows[FIRST] = SHARED["episode"](FIRST, "The First Light", 1, 1, 500_000_000)
             if args.tv_timeline or args.tv_secondary_captions:
                 server.rows[FIRST] = SHARED["episode"](FIRST, "The First Light", 1, 1, 120_000_000)
                 server.rows[FIRST]["Chapters"] = [

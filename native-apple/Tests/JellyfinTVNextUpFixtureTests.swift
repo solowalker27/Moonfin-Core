@@ -60,6 +60,17 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinClickpadIntervalAccount() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_JELLYFIN_TV_CLICKPAD_SEED"] == "1",
+              let address = environment["MOONFIN_JELLYFIN_TV_CLICKPAD_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let port = address.port else {
+            throw XCTSkip("Seed only the disposable Apple TV Jellyfin clickpad fixture.")
+        }
+        try seedAccount(address, name: "Jellyfin Clickpad Fixture \(port)")
+    }
+
+    @MainActor
     private func seedAccount(_ address: URL, name: String) throws {
         let server = ServerSession(baseURL: address.appending(path: "scope"), serverName: name,
                                    kind: .jellyfin, userID: "fixture", userName: "Viewer", token: "scope-fixture-token",

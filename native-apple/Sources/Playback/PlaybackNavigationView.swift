@@ -3,6 +3,7 @@ import SwiftUI
 struct PlaybackNavigationView: View {
     @Environment(\.dismiss) private var dismiss
     let session: NativePlayerSession
+    private let seeksBackwardOnSelect: Bool
     private var playbackSkips = PlaybackSkipPreferences()
     @State private var position: Double
     @State private var cachedImage: (ImageKey, CGImage)?
@@ -13,8 +14,9 @@ struct PlaybackNavigationView: View {
         case local(Double)
     }
 
-    init(session: NativePlayerSession) {
+    init(session: NativePlayerSession, seeksBackwardOnSelect: Bool = false) {
         self.session = session
+        self.seeksBackwardOnSelect = seeksBackwardOnSelect
         let duration = session.navigationDuration ?? session.navigationPosition
         _position = State(initialValue: min(session.navigationPosition, duration))
     }
@@ -38,11 +40,9 @@ struct PlaybackNavigationView: View {
                         Slider(value: $position, in: 0...duration) { Text("Playback Position") }
                             .accessibilityValue(Duration.seconds(position).formatted(.time(pattern: .hourMinuteSecond)))
                         #endif
+                        if seeksBackwardOnSelect { skipBackwardButton }
                         HStack {
-                            Button(playbackSkips.backward.title(for: .backward), systemImage: playbackSkips.backward.symbol(for: .backward)) {
-                                position = max(0, position + playbackSkips.offset(for: .backward))
-                            }
-                            .accessibilityIdentifier("playback.timeline.skipBack")
+                            if !seeksBackwardOnSelect { skipBackwardButton }
                             Button(playbackSkips.forward.title(for: .forward), systemImage: playbackSkips.forward.symbol(for: .forward)) {
                                 position = min(duration, position + playbackSkips.offset(for: .forward))
                             }
@@ -102,6 +102,18 @@ struct PlaybackNavigationView: View {
         .interactiveDismissDisabled(isJumping)
     }
 
+    private var skipBackwardButton: some View {
+        Button(playbackSkips.backward.title(for: .backward), systemImage: playbackSkips.backward.symbol(for: .backward)) {
+            let offset = playbackSkips.offset(for: .backward)
+            if seeksBackwardOnSelect {
+                seekAndDismiss { await session.seekRelative(by: offset) }
+            } else {
+                position = max(0, position + offset)
+            }
+        }
+        .accessibilityIdentifier("playback.timeline.skipBack")
+    }
+
     private var preview: PlaybackPreview? { session.navigation.preview(at: position) }
 
     private var imageKey: ImageKey? {
@@ -140,9 +152,14 @@ struct PlaybackNavigationView: View {
     }
 
     private func jump(to position: Double) {
+        seekAndDismiss { await session.seekFromNavigation(to: position) }
+    }
+
+    private func seekAndDismiss(_ seek: @escaping @MainActor () async -> Void) {
+        guard !isJumping else { return }
         isJumping = true
         Task {
-            await session.seekFromNavigation(to: position)
+            await seek()
             dismiss()
         }
     }

@@ -643,7 +643,11 @@ struct NativePlayerView: View {
         let castPresentation = playerPresentation
         #endif
         return castPresentation.sheet(isPresented: $showsNavigation, onDismiss: session.resumeAfterNavigation) {
+            #if os(tvOS)
+            PlaybackNavigationView(session: session, seeksBackwardOnSelect: canSeekBackwardFromTVTimeline)
+            #else
             PlaybackNavigationView(session: session)
+            #endif
         }
         .sheet(isPresented: $showsLiveChannels, onDismiss: switchToSelectedLiveChannel) {
             if let liveTVSession {
@@ -953,7 +957,7 @@ struct NativePlayerView: View {
             TVVideoPlaybackSurface(player: session.player, speeds: session.request.isLive ? [] : session.videoPlaybackSpeedOptions,
                                    selectedSpeed: session.videoPlaybackSpeed, onSelectSpeed: session.setVideoPlaybackSpeed,
                                    onOpenEpisodes: canBrowseEpisodes ? openEpisodeBrowser : nil,
-                                   onOpenTimeline: isStandaloneJellyfinVideo && session.offersNavigation ? openPlaybackNavigation : nil,
+                                   onOpenTimeline: offersTVJellyfinTimeline ? openPlaybackNavigation : nil,
                                    onOpenExternalSubtitles: canOpenTVExternalSubtitles ? openTVExternalSubtitles : nil,
                                    liveChannels: liveChannels,
                                    onOpenLiveChannels: liveChannels != nil && session.canSwitchLiveChannel && channelSwitch == nil
@@ -970,6 +974,17 @@ struct NativePlayerView: View {
     private var isStandaloneJellyfinVideo: Bool {
         session.request.serverKind == .jellyfin && session.request.serverURL != nil && session.request.localURL == nil
             && !synchronized && !session.request.isAudio && !session.request.isLive
+    }
+
+    private var offersTVJellyfinTimeline: Bool {
+        isStandaloneJellyfinVideo && (session.offersNavigation || canSeekBackwardFromTVTimeline)
+    }
+
+    private var canSeekBackwardFromTVTimeline: Bool {
+        guard isStandaloneJellyfinVideo, !hasCompatibilityPlayback, !isPresentingNextUp,
+              !session.isLoading, !session.isFinished, session.prompt == nil,
+              session.player.currentItem?.status == .readyToPlay, let duration = session.navigationDuration else { return false }
+        return duration.isFinite && duration > 0
     }
 
     private var canOpenTVExternalSubtitles: Bool {
@@ -991,7 +1006,12 @@ struct NativePlayerView: View {
     #endif
 
     private func openPlaybackNavigation() {
-        guard !synchronized, session.offersNavigation, !showsNavigation else { return }
+        #if os(tvOS)
+        let offersTimeline = session.offersNavigation || canSeekBackwardFromTVTimeline
+        #else
+        let offersTimeline = session.offersNavigation
+        #endif
+        guard !synchronized, offersTimeline, !showsNavigation else { return }
         session.pauseForNavigation()
         showsNavigation = true
     }

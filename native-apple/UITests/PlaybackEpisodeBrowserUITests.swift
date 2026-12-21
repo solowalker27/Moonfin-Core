@@ -4218,6 +4218,109 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertTrue(hasExactTitle, "AVKit must display the exact authorized Jellyfin episode title.")
     }
 
+    // The Flutter Apple TV host reads the saved skipBackLength for its playback transport.
+    func testJellyfinTimelineSelectsSavedBackwardInterval() async throws {
+        let address = try fixture("MOONFIN_JELLYFIN_TV_CLICKPAD_URL")
+        let eventsBeforeLaunch = try await receipt(at: address).events.count
+        let app = launchPlaybackAccount(at: address, fixtureName: "Jellyfin Clickpad Fixture")
+        defer { app.terminate() }
+        saveFifteenSecondBackwardInterval(in: app)
+        openFeaturedEpisode(in: app)
+        let expectedTransport = ["negotiate/\(firstID)", "start/\(firstID)"]
+        let started = try await receipt(at: address, after: eventsBeforeLaunch) { $0.transport == expectedTransport }
+        XCTAssertEqual(started.events.last(where: { $0.event == "start" })?.ticks, 500_000_000)
+        remote.press(.playPause)
+        let paused = try await receipt(at: address, after: eventsBeforeLaunch) {
+            $0.events.last(where: { $0.event == "progress" })?.paused == true
+        }
+        let anchor = try XCTUnwrap(paused.events.last(where: { $0.event == "progress" })?.ticks)
+        XCTAssertGreaterThanOrEqual(anchor, 500_000_000)
+        XCTAssertLessThan(anchor, 525_000_000)
+        let skipBack = element("playback.timeline.skipBack", in: app)
+        let timeline = app.cells["Playback Timeline"].firstMatch
+
+        func openTimeline() {
+            focusTransportEpisodes(in: app)
+            remote.press(.right)
+            XCTAssertTrue(timeline.hasFocus, app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(skipBack.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(skipBack.label, "Back 15 seconds")
+        }
+
+        openTimeline()
+        for _ in 0..<8 where !hasRemoteFocus(skipBack, in: app) { remote.press(.down) }
+        XCTAssertTrue(hasRemoteFocus(skipBack, in: app), app.debugDescription)
+        let revealed = try await receipt(at: address, after: eventsBeforeLaunch)
+        XCTAssertEqual(revealed.events.last(where: { $0.event == "progress" })?.ticks, anchor)
+        remote.press(.menu)
+        XCTAssertTrue(skipBack.waitForNonExistence(timeout: 8), app.debugDescription)
+        let cancelled = try await receipt(at: address, after: eventsBeforeLaunch)
+        XCTAssertEqual(cancelled.transport, expectedTransport)
+        XCTAssertEqual(cancelled.events.last(where: { $0.event == "progress" })?.ticks, anchor)
+        XCTAssertEqual(cancelled.events.last(where: { $0.event == "progress" })?.paused, true)
+
+        openTimeline()
+        for _ in 0..<8 where !hasRemoteFocus(skipBack, in: app) { remote.press(.down) }
+        XCTAssertTrue(hasRemoteFocus(skipBack, in: app), app.debugDescription)
+        let capture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        capture.name = "Jellyfin Timeline with the saved 15-second Back action focused"
+        capture.lifetime = .keepAlways
+        add(capture)
+        remote.press(.select)
+        XCTAssertTrue(skipBack.waitForNonExistence(timeout: 8), app.debugDescription)
+        let target = anchor - 150_000_000
+        let landed = try await receipt(at: address, after: eventsBeforeLaunch) {
+            $0.events.dropFirst(cancelled.events.count).contains {
+                $0.event == "progress" && $0.item == self.firstID && $0.ticks == target && $0.paused == true
+            }
+        }
+        XCTAssertEqual(landed.transport, expectedTransport)
+    }
+
+    func testJellyfinNativeClickpadStillUsesTenSecondsWithASavedCustomInterval() async throws {
+        let address = try fixture("MOONFIN_JELLYFIN_TV_CLICKPAD_URL")
+        let eventsBeforeLaunch = try await receipt(at: address).events.count
+        let app = launchPlaybackAccount(at: address, fixtureName: "Jellyfin Clickpad Fixture")
+        defer { app.terminate() }
+        saveFifteenSecondBackwardInterval(in: app)
+        openFeaturedEpisode(in: app)
+        let expectedTransport = ["negotiate/\(firstID)", "start/\(firstID)"]
+        let started = try await receipt(at: address, after: eventsBeforeLaunch) { $0.transport == expectedTransport }
+        XCTAssertEqual(started.events.last(where: { $0.event == "start" })?.ticks, 500_000_000)
+        remote.press(.playPause)
+        let paused = try await receipt(at: address, after: eventsBeforeLaunch) {
+            $0.events.last(where: { $0.event == "progress" })?.paused == true
+        }
+        let anchor = try XCTUnwrap(paused.events.last(where: { $0.event == "progress" })?.ticks)
+        XCTAssertGreaterThanOrEqual(anchor, 500_000_000)
+        XCTAssertLessThan(anchor, 525_000_000)
+
+        remote.press(.playPause)
+        let playing = try await receipt(at: address, after: eventsBeforeLaunch) {
+            $0.events.dropFirst(paused.events.count).contains { $0.event == "progress" && $0.paused == false }
+        }
+        let resume = try XCTUnwrap(playing.events.dropFirst(paused.events.count)
+            .first(where: { $0.event == "progress" && $0.paused == false })?.ticks)
+        XCTAssertLessThanOrEqual(abs(resume - anchor), 3_000_000)
+        remote.press(.left)
+        let skipped = try await receipt(at: address, after: eventsBeforeLaunch) {
+            $0.events.dropFirst(playing.events.count).contains { $0.item == self.firstID && $0.event == "progress"
+                && ($0.ticks ?? Int64.max) < resume - 50_000_000 }
+        }
+        let destination = try XCTUnwrap(skipped.events.dropFirst(playing.events.count)
+            .first(where: { $0.event == "progress" && ($0.ticks ?? Int64.max) < resume - 50_000_000 })?.ticks)
+        XCTAssertEqual(Double(resume - destination) / 10_000_000, 10, accuracy: 0.75)
+        XCTAssertEqual(skipped.transport, expectedTransport)
+        let player = element("playback-screen", in: app)
+        for _ in 0..<3 where player.exists { remote.press(.menu) }
+        XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
+        let closed = try await receipt(at: address, after: eventsBeforeLaunch) {
+            $0.transport == expectedTransport + ["stop/\(self.firstID)"]
+        }
+        XCTAssertEqual(closed.transport, expectedTransport + ["stop/\(firstID)"])
+    }
+
     // The pinned Flutter TV chapter picker opens from the directionally focused transport.
     func testJellyfinTimelineSiriRemoteCoversCancelAndExactChapterSeek() async throws {
         let address = try fixture("MOONFIN_JELLYFIN_TV_TIMELINE_URL")
@@ -4609,6 +4712,38 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         remote.press(.select)
     }
 
+    private func saveFifteenSecondBackwardInterval(in app: XCUIApplication) {
+        let home = element("Home", in: app)
+        for _ in 0..<5 where !home.hasFocus { remote.press(.up) }
+        XCTAssertTrue(home.hasFocus, app.debugDescription)
+        let settings = element("Settings", in: app)
+        for _ in 0..<6 where !settings.hasFocus { remote.press(.right) }
+        XCTAssertTrue(settings.hasFocus, app.debugDescription)
+        if !app.navigationBars["Settings"].exists { remote.press(.select) }
+
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.down)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        search.typeText("Skip Back Length")
+        let result = element("settings.search.result.skip-back", in: app)
+        XCTAssertTrue(result.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<6 where !hasRemoteFocus(result, in: app) { remote.press(.down) }
+        XCTAssertTrue(hasRemoteFocus(result, in: app), app.debugDescription)
+        remote.press(.select)
+
+        let fifteen = app.buttons["settings.playback.skipBack.15"].firstMatch
+        XCTAssertTrue(fifteen.waitForExistence(timeout: 8), app.debugDescription)
+        if !fifteen.isSelected {
+            for _ in 0..<8 where !hasRemoteFocus(fifteen, in: app) { remote.press(.down) }
+            XCTAssertTrue(hasRemoteFocus(fifteen, in: app), app.debugDescription)
+            remote.press(.select)
+        }
+        XCTAssertTrue(fifteen.isSelected, app.debugDescription)
+        app.terminate()
+        app.launch()
+    }
+
     private func setSlowPlaybackSpeed(in app: XCUIApplication) {
         let speed = app.cells["Playback Speed"].firstMatch
         if !speed.exists { remote.press(.up) }
@@ -4636,13 +4771,15 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertTrue(target.hasFocus, app.debugDescription)
     }
 
-    private func receipt(at address: URL, until condition: (Receipt) -> Bool = { _ in true }) async throws -> Receipt {
+    private func receipt(at address: URL, after previousEvents: Int = 0,
+                         until condition: (Receipt) -> Bool = { _ in true }) async throws -> Receipt {
         let deadline = ContinuousClock.now + .seconds(10)
         var latest: Receipt
         repeat {
             let (data, response) = try await URLSession.shared.data(from: address.appending(path: "episode-browser-state"))
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-            latest = try JSONDecoder().decode(Receipt.self, from: data)
+            let decoded = try JSONDecoder().decode(Receipt.self, from: data)
+            latest = previousEvents == 0 ? decoded : Receipt(events: Array(decoded.events.dropFirst(previousEvents)))
             if condition(latest) { return latest }
             try await Task.sleep(for: .milliseconds(100))
         } while ContinuousClock.now < deadline
