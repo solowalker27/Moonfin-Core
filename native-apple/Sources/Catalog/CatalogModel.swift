@@ -319,6 +319,10 @@ final class CatalogModel {
         }
         let route: MediaServer.Endpoint
         switch item.type {
+        #if os(tvOS)
+        case "BoxSet" where server.session.kind == .jellyfin:
+            return try await jellyfinCollectionMembers(item.id, server: server)
+        #endif
         case "Series": route = .seasons(item.id)
         case "Season" where item.seriesID != nil: return try await episodes(seriesID: item.seriesID ?? "", seasonID: item.id)
         case "Playlist": route = .playlist(item.id)
@@ -329,6 +333,49 @@ final class CatalogModel {
         }
         return try await server.page(route).items
     }
+
+    #if os(tvOS)
+    private func jellyfinCollectionMembers(_ id: String, server: MediaServer) async throws -> [MediaItem] {
+        var members: [MediaItem] = []
+        var seen = Set<String>()
+        var offset = 0
+        while true {
+            try Task.checkCancellation()
+            let page = try await server.page(.items(parentID: id, startIndex: offset, sort: .title, filter: .all))
+            let unique = page.items.filter { seen.insert($0.id).inserted }
+            guard !unique.isEmpty else { break }
+            members.append(contentsOf: unique)
+            offset += page.items.count
+            if let total = page.total {
+                if offset >= total { break }
+            } else if page.items.count < MediaServer.pageSize {
+                break
+            }
+        }
+        try Task.checkCancellation()
+
+        // Classic Moonfin compares release dates, with January 1 as the year-only fallback.
+        let keyedMembers = members.map { (item: $0, release: Self.collectionReleaseDate($0), name: $0.name.lowercased()) }
+        return keyedMembers.sorted { lhs, rhs in
+            switch (lhs.release, rhs.release) {
+            case let (left?, right?) where left != right: return left < right
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return lhs.name.utf16.lexicographicallyPrecedes(rhs.name.utf16)
+            }
+        }.map(\.item)
+    }
+
+    private static func collectionReleaseDate(_ item: MediaItem) -> Date? {
+        if let premiere = item.premiereDate {
+            let timestamp = premiere.count == 10 ? premiere + "T00:00:00Z" : premiere
+            let format = Date.ISO8601FormatStyle(includingFractionalSeconds: timestamp.contains("."))
+            if let date = try? format.parse(timestamp) { return date }
+        }
+        guard let year = item.productionYear else { return nil }
+        return Calendar(identifier: .gregorian).date(from: DateComponents(timeZone: .gmt, year: year, month: 1, day: 1))
+    }
+    #endif
 
     func episodes(seriesID: String, seasonID: String? = nil) async throws -> [MediaItem] {
         guard let server else {

@@ -2220,6 +2220,8 @@ final class MoonfinUITests: XCTestCase {
         let event: String
         let item: String
         let ticks: Int64?
+        let offset: Int?
+        let members: [String]?
     }
 
     private func tvPlaylistReceipt(_ baseURL: URL) async throws -> [TVPlaylistEvent] {
@@ -2308,6 +2310,53 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(Set(events.filter { $0.event == "collection-details" }.map(\.item)), ["cinema-duology"])
         XCTAssertEqual(Set(events.filter { $0.event == "collection-members" }.map(\.item)), ["cinema-duology"])
         XCTAssertEqual(Set(events.filter { $0.event == "member-details" }.map(\.item)), [selectedID])
+        XCTAssertFalse(events.contains { ["negotiate", "stream", "start", "stop"].contains($0.event) })
+    }
+
+    // Translate Classic BoxSet Details' release comparator to Siri Remote movement in the native rail.
+    @MainActor
+    func testAppleTVJellyfinCollectionRemoteFollowsReleaseOrderAndReturnsToExactMember() async throws {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_COLLECTION_CHRONOLOGY_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the Jellyfin Collection Details fixture in chronology mode.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let collection = openTVSavedTitleList("Collections", named: "Cinema Duology", in: app, remote: remote)
+        XCTAssertTrue(app.staticTexts["The verified Cinema Duology synopsis."].waitForExistence(timeout: 8), app.debugDescription)
+        let earliestID = "11111111111111111111111111111111"
+        let secondID = "22222222222222222222222222222222"
+        let earliest = app.buttons["catalog.item." + earliestID].firstMatch
+        let second = app.buttons["catalog.item." + secondID].firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        XCTAssertTrue(earliest.waitForExistence(timeout: 8), "Show the earliest title even when it sorts past the first server page.")
+        XCTAssertLessThan(earliest.frame.midX, second.frame.midX, "Release date leads alphabetical title order.")
+        for _ in 0..<12 where !hasTVPlaylistFocus(earliest) && !hasTVPlaylistFocus(second) { remote.press(.down) }
+        if !hasTVPlaylistFocus(earliest) && hasTVPlaylistFocus(second) { remote.press(.left) }
+        XCTAssertTrue(hasTVPlaylistFocus(earliest), app.debugDescription)
+        XCTAssertEqual(earliest.label, "Zulu First Voyage")
+        remote.press(.right)
+        XCTAssertTrue(hasTVPlaylistFocus(second), app.debugDescription)
+        XCTAssertEqual(second.label, "Alpha Second Voyage")
+
+        remote.press(.select)
+        let synopsis = app.staticTexts["The verified Second Voyage synopsis."].firstMatch
+        XCTAssertTrue(synopsis.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(synopsis.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(second.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(app.navigationBars["Collections"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(hasTVPlaylistFocus(collection), app.debugDescription)
+
+        let events = try await tvPlaylistReceipt(baseURL)
+        let pages = events.filter { $0.event == "collection-members" }
+        XCTAssertEqual(Set(pages.map(\.item)), ["cinema-duology"])
+        XCTAssertEqual(Set(pages.compactMap(\.offset)), [0, 60])
+        XCTAssertTrue(pages.contains { $0.offset == 60 && $0.members?.contains(earliestID) == true })
+        XCTAssertEqual(Set(events.filter { $0.event == "collection-details" }.map(\.item)), ["cinema-duology"])
+        XCTAssertEqual(Set(events.filter { $0.event == "member-details" }.map(\.item)), [secondID])
         XCTAssertFalse(events.contains { ["negotiate", "stream", "start", "stop"].contains($0.event) })
     }
 

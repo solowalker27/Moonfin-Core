@@ -39,6 +39,29 @@ def film(item, name, *, played=False):
     }
 
 
+def chronological_collection_rows():
+    rows = {
+        FIRST: {**film(FIRST, "Zulu First Voyage"), "PremiereDate": "1999-03-15T00:00:00Z",
+                "ProductionYear": 2099, "Overview": "The verified First Voyage synopsis."},
+        SECOND: {**film(SECOND, "Alpha Second Voyage"), "ProductionYear": 2000,
+                 "Overview": "The verified Second Voyage synopsis."},
+    }
+    same_release = "2000-01-01T00:00:00.000Z"
+    for number, title, premiere in [
+        (102, "BRAVO Same Date", same_release),
+        (101, "Bravo Same Date", same_release),
+        (103, "Charlie Same Date", same_release),
+        (104, "Zulu Undated", None),
+        (105, "Alpha Undated", None),
+    ]:
+        item = f"{number:032x}"
+        rows[item] = {**film(item, title), "PremiereDate": premiere}
+    for number in range(60):
+        item = f"{200 + number:032x}"
+        rows[item] = {**film(item, f"Middle Release {number:02}"), "PremiereDate": "2050-01-01T00:00:00Z"}
+    return rows
+
+
 class PlaylistFixture(NEXT_UP["NextUpFixture"]):
     def do_GET(self):
         route = urlsplit(self.path)
@@ -54,16 +77,25 @@ class PlaylistFixture(NEXT_UP["NextUpFixture"]):
                 if self.authorized("scope"):
                     selected = path.rsplit("/", 1)[-1]
                     self.record("collection-details", selected)
-                    self.reply(COLLECTIONS[selected])
+                    self.reply({**COLLECTIONS[selected], "ChildCount": len(self.server.collection_members[selected])})
                 return
             if path == viewer_items and query.get("ParentId", [None])[0] in COLLECTIONS:
                 if not self.authorized("scope"):
                     return
                 selected = query["ParentId"][0]
                 event = "collection-members" if "StartIndex" in query else "collection-preview"
+                rows = [self.server.rows[item] for item in self.server.collection_members[selected]]
+                if self.server.collection_chronology and event == "collection-members":
+                    if (query.get("Recursive", ["false"]) != ["false"] or query.get("SortBy") != ["SortName"]
+                            or query.get("SortOrder") != ["Ascending"] or query.get("Limit") != ["60"]):
+                        return self.send_error(422)
+                    offset = int(query["StartIndex"][0])
+                    ordered = sorted(rows, key=lambda row: row["Name"].lower())
+                    page = ordered[offset:offset + 60]
+                    self.record(event, selected, offset=offset, members=[row["Id"] for row in page])
+                    return self.reply({"Items": page, "TotalRecordCount": len(rows)})
                 self.record(event, selected)
-                ids = (FIRST, SECOND) if selected == "cinema-duology" else (THIRD,)
-                return self.page([self.server.rows[item] for item in ids])
+                return self.page(rows)
         if path == viewer_items and query.get("IncludeItemTypes") == ["Playlist"]:
             if self.authorized("scope"):
                 self.page(list(PLAYLISTS.values()))
@@ -109,6 +141,7 @@ def main():
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--watched-prefix", action="store_true")
     parser.add_argument("--collection-details", action="store_true")
+    parser.add_argument("--collection-chronology", action="store_true")
     parser.add_argument("--queue-stop", choices=("hold", "reject"))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="moonfin-tv-playlist-media-") as scratch:
@@ -122,12 +155,18 @@ def main():
                 SECOND: film(SECOND, "Coast Film", played=True),
                 THIRD: film(THIRD, "Unrelated Film"),
             }
-            server.collection_details = args.collection_details
+            server.collection_details = args.collection_details or args.collection_chronology
+            server.collection_chronology = args.collection_chronology
+            server.collection_members = {"cinema-duology": (FIRST, SECOND), "archive-collection": (THIRD,)}
             if args.collection_details:
                 server.rows[FIRST] = {**film(FIRST, "First Voyage"), "PremiereDate": "2019-03-15T00:00:00Z",
                                       "Overview": "The verified First Voyage synopsis."}
                 server.rows[SECOND] = {**film(SECOND, "Second Voyage"), "PremiereDate": "2022-07-21T00:00:00Z",
                                        "Overview": "The verified Second Voyage synopsis."}
+            if args.collection_chronology:
+                rows = chronological_collection_rows()
+                server.rows.update(rows)
+                server.collection_members["cinema-duology"] = tuple(rows)
             server.events, server.event_lock = [], Lock()
             server.edl = None
             server.preview_windows = server.tv_secondary_captions = False

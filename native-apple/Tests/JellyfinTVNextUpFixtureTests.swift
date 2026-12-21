@@ -38,6 +38,22 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
     }
 
     @MainActor
+    func testAppleTVJellyfinCollectionKeepsEveryAuthorizedMemberInReleaseOrder() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_COLLECTION_CHRONOLOGY_FIXTURE"] != nil else {
+            throw XCTSkip("Run with the Jellyfin Collection Details fixture in chronology mode.")
+        }
+        let viewer = try await signInToTVPlaylistFixture()
+        let lists = try await LibraryListsClient(server: MediaServer(session: viewer)).lists(.collection)
+        let collection = try XCTUnwrap(lists.first { $0.id == "cinema-duology" })
+        let members = try await CatalogModel(session: viewer).children(of: collection)
+
+        func id(_ number: Int) -> String { String(format: "%032llx", number) }
+        let expected = ["11111111111111111111111111111111", "22222222222222222222222222222222"]
+            + [102, 101, 103].map(id) + (200..<260).map(id) + [105, 104].map(id)
+        XCTAssertEqual(members.map(\.id), expected)
+    }
+
+    @MainActor
     private func signInToTVPlaylistFixture() async throws -> ServerSession {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_PLAYLIST_FIXTURE"],
               let address = URL(string: value), address.host == "127.0.0.1" else {
