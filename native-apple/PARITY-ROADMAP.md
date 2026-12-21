@@ -6,9 +6,9 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Recording Details own Backdrop hero | Recover interrupted handoff, then recreate if unavailable | Signed Jellyfin and Emby iPhone, compact iPad and shared tvOS build, exact artwork and explicit Play |
-| Plex manual Subtitle Off from a single file into a split episode | Resume tests-first from pushed source | Exact selected original and bookmark, visible Off, no preference write, independent reopen |
-| Emby preferred subtitle download languages | Resume tests-first from pushed source | Stock culture codes, exact library save, preserved legacy codes and provider settings |
+| Recording Details own Backdrop hero | Recovering exact test and implementation from the retained handoff record | Signed Jellyfin and Emby iPhone, compact iPad and shared tvOS build, exact artwork and explicit Play |
+| Plex manual Subtitle Off from a single file into a split episode | In progress from pushed source | Exact selected original and bookmark, visible Off, no preference write, independent reopen |
+| Emby preferred subtitle download languages | In progress from pushed source | Stock culture codes, exact library save, preserved legacy codes and provider settings |
 | iPad playback controls | Paired focused checks passed on the branch | Repeat broad iPad regression at the next shared playback checkpoint and retain the observed control visibility timing in the inventory |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -69,9 +69,9 @@ Exit with two signed size classes and physical smoke evidence for system interac
 **Weeks 6–9.** Reuse verified shared contracts from milestones 1–3. Start focus-contract tests earlier when they do not depend on an unfinished iPhone behavior.
 
 - [ ] Complete Siri Remote focus and Back on Home styles, Media Bar, Search and keyboard suggestions, collections, title details, guide, recordings, queue and Settings. Cover long lists, repeated navigation, initial and restored focus, directional remote input and release, selection while scrolling and interrupted playback. Exercise remembered-user and recent-server suggestions, locale keyboard input, caret movement, paste and one-level Back.
-- [ ] Verify native remote player controls, channel preview and DVR navigation, Next Up, Still Watching and marker priority, queues, secondary subtitle choices and spacing, speed, EDL, resume and system overlays on the supported receiver paths. Verify on physical Apple TV where required.
+- [ ] Verify native remote player controls, channel preview and DVR navigation, Next Up, Still Watching and marker priority, queues, secondary subtitle choices and spacing, speed, EDL, resume and system overlays on the supported receiver paths. Verify on physical Apple TV where required, including HDMI surround formats, HDR and frame cadence.
 - [ ] Port the signed Top Shelf extension, the account-aware cache publisher and cold/warm deep links. Verify that a tile opens its exact authorized title or library after profile switches and stale cache updates. Audit Now Playing and remote media commands across supported player routes.
-- [ ] Cover profile setup, device links and supported certificate import, parties and remote messaging, allowed games/controller interaction and accessible navigation. Ordinary offline downloads are outside the pinned tvOS behavior.
+- [ ] Cover profile setup, device links and phone-to-TV certificate import scoped to the exact HTTPS origin. Cover parties, remote messaging and games/controller interaction. Verify Apple TV reader availability for EPUB, comics and PDF with remote page controls, saved progress and one-level Back. Ordinary offline downloads are outside the pinned tvOS behavior.
 - [ ] Verify Aerial handoff, sleep, wake, paused playback, resume and Siri Remote/controller input on actual hardware. Retain signed tvOS guide navigation and playback regressions alongside the hardware evidence.
 
 Exit with a signed remote regression across the primary navigation paths plus a hardware smoke test or documented dependency for each system-only workflow.
