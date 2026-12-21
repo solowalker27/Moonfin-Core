@@ -229,7 +229,6 @@ enum LiveTVGuideFilter: String, Hashable {
     }
 }
 
-#if os(iOS)
 struct LiveTVGuideDateSelection: Identifiable {
     let id = UUID()
     let allowedDays: ClosedRange<Date>
@@ -240,11 +239,18 @@ struct LiveTVGuideDateSelection: Identifiable {
     init(window: LiveTVGuideWindow, now: Date, calendar: Calendar) {
         self.calendar = calendar
         let today = calendar.startOfDay(for: now)
-        let earliest = calendar.date(byAdding: .day, value: -7, to: today) ?? today
-        let latest = calendar.date(byAdding: .day, value: 14, to: today) ?? today
+        let earliest = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -7, to: today) ?? today)
+        let latest = calendar.startOfDay(for: calendar.date(byAdding: .day, value: 14, to: today) ?? today)
         allowedDays = earliest...latest
         initialDay = min(latest, max(earliest, calendar.startOfDay(for: window.start)))
         hour = calendar.component(.hour, from: window.start)
+    }
+
+    var days: [Date] {
+        let count = calendar.dateComponents([.day], from: allowedDays.lowerBound, to: allowedDays.upperBound).day ?? 0
+        return (0...count)
+            .compactMap { calendar.date(byAdding: .day, value: $0, to: allowedDays.lowerBound) }
+            .map { calendar.startOfDay(for: $0) }
     }
 
     func window(on selectedDay: Date) -> LiveTVGuideWindow? {
@@ -262,6 +268,10 @@ private struct LiveTVGuideCalendarSheet: View {
     let select: (LiveTVGuideWindow) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var day: Date
+    #if os(tvOS)
+    @FocusState private var focusedDay: Date?
+    @FocusState private var confirmationFocused: Bool
+    #endif
 
     init(selection: LiveTVGuideDateSelection, select: @escaping (LiveTVGuideWindow) -> Void) {
         self.selection = selection
@@ -271,6 +281,7 @@ private struct LiveTVGuideCalendarSheet: View {
 
     var body: some View {
         NavigationStack {
+            #if os(iOS)
             ScrollView {
                 DatePicker("Calendar", selection: $day, in: selection.allowedDays, displayedComponents: .date)
                     .datePickerStyle(.graphical)
@@ -282,22 +293,87 @@ private struct LiveTVGuideCalendarSheet: View {
             .navigationTitle("Calendar")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", role: .cancel) { dismiss() }
-                        .accessibilityIdentifier("liveGuide.date.cancel")
+                ToolbarItem(placement: .cancellationAction) { cancelButton }
+                ToolbarItem(placement: .confirmationAction) { doneButton }
+            }
+            #elseif os(tvOS)
+            VStack {
+                ScrollView { dateButtons }
+                HStack {
+                    cancelButton
+                    doneButton.focused($confirmationFocused)
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        if let window = selection.window(on: day) { select(window) }
-                        dismiss()
+                .buttonStyle(.bordered)
+                .padding(.bottom)
+            }
+            .navigationTitle("Calendar")
+            .defaultFocus($focusedDay, selection.initialDay)
+            #endif
+        }
+        #if os(tvOS)
+        .frame(idealWidth: 1120, idealHeight: 820)
+        .presentationSizing(.fitted)
+        #endif
+    }
+
+    private var cancelButton: some View {
+        Button("Cancel", role: .cancel) { dismiss() }
+            .accessibilityIdentifier("liveGuide.date.cancel")
+    }
+
+    private var doneButton: some View {
+        Button("Done") {
+            if let window = selection.window(on: day) { select(window) }
+            dismiss()
+        }
+        .accessibilityIdentifier("liveGuide.date.done")
+    }
+
+    #if os(tvOS)
+    private var dateButtons: some View {
+        let columns = Array(repeating: GridItem(.flexible(minimum: 88), spacing: 12), count: 7)
+        return LazyVGrid(columns: columns, spacing: 14) {
+            ForEach(selection.days, id: \.self) { date in
+                Button {
+                    day = date
+                    confirmationFocused = true
+                } label: {
+                    VStack(spacing: 2) {
+                        Text(date, format: .dateTime.weekday(.abbreviated))
+                            .font(.caption)
+                        Text(date, format: .dateTime.day())
+                            .font(.headline.monospacedDigit())
+                        Text(date, format: .dateTime.month(.abbreviated))
+                            .font(.caption)
                     }
-                    .accessibilityIdentifier("liveGuide.date.done")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.bordered)
+                .overlay(alignment: .topTrailing) {
+                    if day == date {
+                        Image(systemName: "checkmark")
+                            .font(.caption2.weight(.semibold))
+                            .padding(8)
+                            .accessibilityHidden(true)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .focused($focusedDay, equals: date)
+                .accessibilityLabel(date.formatted(.dateTime.weekday(.wide).month(.wide).day()))
+                .accessibilityIdentifier("liveGuide.date.day")
+                .accessibilityAddTraits(day == date ? .isSelected : [])
             }
         }
+        .frame(maxWidth: 1050)
+        .padding()
+        .frame(maxWidth: .infinity)
     }
+    #endif
 }
 
+#if os(iOS)
 enum LiveTVGuideLayout: String {
     case list, grid
 
@@ -737,25 +813,31 @@ struct LiveTVGuideView: View {
     @State private var channelWatch: ChannelWatch?
     @State private var watchError: String?
     @AppStorage(LiveTVChannelSortPreferences.storageKey) private var channelSortData = Data()
-    #if os(iOS)
-    @AppStorage(LiveTVGuideLayoutPreferences.storageKey) private var guideLayoutData = Data()
     @Environment(\.calendar) private var calendar
     @State private var dateSelection: LiveTVGuideDateSelection?
+    #if os(tvOS)
+    @FocusState private var calendarFocused: Bool
+    #endif
+    #if os(iOS)
+    @AppStorage(LiveTVGuideLayoutPreferences.storageKey) private var guideLayoutData = Data()
     @State private var standaloneGridPosition = ScrollPosition()
     @State private var standaloneGridOffset = CGPoint.zero
 
     private var guideLayout: LiveTVGuideLayout {
         LiveTVGuideLayoutPreferences(data: guideLayoutData).layout(for: client.session.accountID)
     }
+    #endif
 
     private var openCalendar: (() -> Void)? {
         guard currentChannelID == nil, let authorized = filteredChannelAuthorization, authorized() else { return nil }
+        #if os(tvOS)
+        guard client.session.kind == .jellyfin else { return nil }
+        #endif
         return {
             guard authorized() else { return }
             dateSelection = LiveTVGuideDateSelection(window: window, now: .now, calendar: calendar)
         }
     }
-    #endif
 
     private var channelSort: LiveTVChannelSort {
         LiveTVChannelSortPreferences(data: channelSortData).order(for: client.session.accountID)
@@ -935,13 +1017,20 @@ struct LiveTVGuideView: View {
             standaloneGridPosition = ScrollPosition()
             standaloneGridOffset = .zero
         }
-        .sheet(item: $dateSelection) { selection in
+        #endif
+        .sheet(item: $dateSelection, onDismiss: {
+            #if os(tvOS)
+            Task { @MainActor in
+                await Task.yield()
+                if openCalendar != nil { calendarFocused = true }
+            }
+            #endif
+        }) { selection in
             LiveTVGuideCalendarSheet(selection: selection) { requested in
                 guard filteredChannelAuthorization?() == true else { return }
                 window = requested
             }
         }
-        #endif
         #if os(tvOS)
         .background {
             if let onFocusedDetailsChanged {
@@ -1069,7 +1158,7 @@ struct LiveTVGuideView: View {
     @ViewBuilder
     private func tvGuideWindowControls(authorized: @escaping () -> Bool) -> some View {
         let rail = tvFilterRail(authorized: authorized).padding(.leading)
-        let windowControls = PickerRow(window: $window)
+        let windowControls = PickerRow(window: $window, openCalendar: openCalendar, calendarFocus: $calendarFocused)
         if tvGuideFilterOptions.count > 2 {
             let singleLineRail = rail.fixedSize(horizontal: true, vertical: false)
             VStack(alignment: .leading, spacing: 0) {
@@ -1792,6 +1881,9 @@ private struct PickerRow: View {
     @Binding var window: LiveTVGuideWindow
     var openCalendar: (() -> Void)? = nil
     var resetCurrentWindowScroll: (() -> Void)? = nil
+    #if os(tvOS)
+    var calendarFocus: FocusState<Bool>.Binding? = nil
+    #endif
 
     var body: some View {
         HStack {
@@ -1799,16 +1891,7 @@ private struct PickerRow: View {
                 .labelStyle(.iconOnly)
             Group {
                 if let openCalendar {
-                    Button(action: openCalendar) {
-                        Label {
-                            date
-                        } icon: {
-                            Image(systemName: "calendar")
-                        }
-                    }
-                    .accessibilityLabel("Calendar")
-                    .accessibilityValue(date)
-                    .accessibilityIdentifier("liveGuide.standalone.date")
+                    calendarButton(action: openCalendar)
                 } else {
                     date
                 }
@@ -1827,6 +1910,29 @@ private struct PickerRow: View {
         }
         .buttonStyle(.bordered)
         .padding()
+    }
+
+    @ViewBuilder
+    private func calendarButton(action: @escaping () -> Void) -> some View {
+        let button = Button(action: action) {
+            Label {
+                date
+            } icon: {
+                Image(systemName: "calendar")
+            }
+        }
+        .accessibilityLabel("Calendar")
+        .accessibilityValue(date)
+        .accessibilityIdentifier("liveGuide.standalone.date")
+        #if os(tvOS)
+        if let calendarFocus {
+            button.focused(calendarFocus)
+        } else {
+            button
+        }
+        #else
+        button
+        #endif
     }
 
     private var date: Text {

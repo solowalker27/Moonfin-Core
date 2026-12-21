@@ -277,7 +277,6 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         XCTAssertEqual(page.cells["beta"]?.compactMap(\.program).map(\.id), ["old"])
     }
 
-    #if os(iOS)
     func testGuideCalendarIncludesSevenPastAndFourteenUpcomingDaysAndKeepsLocalHour() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
@@ -287,6 +286,9 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         let sevenPast = try XCTUnwrap(calendar.date(byAdding: .day, value: -7, to: today))
         let fourteenAhead = try XCTUnwrap(calendar.date(byAdding: .day, value: 14, to: today))
         XCTAssertEqual(selection.allowedDays, sevenPast...fourteenAhead)
+        XCTAssertEqual(selection.days.count, 22)
+        XCTAssertEqual(selection.days.first, sevenPast)
+        XCTAssertEqual(selection.days.last, fourteenAhead)
         XCTAssertEqual(selection.initialDay, today)
         XCTAssertNil(selection.window(on: try XCTUnwrap(calendar.date(byAdding: .day, value: -8, to: today))))
         XCTAssertNil(selection.window(on: try XCTUnwrap(calendar.date(byAdding: .day, value: 15, to: today))))
@@ -302,6 +304,21 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         XCTAssertEqual(beyond.initialDay, fourteenAhead, "Opening an out-of-range relative window clamps only the draft date.")
     }
 
+    func testGuideCalendarDayChoicesStayWithinBoundsWhenMidnightWasSkipped() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Sao_Paulo"))
+        let reference = try XCTUnwrap(calendar.date(from: DateComponents(year: 2018, month: 11, day: 4, hour: 12)))
+        let first = try XCTUnwrap(calendar.date(from: DateComponents(year: 2018, month: 10, day: 28)))
+        let last = try XCTUnwrap(calendar.date(from: DateComponents(year: 2018, month: 11, day: 18)))
+        let selection = LiveTVGuideDateSelection(window: .init(start: reference), now: reference, calendar: calendar)
+
+        XCTAssertEqual(selection.allowedDays, first...last)
+        XCTAssertEqual(selection.days.count, 22)
+        XCTAssertEqual(selection.days.first, first)
+        XCTAssertEqual(selection.days.last, last)
+        XCTAssertTrue(selection.days.allSatisfy { selection.window(on: $0) != nil })
+    }
+
     func testGuideCalendarUsesLocalCalendarAcrossSpringForward() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Chicago"))
@@ -315,6 +332,7 @@ final class LiveTVPlayerGuideTests: XCTestCase {
         XCTAssertEqual(future.end.timeIntervalSince(future.start), 3 * 60 * 60)
     }
 
+    #if os(iOS)
     func testGuideMobileLayoutUsesThePinnedDefaultAndPersistsOnlyTheProfileChoice() {
         let saved = LiveTVGuideLayoutPreferences(data: Data(#"{"profileA":"grid","profileB":"unknown"}"#.utf8))
         XCTAssertEqual(LiveTVGuideLayout.defaultValue, .list)

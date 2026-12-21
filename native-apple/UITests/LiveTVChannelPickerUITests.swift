@@ -5121,6 +5121,110 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertFalse(hasFocus(alpha), app.debugDescription)
     }
 
+    func testSiriRemoteStandaloneGuideCalendarConfirmsAnExactDayAndBackCancels() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_TV_CALENDAR"] == "1" else {
+            throw XCTSkip("Run with the standalone Apple TV Guide calendar fixture.")
+        }
+        let url = try seededGuideFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openStandaloneProgramGuide(in: app, with: remote)
+
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        let earlier = app.buttons["Earlier"]
+        let now = app.buttons["Now"]
+        let later = app.buttons["Later"]
+        let calendarButton = app.buttons["liveGuide.standalone.date"]
+        XCTAssertTrue(grid.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(earlier.exists && now.exists && later.exists, app.debugDescription)
+        XCTAssertTrue(calendarButton.waitForExistence(timeout: 4),
+                      "The standalone Apple TV Guide needs a Calendar button in its date controls. " + app.debugDescription)
+        XCTAssertLessThan(earlier.frame.minX, calendarButton.frame.minX)
+        XCTAssertLessThan(calendarButton.frame.minX, now.frame.minX)
+
+        let all = app.buttons["liveGuide.tvFilter.all"]
+        let favorites = app.buttons["liveGuide.tvFilter.favorites"]
+        let alpha = grid.buttons["liveGuide.channel.alpha"]
+        let beta = grid.buttons["liveGuide.channel.beta"]
+        focusGuideFilters(all: all, favorites: favorites, in: app, with: remote)
+        if !hasFocus(favorites) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(favorites), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(favorites.wait(for: \.isSelected, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(alpha.exists)
+        XCTAssertFalse(beta.exists)
+        let before = try await state(url)
+        let windows = try XCTUnwrap(before.guideWindows)
+        let format = ISO8601DateFormatter()
+        let start = try XCTUnwrap(format.date(from: XCTUnwrap(windows.last).start))
+        let calendar = Calendar.current
+        let tomorrow = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: start))
+        let tomorrowStart = try XCTUnwrap(calendar.date(bySettingHour: calendar.component(.hour, from: start),
+                                                        minute: 0, second: 0, of: tomorrow))
+        let dateStyle = Date.FormatStyle().weekday(.wide).month(.wide).day()
+        let days = app.buttons.matching(identifier: "liveGuide.date.day")
+        let initialDay = days.matching(NSPredicate(format: "label == %@", start.formatted(dateStyle))).firstMatch
+        let tomorrowDay = days.matching(NSPredicate(format: "label == %@", tomorrow.formatted(dateStyle))).firstMatch
+        let done = app.buttons["liveGuide.date.done"]
+
+        if !hasFocus(calendarButton) { remote.press(.down) }
+        if hasFocus(earlier) { remote.press(.right) }
+        if hasFocus(now) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(calendarButton), app.debugDescription)
+
+        func stageTomorrow() {
+            remote.press(.select)
+            XCTAssertTrue(initialDay.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+            XCTAssertGreaterThanOrEqual(initialDay.frame.width, 128,
+                                        "The day button must have room for readable date labels.")
+            XCTAssertTrue(initialDay.isSelected, app.debugDescription)
+            remote.press(.right)
+            XCTAssertTrue(tomorrowDay.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+            XCTAssertTrue(initialDay.isSelected, "Moving focus through dates should leave the selection intact.")
+            remote.press(.select)
+            XCTAssertTrue(tomorrowDay.isSelected, app.debugDescription)
+            XCTAssertTrue(done.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        }
+
+        stageTomorrow()
+        let chooser = XCTAttachment(screenshot: app.screenshot())
+        chooser.name = "Apple TV Guide Calendar with a date selected before confirmation"
+        chooser.lifetime = .keepAlways
+        add(chooser)
+        remote.press(.menu)
+        XCTAssertTrue(done.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(calendarButton.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(favorites.isSelected)
+        let canceled = try await state(url)
+        XCTAssertEqual(canceled.guideWindows, windows)
+        XCTAssertTrue(canceled.lifecycle.isEmpty)
+
+        stageTomorrow()
+        remote.press(.select)
+        XCTAssertTrue(done.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(calendarButton.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let futureProgram = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Alpha Calendar Program")).firstMatch
+        XCTAssertTrue(futureProgram.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(favorites.isSelected)
+        XCTAssertFalse(beta.exists)
+        let confirmed = try await state(url)
+        XCTAssertEqual(confirmed.guideWindows?.count, windows.count + 1)
+        let selected = try XCTUnwrap(confirmed.guideWindows?.last)
+        XCTAssertEqual(selected.channels, ["alpha"])
+        XCTAssertEqual(format.date(from: selected.start), tomorrowStart)
+        XCTAssertEqual(format.date(from: selected.end), tomorrowStart.addingTimeInterval(3 * 60 * 60))
+        XCTAssertTrue(confirmed.lifecycle.isEmpty)
+        XCTAssertTrue(confirmed.favoriteChanges.isEmpty)
+        XCTAssertEqual(confirmed.recordingWrites, 0)
+        XCTAssertEqual(confirmed.invalidRequests, 0)
+        let updatedGuide = XCTAttachment(screenshot: app.screenshot())
+        updatedGuide.name = "Apple TV Guide selected day with Favorites retained"
+        updatedGuide.lifetime = .keepAlways
+        add(updatedGuide)
+    }
+
     func testSiriRemoteStandaloneGuideUpFromLaterAiringReachesGuideControls() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_TV_STANDALONE_TOP_EDGE"] == "1" else {
             throw XCTSkip("Run with the standalone Apple TV guide top-edge fixture.")
@@ -5137,7 +5241,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let favorites = app.buttons["liveGuide.tvFilter.favorites"]
         let filters = [all, favorites, app.buttons["liveGuide.tvFilter.movies"], app.buttons["liveGuide.tvFilter.series"],
                        app.buttons["liveGuide.tvFilter.genres"]]
-        let windowControls = [app.buttons["Earlier"], app.buttons["Now"], app.buttons["Later"]]
+        let windowControls = [app.buttons["Earlier"], app.buttons["liveGuide.standalone.date"],
+                              app.buttons["Now"], app.buttons["Later"]]
         let alpha = grid.buttons["liveGuide.channel.alpha"]
         let beta = grid.buttons["liveGuide.channel.beta"]
         let alphaCurrent = grid.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Alpha Program")).firstMatch
