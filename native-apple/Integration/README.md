@@ -989,6 +989,16 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-dvr.py SI
 
 The runner seeds a future XMLTV series and a local M3U tuner, signs in through the iPhone app’s DVR client, and compares the saved rule to its original server response. It shuts down Jellyfin before any scheduled program airs.
 
+## iPhone video double-tap
+
+Run against a booted, dedicated iPhone simulator with no saved Moonfin account. Docker and FFmpeg must be available.
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-double-tap.py SIMULATOR_ID --result-bundle /private/tmp/MoonfinDoubleTap.xcresult
+```
+
+A disposable Jellyfin 12.4 instance bookmarks a synthetic movie for an ordinary viewer. The signed iPhone test checks the exact source clock for both saved skip intervals, normal single-tap controls, the hidden controls during a skip, Controls Lock, and return to details.
+
 ## Watch an active Jellyfin recording
 
 ```sh

@@ -37,6 +37,8 @@ struct NativePlayerView: View {
     @State private var hasTappedVideoSurface = false
     @State private var usesPausedDescriptionTransport = false
     @State private var nativeVideoReady = false
+    @State private var pictureSkipFeedback: PictureSkipFeedback?
+    @State private var isSeekingFromPicture = false
     @Environment(Accounts.self) private var accounts: Accounts?
     @State private var googleCastSelection: GoogleCastCoordinator.Selection?
     @State private var castingSelection: GoogleCastCoordinator.Selection?
@@ -612,9 +614,9 @@ struct NativePlayerView: View {
                     session.player.pause()
                     return
                 }
-                if transportStatus == .paused || status == .paused { actionChrome.reveal() }
-                transportStatus = status
-                if status == .playing { usesPausedDescriptionTransport = false }
+                // The seek momentarily pauses AVPlayer behind the visible controls.
+                guard !isSeekingFromPicture, status == session.player.timeControlStatus else { return }
+                updateNativeTransportStatus(status)
             }
             .task(id: castingSelection) {
                 guard let owner = castingSelection, let controller = GoogleCastCoordinator.shared else { return }
@@ -950,7 +952,9 @@ struct NativePlayerView: View {
                                           scrubPreviewImage: fullPlexPreviewImage,
                                           hidesPlaybackControls: controlsLock.ownsTransport
                                             || usesPausedDescriptionTransport || pausedDescription != nil,
+                                          allowsVideoDoubleTap: allowsVideoDoubleTap,
                                           onInteraction: playerSurfaceInteracted, onDisplayReadiness: { nativeVideoReady = $0 })
+                .overlay { videoDoubleTapFeedback }
         } else {
             VideoPlayer(player: session.player)
         }
@@ -1126,12 +1130,73 @@ struct NativePlayerView: View {
         return transportStatus == .playing || (transportStatus == .paused && eligiblePauseDescription != nil)
     }
 
+    private func updateNativeTransportStatus(_ status: AVPlayer.TimeControlStatus) {
+        guard transportStatus != status else { return }
+        if transportStatus == .paused || status == .paused { actionChrome.reveal() }
+        transportStatus = status
+        if status == .playing { usesPausedDescriptionTransport = false }
+    }
+
+    private var allowsVideoDoubleTap: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && usesPictureInPictureSurface && nativeVideoReady
+            && session.request.serverKind == .jellyfin && session.request.serverURL != nil && session.request.localURL == nil
+            && !session.request.isLive && session.request.activeRecording == nil && !session.request.isAudio
+            && castReceiver == nil && !session.player.isExternalPlaybackActive
+            && !controlsLock.isLocked && !isTransportDragging && !usesPausedDescriptionTransport
+            && pausedDescription == nil && !keepsPlayerActionsVisible
+    }
+
+    private struct PictureSkipFeedback: Identifiable {
+        let id = UUID()
+        let direction: PlaybackSkipDirection
+        let interval: PlaybackSkipInterval
+    }
+
+    private var videoDoubleTapFeedback: some View {
+        HStack {
+            if pictureSkipFeedback?.direction == .forward { Spacer() }
+            if let feedback = pictureSkipFeedback, allowsVideoDoubleTap {
+                Label(feedback.interval.title, systemImage: feedback.interval.symbol(for: feedback.direction))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 12)
+                    .background(.black.opacity(0.65), in: .capsule)
+            }
+            if pictureSkipFeedback?.direction == .backward { Spacer() }
+        }
+        .environment(\.layoutDirection, .leftToRight)
+        .padding(.horizontal, 28)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task(id: pictureSkipFeedback?.id) {
+            guard pictureSkipFeedback != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(600)) }
+            catch { return }
+            pictureSkipFeedback = nil
+        }
+    }
+
     private func playerSurfaceInteracted(_ interaction: PlaybackSurfaceInteraction) {
         switch interaction {
         case .videoTap:
             if keepsPlayerActionsVisible || !hasTappedVideoSurface { actionChrome.reveal() }
             else { actionChrome.toggle() }
             hasTappedVideoSurface = true
+        case .videoDoubleTap(let direction):
+            guard allowsVideoDoubleTap, !isSeekingFromPicture,
+                  let item = session.player.currentItem else { return }
+            let interval = direction == .backward ? playbackSkips.backward : playbackSkips.forward
+            let offset = playbackSkips.offset(for: direction)
+            pictureSkipFeedback = PictureSkipFeedback(direction: direction, interval: interval)
+            isSeekingFromPicture = true
+            Task {
+                if session.player.currentItem === item {
+                    await session.seekRelative(by: offset, reportsActivity: false)
+                }
+                isSeekingFromPicture = false
+                updateNativeTransportStatus(session.player.timeControlStatus)
+            }
         case .controls:
             actionChrome.reveal()
         case .drag(let active):

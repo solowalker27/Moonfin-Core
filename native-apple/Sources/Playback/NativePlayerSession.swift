@@ -698,12 +698,12 @@ final class NativePlayerSession {
         }
     }
 
-    func seekRelative(by seconds: Double) async {
+    func seekRelative(by seconds: Double, reportsActivity: Bool = true) async {
         if request.isLive {
             await seekLiveTV(.skip(seconds))
         } else {
             let position = max(0, navigationPosition + seconds)
-            await seekFromNavigation(to: min(position, navigationDuration ?? position))
+            await seekFromNavigation(to: min(position, navigationDuration ?? position), reportsActivity: reportsActivity)
         }
     }
 

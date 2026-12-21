@@ -3,6 +3,144 @@ import XCTest
 
 #if os(iOS)
 final class PlaybackResumeRewindUITests: XCTestCase {
+    // test/playback/video_player_osd_hide_test.dart
+    @MainActor
+    func testStockJellyfinVideoDoubleTapsUseSavedSourceSkipsAndLeaveControlsAlone() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_DOUBLE_TAP_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let user = environment["MOONFIN_DOUBLE_TAP_USER"],
+              let userID = environment["MOONFIN_DOUBLE_TAP_USER_ID"],
+              let password = environment["MOONFIN_DOUBLE_TAP_PASSWORD"],
+              let authorization = environment["MOONFIN_DOUBLE_TAP_AUTHORIZATION"],
+              let sourceID = environment["MOONFIN_DOUBLE_TAP_SOURCE"],
+              let itemID = environment["MOONFIN_DOUBLE_TAP_ITEM"] else {
+            throw XCTSkip("Run the disposable Jellyfin video double-tap integration.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-resumePlayback", "YES", "-applyEDL", "NO", "-maximumBitrate", "0",
+                               "-playback.skipBackSeconds", "15", "-playback.skipForwardSeconds", "30",
+                               "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], user),
+                               (app.secureTextFields["login.password"], password)] {
+            reveal(field, in: app)
+            tap(field)
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        reveal(signIn, in: app)
+        tap(signIn)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
+        let skipPasswordSave = app.buttons["Not Now"]
+        if skipPasswordSave.waitForExistence(timeout: 2) { skipPasswordSave.tap() }
+
+        let title = "Moonfin Plain Fixture"
+        selectTab("Search", in: app, destination: app.searchFields.firstMatch)
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText(title)
+        tap(app.buttons["catalog.item." + itemID])
+        tap(app.buttons["detail.play"])
+
+        let left = app.coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.42))
+        let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.84, dy: 0.42))
+        let info = app.buttons["playback.information.open"]
+        let pause = app.buttons["Pause"].firstMatch
+        if !pause.isHittable { left.tap() }
+        tap(pause)
+        let anchor = try await reportedPosition(at: url, authorization: authorization, titleName: title, sourceID: sourceID, userID: userID, paused: true)
+        XCTAssertGreaterThan(anchor, 150_000_000)
+        left.tap()
+        XCTAssertTrue(info.waitForExistence(timeout: 3))
+        let single = try await reportedPosition(at: url, authorization: authorization, titleName: title, sourceID: sourceID, userID: userID, paused: true)
+        XCTAssertLessThanOrEqual(abs(single - anchor), 1_000_000, "A single picture tap must not seek.")
+
+        left.doubleTap()
+        let rewound = try await reportedPosition(at: url, authorization: authorization, titleName: title, sourceID: sourceID, userID: userID,
+                                                 paused: true, expected: (anchor - 150_000_000), timeout: .seconds(5))
+        XCTAssertTrue(info.exists)
+        right.doubleTap()
+        let advanced = try await reportedPosition(at: url, authorization: authorization, titleName: title, sourceID: sourceID, userID: userID,
+                                                  paused: true, expected: (rewound + 300_000_000), timeout: .seconds(5))
+        XCTAssertTrue(info.exists)
+        XCTAssertGreaterThan(advanced, rewound)
+
+        let play = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Play")).firstMatch
+        if !play.isHittable { right.tap() }
+        tap(play)
+        _ = try await reportedPosition(at: url, authorization: authorization,
+                                        titleName: title, sourceID: sourceID, userID: userID, paused: false)
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !info.isHittable && !pause.exists
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 9), .completed, app.debugDescription)
+        let playing = try await reportedPosition(at: url, authorization: authorization,
+                                                 titleName: title, sourceID: sourceID, userID: userID, paused: false)
+        left.doubleTap()
+        let playingRewind = try await reportedPosition(at: url, authorization: authorization, titleName: title, sourceID: sourceID, userID: userID,
+                                                       paused: false, endsBefore: playing - 50_000_000, timeout: .seconds(7))
+        XCTAssertLessThan(playingRewind, playing)
+        XCTAssertFalse(info.isHittable, "The seek must leave hidden player actions hidden.")
+        XCTAssertFalse(pause.isHittable, "The seek must leave native transport hidden.")
+        right.tap()
+        let revealed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in info.isHittable && pause.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [revealed], timeout: 3), .completed, "A single tap still reveals player actions and transport.")
+        tap(app.revealPlayerCloseControl())
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8))
+
+        selectTab("Settings", in: app, destination: app.navigationBars["Settings"])
+        let controlsLock = app.switches["settings.playback.controlsLock"]
+        reveal(controlsLock, in: app)
+        XCTAssertTrue(controlsLock.waitForExistence(timeout: 8))
+        let lowerTab = app.tabBars.firstMatch.frame.minY
+        for _ in 0..<3 where controlsLock.isHittable && controlsLock.frame.maxY >= lowerTab - 16 {
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(controlsLock.isHittable)
+        let nestedSwitch = controlsLock.switches.firstMatch
+        if nestedSwitch.exists {
+            tap(nestedSwitch)
+        } else {
+            controlsLock.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        }
+        XCTAssertEqual(controlsLock.value as? String, "1")
+
+        selectTab("Search", in: app, destination: app.searchFields.firstMatch)
+        if !app.buttons["catalog.item." + itemID].exists {
+            tap(search)
+            search.typeText(title)
+        }
+        tap(app.buttons["catalog.item." + itemID])
+        tap(app.buttons["detail.play"])
+        let idleLock = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !info.isHittable && !pause.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [idleLock], timeout: 9), .completed, "The normal idle delay hides the controls.")
+        let beforeLock = try await reportedPosition(at: url, authorization: authorization,
+                                                    titleName: title, sourceID: sourceID, userID: userID, paused: false)
+        left.doubleTap()
+        let unlock = app.buttons["playback.controlsLock.unlock"]
+        XCTAssertTrue(unlock.waitForExistence(timeout: 4))
+        try await Task.sleep(for: .milliseconds(900))
+        let locked = try await reportedPosition(at: url, authorization: authorization,
+                                                titleName: title, sourceID: sourceID, userID: userID, paused: false)
+        XCTAssertGreaterThanOrEqual(locked, beforeLock - 1_000_000, "The locked picture must not rewind.")
+        XCTAssertFalse(info.isHittable)
+        unlock.press(forDuration: 0.9)
+        XCTAssertTrue(app.buttons["playback.controlsLock.transport"].waitForExistence(timeout: 4))
+        let unlocked = try await reportedPosition(at: url, authorization: authorization,
+                                                  titleName: title, sourceID: sourceID, userID: userID, paused: false)
+        right.doubleTap()
+        let unlockedSkip = try await reportedPosition(at: url, authorization: authorization,
+                                                      titleName: title, sourceID: sourceID, userID: userID, paused: false,
+                                                      startsAfter: unlocked + 250_000_000, timeout: .seconds(7))
+        XCTAssertLessThan(unlockedSkip - unlocked, 380_000_000, "Unlock restores the same configured skip.")
+
+        tap(app.revealPlayerCloseControl())
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8))
+    }
+
     @MainActor
     func testStockJellyfinSwitchesExactPGSOnTheEDLSourceClock() async throws {
         let environment = ProcessInfo.processInfo.environment
@@ -369,28 +507,38 @@ final class PlaybackResumeRewindUITests: XCTestCase {
     }
 
     private func reportedPosition(at url: URL, authorization: String, titleName: String = "Moonfin EDL Fixture",
-                                  sourceID: String? = nil, paused: Bool? = nil, selectedSubtitle: Int? = nil,
+                                  sourceID: String? = nil, userID: String? = nil,
+                                  paused: Bool? = nil, selectedSubtitle: Int? = nil,
+                                  expected: Int64? = nil, startsAfter: Int64? = nil, endsBefore: Int64? = nil,
                                   timeout: Duration = .seconds(8)) async throws -> Int64 {
         var request = URLRequest(url: url.appending(path: "Sessions"))
         request.setValue(authorization, forHTTPHeaderField: "Authorization")
         let deadline = ContinuousClock.now + timeout
+        var latestTicks: Int64?
         repeat {
             let (data, response) = try await URLSession.shared.data(for: request)
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
             let sessions = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
             for session in sessions where session["Client"] as? String == "Moonfin" {
-                guard let title = session["NowPlayingItem"] as? [String: Any],
+                guard userID == nil || session["UserId"] as? String == userID,
+                      let title = session["NowPlayingItem"] as? [String: Any],
                       title["Name"] as? String == titleName,
                       let state = session["PlayState"] as? [String: Any],
                       sourceID == nil || state["MediaSourceId"] as? String == sourceID,
                       paused == nil || state["IsPaused"] as? Bool == paused,
                       selectedSubtitle == nil || state["SubtitleStreamIndex"] as? Int == selectedSubtitle,
                       let ticks = state["PositionTicks"] as? Int64 else { continue }
-                return ticks
+                latestTicks = ticks
+                if expected.map({ abs(ticks - $0) <= 2_000_000 }) ?? true,
+                   startsAfter.map({ ticks > $0 }) ?? true,
+                   endsBefore.map({ ticks < $0 }) ?? true {
+                    return ticks
+                }
             }
             try await Task.sleep(for: .milliseconds(100))
         } while ContinuousClock.now < deadline
-        return try XCTUnwrap(nil as Int64?, "Jellyfin never received the signed player's start position.")
+        return try XCTUnwrap(nil as Int64?, "Jellyfin did not receive the expected signed-player source position. "
+                             + "Last observed ticks: " + (latestTicks.map(String.init) ?? "none"))
     }
 
     @MainActor

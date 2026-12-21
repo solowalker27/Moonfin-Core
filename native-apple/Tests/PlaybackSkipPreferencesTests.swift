@@ -58,15 +58,20 @@ final class PlaybackSkipPreferencesTests: XCTestCase {
             title: "Demo", itemID: "demo", serverURL: nil, userID: "", authorization: "", accessToken: "",
             usesJellyfinEDL: false, runtimeTicks: 160_000_000, localURL: media
         )
-        let session = NativePlayerSession(request: request, startsPaused: true, editLoader: { _, _ in
+        var activityCount = 0
+        let session = NativePlayerSession(request: request, onActivity: { activityCount += 1 },
+                                          startsPaused: true, editLoader: { _, _ in
             try EdlPlaybackPolicy.parse("5 7 0")
         })
         defer { session.stop() }
         await session.start()
         await session.seekFromNavigation(to: 2.5)
-        await session.seekRelative(by: preferences.offset(for: .forward))
+        let activityBeforeSkip = activityCount
+        await session.seekRelative(by: preferences.offset(for: .forward), reportsActivity: false)
         XCTAssertEqual(session.navigationPosition, 7, accuracy: 0.15)
+        XCTAssertEqual(activityCount, activityBeforeSkip)
         await session.seekRelative(by: preferences.offset(for: .backward))
         XCTAssertEqual(session.navigationPosition, 2, accuracy: 0.15)
+        XCTAssertEqual(activityCount, activityBeforeSkip + 1)
     }
 }

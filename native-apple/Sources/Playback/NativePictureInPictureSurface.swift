@@ -4,6 +4,7 @@ import SwiftUI
 
 enum PlaybackSurfaceInteraction {
     case videoTap
+    case videoDoubleTap(PlaybackSkipDirection)
     case controls
     case drag(Bool)
 }
@@ -13,6 +14,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
     var videoFit = PlaybackVideoFit.fit
     var scrubPreviewImage: CGImage?
     var hidesPlaybackControls = false
+    var allowsVideoDoubleTap = false
     var onInteraction: ((PlaybackSurfaceInteraction) -> Void)?
     var onDisplayReadiness: ((Bool) -> Void)?
 
@@ -29,6 +31,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
         coordinator?.onDisplayReadiness = onDisplayReadiness
         coordinator?.observeDisplayReadiness(of: controller, fit: videoFit)
         coordinator?.onInteraction = onInteraction
+        coordinator?.allowsVideoDoubleTap = allowsVideoDoubleTap
         if onInteraction != nil { coordinator?.observeInteraction(in: controller.view) }
         controller.delegate = coordinator
         return controller
@@ -41,6 +44,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
         context.coordinator.fit = videoFit
         context.coordinator.onInteraction = onInteraction
+        context.coordinator.allowsVideoDoubleTap = allowsVideoDoubleTap
         context.coordinator.onDisplayReadiness = onDisplayReadiness
         updateController(controller)
         context.coordinator.updateScrubPreview(scrubPreviewImage, in: controller)
@@ -73,6 +77,10 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
         var onInteraction: ((PlaybackSurfaceInteraction) -> Void)?
         var onDisplayReadiness: ((Bool) -> Void)?
         private var displayReadiness: NSKeyValueObservation?
+        var allowsVideoDoubleTap = false {
+            didSet { pictureDoubleTap?.isEnabled = allowsVideoDoubleTap }
+        }
+        private weak var pictureDoubleTap: UITapGestureRecognizer?
         private var tapStartedOnControl = false
         private var scrubPreviewHost: UIHostingController<VideoTimelineFullStoryboardCover>?
 
@@ -117,8 +125,13 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
 
         func observeInteraction(in view: UIView) {
             let tap = UITapGestureRecognizer(target: self, action: #selector(transportTap))
+            let doubleTap = UITapGestureRecognizer(target: self, action: #selector(transportDoubleTap))
+            doubleTap.numberOfTapsRequired = 2
+            doubleTap.isEnabled = allowsVideoDoubleTap
+            pictureDoubleTap = doubleTap
+            tap.require(toFail: doubleTap)
             let pan = UIPanGestureRecognizer(target: self, action: #selector(transportDrag))
-            for recognizer in [tap as UIGestureRecognizer, pan] {
+            for recognizer in [tap as UIGestureRecognizer, doubleTap, pan] {
                 recognizer.cancelsTouchesInView = false
                 recognizer.delaysTouchesBegan = false
                 recognizer.delaysTouchesEnded = false
@@ -136,20 +149,30 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
             guard gestureRecognizer is UITapGestureRecognizer else { return true }
             // A tap on AVKit's public UIKit controls renews the idle window.
             // A tap on the picture can toggle the action rows with the transport.
-            tapStartedOnControl = false
             var candidate = touch.view
+            var startsOnControl = false
             while let view = candidate, view !== gestureRecognizer.view {
                 if view is UIControl || view.accessibilityTraits.contains(.button) || view.accessibilityTraits.contains(.adjustable) {
-                    tapStartedOnControl = true
+                    startsOnControl = true
                     break
                 }
                 candidate = view.superview
             }
+            if gestureRecognizer === pictureDoubleTap {
+                return allowsVideoDoubleTap && !startsOnControl && !UIAccessibility.isVoiceOverRunning
+            }
+            tapStartedOnControl = startsOnControl
             return true
         }
 
         @objc private func transportTap() {
             onInteraction?(tapStartedOnControl ? .controls : .videoTap)
+        }
+
+        @objc private func transportDoubleTap(_ recognizer: UITapGestureRecognizer) {
+            guard allowsVideoDoubleTap, let view = recognizer.view else { return }
+            let direction: PlaybackSkipDirection = recognizer.location(in: view).x < view.bounds.midX ? .backward : .forward
+            onInteraction?(.videoDoubleTap(direction))
         }
 
         @objc private func transportDrag(_ pan: UIPanGestureRecognizer) {
