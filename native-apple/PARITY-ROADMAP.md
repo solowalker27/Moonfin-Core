@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV playback Settings Search | Translating the Skip Back Length search path | Verify the exact actionable leaf, deliberate change, persisted value and one-level Back. |
+| Jellyfin Apple TV skip interval | Translating the Siri Remote skip-time test | Verify the configured interval against the source clock and public AVKit support. |
 | Jellyfin iPhone embedded PGS | Verifying stock burn-in and translating the in-player tests | Verify exact selected-source caption pixels and Off, accepted Stop, and the EDL clock before replacing an AVPlayer item. |
 | Jellyfin Apple TV subtitle preferences | Auditing enablement and preferred-language ordering | Verify the exact default and gating, source ordering, explicit Off and access to primary subtitles. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -47,6 +47,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV Top Shelf Settings Search, `cb9349125`. Signed search selection, persisted value and one-level Back passed. The signed Media Bar focus regression passed at both settings levels. The dedicated simulator, fixture and build were retired.
 
 - Jellyfin Apple TV secondary subtitle controls, `c85ef417a`. Signed 4K cue identity, spacing, secondary Off and Back passed with the original EDL clock. Timeline, Speed, Next Up Back and six signed iPhone hosted regressions passed. Both dedicated simulators, fixtures and builds were retired.
+
+- Jellyfin Apple TV Skip Back Length Search, `e96333b07`. Signed tests focused the saved value, changed it explicitly, read it after relaunch, and returned one level. Top Shelf Search passed again. The dedicated simulator, fixture and build were retired.
 
 ## Jellyfin iPhone and shared implementation
 
