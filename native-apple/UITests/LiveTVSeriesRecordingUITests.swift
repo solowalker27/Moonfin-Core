@@ -611,6 +611,119 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
     }
 
     @MainActor
+    func testSavedRecordingDetailsShowsOnlyItsOwnAuthorizedBackdrop() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_DVR_SAVED_DETAIL_HERO"] == "YES",
+              let address = environment["MOONFIN_DVR_SAVED_SHELVES_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let provider = environment["MOONFIN_DVR_SAVED_SHELVES_PROVIDER"] else {
+            throw XCTSkip("Run with the authenticated Saved Recording Details artwork fixture.")
+        }
+        continueAfterFailure = false
+        func id(_ number: Int) -> String {
+            provider == "Emby" ? String(50 + number) : "aaaa000000000000000000000000000\(number)"
+        }
+        func read(_ number: Int, _ tag: String, version: Int? = nil) -> RecordingArtworkFixtureState.Read {
+            let item = id(number)
+            return .init(id: item, tag: tag, route: "/Items/\(item)/Images/Backdrop/0", version: version)
+        }
+        func control(_ path: String) async throws {
+            var request = URLRequest(url: url.appending(path: "fixture/" + path))
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+
+        let original = read(2, "fixture-saved-hero-original", version: 0)
+        let held = read(2, "fixture-saved-hero-held", version: 1)
+        let denied = read(1, "fixture-saved-hero-denied")
+        let originalColor: [UInt8] = [232, 31, 181]
+        let heldColor: [UInt8] = [24, 191, 116]
+        let app = signIn(provider: provider, address: address)
+        openLiveTV(in: app)
+        tap(app.buttons["Recordings"])
+        let movie = app.buttons["Archive Movie Recording"]
+        XCTAssertTrue(movie.waitForExistence(timeout: 8))
+        let onShelf = try await savedRecordingsFixtureState(at: url)
+        XCTAssertTrue(onShelf.heroReads.isEmpty)
+        XCTAssertTrue(onShelf.negotiations.isEmpty)
+
+        let first = try await openSavedRecording(movie, id: id(2), in: app, at: url)
+        let artwork = try await waitForSavedRecordingsState(at: url) { $0.heroReads.contains(original) }
+        XCTAssertTrue(artwork.heroReads.contains(original), "The exact title detail should request its own advertised Backdrop/0 even without a Thumb tag.")
+        var frame = XCUIScreen.main.screenshot()
+        for _ in 0..<16 where try !hasRecordingHero(in: frame, color: originalColor) {
+            try await Task.sleep(for: .milliseconds(150))
+            frame = XCUIScreen.main.screenshot()
+        }
+        XCTAssertTrue(try hasRecordingHero(in: frame, color: originalColor), "The exact recording artwork must fill a visible detail hero.")
+        let attachment = XCTAttachment(screenshot: frame)
+        attachment.name = "Visible own recording Detail hero"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        try await playFromSavedRecordingDetail(first, id: id(2), in: app, at: url)
+        tap(first.buttons.firstMatch)
+
+        try await control("hold-saved-hero")
+        let pending = try await openSavedRecording(movie, id: id(2), in: app, at: url)
+        let holding = try await waitForSavedRecordingsState(at: url) { $0.heroReads.contains(held) }
+        XCTAssertTrue(holding.heroReads.contains(held))
+        XCTAssertFalse(holding.heroCompletions.contains(held.tag))
+        XCTAssertFalse(try hasRecordingHero(in: XCUIScreen.main.screenshot(), color: originalColor))
+        tap(pending.buttons.firstMatch)
+
+        let recent = app.buttons["Recent Documentary Recording"]
+        let recentDetail = try await openSavedRecording(recent, id: id(1), in: app, at: url)
+        let denial = try await waitForSavedRecordingsState(at: url) { $0.heroReads.contains(denied) }
+        XCTAssertTrue(denial.heroReads.contains(denied))
+        try await control("release-saved-hero")
+        let released = try await waitForSavedRecordingsState(at: url) { $0.heroCompletions.contains(held.tag) }
+        XCTAssertTrue(released.heroCompletions.contains(held.tag))
+        XCTAssertTrue(recentDetail.exists)
+        XCTAssertTrue(app.staticTexts["Exact saved synopsis for Recent Documentary Recording"].exists)
+        for _ in 0..<3 {
+            let next = XCUIScreen.main.screenshot()
+            XCTAssertFalse(try hasRecordingHero(in: next, color: originalColor))
+            XCTAssertFalse(try hasRecordingHero(in: next, color: heldColor))
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        tap(recentDetail.buttons.firstMatch)
+
+        tap(app.buttons["All Recordings"])
+        let older = app.buttons["Older Channel Recording"]
+        _ = try await openSavedRecording(older, id: id(5), in: app, at: url)
+        XCTAssertTrue(app.staticTexts["Exact saved synopsis for Older Channel Recording"].exists)
+        let absent = XCUIScreen.main.screenshot()
+        XCTAssertFalse(try hasRecordingHero(in: absent, color: originalColor))
+        XCTAssertFalse(try hasRecordingHero(in: absent, color: heldColor))
+        let final = try await savedRecordingsFixtureState(at: url)
+        XCTAssertEqual(Set(final.heroReads), [original, held, denied])
+        XCTAssertEqual(final.details, [id(2), id(2), id(2), id(1), id(5)])
+        XCTAssertEqual(final.negotiations, [id(2)])
+        XCTAssertTrue(final.invalidReads.isEmpty)
+        XCTAssertTrue(final.invalidWrites.isEmpty)
+    }
+
+    private func hasRecordingHero(in screenshot: XCUIScreenshot, color: [UInt8]) throws -> Bool {
+        let image = try XCTUnwrap(screenshot.image.cgImage)
+        let width = 160
+        let height = 240
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        try pixels.withUnsafeMutableBytes { buffer in
+            let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: width, height: height,
+                                                  bitsPerComponent: 8, bytesPerRow: width * 4,
+                                                  space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        let matches = stride(from: 0, to: pixels.count, by: 4).compactMap { start -> (x: Int, y: Int)? in
+            guard zip(pixels[start..<start + 3], color).allSatisfy({ abs(Int($0) - Int($1)) < 26 }) else { return nil }
+            return ((start / 4) % width, (start / 4) / width)
+        }
+        return Set(matches.map(\.x)).count >= width / 2 && Set(matches.map(\.y)).count >= height / 10
+    }
+
+    @MainActor
     func testSavedRecordingsShowsTypedSeriesSportsAndKidsAndPlaysTheirOwnItems() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["MOONFIN_DVR_SAVED_CATEGORIES"] == "YES",
@@ -794,6 +907,8 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
         let collections: [String]
         let details: [String]
         let movieDetailPhases: [String]
+        let heroReads: [RecordingArtworkFixtureState.Read]
+        let heroCompletions: [String]
         let incompleteReads: [[String]]
         let streams: [String]
         let negotiations: [String]

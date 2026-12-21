@@ -23,6 +23,8 @@ PROGRAMS = "/LiveTv/Programs"
 ARTWORK_TAGS = ("fixture-recording-primary-1", "fixture-recording-primary-2")
 BACKDROP_TAGS = ("fixture-recording-backdrop-1", "fixture-recording-backdrop-2")
 ARTWORK_COLORS = ((232, 31, 181), (24, 191, 116))
+HERO_TAGS = ("fixture-saved-hero-original", "fixture-saved-hero-held")
+HERO_DENIED = "fixture-saved-hero-denied"
 CATEGORIES = [
     ("series", "IsSeries", "Recorded Series Episode", "Episode"),
     ("sports", "IsSports", "Recorded Sports Event", "Movie"),
@@ -117,6 +119,8 @@ class Fixture(CINEMA["Fixture"]):
         if path == "/fixture/saved-state":
             with self.server.lock:
                 return self.data(self.server.state)
+        if self.server.detail_hero and path.startswith("/Items/") and "/Images/" in path:
+            return self.saved_recording_hero(path, query)
         if self.server.artwork and path == "/fixture/recording-image-redirect-target":
             self.record("artworkRedirectHits", path)
             return self.reply(418)
@@ -225,6 +229,13 @@ class Fixture(CINEMA["Fixture"]):
                 if self.server.detail_phase == "replaced":
                     return self.data(self.server.recordings[self.server.older_id])
             item = self.server.recordings[identifier]
+            if self.server.detail_hero:
+                item = {**item, "ParentBackdropItemId": self.server.refused_id,
+                        "ParentBackdropImageTags": ["fixture-disallowed-parent-hero"]}
+                if identifier == self.server.movie_id:
+                    item["BackdropImageTags"] = [HERO_TAGS[self.server.hero_version], "fixture-unselected-hero-index-one"]
+                if identifier == self.server.recent_id:
+                    item["BackdropImageTags"] = [HERO_DENIED]
             if self.server.resume and identifier == self.server.movie_id:
                 item = {**item, "UserData": {"PlaybackPositionTicks": self.server.bookmark, "Played": False}}
             return self.data({**item, "Overview": "Exact saved synopsis for " + item["Name"],
@@ -246,6 +257,33 @@ class Fixture(CINEMA["Fixture"]):
                 self.record("streams", identifier)
             return self.serve_movie()
         return super().do_GET()
+
+    def saved_recording_hero(self, path, query):
+        identifier = path.split("/")[2]
+        tag = query.get("tag", [None])[0]
+        version = self.server.hero_version
+        tags = {self.server.movie_id: HERO_TAGS[version], self.server.recent_id: HERO_DENIED}
+        if (not self.authorized() or self.headers.get("Accept") != "image/*"
+                or path != f"/Items/{identifier}/Images/Backdrop/0" or not tag or tag != tags.get(identifier)
+                or query != {"tag": [tag], "maxWidth": ["800"], "maxHeight": ["800"]}):
+            self.record("invalidReads", self.path)
+            return self.reply(403)
+        self.record("heroReads", {"id": identifier, "tag": tag, "route": path,
+                                  "version": version if identifier == self.server.movie_id else None})
+        if identifier == self.server.recent_id:
+            return self.reply(403)
+        if version == 1 and not self.server.release_hero.wait(timeout=30):
+            return self.reply(503)
+        png = primary_png(ARTWORK_COLORS[version])
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(png)))
+            self.end_headers()
+            self.wfile.write(png)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        self.record("heroCompletions", tag)
 
     def recording_image(self, path, query):
         components = path.split("/")
@@ -288,6 +326,12 @@ class Fixture(CINEMA["Fixture"]):
     def do_POST(self):
         route = urlsplit(self.path)
         path = route.path
+        if self.server.detail_hero and path == "/fixture/hold-saved-hero":
+            self.server.hero_version = 1
+            return self.reply(204)
+        if self.server.detail_hero and path == "/fixture/release-saved-hero":
+            self.server.release_hero.set()
+            return self.reply(204)
         if self.server.resume and path == "/fixture/advance-recorded-bookmark":
             self.server.bookmark = 160_000_000
             return self.reply(204)
@@ -351,6 +395,7 @@ def main():
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--artwork", action="store_true")
     parser.add_argument("--backdrop", action="store_true")
+    parser.add_argument("--detail-hero", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-saved-recordings-") as work:
         movie = MEDIA["fixture_media"](Path(work))
@@ -362,6 +407,9 @@ def main():
             server.upcoming = args.next_24
             server.artwork = args.artwork or args.backdrop
             server.backdrop = args.backdrop
+            server.detail_hero = args.detail_hero
+            server.hero_version = 0
+            server.release_hero = Event()
             server.phase = "valid"
             server.detail_phase = "valid"
             if args.next_24:
@@ -402,6 +450,7 @@ def main():
                 "timerLists", "timerDetails", "programDetails",
                 "artworkReads", "artworkRedirectHits",
                 "movieDetailPhases",
+                "heroReads", "heroCompletions",
             )}
             print(f"http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()

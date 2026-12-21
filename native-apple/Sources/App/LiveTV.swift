@@ -127,6 +127,13 @@ struct LiveTVRecordingDetails: Decodable {
     var start: Date? { date(item.startDate) }
     var end: Date? { date(endDate) }
 
+    var heroArtwork: LiveTVRecordingArtwork? {
+        guard let tag = item.backdropImageTags?.first, !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        return LiveTVRecordingArtwork(recordingID: item.id, type: .backdrop, tag: tag)
+    }
+
     var bookmark: Int64? {
         guard let ticks = item.userData?.positionTicks, ticks > 0 else { return nil }
         if let duration = item.runtimeTicks, duration > 0, ticks >= duration { return nil }
@@ -201,11 +208,13 @@ struct LiveTVClient {
     }
 
     @MainActor
-    func recordingArtwork(for artwork: LiveTVRecordingArtwork, isCurrent: () -> Bool) async throws -> CGImage? {
+    func recordingArtwork(for artwork: LiveTVRecordingArtwork, maxDimension: Int? = nil,
+                          isCurrent: () -> Bool) async throws -> CGImage? {
         guard (session.kind == .jellyfin || session.kind == .emby), !session.token.isEmpty,
               isArtworkOwnerID(artwork.recordingID) else { return nil }
+        let dimension = maxDimension ?? (artwork.type == .backdrop ? 400 : 300)
         return try await artworkImage(ownerID: artwork.recordingID, tag: artwork.tag, type: artwork.type,
-                                      maxDimension: artwork.type == .backdrop ? 400 : 300, isCurrent: isCurrent)
+                                      maxDimension: dimension, isCurrent: isCurrent)
     }
 
     #if os(tvOS)

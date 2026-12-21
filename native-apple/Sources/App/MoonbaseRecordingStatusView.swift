@@ -296,6 +296,11 @@ private struct LiveTVSavedRecordingDetail: View {
         let resumes: Bool
     }
 
+    private struct LoadedHero {
+        let artwork: LiveTVRecordingArtwork
+        let image: CGImage
+    }
+
     let client: LiveTVClient
     let scope: HomeLiveTV.Scope
     let recording: LiveTVRecordingDetails
@@ -306,16 +311,35 @@ private struct LiveTVSavedRecordingDetail: View {
     @AppStorage("resumePlayback") private var resumeEnabled = true
     @State private var status: MoonbaseIncompleteRecordingSnapshot?
     @State private var confirmedRecording: LiveTVRecordingDetails?
+    @State private var loadedHero: LoadedHero?
     @State private var playbackRequest: PlaybackSelection?
     @State private var playbackError: String?
 
     private var isCurrent: Bool { HomeLiveTV.scope(session: client.session, accounts: accounts) == scope }
     private var moonbase: MoonbaseIncompleteRecordingsClient { .init(session: client.session) }
     private var canResume: Bool { resumeEnabled && (confirmedRecording ?? recording).bookmark != nil }
+    private var heroArtwork: LiveTVRecordingArtwork? { isCurrent ? (confirmedRecording ?? recording).heroArtwork : nil }
 
     var body: some View {
+        let artwork = heroArtwork
         List {
             if isCurrent {
+                if let loadedHero, loadedHero.artwork == artwork {
+                    Color.clear
+                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                        .frame(maxHeight: 300)
+                        .overlay {
+                            Image(decorative: loadedHero.image, scale: 1)
+                                .resizable()
+                                .scaledToFill()
+                        }
+                        .clipShape(.rect(cornerRadius: 16))
+                        .listRowBackground(Color.clear)
+                        #if os(iOS)
+                        .listRowSeparator(.hidden)
+                        #endif
+                        .accessibilityHidden(true)
+                }
                 Button(canResume ? "Resume" : "Play", systemImage: "play.fill") {
                     playbackRequest = PlaybackSelection(resumes: canResume)
                 }
@@ -338,6 +362,9 @@ private struct LiveTVSavedRecordingDetail: View {
             }
         }
         .navigationTitle(recording.item.name)
+        .task(id: artwork) {
+            await loadHero(artwork)
+        }
         .task {
             guard isCurrent else { return }
             let confirmed = try? await moonbase.load(recordingIDs: [recording.item.id])
@@ -379,6 +406,16 @@ private struct LiveTVSavedRecordingDetail: View {
                                                                        width: .abbreviated, maximumUnitCount: 2)))
         }
         if let overview = recording.overview, !overview.isEmpty { Text(overview) }
+    }
+
+    private func loadHero(_ artwork: LiveTVRecordingArtwork?) async {
+        guard !Task.isCancelled, artwork == heroArtwork else { return }
+        loadedHero = nil
+        guard let artwork,
+              let image = try? await client.recordingArtwork(for: artwork, maxDimension: 800, isCurrent: {
+                  heroArtwork == artwork
+              }), !Task.isCancelled, heroArtwork == artwork else { return }
+        loadedHero = LoadedHero(artwork: artwork, image: image)
     }
 
     private func preparePlayback(_ request: PlaybackSelection) async {
