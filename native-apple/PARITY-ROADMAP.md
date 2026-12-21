@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin recording Favorites | Tests underway | Verify signed Favorite and Unfavorite on the exact recording and current profile. Run the affected tvOS build and navigation check before broader tablet work. |
+| Jellyfin Apple TV title links | Next everyday navigation slice | Verify exact current-viewer recording or title links and cold and warm navigation before publishing Top Shelf entries. |
 | Jellyfin iPhone playback presentation | Translating playback and Settings tests | Translate the paused-description and reveal tests. Verify on the real Jellyfin playback path with an unchanged source clock, EDL and Close. |
 | Jellyfin Apple TV playback and navigation | Starting signed focus and queue coverage | Audit the native queue and Siri Remote focus, prove the next missing Next Up or Still Watching behavior with stock Jellyfin and signed tvOS. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -25,6 +25,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Emby preferred subtitle download languages, `eb42adac2`. Stock library roundtrips, 202 signed hosted tests and three signed iPhone UI checks passed. The dedicated simulator, fixtures and build were retired before the new priority order.
 
 - Plex manual Subtitle Off into a split episode, `f2db09249`. Finished the previously active slice with three signed iPhone cases and 58 hosted passes. The dedicated simulator, stock fixtures and build were retired.
+
+- Jellyfin Saved Recording Favorites, `85173a2dd`. Stock Jellyfin verified viewer isolation. Signed iPhone and Apple TV verified both actions, exact scope, and Back. The shared Emby fixture and all 16 hosted DVR checks passed. Both owned devices, fixtures and builds were retired.
 
 ## Jellyfin iPhone and shared implementation
 
