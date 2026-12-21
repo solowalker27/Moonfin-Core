@@ -335,13 +335,13 @@ final class CatalogModel {
     }
 
     #if os(tvOS)
-    private func jellyfinCollectionMembers(_ id: String, server: MediaServer) async throws -> [MediaItem] {
+    private func pagedCollectionItems(_ fetch: (Int) async throws -> MediaPage) async throws -> [MediaItem] {
         var members: [MediaItem] = []
         var seen = Set<String>()
         var offset = 0
         while true {
             try Task.checkCancellation()
-            let page = try await server.page(.items(parentID: id, startIndex: offset, sort: .title, filter: .all))
+            let page = try await fetch(offset)
             let unique = page.items.filter { seen.insert($0.id).inserted }
             guard !unique.isEmpty else { break }
             members.append(contentsOf: unique)
@@ -353,7 +353,13 @@ final class CatalogModel {
             }
         }
         try Task.checkCancellation()
+        return members
+    }
 
+    private func jellyfinCollectionMembers(_ id: String, server: MediaServer) async throws -> [MediaItem] {
+        let members = try await pagedCollectionItems { offset in
+            try await server.page(.items(parentID: id, startIndex: offset, sort: .title, filter: .all))
+        }
         // Classic Moonfin compares release dates, with January 1 as the year-only fallback.
         let keyedMembers = members.map { (item: $0, release: Self.collectionReleaseDate($0), name: $0.name.lowercased()) }
         return keyedMembers.sorted { lhs, rhs in
@@ -364,6 +370,74 @@ final class CatalogModel {
             default: return lhs.name.utf16.lexicographicallyPrecedes(rhs.name.utf16)
             }
         }.map(\.item)
+    }
+
+    func jellyfinCollectionOffersResume(_ item: MediaItem, policy: KidsModePolicy) async -> Bool {
+        guard let server, ContainerPlaybackPlan.Kind(item, serverKind: server.session.kind) == .collection,
+              let entries = try? await jellyfinCollectionPlayable(item.id, server: server, policy: policy) else { return false }
+        let hasWatched = entries.contains { $0.userData?.played == true }
+        return entries.contains {
+            $0.userData?.played != true && (hasWatched || ($0.userData?.positionTicks ?? 0) > 0)
+        }
+    }
+
+    private func jellyfinCollectionPlayable(_ id: String, server: MediaServer, policy: KidsModePolicy) async throws -> [MediaItem] {
+        let types = ["Episode", "Movie", "Video", "Audio"]
+        let entries = try await jellyfinCollectionItems(id, server: server, itemTypes: types)
+        return policy.visibleItems(entries).filter {
+            types.contains($0.type) && $0.isPlayable && ($0.type != "Episode" || EpisodeQueuePlanner.isEligible($0))
+        }
+    }
+
+    private func jellyfinCollectionItems(_ id: String, server: MediaServer, itemTypes: [String] = []) async throws -> [MediaItem] {
+        let query = [URLQueryItem(name: "ParentId", value: id),
+                     URLQueryItem(name: "Recursive", value: itemTypes.isEmpty ? "false" : "true"),
+                     URLQueryItem(name: "EnableTotalRecordCount", value: "true"),
+                     URLQueryItem(name: "Fields", value: "Overview,Genres,UserData")]
+            + (itemTypes.isEmpty ? [] : [URLQueryItem(name: "IncludeItemTypes", value: itemTypes.joined(separator: ",")),
+                                       URLQueryItem(name: "SortBy", value: "PremiereDate,ProductionYear,SortName"),
+                                       URLQueryItem(name: "SortOrder", value: "Ascending")])
+        return try await pagedCollectionItems { offset in
+            try await jellyfinCollectionPage(["Users", server.session.userID, "Items"], query: query, offset: offset, server: server)
+        }
+    }
+
+    private func jellyfinCollectionPage(_ path: [String], query: [URLQueryItem],
+                                        offset: Int, server: MediaServer) async throws -> MediaPage {
+        let paging = [URLQueryItem(name: "StartIndex", value: String(offset)),
+                      URLQueryItem(name: "Limit", value: String(MediaServer.pageSize))]
+        let request = try server.request(path: path, query: query + paging)
+        return try JSONDecoder().decode(MediaPage.self, from: await server.send(request))
+    }
+
+    private func jellyfinCollectionPlayback(_ item: MediaItem, server: MediaServer,
+                                            policy: KidsModePolicy) async throws -> [MediaItem] {
+        let collection = try await details(for: item)
+        guard collection.type == "BoxSet", policy.allows(collection) else { return [] }
+        async let topLevel = jellyfinCollectionItems(collection.id, server: server)
+        let playable = try await jellyfinCollectionPlayable(collection.id, server: server, policy: policy)
+        guard !playable.isEmpty else { return [] }
+        let members = policy.visibleItems((try? await topLevel) ?? [])
+        var rankedIDs: [String: Int] = [:]
+        for member in members {
+            try Task.checkCancellation()
+            let memberIDs: [String]
+            if member.type == "Series" {
+                let path = ["Shows", member.id, "Episodes"]
+                let query = [URLQueryItem(name: "UserId", value: server.session.userID)]
+                let episodes = try? await pagedCollectionItems { offset in
+                    try await jellyfinCollectionPage(path, query: query, offset: offset, server: server)
+                }
+                memberIDs = episodes?.filter { $0.type == "Episode" }.map(\.id) ?? []
+            } else {
+                memberIDs = [member.id]
+            }
+            for id in memberIDs.map({ $0.lowercased() }) where rankedIDs[id] == nil {
+                rankedIDs[id] = rankedIDs.count
+            }
+        }
+        try Task.checkCancellation()
+        return playable.sorted { rankedIDs[$0.id.lowercased(), default: Int.max] < rankedIDs[$1.id.lowercased(), default: Int.max] }
     }
 
     private static func collectionReleaseDate(_ item: MediaItem) -> Date? {
@@ -385,8 +459,16 @@ final class CatalogModel {
     }
 
     func containerPlayback(
-        for container: MediaItem, resume: Bool, loadedChildren: [MediaItem], startsAtFirstEntry: Bool = false
+        for container: MediaItem, resume: Bool, loadedChildren: [MediaItem], startsAtFirstEntry: Bool = false,
+        policy: KidsModePolicy = .init(enabled: false)
     ) async throws -> ContainerPlaybackPlan? {
+        #if os(tvOS)
+        if let server, ContainerPlaybackPlan.Kind(container, serverKind: server.session.kind) == .collection {
+            let entries = try await jellyfinCollectionPlayback(container, server: server, policy: policy)
+            return ContainerPlaybackPlanner.plan(for: container, entries: entries.map(resolved), resume: resume,
+                                                 startsAtFirstEntry: startsAtFirstEntry, serverKind: server.session.kind)
+        }
+        #endif
         let entries: [MediaItem]
         if container.type == "Series" {
             entries = try await episodes(seriesID: container.id)

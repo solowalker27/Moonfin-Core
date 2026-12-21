@@ -2,10 +2,13 @@ import Foundation
 
 struct ContainerPlaybackPlan {
     enum Kind: Equatable {
-        case episodic, album, playlist
+        case episodic, album, playlist, collection
 
-        init?(_ item: MediaItem) {
+        init?(_ item: MediaItem, serverKind: ServerKind? = nil) {
             switch item.type {
+            #if os(tvOS)
+            case "BoxSet" where serverKind == .jellyfin: self = .collection
+            #endif
             case "Series", "Season": self = .episodic
             case "MusicAlbum": self = .album
             case "Playlist": self = .playlist
@@ -23,9 +26,10 @@ struct ContainerPlaybackPlan {
 enum ContainerPlaybackPlanner {
     static func plan(
         for container: MediaItem, entries: [MediaItem], resume: Bool,
-        startingAt itemID: String? = nil, startsAtFirstEntry: Bool = false, now: Date = .now
+        startingAt itemID: String? = nil, startsAtFirstEntry: Bool = false, now: Date = .now,
+        serverKind: ServerKind? = nil
     ) -> ContainerPlaybackPlan? {
-        guard let kind = ContainerPlaybackPlan.Kind(container) else { return nil }
+        guard let kind = ContainerPlaybackPlan.Kind(container, serverKind: serverKind) else { return nil }
         let playable: [MediaItem]
         switch kind {
         case .episodic:
@@ -39,7 +43,7 @@ enum ContainerPlaybackPlanner {
                 ($0.parentIndexNumber ?? 1, $0.indexNumber ?? Int.max) <
                 ($1.parentIndexNumber ?? 1, $1.indexNumber ?? Int.max)
             }
-        case .playlist:
+        case .playlist, .collection:
             playable = entries.filter {
                 $0.isPlayable && ($0.type != "Episode" || EpisodeQueuePlanner.isEligible($0, now: now))
             }

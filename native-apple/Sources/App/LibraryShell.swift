@@ -547,6 +547,7 @@ struct MoonfinLibraryShell: View {
             automation: automation,
             authorizesAutomation: { accounts.isCurrentPlaybackAutomation(selection) && kidsModePolicy.allows(.play) },
             allowRepeats: playback.containerKind == .playlist,
+            offersNativeQueue: playback.containerKind == .collection,
             requiresAudiobookStop: playback.jellyfinAudiobookLeaf != nil,
             loadUpcoming: {
                 let upcoming: [MediaItem]
@@ -1308,7 +1309,9 @@ private struct PresentedPlayback: Identifiable {
     let automationSelection: PlaybackAutomationSelection
 
     var id: String { watchParty?.selection.id ?? syncPlay?.selection.id ?? request.id }
-    var continuousPlayback: Bool { containerKind == .album || containerKind == .playlist || jellyfinAudiobookLeaf != nil }
+    var continuousPlayback: Bool {
+        containerKind == .album || containerKind == .playlist || containerKind == .collection || jellyfinAudiobookLeaf != nil
+    }
 }
 
 private struct PresentedQuickLook: Identifiable {

@@ -62,6 +62,7 @@ struct QueuePlayerView: View {
     let automation: PlaybackAutomationOptions
     let authorizesAutomation: () -> Bool
     let allowRepeats: Bool
+    let offersNativeQueue: Bool
     let requiresAudiobookStop: Bool
     let loadUpcoming: @MainActor () async -> (requests: [PlaybackRequest], audiobookListingIsComplete: Bool)
     let onFinish: (PlaybackRequest) -> Void
@@ -81,6 +82,7 @@ struct QueuePlayerView: View {
         automation: PlaybackAutomationOptions,
         authorizesAutomation: @escaping () -> Bool,
         allowRepeats: Bool = false,
+        offersNativeQueue: Bool = false,
         requiresAudiobookStop: Bool = false,
         loadUpcoming: @escaping @MainActor () async -> (requests: [PlaybackRequest], audiobookListingIsComplete: Bool) = { ([], false) },
         onFinish: @escaping (PlaybackRequest) -> Void,
@@ -100,6 +102,7 @@ struct QueuePlayerView: View {
         self.automation = automation
         self.authorizesAutomation = authorizesAutomation
         self.allowRepeats = allowRepeats
+        self.offersNativeQueue = offersNativeQueue
         self.requiresAudiobookStop = requiresAudiobookStop
         self.loadUpcoming = loadUpcoming
         self.onFinish = onFinish
@@ -207,7 +210,7 @@ struct QueuePlayerView: View {
            allowsKeyboardInput: !showsQueue && !showsEpisodes && episodeTransition == nil && stillWatching.pending == nil,
            hasNextAudioItem: requiresAudiobookStop ? nextAudiobookFile != nil : !queue.upcoming.isEmpty,
            canEndAudiobookFile: canEndAudiobookFile,
-           isPlaylistQueue: allowRepeats,
+           isPlaylistQueue: allowRepeats || offersNativeQueue,
            audiobookFileStopRejected: audiobookFileStopRejectedFor == playbackID,
            onShowQueue: !requiresAudiobookStop && episodeTransition == nil && (queue.previous != nil || !queue.upcoming.isEmpty)
                ? { stop in

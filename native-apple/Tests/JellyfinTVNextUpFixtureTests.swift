@@ -53,6 +53,33 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
         XCTAssertEqual(members.map(\.id), expected)
     }
 
+    // The pinned BoxSet Play resolves authorized recursive items, then applies flattened server order.
+    @MainActor
+    func testAppleTVJellyfinCollectionPlansRecursivePlaybackInFlattenedServerOrder() async throws {
+        guard let mode = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_COLLECTION_PLAYBACK_MODE"] else {
+            throw XCTSkip("Run with a Jellyfin Collection fixture in fresh or resume mode.")
+        }
+        let viewer = try await signInToTVPlaylistFixture()
+        let catalog = CatalogModel(session: viewer)
+        let lists = try await LibraryListsClient(server: MediaServer(session: viewer)).lists(.collection)
+        let collection = try XCTUnwrap(lists.first { $0.id == "cinema-duology" })
+        let detailsRail = try await catalog.children(of: collection)
+        let opening = "11111111111111111111111111111111"
+        let episode = "22222222222222222222222222222222"
+        let closing = "33333333333333333333333333333333"
+        let series = "44444444444444444444444444444444"
+        let audio = "55555555555555555555555555555555"
+        XCTAssertEqual(detailsRail.map(\.id), [closing, series, opening])
+
+        let result = try await catalog.containerPlayback(for: collection, resume: true, loadedChildren: detailsRail)
+        let plan = try XCTUnwrap(result, "The selected Box Set has playable authorized members.")
+        let resumes = mode == "resume"
+        XCTAssertEqual(plan.first.id, resumes ? episode : opening)
+        XCTAssertEqual(plan.resumeTicks, resumes ? 80_000_000 : 0)
+        XCTAssertEqual(plan.upcoming.map(\.id), resumes ? [closing, audio] : [episode, closing, audio])
+        XCTAssertEqual(plan.upcoming.last?.type, "Audio")
+    }
+
     @MainActor
     private func signInToTVPlaylistFixture() async throws -> ServerSession {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_PLAYLIST_FIXTURE"],

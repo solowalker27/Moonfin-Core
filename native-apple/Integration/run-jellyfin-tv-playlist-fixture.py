@@ -15,6 +15,9 @@ from urllib.parse import parse_qs, urlsplit
 NEXT_UP = runpy.run_path(str(Path(__file__).with_name("run-next-up-fixture.py")))
 SHARED = NEXT_UP["SHARED"]
 FIRST, SECOND, THIRD = (NEXT_UP[key] for key in ("FIRST", "SECOND", "THIRD"))
+COLLECTION_SERIES = "44444444444444444444444444444444"
+COLLECTION_AUDIO = "55555555555555555555555555555555"
+OUTSIDE = "66666666666666666666666666666666"
 USER = SHARED["USER"]
 RUN_SECONDS = 45
 PLAYLISTS = {
@@ -68,6 +71,15 @@ class PlaylistFixture(NEXT_UP["NextUpFixture"]):
         path = route.path
         query = parse_qs(route.query)
         viewer_items = f"/scope/Users/{USER}/Items"
+        if self.server.collection_playback:
+            series = re.fullmatch(r"/scope/Shows/([^/]+)/Episodes", path)
+            if series:
+                if not self.authorized("scope"):
+                    return
+                if series[1] != COLLECTION_SERIES or query.get("UserId") != [USER]:
+                    return self.send_error(422)
+                self.record("collection-series", COLLECTION_SERIES)
+                return self.page([self.server.rows[SECOND]])
         if self.server.collection_details:
             if path == viewer_items and query.get("IncludeItemTypes") == ["BoxSet"]:
                 if self.authorized("scope"):
@@ -85,6 +97,24 @@ class PlaylistFixture(NEXT_UP["NextUpFixture"]):
                 selected = query["ParentId"][0]
                 event = "collection-members" if "StartIndex" in query else "collection-preview"
                 rows = [self.server.rows[item] for item in self.server.collection_members[selected]]
+                if self.server.collection_playback and event == "collection-members":
+                    recursive = query.get("Recursive") == ["true"]
+                    if recursive and (selected != "cinema-duology" or set(query.get("IncludeItemTypes", [""])[0].split(","))
+                                      != {"Episode", "Movie", "Video", "Audio"}):
+                        return self.send_error(422)
+                    if query.get("Limit") != ["60"]:
+                        return self.send_error(422)
+                    if recursive:
+                        rows = [self.server.rows[item] for item in (THIRD, COLLECTION_AUDIO, SECOND, FIRST)]
+                        event = "collection-playable"
+                    elif not query.get("SortBy"):
+                        event = "collection-server-order"
+                    elif query.get("SortBy") == ["SortName"]:
+                        rows = sorted(rows, key=lambda row: row["Name"].lower())
+                    offset = int(query["StartIndex"][0])
+                    page = rows[offset:offset + 60]
+                    self.record(event, selected, offset=offset, members=[row["Id"] for row in page])
+                    return self.reply({"Items": page, "TotalRecordCount": len(rows)})
                 if self.server.collection_chronology and event == "collection-members":
                     if (query.get("Recursive", ["false"]) != ["false"] or query.get("SortBy") != ["SortName"]
                             or query.get("SortOrder") != ["Ascending"] or query.get("Limit") != ["60"]):
@@ -124,11 +154,11 @@ class PlaylistFixture(NEXT_UP["NextUpFixture"]):
         return super().do_GET()
 
     def stream(self, item, query, headers_only):
-        allowed = (item in self.server.rows and query.get("api_key") == ["scope-fixture-token"]
+        allowed = (item in NEXT_UP["SOURCES"] and query.get("api_key") == ["scope-fixture-token"]
                    and query.get("Static") == ["true"] and query.get("MediaSourceId") == [NEXT_UP["SOURCES"][item]]
                    and query.get("PlaySessionId") == ["session-" + item])
         if allowed and not headers_only:
-            self.record("stream", item)
+            self.record("stream", item, source=NEXT_UP["SOURCES"][item], session="session-" + item)
         return super().stream(item, query, headers_only)
 
 
@@ -142,6 +172,7 @@ def main():
     parser.add_argument("--watched-prefix", action="store_true")
     parser.add_argument("--collection-details", action="store_true")
     parser.add_argument("--collection-chronology", action="store_true")
+    parser.add_argument("--collection-playback", choices=("fresh", "resume"))
     parser.add_argument("--queue-stop", choices=("hold", "reject"))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="moonfin-tv-playlist-media-") as scratch:
@@ -155,8 +186,9 @@ def main():
                 SECOND: film(SECOND, "Coast Film", played=True),
                 THIRD: film(THIRD, "Unrelated Film"),
             }
-            server.collection_details = args.collection_details or args.collection_chronology
+            server.collection_details = args.collection_details or args.collection_chronology or args.collection_playback
             server.collection_chronology = args.collection_chronology
+            server.collection_playback = args.collection_playback
             server.collection_members = {"cinema-duology": (FIRST, SECOND), "archive-collection": (THIRD,)}
             if args.collection_details:
                 server.rows[FIRST] = {**film(FIRST, "First Voyage"), "PremiereDate": "2019-03-15T00:00:00Z",
@@ -167,6 +199,21 @@ def main():
                 rows = chronological_collection_rows()
                 server.rows.update(rows)
                 server.collection_members["cinema-duology"] = tuple(rows)
+            if args.collection_playback:
+                resumes = args.collection_playback == "resume"
+                server.rows.update({
+                    FIRST: {**film(FIRST, "Zulu Opening Movie", played=resumes), "ProductionYear": 2020},
+                    SECOND: {**film(SECOND, "Nested Episode"), "Type": "Episode", "SeriesId": COLLECTION_SERIES,
+                             "SeriesName": "Voyage Series", "IndexNumber": 1, "ParentIndexNumber": 1,
+                             "UserData": {"Played": False, "PlaybackPositionTicks": 80_000_000 if resumes else 0}},
+                    THIRD: {**film(THIRD, "Alpha Closing Video"), "Type": "Video", "ProductionYear": 2010},
+                    COLLECTION_SERIES: {"Id": COLLECTION_SERIES, "Name": "Voyage Series", "Type": "Series",
+                                        "ProductionYear": 2019, "ChildCount": 1},
+                    COLLECTION_AUDIO: {**film(COLLECTION_AUDIO, "Hidden Soundtrack"), "Type": "Audio", "MediaType": "Audio"},
+                    OUTSIDE: film(OUTSIDE, "Unrelated Archive Movie"),
+                })
+                server.collection_members = {"cinema-duology": (FIRST, COLLECTION_SERIES, THIRD),
+                                             "archive-collection": (OUTSIDE,)}
             server.events, server.event_lock = [], Lock()
             server.edl = None
             server.preview_windows = server.tv_secondary_captions = False

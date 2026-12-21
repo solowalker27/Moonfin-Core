@@ -46,6 +46,7 @@ struct MediaDetailView: View {
     private enum TVPlaybackAction: Hashable { case primary, shuffle }
     @FocusState private var tvPlaybackActionFocus: TVPlaybackAction?
     @State private var lastTVPlaylistPlaybackAction = TVPlaybackAction.primary
+    @State private var collectionOffersResume = false
     #endif
     @AppStorage("resumePlayback") private var resumePlayback = true
     @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
@@ -179,12 +180,16 @@ struct MediaDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #elseif os(tvOS)
         .task(id: tvPlaybackIsPresented) {
-            guard opensJellyfinTVTitleLink || isJellyfinTVPlaylist else { return }
+            guard opensJellyfinTVTitleLink || isJellyfinTVPlaylist || containerPlaybackKind == .collection else { return }
             tvPlaybackActionFocus = nil
             guard !tvPlaybackIsPresented else { return }
             await Task.yield()
             guard !Task.isCancelled else { return }
             tvPlaybackActionFocus = isJellyfinTVPlaylist ? lastTVPlaylistPlaybackAction : .primary
+            if containerPlaybackKind == .collection {
+                let offersResume = await catalog.jellyfinCollectionOffersResume(current, policy: kidsModePolicy)
+                if !Task.isCancelled { collectionOffersResume = offersResume }
+            }
         }
         #endif
         .task(id: item.id) { await load() }
@@ -951,6 +956,10 @@ struct MediaDetailView: View {
         })
     }
 
+    private var containerPlaybackKind: ContainerPlaybackPlan.Kind? {
+        ContainerPlaybackPlan.Kind(current, serverKind: catalog.server?.session.kind)
+    }
+
     @ViewBuilder private var primaryPlaybackAction: some View {
         if current.isPlayable {
             Button(action: startPrimaryPlayback) {
@@ -961,7 +970,7 @@ struct MediaDetailView: View {
             #if os(tvOS)
             .focused($tvPlaybackActionFocus, equals: .primary)
             #endif
-        } else if playContainer != nil, let kind = ContainerPlaybackPlan.Kind(current) {
+        } else if playContainer != nil, let kind = containerPlaybackKind {
             Button(action: startPrimaryPlayback) {
                 if playbackPreparation != nil {
                     ProgressView("Preparing Playback")
@@ -983,7 +992,7 @@ struct MediaDetailView: View {
         guard kidsModePolicy.allows(current), kidsModePolicy.allows(.play) else { return }
         if current.isPlayable {
             play(itemForPlayback)
-        } else if let playContainer, ContainerPlaybackPlan.Kind(current) != nil {
+        } else if let playContainer, containerPlaybackKind != nil {
             prepareContainerPlayback(onReady: playContainer)
         }
     }
@@ -1226,6 +1235,9 @@ struct MediaDetailView: View {
     }
 
     private func containerPlayTitle(_ kind: ContainerPlaybackPlan.Kind) -> LocalizedStringKey {
+        #if os(tvOS)
+        if kind == .collection { return resumePlayback && collectionOffersResume ? "Resume" : "Play" }
+        #endif
         guard kind == .episodic else { return "Play All" }
         let canResume = children.contains { $0.userData?.played != true && ($0.userData?.positionTicks ?? 0) > 0 }
         return resumePlayback && canResume ? "Resume" : "Play"
@@ -1239,15 +1251,19 @@ struct MediaDetailView: View {
         let startsAtFirstEntry = shuffle && offersJellyfinTVPlaylistShuffle
         let container = current
         let loadedChildren = children
+        let profileRevision = accounts?.activeProfileRevision
         playbackPreparation = Task {
             defer { playbackPreparation = nil }
             do {
                 let plan = try await catalog.containerPlayback(
                     for: container, resume: resumePlayback && !shuffle, loadedChildren: loadedChildren,
-                    startsAtFirstEntry: startsAtFirstEntry
+                    startsAtFirstEntry: startsAtFirstEntry, policy: kidsModePolicy
                 )
                 try Task.checkCancellation()
                 if let plan {
+                    if plan.kind == .collection {
+                        guard accounts?.active == catalog.server?.session, accounts?.activeProfileRevision == profileRevision else { return }
+                    }
                     let permitted = kidsModePolicy.visibleItems([plan.first] + plan.upcoming)
                     let queue = shuffle ? permitted.shuffled() : permitted
                     if let first = queue.first {
