@@ -138,6 +138,107 @@ final class LiveSyncPlayTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testJoinOnlyGuestReconnectsToTheSamePausedOccurrenceAndLogicalPlayer() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let alternateUser = environment["MOONFIN_LIVE_SYNCPLAY_GUEST"],
+              let outsiderName = environment["MOONFIN_LIVE_SYNCPLAY_OUTSIDER"],
+              let outsiderPassword = environment["MOONFIN_LIVE_SYNCPLAY_OUTSIDER_PASSWORD"] else {
+            throw XCTSkip("Run with separate stock owner, join-only guest, and denied viewer accounts.")
+        }
+        continueAfterFailure = false
+        let (ownerSession, guestSession) = try await sessions()
+        XCTAssertNotEqual(ownerSession.userID, guestSession.userID)
+        XCTAssertNotEqual(ownerSession.deviceID, guestSession.deviceID)
+        XCTAssertEqual(guestSession.userName, alternateUser)
+        let outsider = try await MediaServer.signIn(baseURL: guestSession.baseURL, kind: .jellyfin, username: outsiderName,
+                                                    password: outsiderPassword, deviceID: "moonfin-syncplay-denied-(UUID())")
+        let ownerServer = MediaServer(session: ownerSession)
+        let guestServer = MediaServer(session: guestSession)
+        let title = "Moonfin Plain Fixture"
+        let movie = try await ownerServer.page(.search(title)).items.first { $0.name == title }
+        let media = try XCTUnwrap(movie)
+        let owner = SyncPlayCoordinator(session: ownerSession)
+        let guest = SyncPlayCoordinator(session: guestSession)
+        defer { owner.closeConnection(); guest.closeConnection() }
+
+        do {
+            _ = try await SyncPlayClient(server: guestServer).send(.create("Guest must not create a group"))
+            XCTFail("A JoinGroups viewer must not create a group.")
+        } catch MediaServerError.http(let status) {
+            XCTAssertEqual(status, 403)
+        }
+
+        await owner.create("Exact guest reconnect")
+        let group = try XCTUnwrap(owner.group, owner.error ?? "Jellyfin did not create the owner group.")
+        do {
+            _ = try await SyncPlayClient(server: MediaServer(session: outsider)).send(.join(group.id))
+            XCTFail("A viewer with SyncPlayAccess None must not join the group.")
+        } catch MediaServerError.http(let status) {
+            XCTAssertEqual(status, 403)
+        }
+        await guest.refresh()
+        let offered = try XCTUnwrap(guest.groups.first { $0.id == group.id })
+        await guest.join(offered)
+        XCTAssertEqual(guest.group?.id, group.id)
+        await owner.startQueue([media.id, media.id], position: 3)
+        try await eventually("Both members received two distinct occurrences") {
+            owner.selection != nil && owner.queue?.items.count == 2 && owner.queue?.items == guest.queue?.items
+        }
+        let occurrences = try XCTUnwrap(owner.queue?.items)
+        let current = try XCTUnwrap(owner.queue?.currentItem)
+        XCTAssertEqual(occurrences.map { $0.itemID }, [media.id, media.id])
+        XCTAssertNotEqual(occurrences[0].id, occurrences[1].id)
+        let ownerSelection = try XCTUnwrap(owner.selection)
+        let guestSelection = try XCTUnwrap(guest.selection)
+        let first = player(for: media, session: ownerSession, selection: ownerSelection)
+        let second = player(for: media, session: guestSession, selection: guestSelection)
+        let ownerPlayback = Task { await owner.play(first, selection: ownerSelection) }
+        let guestPlayback = Task { await guest.play(second, selection: guestSelection) }
+        defer {
+            ownerPlayback.cancel()
+            guestPlayback.cancel()
+            first.stop()
+            second.stop()
+        }
+        try await eventually("Both players started for the exact queue occurrence") {
+            first.player.rate > 0 && second.player.rate > 0
+        }
+        await owner.perform(.pause)
+        try await eventually("The group paused") {
+            owner.group?.state == .paused && first.player.rate == 0 && second.player.rate == 0
+        }
+        await owner.perform(.seek(8))
+        try await eventually("The paused clock reached eight source seconds on both players") {
+            abs(first.navigationPosition - 8) < 0.4 && abs(second.navigationPosition - 8) < 0.4
+        }
+        let originalItem = try XCTUnwrap(second.player.currentItem)
+        let logicalSession = try XCTUnwrap(second.resolvedPlaySessionID)
+
+        await guest.recoverConnection()
+        XCTAssertEqual(guest.group?.id, group.id, guest.error ?? "The same guest failed to reconnect.")
+        XCTAssertEqual(guest.selection?.id, guestSelection.id)
+        XCTAssertEqual(guest.queue?.currentItem, current)
+        XCTAssertEqual(guest.queue?.items, occurrences)
+        XCTAssertTrue(second.player.currentItem === originalItem)
+        XCTAssertEqual(second.resolvedPlaySessionID, logicalSession)
+        try await eventually("Reconnect restored the same paused source clock") {
+            owner.group?.state == .paused && first.player.rate == 0 && second.player.rate == 0
+                && abs(first.navigationPosition - 8) < 0.4 && abs(second.navigationPosition - 8) < 0.4
+        }
+
+        let authoritative = try await SyncPlayClient(server: guestServer).groups()
+        let actual = try XCTUnwrap(authoritative.first { $0.id == group.id })
+        XCTAssertEqual(actual.participants.sorted(), [ownerSession.userName, guestSession.userName].sorted())
+        await owner.perform(.seek(12))
+        try await eventually("The same guest receives the next paused clock change after reconnect") {
+            abs(first.navigationPosition - 12) < 0.4 && abs(second.navigationPosition - 12) < 0.4
+                && first.player.rate == 0 && second.player.rate == 0
+        }
+        await guest.leave()
+        await owner.leave()
+    }
+
     private func sessions() async throws -> (ServerSession, ServerSession) {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_LIVE_JELLYFIN_URL"] else {
@@ -154,7 +255,8 @@ final class LiveSyncPlayTests: XCTestCase {
             deviceID: "moonfin-syncplay-host-\(UUID())"
         )
         let guest = try await MediaServer.signIn(
-            baseURL: url, kind: .jellyfin, username: user, password: password,
+            baseURL: url, kind: .jellyfin, username: environment["MOONFIN_LIVE_SYNCPLAY_GUEST"] ?? user,
+            password: environment["MOONFIN_LIVE_SYNCPLAY_GUEST_PASSWORD"] ?? password,
             deviceID: "moonfin-syncplay-guest-\(UUID())"
         )
         return (host, guest)

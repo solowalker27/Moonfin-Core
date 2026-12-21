@@ -1101,6 +1101,10 @@ Run `python3 native-apple/Integration/run-tvos-title-links-fixture.py <dedicated
 
 The `moonfin://item?id=<id>` Display route can carry a `serverId` matching the current Jellyfin base URL and a `userId` matching the selected viewer. Only the existing profile startup policy may restore a viewer on cold launch. This route opens title details for display. Latest Media tiles use the Display route for More Info. Eligible standalone Jellyfin video also exposes Play through a viewer- and server-scoped `moonfin://play` URL. The app resolves the exact title under the active profile and consumes the normal Details playback intent once.
 
+## Jellyfin SyncPlay reconnect with separate viewers
+
+Run the signed iPhone hosted `LiveSyncPlayTests` against stock Jellyfin with the `Moonfin Plain Fixture` catalog item. Give the existing `MOONFIN_LIVE_JELLYFIN_USER` account group creation and join permission. Set `MOONFIN_LIVE_SYNCPLAY_GUEST` and `MOONFIN_LIVE_SYNCPLAY_GUEST_PASSWORD` for a separate join-only viewer, and set `MOONFIN_LIVE_SYNCPLAY_OUTSIDER` and `MOONFIN_LIVE_SYNCPLAY_OUTSIDER_PASSWORD` for a viewer without SyncPlay permission. Supply these in the hosted test environment alongside the stock Jellyfin URL and owner password. Check the result bundle for an executed pass for the separate-viewer case.
+
 ## Jellyfin Latest Media Top Shelf on Apple TV
 
 Run `python3 native-apple/Integration/run-tvos-top-shelf-fixture.py` and set `TEST_RUNNER_MOONFIN_TV_TOP_SHELF_FIXTURE` to its printed address. Run the signed `JellyfinTVTopShelfTests` and `MoonfinUITests/testAppleTVTopShelfDisplaysThePublishedJellyfinTitleAndOpensIt` on the same dedicated Apple TV simulator with parallel testing disabled. The fixture verifies authorized artwork delivered through a header-authenticated request. The system test leaves Moonfin, verifies the rendered artwork on the Apple TV Home Screen, and enters the tile with Siri Remote. The manifest and its artwork are local to the shared container.
