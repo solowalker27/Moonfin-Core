@@ -8,7 +8,7 @@ import signal
 import tempfile
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -75,6 +75,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--watched-prefix", action="store_true")
+    parser.add_argument("--queue-stop", choices=("hold", "reject"))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="moonfin-tv-playlist-media-") as scratch:
         movie = SHARED["generate_movie"](Path(scratch) / "playlist.mp4", duration=RUN_SECONDS)
@@ -92,7 +93,9 @@ def main():
             server.preview_windows = server.tv_secondary_captions = False
             server.track_carry = server.different_audio_default = False
             server.records_progress = True
-            server.held_stop_item = None
+            server.held_stop_item = FIRST if args.queue_stop == "hold" else None
+            server.reject_stop = args.queue_stop == "reject"
+            server.stop_release = Event()
             print(f"MOONFIN_TV_JELLYFIN_PLAYLIST_FIXTURE=http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()
 

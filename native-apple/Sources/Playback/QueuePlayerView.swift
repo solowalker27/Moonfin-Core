@@ -30,6 +30,8 @@ struct QueuePlayerView: View {
     #endif
     @State private var stillWatching = StillWatchingState()
     @State private var showsQueue = false
+    @State private var playlistQueueStop: (playbackID: UUID, perform: NativePlayerView.QueueSelectionStop)?
+    @State private var playlistQueueStopRejected = false
     @State private var showsEpisodes = false
     @State private var episodeBrowser: PlaybackEpisodeBrowser?
     @State private var episodeStop: PlaybackEpisodeStop?
@@ -204,8 +206,9 @@ struct QueuePlayerView: View {
            hasNextAudioItem: !requiresAudiobookStop && !queue.upcoming.isEmpty,
            isPlaylistQueue: allowRepeats,
            onShowQueue: !requiresAudiobookStop && episodeTransition == nil && (queue.previous != nil || !queue.upcoming.isEmpty)
-               ? {
+               ? { stop in
                    guard queue.playbackID == playbackID, authorizesAutomation() else { return }
+                   playlistQueueStop = stop.map { (playbackID, $0) }
                    showsQueue = true
                } : nil,
            onShowEpisodes: browseRequest == nil || episodeTransition != nil || !episodeBrowserAccess() ? nil : { transport in
@@ -245,7 +248,7 @@ struct QueuePlayerView: View {
                     .padding()
             }
         }
-        .sheet(isPresented: $showsQueue) { queueSheet }
+        .sheet(isPresented: $showsQueue, onDismiss: { playlistQueueStop = nil }) { queueSheet }
         .sheet(isPresented: $showsEpisodes, onDismiss: finishDismissingEpisodes) {
             if let episodeBrowser {
                 PlaybackEpisodeBrowserView(browser: episodeBrowser, onDismiss: { showsEpisodes = false },
@@ -262,6 +265,11 @@ struct QueuePlayerView: View {
             } else {
                 Text("Plex couldn’t confirm that the previous episode stopped.")
             }
+        }
+        .alert("Playback Unavailable", isPresented: $playlistQueueStopRejected) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Jellyfin couldn’t confirm that the current title stopped.")
         }
         .alert("Still Watching?", isPresented: Binding(get: { stillWatching.pending != nil }, set: { _ in })) {
             Button("Continue") { resolveStillWatching(continueWatching: true) }
@@ -541,10 +549,7 @@ struct QueuePlayerView: View {
                     Label(queue.current.title, systemImage: "play.fill")
                     if let previous = queue.previous {
                         Button("Previous: \(previous.title)", systemImage: "backward.end") {
-                            if queue.playPrevious() {
-                                stillWatching.noteActivity()
-                                showsQueue = false
-                            }
+                            selectQueueEntry { queue.playPrevious() }
                         }
                     }
                 }
@@ -554,13 +559,12 @@ struct QueuePlayerView: View {
                     }
                     ForEach(Array(queue.upcoming.enumerated()), id: \.offset) { offset, entry in
                         Button(entry.title) {
-                            if offset == 0, let offer = queue.nextUp {
+                            if playlistQueueStop == nil, offset == 0, let offer = queue.nextUp {
                                 stillWatching.noteActivity()
                                 showsQueue = false
                                 commitNextUp(offer)
-                            } else if queue.playUpcoming(at: offset) {
-                                stillWatching.noteActivity()
-                                showsQueue = false
+                            } else {
+                                selectQueueEntry { queue.playUpcoming(at: offset) }
                             }
                         }
                         .disabled(nextUpTransition != nil)
@@ -583,6 +587,31 @@ struct QueuePlayerView: View {
                 }
                 #endif
             }
+        }
+    }
+
+    private func selectQueueEntry(_ select: @escaping () -> Bool) {
+        guard let stop = playlistQueueStop else {
+            if select() {
+                stillWatching.noteActivity()
+                showsQueue = false
+            }
+            return
+        }
+        guard stop.playbackID == queue.playbackID, episodeTransition == nil, nextUpTransition == nil,
+              !isClosing, authorizesAutomation() else { return }
+        let current = stop.playbackID
+        showsQueue = false
+        episodeTransition = Task {
+            defer { episodeTransition = nil }
+            guard !Task.isCancelled, !isClosing, queue.playbackID == current, authorizesAutomation() else { return }
+            let accepted = await stop.perform()
+            guard !Task.isCancelled, !isClosing, queue.playbackID == current, authorizesAutomation() else { return }
+            guard accepted else {
+                playlistQueueStopRejected = true
+                return
+            }
+            if select() { stillWatching.noteActivity() }
         }
     }
 

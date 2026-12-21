@@ -142,7 +142,8 @@ struct NativePlayerView: View {
     let allowsKeyboardInput: Bool
     let hasNextAudioItem: Bool
     let isPlaylistQueue: Bool
-    let onShowQueue: (() -> Void)?
+    typealias QueueSelectionStop = @MainActor () async -> Bool
+    let onShowQueue: ((QueueSelectionStop?) -> Void)?
     let onShowEpisodes: ((PlaybackEpisodeStop) -> Void)?
     let onQueueStep: ((PlaybackKeyboardAction) -> Bool)?
     let reserveCinemaSkip: (() -> Bool)?
@@ -166,7 +167,7 @@ struct NativePlayerView: View {
         allowsKeyboardInput: Bool = true,
         hasNextAudioItem: Bool = false,
         isPlaylistQueue: Bool = false,
-        onShowQueue: (() -> Void)? = nil,
+        onShowQueue: ((QueueSelectionStop?) -> Void)? = nil,
         onShowEpisodes: ((PlaybackEpisodeStop) -> Void)? = nil,
         onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil,
         episodeTrackSelection: PlaybackEpisodeTrackSelection? = nil,
@@ -459,8 +460,8 @@ struct NativePlayerView: View {
             #endif
 
             let trailingActions = HStack {
-                if let onShowQueue, !usesTVPlaylistQueue {
-                    Button("Playback Queue", systemImage: "list.bullet.rectangle", action: onShowQueue)
+                if onShowQueue != nil, !usesTVPlaylistQueue {
+                    Button("Playback Queue", systemImage: "list.bullet.rectangle") { onShowQueue?(nil) }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.glass)
                         .accessibilityValue(session.request.title)
@@ -1052,8 +1053,9 @@ struct NativePlayerView: View {
     #if os(tvOS)
     private var tvPlaylistQueueAction: (() -> Void)? {
         guard usesTVPlaylistQueue, !session.isLoading, !session.isFinished,
-              !isPresentingNextUp, session.prompt == nil else { return nil }
-        return onShowQueue
+              !isPresentingNextUp, session.prompt == nil, let onShowQueue else { return nil }
+        let session = session
+        return { onShowQueue { await session.confirmJellyfinStopForQueueSelection() } }
     }
 
     private var isStandaloneJellyfinVideo: Bool {

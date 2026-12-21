@@ -1596,6 +1596,33 @@ final class NativePlayerSession {
         lastReportedPause = nil
     }
 
+    func confirmJellyfinStopForQueueSelection() async -> Bool {
+        if let finishedReport { return await finishedReport.stop.value }
+        guard request.serverKind == .jellyfin, startedReporting, stream != nil, !isLoading, !seeking,
+              !isFinished, prompt == nil, let item = player.currentItem else { return false }
+        let attempt = generation
+        let position = currentMediaTime
+        let wasPlaying = !isPaused
+        let rate = player.rate > 0 ? player.rate : player.defaultRate
+        seeking = true
+        player.pause()
+        reportProgress(.stop, at: position, requiresAcceptedJellyfinStop: true)
+        startedReporting = false
+        let accepted = await reportTask?.value == true
+        guard generation == attempt, player.currentItem === item, !isFinished else { return false }
+        seeking = false
+        guard accepted else {
+            startedReporting = true
+            if wasPlaying { player.playImmediately(atRate: rate) }
+            return false
+        }
+        if canReportPosition { reportPosition(position) }
+        canReportPosition = false
+        stream = nil
+        stop()
+        return true
+    }
+
     func stopAndWaitForReporting() async {
         stop()
         _ = await reportTask?.value
