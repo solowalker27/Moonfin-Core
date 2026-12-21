@@ -94,8 +94,7 @@ struct AudiobookSavedPlacesView: View {
         .task { await synchronize() }
         .sheet(item: $draft, onDismiss: session.resumeAfterNavigation) { note in
             AudiobookNoteEditor(draft: note) { body in
-                store.saveNote(body, at: note.position, id: note.noteID, for: key)
-                synchronizeAfterEdit()
+                store.saveNote(body, at: note.position, id: note.noteID, for: session.request)
             }
         }
     }
@@ -137,7 +136,7 @@ struct AudiobookSavedPlacesView: View {
     #endif
 
     private var currentPosition: Int64 {
-        max(0, Int64(exactly: (session.navigationPosition * 1_000).rounded(.down)) ?? 0)
+        AudiobookSavedPlacesStore.positionMilliseconds(fromSourceTime: session.navigationPosition)
     }
 
     private func timeLabel(_ milliseconds: Int64) -> String {
@@ -166,14 +165,14 @@ struct AudiobookSavedPlacesView: View {
     }
 }
 
-private struct AudiobookNoteDraft: Identifiable {
+struct AudiobookNoteDraft: Identifiable {
     let id = UUID()
     let position: Int64
     var noteID: String?
     var body = ""
 }
 
-private struct AudiobookNoteEditor: View {
+struct AudiobookNoteEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var bodyText: String
     let draft: AudiobookNoteDraft

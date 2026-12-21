@@ -93,6 +93,54 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testReadAppleTVJellyfinAudiobookDirectNoteStaysScopedToItsViewerAndSource() async throws {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_AUDIOBOOK_CONTROLS_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Read the saved result of the disposable Jellyfin Apple TV Add Note run.")
+        }
+        struct Receipt: Decodable {
+            struct Book: Decodable {
+                let ordered: [String]
+                let viewer: String
+                let otherBook: String
+            }
+            struct Event: Decodable {
+                let event: String
+                let viewer: String?
+                let item: String
+                let source: String?
+                let session: String?
+                let position: Int64?
+                let paused: Bool?
+            }
+            let book: Book
+            let transport: [Event]
+        }
+        let (data, response) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/state"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        let book = receipt.book
+        let item = try XCTUnwrap(book.ordered.first)
+        let started = try XCTUnwrap(receipt.transport.first { $0.event == "start" })
+        let paused = try XCTUnwrap(receipt.transport.last { $0.event == "progress" && $0.paused == true })
+        XCTAssertEqual(paused.item, item)
+        XCTAssertEqual(paused.viewer, book.viewer)
+        XCTAssertEqual(paused.source, started.source)
+        XCTAssertEqual(paused.session, started.session)
+        let positionMs = try XCTUnwrap(paused.position) / 10_000
+
+        let accounts = Accounts(demo: false, defaults: .standard)
+        let viewer = try XCTUnwrap(accounts.saved.first { $0.baseURL == baseURL && $0.userID == book.viewer })
+        let other = try XCTUnwrap(accounts.saved.first { $0.baseURL == baseURL && $0.userID != book.viewer })
+        let store = AudiobookSavedPlacesStore(defaults: .standard)
+        let notes = store.notes(for: ReaderBookmarkKey(accountID: viewer.accountID, itemID: item))
+        XCTAssertEqual(notes.map(\.body), ["Source note"])
+        XCTAssertLessThanOrEqual(abs(try XCTUnwrap(notes.first?.positionMs) - positionMs), 100)
+        XCTAssertTrue(store.notes(for: ReaderBookmarkKey(accountID: viewer.accountID, itemID: book.otherBook)).isEmpty)
+        XCTAssertTrue(store.notes(for: ReaderBookmarkKey(accountID: other.accountID, itemID: item)).isEmpty)
+    }
+
+    @MainActor
     func testSeedAppleTVJellyfinMusicCreditViewer() async throws {
         try await seedAppleTVStockAudioViewers(fixtureKey: "MOONFIN_TV_JELLYFIN_MUSIC_CREDITS_FIXTURE",
                                               serverName: "Jellyfin Music Credits Fixture", resumePlayback: false)

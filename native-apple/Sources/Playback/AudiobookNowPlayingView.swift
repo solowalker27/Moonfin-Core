@@ -17,6 +17,7 @@ struct AudioNowPlayingView: View {
     @State private var isApplyingPosition = false
     #if os(tvOS)
     @State private var addedBookmarkPosition: Int64?
+    @State private var noteDraft: AudiobookNoteDraft?
     #endif
 
     var body: some View {
@@ -36,6 +37,11 @@ struct AudioNowPlayingView: View {
         .padding(.bottom, 24)
         #if os(tvOS)
         .onPlayPauseCommand(perform: session.togglePlayback)
+        .sheet(item: $noteDraft, onDismiss: session.resumeAfterNavigation) { draft in
+            AudiobookNoteEditor(draft: draft) { body in
+                AudiobookSavedPlacesStore.production.saveNote(body, at: draft.position, for: session.request)
+            }
+        }
         #endif
     }
 
@@ -50,7 +56,7 @@ struct AudioNowPlayingView: View {
                 transport
                 if session.offersAudiobookControls { additionalControls }
                 #if os(tvOS)
-                quickBookmark
+                quickSavedPlaces
                 #endif
             }
             .frame(maxWidth: 540)
@@ -110,14 +116,14 @@ struct AudioNowPlayingView: View {
             timeline
             transport
             additionalControls
-            quickBookmark
+            quickSavedPlaces
         }
         .listStyle(.plain)
         .focusSection()
     }
 
     @ViewBuilder
-    private var quickBookmark: some View {
+    private var quickSavedPlaces: some View {
         if isJellyfinAudiobook, !session.isLoading, session.request.savedPlacesKey != nil {
             let confirmed = addedBookmarkPosition.map { abs(position - Double($0) / 1_000) < 3 } ?? false
             Button {
@@ -137,6 +143,14 @@ struct AudioNowPlayingView: View {
             .accessibilityLabel("Add Bookmark")
             .accessibilityValue(confirmed ? Text("Added") : Text(""))
             .accessibilityIdentifier("playback.audio.bookmark.add-now-playing")
+
+            Button("Add note", systemImage: "square.and.pencil") {
+                guard noteDraft == nil else { return }
+                session.pauseForNavigation()
+                let position = AudiobookSavedPlacesStore.positionMilliseconds(fromSourceTime: session.navigationPosition)
+                noteDraft = AudiobookNoteDraft(position: position)
+            }
+            .accessibilityIdentifier("playback.audio.note.add-now-playing")
         }
     }
 

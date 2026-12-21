@@ -42,15 +42,17 @@ final class AudiobookSavedPlacesStore {
         edit(key) { $0.bookmarks.set(bookmark, id: bookmark.id, at: now) }
     }
 
+    static func positionMilliseconds(fromSourceTime seconds: Double) -> Int64 {
+        max(0, Int64(exactly: (seconds * 1_000).rounded(.down)) ?? 0)
+    }
+
     @discardableResult
     func addBookmark(atSourceTime seconds: Double, for playback: PlaybackRequest) -> Int64? {
         guard let key = playback.savedPlacesKey else { return nil }
-        let position = max(0, Int64(exactly: (seconds * 1_000).rounded(.down)) ?? 0)
+        let position = Self.positionMilliseconds(fromSourceTime: seconds)
         let label = Duration.milliseconds(position).formatted(.time(pattern: .hourMinuteSecond))
         addBookmark(at: position, label: label, for: key)
-        if let companion = AudiobookSavedPlacesClient(playback: playback) {
-            Task { await synchronize(key, with: companion) }
-        }
+        synchronizePlaybackEdit(for: playback)
         return position
     }
 
@@ -71,6 +73,16 @@ final class AudiobookSavedPlacesStore {
             record.notes.set(note, id: identity, at: now)
         }
         return identity
+    }
+
+    func saveNote(_ body: String, at position: Int64, id: String? = nil, for playback: PlaybackRequest) {
+        guard let key = playback.savedPlacesKey, saveNote(body, at: position, id: id, for: key) != nil else { return }
+        synchronizePlaybackEdit(for: playback)
+    }
+
+    private func synchronizePlaybackEdit(for playback: PlaybackRequest) {
+        guard let companion = AudiobookSavedPlacesClient(playback: playback) else { return }
+        Task { await synchronize(companion.key, with: companion) }
     }
 
     func removeNote(_ id: String, for key: ReaderBookmarkKey, now: Date = .now) {
