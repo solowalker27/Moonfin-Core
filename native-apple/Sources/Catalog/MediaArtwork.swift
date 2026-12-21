@@ -117,7 +117,8 @@ struct MediaShelf: View {
     let open: (MediaItem) -> Void
     var openDetails: ((MediaItem) -> Void)? = nil
     var playFromMenu: ((MediaItem) -> Void)? = nil
-    var remotePlaybackAction: ((MediaItem) -> (() -> Void)?)? = nil
+    var remotePlaybackAction: ((MediaItem) -> (() -> Bool)?)? = nil
+    var restoresRemotePlaybackFocus = true
     var hideFromContinueWatching: ((MediaItem) -> Void)? = nil
     var canHideFromContinueWatching: (MediaItem) -> Bool = { _ in true }
     var seeAll: (() -> Void)? = nil
@@ -190,6 +191,10 @@ struct MediaShelf: View {
         .focusSection()
         .task(id: tvPlaybackIsPresented) {
             guard let remotePlaybackReturnID else { return }
+            guard restoresRemotePlaybackFocus else {
+                self.remotePlaybackReturnID = nil
+                return
+            }
             remotePlaybackFocus = nil
             guard !tvPlaybackIsPresented else { return }
             await Task.yield()
@@ -208,8 +213,7 @@ struct MediaShelf: View {
             tile
                 .focused($remotePlaybackFocus, equals: item.id)
                 .featuredPlaybackAction {
-                    remotePlaybackReturnID = item.id
-                    play()
+                    if play() { remotePlaybackReturnID = item.id }
                 }
         } else {
             tile

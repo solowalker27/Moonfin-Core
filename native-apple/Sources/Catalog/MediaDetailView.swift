@@ -45,7 +45,7 @@ struct MediaDetailView: View {
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     private enum TVPlaybackAction: Hashable { case primary, shuffle }
     @FocusState private var tvPlaybackActionFocus: TVPlaybackAction?
-    @State private var lastTVContainerPlaybackAction = TVPlaybackAction.primary
+    @State private var lastTVContainerPlaybackAction: TVPlaybackAction? = .primary
     @State private var collectionOffersResume = false
     #endif
     @AppStorage("resumePlayback") private var resumePlayback = true
@@ -1219,6 +1219,8 @@ struct MediaDetailView: View {
             }
         } else if current.type == "Season" {
             episodeShelf(children.map(withSeasonContext))
+        } else if containerPlaybackKind == .collection {
+            collectionMemberShelf(heading)
         } else {
             shelf(heading, items: children)
         }
@@ -1252,8 +1254,10 @@ struct MediaDetailView: View {
         return resumePlayback && canResume ? "Resume" : "Play"
     }
 
-    private func prepareContainerPlayback(shuffle: Bool = false, onReady: @escaping (ContainerPlaybackPlan) -> Void) {
-        guard playbackPreparation == nil else { return }
+    @discardableResult
+    private func prepareContainerPlayback(shuffle: Bool = false, startingAtCollectionMember member: MediaItem? = nil,
+                                          onReady: @escaping (ContainerPlaybackPlan) -> Void) -> Bool {
+        guard playbackPreparation == nil else { return false }
         #if os(tvOS)
         if restoresTVContainerPlaybackFocus { lastTVContainerPlaybackAction = shuffle ? .shuffle : .primary }
         #endif
@@ -1266,7 +1270,7 @@ struct MediaDetailView: View {
             do {
                 let plan = try await catalog.containerPlayback(
                     for: container, resume: resumePlayback && !shuffle, loadedChildren: loadedChildren,
-                    startsAtFirstEntry: startsAtFirstEntry, policy: kidsModePolicy
+                    startsAtFirstEntry: startsAtFirstEntry, policy: kidsModePolicy, startingAtCollectionMember: member
                 )
                 try Task.checkCancellation()
                 if let plan {
@@ -1277,6 +1281,9 @@ struct MediaDetailView: View {
                     let queue = shuffle ? permitted.shuffled() : permitted
                     if let first = queue.first {
                         let resume = !shuffle && first.id == plan.first.id ? plan.resumeTicks : 0
+                        #if os(tvOS)
+                        if member != nil { lastTVContainerPlaybackAction = nil }
+                        #endif
                         onReady(ContainerPlaybackPlan(kind: plan.kind, first: first, upcoming: Array(queue.dropFirst()), resumeTicks: resume))
                     } else {
                         message = "There are no playable titles here."
@@ -1290,6 +1297,7 @@ struct MediaDetailView: View {
                 message = error.localizedDescription
             }
         }
+        return true
     }
 
     private func personShelf(_ people: [MediaItem.Person]) -> some View {
@@ -1313,17 +1321,40 @@ struct MediaDetailView: View {
                    open: open, remotePlaybackAction: episodeRemotePlaybackAction)
     }
 
-    private var episodeRemotePlaybackAction: ((MediaItem) -> (() -> Void)?)? {
+    private var episodeRemotePlaybackAction: ((MediaItem) -> (() -> Bool)?)? {
         #if os(tvOS)
         guard catalog.server?.session.kind == .jellyfin, kidsModePolicy.allows(.play) else { return nil }
         return { episode in
             guard EpisodeQueuePlanner.isEligible(episode), kidsModePolicy.allows(episode) else { return nil }
-            return { play(catalog.resolved(episode)) }
+            return {
+                play(catalog.resolved(episode))
+                return true
+            }
         }
         #else
         return nil
         #endif
     }
+
+    private func collectionMemberShelf(_ title: String) -> some View {
+        #if os(tvOS)
+        MediaShelf(catalog: catalog, shelf: CatalogModel.Shelf(title: title, items: children), open: open,
+                   remotePlaybackAction: collectionMemberRemotePlaybackAction,
+                   restoresRemotePlaybackFocus: lastTVContainerPlaybackAction == nil)
+        #else
+        shelf(title, items: children)
+        #endif
+    }
+
+    #if os(tvOS)
+    private var collectionMemberRemotePlaybackAction: ((MediaItem) -> (() -> Bool)?)? {
+        guard let playContainer, kidsModePolicy.allows(.play) else { return nil }
+        return { member in
+            guard ContainerPlaybackPlanner.isPlayableCollectionVideo(member), kidsModePolicy.allows(member) else { return nil }
+            return { prepareContainerPlayback(startingAtCollectionMember: member, onReady: playContainer) }
+        }
+    }
+    #endif
 
     private func shelf(_ title: String, items: [MediaItem], wide: Bool = false) -> some View {
         MediaShelf(catalog: catalog, shelf: CatalogModel.Shelf(title: title, items: items, wide: wide), open: open)

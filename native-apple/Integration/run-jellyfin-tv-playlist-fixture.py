@@ -173,7 +173,7 @@ def main():
     parser.add_argument("--watched-prefix", action="store_true")
     parser.add_argument("--collection-details", action="store_true")
     parser.add_argument("--collection-chronology", action="store_true")
-    parser.add_argument("--collection-playback", choices=("fresh", "resume"))
+    parser.add_argument("--collection-playback", choices=("fresh", "resume", "selected-member", "selected-member-movie"))
     parser.add_argument("--collection-shuffle", choices=("top-level", "recursive-fallback"))
     parser.add_argument("--queue-stop", choices=("hold", "reject"))
     args = parser.parse_args()
@@ -218,6 +218,12 @@ def main():
                                              "archive-collection": (OUTSIDE,)}
                 server.collection_playable = (THIRD, COLLECTION_AUDIO, SECOND, FIRST)
                 server.collection_episodes = (SECOND,)
+            if args.collection_playback in ("selected-member", "selected-member-movie"):
+                server.rows[SECOND]["UserData"]["PlaybackPositionTicks"] = 80_000_000
+                server.rows[THIRD]["UserData"]["PlaybackPositionTicks"] = 110_000_000
+                server.rows[THIRD]["Overview"] = "The verified selected video synopsis."
+                if args.collection_playback == "selected-member-movie":
+                    server.rows[THIRD]["Type"] = "Movie"
             if args.collection_shuffle == "top-level":
                 server.rows[FIRST]["UserData"] = {"Played": False, "PlaybackPositionTicks": 60_000_000}
                 server.rows[THIRD]["UserData"] = {"Played": True, "PlaybackPositionTicks": 0}

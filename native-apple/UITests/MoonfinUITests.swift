@@ -2878,6 +2878,99 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(Set(events.filter { $0.event == "stream" }.map(\.item)), [start.item])
     }
 
+    // Nouveau selected playable artwork launches its exact Movie/Video from the flattened Box Set queue.
+    @MainActor
+    func testAppleTVJellyfinCollectionPlayPauseStartsTheFocusedVideoAndRestoresCard() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let value = environment["MOONFIN_TV_JELLYFIN_PLAYLIST_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1",
+              environment["MOONFIN_TV_JELLYFIN_COLLECTION_PLAYBACK_MODE"] == "selected-member" else {
+            throw XCTSkip("Run with the disposable Apple TV Jellyfin Collection selected member fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let collection = openTVSavedTitleList("Collections", named: "Cinema Duology", in: app, remote: remote)
+        let synopsis = app.staticTexts["The verified Cinema Duology synopsis."]
+        XCTAssertTrue(synopsis.waitForExistence(timeout: 8), app.debugDescription)
+        let videoID = "33333333333333333333333333333333"
+        let card = app.buttons["catalog.item." + videoID].firstMatch
+        let series = app.buttons["catalog.item.44444444444444444444444444444444"].firstMatch
+        let openingMovie = app.buttons["catalog.item.11111111111111111111111111111111"].firstMatch
+        let members = [card, series, openingMovie]
+        XCTAssertTrue(card.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<12 where !members.contains(where: hasTVPlaylistFocus) { remote.press(.down) }
+        for _ in 0..<3 where !hasTVPlaylistFocus(card) {
+            guard let focused = members.first(where: hasTVPlaylistFocus) else { break }
+            remote.press(focused.frame.midX > card.frame.midX ? .left : .right)
+        }
+        XCTAssertTrue(hasTVPlaylistFocus(card), app.debugDescription)
+
+        let close = app.playerCloseControl
+        remote.press(.right)
+        XCTAssertTrue(hasTVPlaylistFocus(series), app.debugDescription)
+        remote.press(.playPause)
+        XCTAssertFalse(close.waitForExistence(timeout: 2), "Play/Pause on the Series container leaves Details open.")
+        remote.press(.left)
+        XCTAssertTrue(hasTVPlaylistFocus(card), app.debugDescription)
+        remote.press(.select)
+        let memberSynopsis = app.staticTexts["The verified selected video synopsis."]
+        XCTAssertTrue(memberSynopsis.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(close.exists)
+        remote.press(.menu)
+        XCTAssertTrue(card.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let beforePlayback = try await tvPlaylistReceipt(baseURL)
+        XCTAssertFalse(beforePlayback.contains { ["negotiate", "stream", "start", "stop"].contains($0.event) })
+
+        remote.press(.playPause)
+        XCTAssertTrue(close.waitForExistence(timeout: 12), "Play/Pause should start the focused Box Set Video.")
+        func until(_ predicate: ([TVPlaylistEvent]) -> Bool) async throws -> [TVPlaylistEvent] {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var events = try await tvPlaylistReceipt(baseURL)
+            while !predicate(events) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(250))
+                events = try await tvPlaylistReceipt(baseURL)
+            }
+            return events
+        }
+        let opening: Int64 = 110_000_000
+        let started = try await until { $0.contains { $0.event == "progress" && ($0.ticks ?? 0) > opening } }
+        XCTAssertTrue(started.contains { $0.event == "progress" && $0.item == videoID && ($0.ticks ?? 0) > opening })
+        XCTAssertEqual(started.filter { $0.event == "start" }.map(\.item), [videoID])
+        XCTAssertEqual(started.first { $0.event == "start" }?.ticks, opening)
+        let stream = try XCTUnwrap(started.first { $0.event == "stream" })
+        XCTAssertEqual(stream.source, String(repeating: "c", count: 32))
+        XCTAssertEqual(stream.session, "session-" + videoID)
+
+        let queue = openTVPlaylistPlaybackQueue(app, remote: remote)
+        XCTAssertTrue(app.staticTexts["Alpha Closing Video"].exists, app.debugDescription)
+        XCTAssertTrue(app.buttons["playback.queue.item.55555555555555555555555555555555"].exists, app.debugDescription)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "playback.queue.item.")).count, 1)
+        let inspected = try await tvPlaylistReceipt(baseURL)
+        XCTAssertEqual(inspected.filter { $0.event == "negotiate" }.map(\.item), [videoID])
+        XCTAssertFalse(inspected.contains { ["stopping", "stop"].contains($0.event) })
+
+        remote.press(.menu)
+        XCTAssertTrue(queue.waitForNonExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<3 {
+            if close.waitForNonExistence(timeout: 2) { break }
+            remote.press(.menu)
+        }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(synopsis.exists, app.debugDescription)
+        XCTAssertTrue(card.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(app.navigationBars["Collections"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(hasTVPlaylistFocus(collection), app.debugDescription)
+
+        let stopped = try await until { $0.contains { $0.event == "stop" } }
+        XCTAssertEqual(stopped.filter { $0.event == "negotiate" }.map(\.item), [videoID])
+        XCTAssertEqual(Set(stopped.filter { $0.event == "stream" }.map(\.item)), [videoID])
+        XCTAssertEqual(stopped.filter { $0.event == "stop" }.map(\.item), [videoID])
+        XCTAssertEqual(Set(stopped.dropFirst(beforePlayback.count)
+            .filter { ["collection-server-order", "collection-playable"].contains($0.event) }.map(\.item)), ["cinema-duology"])
+    }
+
     // Pinned item_detail_screen.dart _AlbumActions and playlist_sort_filter_test.dart.
     @MainActor
     func testAppleTVJellyfinPlaylistKeepsDetailsAndPlaysItsFirstTitle() async throws {

@@ -24,6 +24,10 @@ struct ContainerPlaybackPlan {
 }
 
 enum ContainerPlaybackPlanner {
+    static func isPlayableCollectionVideo(_ item: MediaItem) -> Bool {
+        (item.type == "Movie" || item.type == "Video") && !item.hasChildren && EpisodeQueuePlanner.hasAvailableMedia(item)
+    }
+
     static func plan(
         for container: MediaItem, entries: [MediaItem], resume: Bool,
         startingAt itemID: String? = nil, startsAtFirstEntry: Bool = false, now: Date = .now,

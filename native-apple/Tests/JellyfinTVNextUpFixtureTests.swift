@@ -106,6 +106,43 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
         XCTAssertEqual(Set([plan.first.id] + plan.upcoming.map(\.id)), expected)
     }
 
+    // The selected Movie/Video overrides an earlier resume candidate in the flattened queue.
+    @MainActor
+    func testAppleTVJellyfinCollectionSelectedVideoKeepsItsBookmarkAndQueueSuffix() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_COLLECTION_PLAYBACK_MODE"] == "selected-member" else {
+            throw XCTSkip("Run with the Jellyfin Collection selected member fixture.")
+        }
+        let viewer = try await signInToTVPlaylistFixture()
+        let catalog = CatalogModel(session: viewer)
+        let lists = try await LibraryListsClient(server: MediaServer(session: viewer)).lists(.collection)
+        let collection = try XCTUnwrap(lists.first { $0.id == "cinema-duology" })
+        let rail = try await catalog.children(of: collection)
+        let full = try await catalog.containerPlayback(for: collection, resume: false, loadedChildren: rail)
+        let queue = try XCTUnwrap(full)
+        let precedingMovie = "11111111111111111111111111111111"
+        let precedingEpisode = "22222222222222222222222222222222"
+        let video = "33333333333333333333333333333333"
+        let audio = "55555555555555555555555555555555"
+        let entries = [queue.first] + queue.upcoming
+        XCTAssertEqual(entries.map(\.id), [precedingMovie, precedingEpisode, video, audio])
+        XCTAssertEqual(entries.first { $0.id == precedingEpisode }?.userData?.positionTicks, 80_000_000)
+
+        let card = try XCTUnwrap(rail.first { $0.id == video })
+        let focused = try await catalog.containerPlayback(for: collection, resume: true, loadedChildren: rail,
+                                                          startingAtCollectionMember: card)
+        let selected = try XCTUnwrap(focused)
+        XCTAssertEqual(selected.first.id, video)
+        XCTAssertEqual(selected.resumeTicks, 110_000_000)
+        XCTAssertEqual(selected.upcoming.map(\.id), [audio])
+
+        let archive = try XCTUnwrap(lists.first { $0.id == "archive-collection" })
+        let archiveMembers = try await catalog.children(of: archive)
+        let outside = try XCTUnwrap(archiveMembers.first)
+        let rejected = try await catalog.containerPlayback(for: collection, resume: true, loadedChildren: rail,
+                                                           startingAtCollectionMember: outside)
+        XCTAssertNil(rejected)
+    }
+
     @MainActor
     private func signInToTVPlaylistFixture() async throws -> ServerSession {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_PLAYLIST_FIXTURE"],

@@ -478,7 +478,7 @@ final class CatalogModel {
 
     func containerPlayback(
         for container: MediaItem, resume: Bool, loadedChildren: [MediaItem], startsAtFirstEntry: Bool = false,
-        policy: KidsModePolicy = .init(enabled: false)
+        policy: KidsModePolicy = .init(enabled: false), startingAtCollectionMember selected: MediaItem? = nil
     ) async throws -> ContainerPlaybackPlan? {
         #if os(tvOS)
         if let server, ContainerPlaybackPlan.Kind(container, serverKind: server.session.kind) == .collection {
@@ -488,10 +488,20 @@ final class CatalogModel {
             } else {
                 try await jellyfinCollectionPlayback(container, server: server, policy: policy)
             }
+            let firstID: String?
+            if let selected {
+                guard let member = entries.first(where: { $0.id.caseInsensitiveCompare(selected.id) == .orderedSame }),
+                      member.type == selected.type, ContainerPlaybackPlanner.isPlayableCollectionVideo(member) else { return nil }
+                firstID = member.id
+            } else {
+                firstID = nil
+            }
             return ContainerPlaybackPlanner.plan(for: container, entries: entries.map(resolved), resume: resume,
-                                                 startsAtFirstEntry: startsAtFirstEntry, serverKind: server.session.kind)
+                                                 startingAt: firstID, startsAtFirstEntry: startsAtFirstEntry,
+                                                 serverKind: server.session.kind)
         }
         #endif
+        guard selected == nil else { return nil }
         let entries: [MediaItem]
         if container.type == "Series" {
             entries = try await episodes(seriesID: container.id)
