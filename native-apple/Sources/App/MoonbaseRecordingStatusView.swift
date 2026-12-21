@@ -313,12 +313,14 @@ private struct LiveTVSavedRecordingDetail: View {
     @State private var confirmedRecording: LiveTVRecordingDetails?
     @State private var loadedHero: LoadedHero?
     @State private var playbackRequest: PlaybackSelection?
-    @State private var playbackError: String?
+    @State private var favoriteRequest: Bool?
+    @State private var actionError: String?
 
     private var isCurrent: Bool { HomeLiveTV.scope(session: client.session, accounts: accounts) == scope }
     private var moonbase: MoonbaseIncompleteRecordingsClient { .init(session: client.session) }
     private var canResume: Bool { resumeEnabled && (confirmedRecording ?? recording).bookmark != nil }
     private var heroArtwork: LiveTVRecordingArtwork? { isCurrent ? (confirmedRecording ?? recording).heroArtwork : nil }
+    private var favorite: Bool? { (confirmedRecording ?? recording).item.userData?.isFavorite }
 
     var body: some View {
         let artwork = heroArtwork
@@ -344,13 +346,23 @@ private struct LiveTVSavedRecordingDetail: View {
                     playbackRequest = PlaybackSelection(resumes: canResume)
                 }
                     .accessibilityIdentifier("dvr.recording.play")
-                    .disabled(playbackRequest != nil)
+                    .disabled(playbackRequest != nil || favoriteRequest != nil)
                 if canResume {
                     Button("Restart", systemImage: "restart") {
                         playbackRequest = PlaybackSelection(resumes: false)
                     }
                     .accessibilityIdentifier("dvr.recording.restart")
-                    .disabled(playbackRequest != nil)
+                    .disabled(playbackRequest != nil || favoriteRequest != nil)
+                }
+                if let favorite {
+                    Button {
+                        guard favoriteRequest == nil, playbackRequest == nil else { return }
+                        favoriteRequest = !favorite
+                    } label: {
+                        Label(favorite ? "Remove from Favorites" : "Add to Favorites",
+                              systemImage: favorite ? "heart.fill" : "heart")
+                    }
+                    .accessibilityIdentifier("dvr.recording.favorite")
                 }
                 if let status {
                     MoonbaseRecordingStatusView(client: moonbase, snapshot: status, recordingID: recording.item.id) {
@@ -374,13 +386,19 @@ private struct LiveTVSavedRecordingDetail: View {
         .task(id: playbackRequest) {
             if let playbackRequest { await preparePlayback(playbackRequest) }
         }
-        .onDisappear { playbackRequest = nil }
+        .task(id: favoriteRequest) {
+            if let favoriteRequest { await updateFavorite(favoriteRequest) }
+        }
+        .onDisappear {
+            playbackRequest = nil
+            favoriteRequest = nil
+        }
         .alert("Recordings", isPresented: Binding(
-            get: { playbackError != nil }, set: { if !$0 { playbackError = nil } }
+            get: { actionError != nil }, set: { if !$0 { actionError = nil } }
         )) {
-            Button("OK", role: .cancel) { playbackError = nil }
+            Button("OK", role: .cancel) { actionError = nil }
         } message: {
-            Text(playbackError ?? "")
+            Text(actionError ?? "")
         }
     }
 
@@ -433,7 +451,22 @@ private struct LiveTVSavedRecordingDetail: View {
             }
         } catch {
             guard !Task.isCancelled, isCurrent, playbackRequest == request else { return }
-            playbackError = error.localizedDescription
+            actionError = error.localizedDescription
+        }
+    }
+
+    private func updateFavorite(_ enabled: Bool) async {
+        defer { if favoriteRequest == enabled { favoriteRequest = nil } }
+        guard !Task.isCancelled, isCurrent, favoriteRequest == enabled else { return }
+        do {
+            let updated = try await client.updateRecordingFavorite(id: recording.item.id, enabled: enabled) {
+                isCurrent && favoriteRequest == enabled
+            }
+            guard !Task.isCancelled, isCurrent, favoriteRequest == enabled else { return }
+            confirmedRecording = updated
+        } catch {
+            guard !Task.isCancelled, isCurrent, favoriteRequest == enabled else { return }
+            actionError = error.localizedDescription
         }
     }
 }

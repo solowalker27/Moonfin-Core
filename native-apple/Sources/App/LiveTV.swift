@@ -588,6 +588,31 @@ struct LiveTVClient {
         return recording
     }
 
+    func updateRecordingFavorite(id: String, enabled: Bool, isCurrent: () -> Bool) async throws -> LiveTVRecordingDetails {
+        guard session.kind == .jellyfin || session.kind == .emby else { throw MediaServerError.invalidURL }
+        let recording = try await recordedItem(id: id)
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
+        guard let favorite = recording.item.userData?.isFavorite else { throw MediaServerError.invalidResponse }
+        if favorite == enabled { return recording }
+
+        var request = try server.request(for: .favorite(recording.item.id, enabled: enabled))
+        guard let url = request.url, PlaybackHTTP.sameOrigin(url, session.baseURL) else {
+            throw MediaServerError.invalidURL
+        }
+        request.httpShouldHandleCookies = false
+        let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+        bytes.task.cancel()
+        guard response.url == url else { throw MediaServerError.invalidResponse }
+        guard (200..<300).contains(response.statusCode) else { throw MediaServerError.http(response.statusCode) }
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
+
+        let updated = try await recordedItem(id: id)
+        guard updated.item.userData?.isFavorite == enabled else { throw MediaServerError.invalidResponse }
+        return updated
+    }
+
     func seriesTimers() async throws -> [LiveTVItem] {
         try await items("SeriesTimers")
     }

@@ -39,9 +39,21 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
-    private func seedCarouselAccount(_ endpoint: URL, sort: LiveTVChannelSort? = nil, kind: ServerKind = .jellyfin) throws {
+    func testSeedAppleTVSavedRecordingFavoriteAccount() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_DVR_SAVED_FAVORITE"] == "YES",
+              let endpoint = environment["MOONFIN_DVR_SAVED_SHELVES_URL"].flatMap(URL.init(string:)),
+              endpoint.host == "127.0.0.1" else {
+            throw XCTSkip("Seed only the disposable Jellyfin Saved Recordings fixture.")
+        }
+        try seedCarouselAccount(endpoint, token: "synthetic-native-track-token")
+    }
+
+    @MainActor
+    private func seedCarouselAccount(_ endpoint: URL, sort: LiveTVChannelSort? = nil, kind: ServerKind = .jellyfin,
+                                     token: String = "native-dvr-fixture-token") throws {
         let server = ServerSession(baseURL: endpoint, serverName: "Native DVR Fixture", kind: kind,
-                                   userID: "viewer", userName: "Viewer", token: "native-dvr-fixture-token",
+                                   userID: "viewer", userName: "Viewer", token: token,
                                    deviceID: "fixture-carousel")
         let defaults = UserDefaults.standard
         defaults.set("useThisProfile", forKey: "startupAccountBehavior")

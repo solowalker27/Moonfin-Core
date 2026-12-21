@@ -704,6 +704,72 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
         XCTAssertTrue(final.invalidWrites.isEmpty)
     }
 
+    @MainActor
+    func testSavedRecordingDetailsChangesOnlyTheExactViewersFavorite() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_DVR_SAVED_FAVORITE"] == "YES",
+              let address = environment["MOONFIN_DVR_SAVED_SHELVES_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let provider = environment["MOONFIN_DVR_SAVED_SHELVES_PROVIDER"] else {
+            throw XCTSkip("Run with the authenticated Saved Recording Details favorites fixture.")
+        }
+        continueAfterFailure = false
+        let movieID = provider == "Emby" ? "52" : "aaaa0000000000000000000000000002"
+        let detailRoute = "/LiveTv/Recordings/" + movieID
+        let favoriteRoute = (provider == "Emby" ? "/Users/viewer/FavoriteItems/" : "/UserFavoriteItems/") + movieID
+        let app = signIn(provider: provider, address: address)
+        openLiveTV(in: app)
+        tap(app.buttons["Recordings"])
+        let movie = app.buttons["Archive Movie Recording"]
+        let detail = try await openSavedRecording(movie, id: movieID, in: app, at: url)
+        let favorite = app.buttons["dvr.recording.favorite"]
+        let add = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                                                   "dvr.recording.favorite", "Add to Favorites")).firstMatch
+        let remove = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                                                      "dvr.recording.favorite", "Remove from Favorites")).firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 5), "The exact saved recording details should offer its viewer's Favorite action.")
+
+        for phase in ["revoked", "replaced"] {
+            try await changeSavedRecordingDetail(at: url, phase: phase)
+            tap(favorite)
+            let alert = app.alerts["Recordings"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 8))
+            tap(alert.buttons["OK"])
+            XCTAssertTrue(add.exists)
+        }
+        let refused = try await savedRecordingsFixtureState(at: url)
+        XCTAssertEqual(refused.movieDetailPhases, ["valid", "revoked", "replaced"])
+        XCTAssertTrue(refused.favoriteEvents.filter { $0.method != "GET" }.isEmpty)
+        try await changeSavedRecordingDetail(at: url, phase: "valid")
+
+        tap(favorite)
+        XCTAssertTrue(remove.waitForExistence(timeout: 8))
+        tap(detail.buttons.firstMatch)
+        _ = try await openSavedRecording(movie, id: movieID, in: app, at: url)
+        XCTAssertTrue(remove.exists)
+        tap(favorite)
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        tap(detail.buttons.firstMatch)
+        _ = try await openSavedRecording(movie, id: movieID, in: app, at: url)
+        XCTAssertTrue(add.exists)
+
+        let final = try await savedRecordingsFixtureState(at: url)
+        func event(_ method: String, _ path: String, _ enabled: Bool) -> SavedRecordingsFixtureState.FavoriteEvent {
+            .init(method: method, path: path, user: "viewer", enabled: enabled)
+        }
+        XCTAssertEqual(final.favoriteEvents, [
+            event("GET", detailRoute, false),
+            event("GET", detailRoute, false), event("POST", favoriteRoute, true), event("GET", detailRoute, true),
+            event("GET", detailRoute, true),
+            event("GET", detailRoute, true), event("DELETE", favoriteRoute, false), event("GET", detailRoute, false),
+            event("GET", detailRoute, false),
+        ])
+        XCTAssertTrue(final.negotiations.isEmpty)
+        XCTAssertTrue(final.streams.isEmpty)
+        XCTAssertTrue(final.invalidReads.isEmpty)
+        XCTAssertTrue(final.invalidWrites.isEmpty)
+    }
+
     private func hasRecordingHero(in screenshot: XCUIScreenshot, color: [UInt8]) throws -> Bool {
         let image = try XCTUnwrap(screenshot.image.cgImage)
         let width = 160
@@ -904,11 +970,18 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
             let id: String
             let position: Int64?
         }
+        struct FavoriteEvent: Decodable, Equatable {
+            let method: String
+            let path: String
+            let user: String
+            let enabled: Bool
+        }
         let collections: [String]
         let details: [String]
         let movieDetailPhases: [String]
         let heroReads: [RecordingArtworkFixtureState.Read]
         let heroCompletions: [String]
+        let favoriteEvents: [FavoriteEvent]
         let incompleteReads: [[String]]
         let streams: [String]
         let negotiations: [String]

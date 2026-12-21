@@ -939,6 +939,10 @@ Run the same fixture with `--backdrop` and set `TEST_RUNNER_MOONFIN_DVR_RECORDIN
 
 Run the same fixture with `--detail-hero` and set `TEST_RUNNER_MOONFIN_DVR_SAVED_DETAIL_HERO=YES` to run `LiveTVSeriesRecordingUITests/testSavedRecordingDetailsShowsOnlyItsOwnAuthorizedBackdrop` on both providers. The exact recording detail advertises its own first Backdrop independently of its shelf. The test verifies rendered pixels, no shelf hero load, no fallback owner, refusal of denied artwork, a canceled late response after leaving details, and unchanged explicit playback and Back.
 
+Run the same fixture with `--favorite` and set `TEST_RUNNER_MOONFIN_DVR_SAVED_FAVORITE=YES` to run `LiveTVSeriesRecordingUITests/testSavedRecordingDetailsChangesOnlyTheExactViewersFavorite`. The test verifies the selected recording and signed-in viewer before each change, the server's state on reopen, and refusal to write if that exact recording has been revoked or replaced.
+
+For Apple TV with Jellyfin, seed the same fixture with `LiveTVChannelPickerTests/testSeedAppleTVSavedRecordingFavoriteAccount` and run `LiveTVChannelPickerUITests/testSiriRemoteFavoritesTheExactSavedRecording` on that simulator. Siri Remote verifies that focusing the action changes no data and that selecting it twice adds and removes the exact recording without starting playback.
+
 ## Scheduled recordings
 
 Run `python3 native-apple/Integration/run-dvr-schedule-fixture.py jellyfin` or `python3 native-apple/Integration/run-dvr-schedule-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_LIVE_DVR_SCHEDULE_URL` to the printed loopback URL and `TEST_RUNNER_MOONFIN_LIVE_DVR_SCHEDULE_PROVIDER` to `Jellyfin` or `Emby`. Run `LiveTVSeriesRecordingUITests/testScheduledRecordingsGroupsEligibleTimersAndCancelsOnlyTheConfirmedTimer` on an iPhone simulator.

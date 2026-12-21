@@ -238,6 +238,13 @@ class Fixture(CINEMA["Fixture"]):
                     item["BackdropImageTags"] = [HERO_DENIED]
             if self.server.resume and identifier == self.server.movie_id:
                 item = {**item, "UserData": {"PlaybackPositionTicks": self.server.bookmark, "Played": False}}
+            if self.server.favorite:
+                with self.server.lock:
+                    favorite = identifier in self.server.favorites
+                    self.server.state["favoriteEvents"].append({
+                        "method": "GET", "path": path, "user": "viewer", "enabled": favorite,
+                    })
+                item = {**item, "UserData": {**item.get("UserData", {}), "IsFavorite": favorite}}
             return self.data({**item, "Overview": "Exact saved synopsis for " + item["Name"],
                               "EpisodeTitle": "Fixture broadcast edition", "ChannelName": "Fixture DVR Channel",
                               "StartDate": "2026-01-08T13:00:00Z", "EndDate": "2026-01-08T13:45:00Z"})
@@ -326,6 +333,8 @@ class Fixture(CINEMA["Fixture"]):
     def do_POST(self):
         route = urlsplit(self.path)
         path = route.path
+        if self.server.favorite and (path.startswith("/UserFavoriteItems/") or "/FavoriteItems/" in path):
+            return self.change_favorite(route)
         if self.server.detail_hero and path == "/fixture/hold-saved-hero":
             self.server.hero_version = 1
             return self.reply(204)
@@ -383,8 +392,29 @@ class Fixture(CINEMA["Fixture"]):
         return super().do_POST()
 
     def do_DELETE(self):
-        self.record("invalidWrites", urlsplit(self.path).path)
+        route = urlsplit(self.path)
+        if self.server.favorite:
+            return self.change_favorite(route)
+        self.record("invalidWrites", route.path)
         return self.reply(403)
+
+    def change_favorite(self, route):
+        identifier = self.server.movie_id
+        container = "/Users/viewer/FavoriteItems/" if self.server.provider == "emby" else "/UserFavoriteItems/"
+        if (not self.authorized() or route.query or route.path != container + identifier
+                or self.server.detail_phase != "valid"):
+            self.record("invalidWrites", route.path)
+            return self.reply(403)
+        enabled = self.command == "POST"
+        with self.server.lock:
+            if enabled:
+                self.server.favorites.add(identifier)
+            else:
+                self.server.favorites.discard(identifier)
+            self.server.state["favoriteEvents"].append({
+                "method": self.command, "path": route.path, "user": "viewer", "enabled": enabled,
+            })
+        return self.data({"ItemId": identifier, "IsFavorite": enabled})
 
 
 def main():
@@ -396,6 +426,7 @@ def main():
     parser.add_argument("--artwork", action="store_true")
     parser.add_argument("--backdrop", action="store_true")
     parser.add_argument("--detail-hero", action="store_true")
+    parser.add_argument("--favorite", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-saved-recordings-") as work:
         movie = MEDIA["fixture_media"](Path(work))
@@ -408,6 +439,8 @@ def main():
             server.artwork = args.artwork or args.backdrop
             server.backdrop = args.backdrop
             server.detail_hero = args.detail_hero
+            server.favorite = args.favorite
+            server.favorites = set()
             server.hero_version = 0
             server.release_hero = Event()
             server.phase = "valid"
@@ -451,6 +484,7 @@ def main():
                 "artworkReads", "artworkRedirectHits",
                 "movieDetailPhases",
                 "heroReads", "heroCompletions",
+                "favoriteEvents",
             )}
             print(f"http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()

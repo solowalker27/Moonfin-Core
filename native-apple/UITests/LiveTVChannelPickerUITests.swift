@@ -3413,6 +3413,64 @@ final class LiveTVChannelPickerUITests: XCTestCase {
 #elseif os(tvOS)
 @MainActor
 final class LiveTVChannelPickerUITests: XCTestCase {
+    func testSiriRemoteFavoritesTheExactSavedRecording() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_DVR_SAVED_FAVORITE"] == "YES",
+              let url = environment["MOONFIN_DVR_SAVED_SHELVES_URL"].flatMap(URL.init(string:)),
+              url.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the seeded Jellyfin Saved Recordings fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openLiveTVLibrary(in: app, with: remote)
+
+        let recordings = app.cells["Recordings"].firstMatch
+        XCTAssertTrue(recordings.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<6 where !hasFocus(recordings) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(recordings), app.debugDescription)
+        remote.press(.select)
+
+        let movie = app.buttons["Archive Movie Recording"].firstMatch
+        XCTAssertTrue(movie.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<8 where !hasFocus(movie) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(movie), app.debugDescription)
+        remote.press(.select)
+
+        let favorite = element("dvr.recording.favorite", in: app)
+        XCTAssertTrue(favorite.waitForExistence(timeout: 10), "The selected recording should expose a Favorite action to Siri Remote.")
+        func favoriteHasFocus() -> Bool {
+            hasFocus(favorite) || hasFocus(app.cells[favorite.label].firstMatch)
+        }
+        for _ in 0..<5 where !favoriteHasFocus() { remote.press(.down) }
+        XCTAssertTrue(favoriteHasFocus(), app.debugDescription)
+        XCTAssertEqual(favorite.label, "Add to Favorites")
+        let (unselected, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/saved-state"))
+        let before = try XCTUnwrap(JSONSerialization.jsonObject(with: unselected) as? [String: Any])
+        XCTAssertEqual((before["favoriteEvents"] as? [[String: Any]])?.compactMap { $0["method"] as? String }, ["GET"])
+
+        remote.press(.select)
+        XCTAssertTrue(favorite.wait(for: \.label, toEqual: "Remove from Favorites", timeout: 8), app.debugDescription)
+        for _ in 0..<5 where !favoriteHasFocus() { remote.press(.down) }
+        XCTAssertTrue(favoriteHasFocus(), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(favorite.wait(for: \.label, toEqual: "Add to Favorites", timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(movie.waitForExistence(timeout: 8), app.debugDescription)
+
+        let (selected, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/saved-state"))
+        let final = try XCTUnwrap(JSONSerialization.jsonObject(with: selected) as? [String: Any])
+        let events = try XCTUnwrap(final["favoriteEvents"] as? [[String: Any]])
+        XCTAssertEqual(events.compactMap { $0["method"] as? String }, ["GET", "GET", "POST", "GET", "GET", "DELETE", "GET"])
+        let changes = events.filter { ($0["method"] as? String) != "GET" }
+        XCTAssertEqual(changes.compactMap { $0["path"] as? String },
+                       Array(repeating: "/UserFavoriteItems/aaaa0000000000000000000000000002", count: 2))
+        XCTAssertEqual(changes.compactMap { $0["user"] as? String }, ["viewer", "viewer"])
+        XCTAssertEqual(final["negotiations"] as? [String], [])
+        XCTAssertEqual(final["invalidWrites"] as? [String], [])
+    }
+
     func testSiriRemoteBrowsesChannelsWithoutTuningThenConfirmsTheSwitch() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_TV_CAROUSEL_URL"],
               let url = URL(string: address), url.host == "127.0.0.1" else {
