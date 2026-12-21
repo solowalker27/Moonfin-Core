@@ -843,11 +843,15 @@ struct LiveTVGuideView: View {
     }
 
     #if os(tvOS)
+    private var canOpenRecordings: Bool {
+        client.session.kind == .jellyfin && (currentChannelID != nil || playRecording != nil)
+            && filteredChannelAuthorization?() == true
+    }
+
     private var openRecordings: (() -> Void)? {
-        guard currentChannelID == nil, client.session.kind == .jellyfin, playRecording != nil,
-              let authorized = authorizesFilteredChannelWatch, authorized() else { return nil }
+        guard canOpenRecordings else { return nil }
         return {
-            guard authorized() else { return }
+            guard canOpenRecordings else { return }
             showsGuideRecordings = true
         }
     }
@@ -1047,7 +1051,7 @@ struct LiveTVGuideView: View {
         }
         #if os(tvOS)
         .navigationDestination(isPresented: $showsGuideRecordings) {
-            if let playRecording, authorizesFilteredChannelWatch?() == true {
+            if canOpenRecordings {
                 LiveTVSavedRecordingsView(client: client, play: playRecording)
             }
         }
@@ -1184,9 +1188,10 @@ struct LiveTVGuideView: View {
     @ViewBuilder
     private func tvGuideWindowControls(authorized: @escaping () -> Bool) -> some View {
         let rail = tvFilterRail(authorized: authorized).padding(.leading)
+        let recordingsIdentifier = currentChannelID == nil ? "liveGuide.standalone.recordings" : "liveGuide.player.recordings"
         let windowControls = PickerRow(window: $window, openCalendar: openCalendar, calendarFocus: $calendarFocused,
-                                       recordings: openRecordings.map { ($0, $recordingsFocused) })
-        if tvGuideFilterOptions.count > 2 {
+                                       recordings: openRecordings.map { ($0, $recordingsFocused, recordingsIdentifier) })
+        if tvGuideFilterOptions.count > 2 || canOpenRecordings {
             let singleLineRail = rail.fixedSize(horizontal: true, vertical: false)
             VStack(alignment: .leading, spacing: 0) {
                 ViewThatFits(in: .horizontal) {
@@ -1910,7 +1915,7 @@ private struct PickerRow: View {
     var resetCurrentWindowScroll: (() -> Void)? = nil
     #if os(tvOS)
     var calendarFocus: FocusState<Bool>.Binding? = nil
-    var recordings: (open: () -> Void, focus: FocusState<Bool>.Binding)? = nil
+    var recordings: (open: () -> Void, focus: FocusState<Bool>.Binding, identifier: String)? = nil
     #endif
 
     var body: some View {
@@ -1937,9 +1942,12 @@ private struct PickerRow: View {
                 .labelStyle(.iconOnly)
             #if os(tvOS)
             if let recordings {
-                Button("Recordings", systemImage: "record.circle", action: recordings.open)
-                    .accessibilityIdentifier("liveGuide.standalone.recordings")
-                    .focused(recordings.focus)
+                Button(action: recordings.open) {
+                    Label("Recordings", systemImage: "record.circle")
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .accessibilityIdentifier(recordings.identifier)
+                .focused(recordings.focus)
             }
             #endif
         }

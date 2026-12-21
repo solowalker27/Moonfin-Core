@@ -64,6 +64,7 @@ THUMB_ARTWORK_OWNERS = {
     "denied-thumb": 7306,
 }
 ARTWORK_OWNERS = SERIES_ARTWORK_OWNERS | PARENT_ARTWORK_OWNERS | THUMB_ARTWORK_OWNERS
+GUIDE_RECORDING = {"Id": "f00d0000000000000000000000000001", "Name": "Guide Archive Recording"}
 
 
 class Fixture(DVR["Fixture"]):
@@ -306,7 +307,7 @@ class Fixture(DVR["Fixture"]):
             shared = {"UserId": ["viewer"], "Fields": ["Overview"], "EnableImages": ["true"]}
             if query == dict(shared, Limit=["40"]):
                 shelf = "recent"
-                rows = [{"Id": "f00d0000000000000000000000000001", "Name": "Guide Archive Recording"}]
+                rows = [GUIDE_RECORDING]
             else:
                 shelf = next((name for name, flag in (
                     ("movies", "IsMovie"), ("series", "IsSeries"), ("sports", "IsSports"), ("kids", "IsKids"),
@@ -317,6 +318,13 @@ class Fixture(DVR["Fixture"]):
             with self.server.lock:
                 self.server.state["recordingReads"].append(shelf)
             return self.reply(200, {"Items": rows})
+        if self.server.guide_recordings and route.path == f"/LiveTv/Recordings/{GUIDE_RECORDING['Id']}":
+            if not self.authenticated() or "Authorization" not in self.headers or query != {"UserId": ["viewer"]}:
+                return self.reject()
+            with self.server.lock:
+                self.server.state["recordingReads"].append("details")
+            return self.reply(200, dict(GUIDE_RECORDING, Overview="The confirmed guide archive programme.",
+                                       Status="Completed", UserData={"IsFavorite": False}))
         if self.server.standalone_guide_artwork:
             if route.path == "/fixture/program-artwork-redirect-target":
                 with self.server.lock:

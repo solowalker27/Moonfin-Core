@@ -5225,6 +5225,132 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         add(updatedGuide)
     }
 
+    func testSiriRemoteInPlayerGuideBrowsesRecordingsWithoutChangingTheLiveTuner() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_TV_PLAYER_RECORDINGS"] == "1" else {
+            throw XCTSkip("Run with the authenticated Apple TV in-player Guide recordings fixture.")
+        }
+        let url = try seededGuideFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openAlpha(in: app, with: remote)
+        openProgramGuide(in: app, with: remote)
+
+        let expectedTuner = ["prepare:alpha", "start:alpha"]
+        let preview = app.buttons["playback.guide.preview"]
+        let grid = app.scrollViews["liveGuide.schedule"]
+        let alpha = grid.buttons["liveGuide.channel.alpha"]
+        let beta = grid.buttons["liveGuide.channel.beta"]
+        let favorites = app.buttons["liveGuide.tvFilter.favorites"]
+        let all = app.buttons["liveGuide.tvFilter.all"]
+        let later = app.buttons["Later"]
+        let shortcut = app.buttons["liveGuide.player.recordings"]
+        XCTAssertTrue(beta.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(alpha.isSelected)
+        try await assertMovingPreview(preview, in: app, name: "Live Alpha before browsing Recordings")
+        let playing = try await state(url)
+        XCTAssertEqual(playing.lifecycle, expectedTuner)
+        XCTAssertGreaterThan(playing.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(playing.recordingReads, [])
+        XCTAssertTrue(shortcut.waitForExistence(timeout: 4),
+                      "The in-player Apple TV Guide should offer the existing Recordings list while Alpha plays.")
+
+        focusGuideFilters(all: all, favorites: favorites, in: app, with: remote)
+        if !hasFocus(favorites) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(favorites), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(favorites.wait(for: \.isSelected, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(beta.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertLessThan(favorites.frame.midY, later.frame.midY,
+                          "The fitted player Guide needs a separate window row for complete button labels.")
+        remote.press(.down)
+        for _ in 0..<6 where !hasFocus(later) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(later), app.debugDescription)
+        remote.press(.right)
+        XCTAssertTrue(shortcut.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let focused = try await state(url)
+        let window = try XCTUnwrap(focused.guideWindows?.last)
+        let windowStart = try XCTUnwrap(ISO8601DateFormatter().date(from: window.start))
+        let time = grid.staticTexts[windowStart.formatted(.dateTime.hour().minute())].firstMatch
+        XCTAssertTrue(time.exists, app.debugDescription)
+        XCTAssertEqual(focused.lifecycle, expectedTuner)
+        XCTAssertEqual(focused.recordingReads, [])
+        XCTAssertEqual(focused.recordingWrites, 0)
+
+        remote.press(.select)
+        let recordingsTitle = app.navigationBars["Recordings"]
+        let archive = app.buttons["Guide Archive Recording"].firstMatch
+        XCTAssertTrue(recordingsTitle.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(archive.waitForExistence(timeout: 8), app.debugDescription)
+        let listed = try await state(url)
+        let reads = try XCTUnwrap(listed.recordingReads)
+        XCTAssertEqual(reads.count, 5)
+        XCTAssertEqual(Set(reads), ["recent", "movies", "series", "sports", "kids"])
+        XCTAssertEqual(listed.lifecycle, expectedTuner)
+        let mediaAtOpen = listed.media["alpha"] ?? 0
+        var inRecordings = listed
+        for _ in 0..<40 where (inRecordings.media["alpha"] ?? 0) <= mediaAtOpen {
+            try await Task.sleep(for: .milliseconds(200))
+            inRecordings = try await state(url)
+        }
+        XCTAssertGreaterThan(inRecordings.media["alpha"] ?? 0, mediaAtOpen,
+                             "Alpha must continue requesting live media while Recordings is open.")
+        XCTAssertEqual(inRecordings.lifecycle, expectedTuner)
+        let recordingsScreenshot = XCTAttachment(screenshot: app.screenshot())
+        recordingsScreenshot.name = "Recordings while the original live tuner continues"
+        recordingsScreenshot.lifetime = .keepAlways
+        add(recordingsScreenshot)
+
+        for _ in 0..<4 where !hasFocus(archive) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(archive), app.debugDescription)
+        let focusedArchive = try await state(url)
+        XCTAssertEqual(focusedArchive.recordingReads, reads)
+        remote.press(.select)
+        let detailTitle = app.navigationBars["Guide Archive Recording"]
+        XCTAssertTrue(detailTitle.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["The confirmed guide archive programme."].exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["dvr.recording.play"].exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["dvr.recording.favorite"].exists, app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(recordingsTitle.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(detailTitle.exists, app.debugDescription)
+
+        remote.press(.menu)
+        XCTAssertTrue(grid.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(recordingsTitle.exists, app.debugDescription)
+        XCTAssertTrue(shortcut.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(alpha.isSelected)
+        XCTAssertTrue(favorites.isSelected)
+        XCTAssertFalse(beta.exists)
+        XCTAssertTrue(time.exists)
+        let guideFrame = app.screenshot()
+        try assertRenderedGuideCaption("Recordings", in: shortcut.frame, screenshot: guideFrame, appFrame: app.frame)
+        try assertRenderedGuideCaption("Now", in: app.buttons["Now"].frame, screenshot: guideFrame, appFrame: app.frame)
+        let dateText = windowStart.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+        let date = app.staticTexts[dateText].firstMatch
+        XCTAssertTrue(date.exists, app.debugDescription)
+        try assertRenderedGuideCaption(dateText, in: date.frame, screenshot: guideFrame, appFrame: app.frame)
+        let guideScreenshot = XCTAttachment(screenshot: guideFrame)
+        guideScreenshot.name = "Back restores Recordings focus and the original live Guide"
+        guideScreenshot.lifetime = .keepAlways
+        add(guideScreenshot)
+        try await assertMovingPreview(preview, in: app, name: "Same live Alpha after Back from Recordings")
+        let returned = try await state(url)
+        XCTAssertEqual(returned.guideWindows, focused.guideWindows)
+        XCTAssertEqual(returned.recordingReads, reads + ["details"])
+        XCTAssertEqual(returned.lifecycle, expectedTuner)
+        XCTAssertEqual(returned.media["beta"], 0)
+        XCTAssertTrue(returned.favoriteChanges.isEmpty)
+        XCTAssertEqual(returned.recordingWrites, 0)
+        XCTAssertEqual(returned.invalidRequests, 0)
+
+        remote.press(.menu)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+        let fullscreen = try await state(url)
+        XCTAssertEqual(fullscreen.lifecycle, expectedTuner)
+    }
+
     func testSiriRemoteStandaloneGuideRecordingsReturnsToTheSameWindowAndFocus() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_TV_RECORDINGS"] == "1" else {
             throw XCTSkip("Run with the authenticated Apple TV Guide recordings fixture.")

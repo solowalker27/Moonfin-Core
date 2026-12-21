@@ -49,7 +49,7 @@ struct LiveTVSavedRecordingsView: View {
 
     let client: LiveTVClient
     var showsAllRecordings = false
-    let play: (_ item: LiveTVItem, _ resumeTicks: Int64) -> Void
+    let play: ((_ item: LiveTVItem, _ resumeTicks: Int64) -> Void)?
 
     @Environment(Accounts.self) private var accounts
     @State private var collection: Collection?
@@ -253,7 +253,7 @@ struct LiveTVSavedRecordingsView: View {
     }
 
     private func loadIncomplete() async {
-        guard let collection, scope == collection.scope else { return }
+        guard play != nil, let collection, scope == collection.scope else { return }
         let revision = statusRevision
         let confirmed = try? await moonbase.load(recordingIDs: collection.recordingIDs)
         guard !Task.isCancelled, scope == collection.scope, statusRevision == revision else { return }
@@ -316,7 +316,7 @@ private struct LiveTVSavedRecordingDetail: View {
     let client: LiveTVClient
     let scope: HomeLiveTV.Scope
     let recording: LiveTVRecordingDetails
-    let play: (_ item: LiveTVItem, _ resumeTicks: Int64) -> Void
+    let play: ((_ item: LiveTVItem, _ resumeTicks: Int64) -> Void)?
     let onStatusDismissed: () -> Void
 
     @Environment(Accounts.self) private var accounts
@@ -359,35 +359,37 @@ private struct LiveTVSavedRecordingDetail: View {
                         #endif
                         .accessibilityHidden(true)
                 }
-                Button(canResume ? "Resume" : "Play", systemImage: "play.fill") {
-                    playbackRequest = PlaybackSelection(resumes: canResume)
-                }
+                if play != nil {
+                    Button(canResume ? "Resume" : "Play", systemImage: "play.fill") {
+                        playbackRequest = PlaybackSelection(resumes: canResume)
+                    }
                     .accessibilityIdentifier("dvr.recording.play")
                     #if os(tvOS)
                     .focused($primaryPlaybackFocused)
                     #endif
                     .disabled(playbackRequest != nil || favoriteRequest != nil)
-                if canResume {
-                    Button("Restart", systemImage: "restart") {
-                        playbackRequest = PlaybackSelection(resumes: false)
+                    if canResume {
+                        Button("Restart", systemImage: "restart") {
+                            playbackRequest = PlaybackSelection(resumes: false)
+                        }
+                        .accessibilityIdentifier("dvr.recording.restart")
+                        .disabled(playbackRequest != nil || favoriteRequest != nil)
                     }
-                    .accessibilityIdentifier("dvr.recording.restart")
-                    .disabled(playbackRequest != nil || favoriteRequest != nil)
-                }
-                if let favorite {
-                    Button {
-                        guard favoriteRequest == nil, playbackRequest == nil else { return }
-                        favoriteRequest = !favorite
-                    } label: {
-                        Label(favorite ? "Remove from Favorites" : "Add to Favorites",
-                              systemImage: favorite ? "heart.fill" : "heart")
+                    if let favorite {
+                        Button {
+                            guard favoriteRequest == nil, playbackRequest == nil else { return }
+                            favoriteRequest = !favorite
+                        } label: {
+                            Label(favorite ? "Remove from Favorites" : "Add to Favorites",
+                                  systemImage: favorite ? "heart.fill" : "heart")
+                        }
+                        .accessibilityIdentifier("dvr.recording.favorite")
                     }
-                    .accessibilityIdentifier("dvr.recording.favorite")
-                }
-                if let status {
-                    MoonbaseRecordingStatusView(client: moonbase, snapshot: status, recordingID: recording.item.id) {
-                        self.status?.remove(recording.item.id)
-                        onStatusDismissed()
+                    if let status {
+                        MoonbaseRecordingStatusView(client: moonbase, snapshot: status, recordingID: recording.item.id) {
+                            self.status?.remove(recording.item.id)
+                            onStatusDismissed()
+                        }
                     }
                 }
                 metadata
@@ -398,7 +400,7 @@ private struct LiveTVSavedRecordingDetail: View {
             await loadHero(artwork)
         }
         .task {
-            guard isCurrent else { return }
+            guard play != nil, isCurrent else { return }
             let confirmed = try? await moonbase.load(recordingIDs: [recording.item.id])
             guard !Task.isCancelled, isCurrent else { return }
             status = confirmed
@@ -470,7 +472,7 @@ private struct LiveTVSavedRecordingDetail: View {
 
     private func preparePlayback(_ request: PlaybackSelection) async {
         defer { if playbackRequest == request { playbackRequest = nil } }
-        guard !Task.isCancelled, isCurrent, playbackRequest == request else { return }
+        guard !Task.isCancelled, let play, isCurrent, playbackRequest == request else { return }
         do {
             let authorized = try await client.recordedItem(id: recording.item.id)
             guard !Task.isCancelled, isCurrent, playbackRequest == request else { return }
@@ -497,7 +499,7 @@ private struct LiveTVSavedRecordingDetail: View {
 
     private func updateFavorite(_ enabled: Bool) async {
         defer { if favoriteRequest == enabled { favoriteRequest = nil } }
-        guard !Task.isCancelled, isCurrent, favoriteRequest == enabled else { return }
+        guard !Task.isCancelled, play != nil, isCurrent, favoriteRequest == enabled else { return }
         do {
             let updated = try await client.updateRecordingFavorite(id: recording.item.id, enabled: enabled) {
                 isCurrent && favoriteRequest == enabled
