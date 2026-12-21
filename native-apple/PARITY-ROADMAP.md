@@ -12,9 +12,9 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV foreground Lyrics | Translating the pinned active-track Lyrics route | Verify authorized lyrics for the current source, Back and uninterrupted playback. |
-| Jellyfin iPhone Home and Calendar navigation | Auditing the pinned Home See All and ordinary Calendar path | Verify exact day and authorized title, one-level Back and retained Home state. |
-| Jellyfin Apple TV Series Details | Auditing the pinned season and episode route | Verify exact authorized episode selection and focus after one Back. |
+| Jellyfin Apple TV inline audiobook transport | Rechecking the failed existing SwiftUI controls | Verify exact same-session activation and chapter steps or document the remaining platform boundary. |
+| Jellyfin iPhone Home Calendar See All visibility | Translating the pinned setting and terminal shelf card | Verify profile scope, placement and the existing Month route. |
+| Jellyfin Apple TV focused episode Play | Translating the pinned episode card command | Verify Play/Pause on the exact authorized card while Select retains ordinary Details. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -145,6 +145,10 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin iPhone Edit Playlist occurrence handling, `a3cf5e272`. Signed stock tests blocked duplicate or changed entry IDs, preserved cancellation, and verified one exact readback-confirmed DELETE. Twenty-one hosted checks and signed Apple TV build passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Cast and Crew, `cc5a6ee0e`. Signed access to the director beyond thirty actors, exact profile, Back, same-name Cast, Search Person and linked-title checks passed. Dedicated resources were retired.
+
+- Jellyfin Apple TV Music Lyrics, `ab3a0fb73`. Signed stock exact track lookups, timed words, same-session progress, Back focus and Pause and Play passed. Six signed cases included ordinary artwork and audiobook Chapters. Dedicated resources were retired.
+
+- Jellyfin iPhone Home Calendar See All, `0e3e01278`. Three signed UI tests verified Month and today, exact release, original Home on Back and preserved ordinary Countdown. Thirteen hosted checks and signed Apple TV build passed. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
