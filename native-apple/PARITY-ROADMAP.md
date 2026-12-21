@@ -13,7 +13,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV audiobook saved-place seek | Auditing native inline Pause and the saved-place route | Verify live same-session activation before changing the user path. |
-| Jellyfin iPhone offline text subtitle repair | Auditing pinned repair and native exact-source persistence | Verify an authorized missing sidecar can be restored and used offline. |
+| Jellyfin iPhone download recovery | Auditing pinned interruption and completion notices | Verify an exact durable transfer or batch recovers without losing or duplicating completion. |
 | Jellyfin Apple TV automatic mixed-media Box Set continuation | Translating natural-end Stop ordering | Verify the following authorized Video remains unopened if the Audio Stop is refused. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -193,6 +193,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV Box Set Audio-to-Video, `3c4f8269a`. Ten signed cases verified exact held/refused Stop, same-source recovery, both mixed directions, Music and Playlist. Dedicated resources were retired.
 
 - Jellyfin Apple TV direct Add Note, `7adcd887a`. Signed stock verified typed cancel and playback restore, explicit save while paused, exact source position, fresh-process viewer/book isolation and existing Bookmark. Dedicated resources were retired.
+
+- Jellyfin iPhone offline embedded text repair, `e236dc82e`. Signed stock selected Mobile alternate, playable recovered cue, retained external sidecar, reopen retry, Original alternate and thirteen hosted checks passed. Apple TV signed build passed. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
