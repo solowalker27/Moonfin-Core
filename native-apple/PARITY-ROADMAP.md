@@ -13,7 +13,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV terminal audiobook Next | Translating the pinned final-chapter behavior | Verify explicit handoff after accepted Stop and preserve refusal behavior. |
-| Jellyfin iPhone Home Calendar See All visibility | Translating the pinned setting and terminal shelf card | Verify profile scope, placement and the existing Month route. |
+| Jellyfin iPhone ordinary Calendar preferences | Auditing the pinned layout and Settings tests | Verify an exact scoped viewer preference without changing Home See All or Countdown. |
 | Jellyfin Apple TV collection navigation | Auditing pinned Box Set Details and membership | Verify exact collection member, authorized scope and one-level Back. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -153,6 +153,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV inline audiobook steps, `ec6b8727b`. Signed stock Next and both Previous behaviors verified exact same-session ticks with the Chapters and natural continuation regressions. Six checks passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV focused episode Play, `5fb7dd29b`. Eight signed checks verified exact saved resume, focus back to the card, Select continuing to open Details, and existing Series, Episodes, Timeline and Next Up. Dedicated resources were retired.
+
+- Jellyfin iPhone Calendar terminal card and visibility, `03ed2fb9c`. Signed split and merged placement, independent toggle, Month, empty shelf and Countdown passed along with seventeen hosted checks and a signed Apple TV build. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
