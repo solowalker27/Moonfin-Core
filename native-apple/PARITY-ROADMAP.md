@@ -12,9 +12,9 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV remembered usernames | Auditing exact server-scoped saved users | Verify native recall scoped to the chosen server or proxy, editable credentials and normal sign-in. |
-| Jellyfin iPhone Home activity playback actions | Auditing Flutter card Play and Resume | Verify the exact episode or bookmark, close to Details and Back to Home. |
-| Jellyfin Apple TV Guide Recordings shortcut | Translating the pinned window-bar action | Verify the standard Recordings route, exact return focus and unchanged Guide filter and window. |
+| Jellyfin Apple TV Quick Connect | Auditing the ordinary device approval flow | Verify correct server, cancel and Back, retry behavior and explicit approval. |
+| Jellyfin iPhone library browsing | Auditing the pinned search, sort and filter tests | Isolate one distinct signed everyday gap while preserving the exact Jellyfin library and viewer. |
+| Jellyfin Apple TV in-player Guide Recordings | Translating the Flutter dedicated DVR key into a native action | Verify authorized browse, continuous live playback and return to the same Guide focus. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -95,6 +95,12 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV Guide date jump, `c2276c36f`. Nine signed TV and four signed iPhone cases verified staged date, Back without a read, one Favorites window read on Done, restored Calendar focus and no tuner. Dedicated resources were retired.
 
 - Jellyfin Apple TV recent-server recall, `770f17964`. Signed recall, edit, one explicit exact-origin sign-in and Back to the originating Settings row passed. Dedicated resources were retired.
+
+- Jellyfin Apple TV Guide Recordings shortcut, `703f7de1e`. Eight signed cases verified standard authorized browsing, one Back preserving Guide state, Calendar and active stock DVR playback. Dedicated resources were retired.
+
+- Jellyfin Apple TV remembered usernames, `39ad3bbac`. Signed exact-proxy recall, editable name, explicit single Sign In and originating Settings focus passed. Recent-server regression passed. Dedicated resources were retired.
+
+- Jellyfin iPhone Home card playback, `fe061d56d`. Signed stock exact bookmark, next episode queue, normal Details, Close and Home Back passed alongside twenty-four focused iPhone cases and the signed Apple TV build. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
