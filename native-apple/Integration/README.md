@@ -635,6 +635,8 @@ Run `python3 native-apple/Integration/run-calendar-countdown-fixture.py` and set
 
 Pass `--home-see-all` and set `TEST_RUNNER_MOONFIN_CALENDAR_HOME_CARDS_FIXTURE_URL` for `HomeReleaseCalendarUITests/testSeeAllEndsTheUpcomingShelvesAndCanBeHiddenWithoutHidingReleases`. The authenticated fixture adds an upcoming movie alongside its TV episodes. The signed iPhone case checks the terminal See All card for separate and merged shelves and toggles it off and on while keeping the exact release cards.
 
+Pass `--library-filter` to `native-apple/Integration/run-calendar-preferences-fixture.py` and set `TEST_RUNNER_MOONFIN_CALENDAR_LIBRARY_FILTER_URL` for `ReleaseCalendarPreferencesUITests/testSignedCalendarLibraryPreferenceFiltersAllLayoutsAndSurvivesReopening`. The fixture checks the signed viewer’s eligible library choices, including a hidden movie library returned by the authorized Views request. The signed iPhone case verifies the exact selection in Agenda, Month Grid and Countdown, reopening Calendar and clearing the filter through All Libraries.
+
 ## Administrator Media Overview fixture
 
 Run `python3 native-apple/Integration/run-admin-media-summary-fixture.py` and set `TEST_RUNNER_MOONFIN_ADMIN_MEDIA_SUMMARY_FIXTURE_URL` to the printed URL. The signed iPhone cases check a real zero, one missing count, a partial fallback failure, and a held response after switching to a regular viewer. Start a fresh fixture for each case to keep the recorded reads independent.

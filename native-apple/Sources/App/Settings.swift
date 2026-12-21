@@ -955,7 +955,8 @@ struct MoonfinSettingsView: View {
         if let context = calendarContext, let calendarEntitlement, calendarEntitlement.context == context {
             ReleaseCalendarSettingsView(accountID: context.session.accountID,
                                         seerrClient: SeerrClient(server: MediaServer(session: context.session), companion: context.companion),
-                                        supportsReminders: calendarEntitlement.supportsReminders)
+                                        supportsReminders: calendarEntitlement.supportsReminders,
+                                        calendarLibrarySession: context.session)
         }
     }
 

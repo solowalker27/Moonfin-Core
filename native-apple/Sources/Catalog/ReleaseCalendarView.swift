@@ -32,6 +32,10 @@ struct ReleaseCalendarView: View {
         ReleaseCalendarPreferences(data: preferenceData).options(accountID: accountID)
     }
     private var calendar: Calendar { preferences.weekStart.calendar(basedOn: userCalendar) }
+    private var usesSavedLibraryFilter: Bool { ReleaseCalendarLibrarySelection.supports(client.server.session.kind) }
+    private var calendarLibraries: [MediaItem] {
+        usesSavedLibraryFilter ? ReleaseCalendarLibrarySelection.eligible(libraries) : libraries
+    }
 
     private var window: ReleaseCalendarWindow { ReleaseCalendarWindow(monthContaining: month, calendar: calendar) }
     private var display: ReleaseCalendarDisplay { opensFullMonth ? (localDisplay ?? .month) : savedDisplay }
@@ -49,6 +53,7 @@ struct ReleaseCalendarView: View {
         current.scope = scope
         current.spoilerSafe = spoilerSafe
         current.showSpecials = preferences.showsSpecials
+        if usesSavedLibraryFilter { current.libraryIDs = preferences.libraryIDs }
         let movieFormats = HomeLayout(data: layoutData).releaseCalendar(accountID: accountID).releases
         current.releases = preferences.visibleReleases(movieReleases: movieFormats)
         return current
@@ -124,12 +129,17 @@ struct ReleaseCalendarView: View {
                 Toggle("Include Unmonitored", isOn: $includeUnmonitored)
                 Menu("Release Types") { ReleaseCalendarSourceSettings(accountID: accountID) }
                 Button("Calendar Settings", systemImage: "gearshape") { showsSettings = true }
-                if !libraries.isEmpty {
+                if !calendarLibraries.isEmpty || (usesSavedLibraryFilter && !preferences.libraryIDs.isEmpty) {
                     Menu("Libraries") {
-                        ForEach(libraries) { library in
-                            Toggle(library.name, isOn: binding(library.id, through: $filter.libraryIDs))
+                        if usesSavedLibraryFilter {
+                            ReleaseCalendarLibrarySelection(accountID: accountID, libraries: calendarLibraries)
+                        } else {
+                            ForEach(calendarLibraries) { library in
+                                Toggle(library.name, isOn: binding(library.id, through: $filter.libraryIDs))
+                            }
                         }
                     }
+                    .accessibilityIdentifier("calendar.options.libraries")
                 }
             }
             .accessibilityIdentifier("calendar.options")
@@ -137,7 +147,8 @@ struct ReleaseCalendarView: View {
         .sheet(isPresented: $showsSettings) {
             NavigationStack {
                 ReleaseCalendarSettingsView(accountID: accountID, seerrClient: client.seerrClient,
-                                            supportsReminders: availability.supportsReminders)
+                                            supportsReminders: availability.supportsReminders,
+                                            calendarLibrarySession: client.server.session)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("Done") { showsSettings = false }

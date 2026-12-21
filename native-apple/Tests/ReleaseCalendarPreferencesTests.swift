@@ -29,6 +29,31 @@ final class ReleaseCalendarPreferencesTests: XCTestCase {
         XCTAssertEqual(ReleaseCalendarPreferences(data: Data("broken".utf8)).options(accountID: owner), defaults)
     }
 
+    // test/ui/screens/settings/calendar_settings_screen_test.dart
+    func testLibrarySelectionPreservesLegacySettingsAndUsesTheExactProfile() {
+        let owner = "jellyfin|https://first.example.test|12"
+        let guest = "jellyfin|https://first.example.test|13"
+        let otherServer = "jellyfin|https://second.example.test|12"
+        let legacy = Data("""
+        {"\(owner)": {"weekStart": "monday", "showsMovies": false}}
+        """.utf8)
+        var preferences = ReleaseCalendarPreferences(data: legacy)
+        var selected = preferences.options(accountID: owner)
+        XCTAssertTrue(selected.libraryIDs.isEmpty)
+        XCTAssertEqual(selected.weekStart, .monday)
+        XCTAssertFalse(selected.showsMovies)
+        selected.libraryIDs = ["library-with-Exact-ID"]
+        preferences.save(selected, accountID: owner)
+
+        var restored = ReleaseCalendarPreferences(data: preferences.data)
+        XCTAssertEqual(restored.options(accountID: owner), selected)
+        XCTAssertTrue(restored.options(accountID: guest).libraryIDs.isEmpty)
+        XCTAssertTrue(restored.options(accountID: otherServer).libraryIDs.isEmpty)
+        selected.libraryIDs.removeAll()
+        restored.save(selected, accountID: owner)
+        XCTAssertEqual(ReleaseCalendarPreferences(data: restored.data).options(accountID: owner), selected)
+    }
+
     func testNavigationNeedsEntitlementKidsModeAccessAndTheProfilePreference() {
         var options = ReleaseCalendarPreferences.Options()
         XCTAssertTrue(options.allowsNavigation(available: true, allowed: true))

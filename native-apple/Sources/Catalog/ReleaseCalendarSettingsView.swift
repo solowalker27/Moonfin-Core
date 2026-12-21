@@ -4,10 +4,18 @@ struct ReleaseCalendarSettingsView: View {
     let accountID: String
     var seerrClient: SeerrClient? = nil
     var supportsReminders = false
+    var calendarLibrarySession: ServerSession?
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @State private var allowsSeerrRequests = false
+    @State private var loadedLibraries: (owner: ServerSession, choices: [MediaItem])?
     @AppStorage("calendarDisplay") private var display = ReleaseCalendarDisplay.agenda
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var preferenceData = Data()
+
+    private var libraryScope: ServerSession? {
+        guard let calendarLibrarySession, calendarLibrarySession.accountID == accountID,
+              ReleaseCalendarLibrarySelection.supports(calendarLibrarySession.kind) else { return nil }
+        return calendarLibrarySession
+    }
 
     var body: some View {
         Form {
@@ -39,6 +47,24 @@ struct ReleaseCalendarSettingsView: View {
                 ReleaseCalendarSourceSettings(accountID: accountID)
                 Toggle("Include Specials", isOn: preference(\.showsSpecials))
             }
+            if let loadedLibraries, loadedLibraries.owner == libraryScope, !loadedLibraries.choices.isEmpty {
+                Section {
+                    NavigationLink {
+                        Form {
+                            ReleaseCalendarLibrarySelection(accountID: accountID, libraries: loadedLibraries.choices)
+                        }
+                        .navigationTitle("Libraries")
+                    } label: {
+                        let count = preference(\.libraryIDs).wrappedValue.count
+                        LabeledContent {
+                            if count == 0 { Text("All Libraries") } else { Text("\(count) selected") }
+                        } label: {
+                            Text("Libraries")
+                        }
+                    }
+                    .accessibilityIdentifier("calendar.preferences.libraries")
+                }
+            }
             Section("Actions") {
                 Picker("Selecting a Release", selection: preference(\.selectionAction)) {
                     Text("Open Details").tag(ReleaseCalendarSelectionAction.details)
@@ -57,6 +83,13 @@ struct ReleaseCalendarSettingsView: View {
             }
         }
         .navigationTitle("Calendar Settings")
+        .task(id: libraryScope) {
+            loadedLibraries = nil
+            guard let libraryScope,
+                  let page = try? await MediaServer(session: libraryScope).page(.latestLibraries),
+                  !Task.isCancelled else { return }
+            loadedLibraries = (libraryScope, ReleaseCalendarLibrarySelection.eligible(page.items))
+        }
         .task(id: kidsModePolicy.enabled) {
             guard kidsModePolicy.allows(.requests), let seerrClient else { return }
             let status = try? await seerrClient.establishAccount()
@@ -74,6 +107,56 @@ struct ReleaseCalendarSettingsView: View {
                     preferences.save(options, accountID: accountID)
                     preferenceData = preferences.data
                 })
+    }
+}
+
+struct ReleaseCalendarLibrarySelection: View {
+    let accountID: String
+    let libraries: [MediaItem]
+    @AppStorage(ReleaseCalendarPreferences.storageKey) private var preferenceData = Data()
+
+    static func supports(_ kind: ServerKind) -> Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone && kind == .jellyfin
+        #else
+        false
+        #endif
+    }
+
+    static func eligible(_ libraries: [MediaItem]) -> [MediaItem] {
+        let kinds = Set(["movies", "tvshows", "mixed", ""])
+        var seen = Set<String>()
+        return libraries.filter {
+            !($0.id.isEmpty || $0.name.isEmpty) && kinds.contains($0.collectionType?.lowercased() ?? "") && seen.insert($0.id).inserted
+        }
+    }
+
+    private var selected: Set<String> {
+        ReleaseCalendarPreferences(data: preferenceData).options(accountID: accountID).libraryIDs
+    }
+
+    var body: some View {
+        Button {
+            save([])
+        } label: {
+            if selected.isEmpty { Label("All Libraries", systemImage: "checkmark") } else { Text("All Libraries") }
+        }
+        ForEach(libraries) { library in
+            Toggle(library.name, isOn: Binding(get: { selected.contains(library.id) }, set: { enabled in
+                var selection = selected
+                if enabled { selection.insert(library.id) } else { selection.remove(library.id) }
+                save(selection)
+            }))
+            .accessibilityIdentifier("calendar.preferences.library.\(library.id)")
+        }
+    }
+
+    private func save(_ selected: Set<String>) {
+        var preferences = ReleaseCalendarPreferences(data: preferenceData)
+        var options = preferences.options(accountID: accountID)
+        options.libraryIDs = selected
+        preferences.save(options, accountID: accountID)
+        preferenceData = preferences.data
     }
 }
 

@@ -6,13 +6,21 @@ from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 MONTH = date.today()
 PREMIERE = MONTH.replace(day=15).isoformat()
 CINEMA = MONTH.replace(day=12).isoformat()
 DIGITAL = MONTH.replace(day=20).isoformat()
 APPEARANCE = "--appearance" in sys.argv
+LIBRARY_FILTER = "--library-filter" in sys.argv
+CALENDAR_LIBRARIES = [
+    {"Id": identifier, "Name": name, "Type": "CollectionFolder", "CollectionType": collection, "IsFolder": True}
+    for identifier, name, collection in (
+        ("films", "Films", "movies"), ("shows", "Shows", "tvshows"), ("mixed", "Mixed Releases", "mixed"),
+        ("music", "Music Catalog", "music"), ("archive", "Hidden Film Archive", "movies"),
+    )
+]
 IMAGE = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWM4fUt/HwAFYgJSU9I0lwAAAABJRU5ErkJggg==")
 
 
@@ -55,7 +63,8 @@ class Fixture(BaseHTTPRequestHandler):
         ]
 
     def do_GET(self):
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        path = url.path
         if APPEARANCE and path.startswith("/fixture-art/"):
             self.send_response(200)
             self.send_header("Content-Type", "image/png")
@@ -78,14 +87,28 @@ class Fixture(BaseHTTPRequestHandler):
             if APPEARANCE:
                 self.respond(self.appearance_episodes())
                 return
-            self.respond([{"id": 303, "title": "Season Opener", "seasonNumber": 2, "episodeNumber": 1,
-                           "airDate": PREMIERE, "series": {"title": "Profile Series", "tvdbId": 700}}])
+            episode = {"id": 303, "title": "Season Opener", "seasonNumber": 2, "episodeNumber": 1,
+                       "airDate": PREMIERE, "series": {"title": "Profile Series", "tvdbId": 700}}
+            if LIBRARY_FILTER:
+                episode.update(airDate=MONTH.isoformat(), moonfinLibraryIds=["shows"])
+            self.respond([episode])
         elif path == "/Moonfin/Seerr/Radarr/Calendar":
             if APPEARANCE:
                 self.respond({"message": "Radarr is unavailable"}, 503)
                 return
-            self.respond([{"id": 401, "title": "Cinema Fixture", "inCinemas": CINEMA},
-                          {"id": 402, "title": "Digital Fixture", "digitalRelease": DIGITAL}])
+            if LIBRARY_FILTER:
+                self.respond([
+                    {"id": 401, "title": "Cinema Fixture", "inCinemas": MONTH.isoformat(), "moonfinLibraryIds": ["films"]},
+                    {"id": 402, "title": "Archive Fixture", "digitalRelease": MONTH.isoformat(), "moonfinLibraryIds": ["archive"]},
+                    {"id": 403, "title": "Unassigned Fixture", "digitalRelease": MONTH.isoformat()},
+                ])
+            else:
+                self.respond([{"id": 401, "title": "Cinema Fixture", "inCinemas": CINEMA},
+                              {"id": 402, "title": "Digital Fixture", "digitalRelease": DIGITAL}])
+        elif LIBRARY_FILTER and path == "/Users/viewer/Views":
+            include_hidden = parse_qs(url.query).get("IncludeHidden") == ["true"]
+            libraries = CALENDAR_LIBRARIES if include_hidden else CALENDAR_LIBRARIES[:-1]
+            self.respond({"Items": libraries, "TotalRecordCount": len(libraries)})
         elif path == "/Users/viewer/Items/Latest":
             self.respond([])
         elif path.startswith(("/Items", "/Shows", "/UserItems/Resume", "/Users/viewer/Items", "/Users/viewer/Views")):
@@ -96,6 +119,11 @@ class Fixture(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
-        key = "MOONFIN_CALENDAR_APPEARANCE_URL" if APPEARANCE else "MOONFIN_CALENDAR_PREFERENCES_URL"
+        if APPEARANCE:
+            key = "MOONFIN_CALENDAR_APPEARANCE_URL"
+        elif LIBRARY_FILTER:
+            key = "MOONFIN_CALENDAR_LIBRARY_FILTER_URL"
+        else:
+            key = "MOONFIN_CALENDAR_PREFERENCES_URL"
         print(f"{key}=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

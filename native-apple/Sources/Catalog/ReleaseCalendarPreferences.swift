@@ -40,6 +40,7 @@ struct ReleaseCalendarPreferences {
         var weekStart = ReleaseCalendarWeekStart.locale
         var showsMovies = true
         var showsEpisodes = true
+        var libraryIDs: Set<String> = []
         var showsBadges = true
         var showsSpecials = false
         var colorMode = ReleaseCalendarColorMode.type
@@ -56,6 +57,7 @@ struct ReleaseCalendarPreferences {
             weekStart = try values.decodeIfPresent(ReleaseCalendarWeekStart.self, forKey: .weekStart) ?? weekStart
             showsMovies = try values.decodeIfPresent(Bool.self, forKey: .showsMovies) ?? showsMovies
             showsEpisodes = try values.decodeIfPresent(Bool.self, forKey: .showsEpisodes) ?? showsEpisodes
+            libraryIDs = try values.decodeIfPresent(Set<String>.self, forKey: .libraryIDs) ?? libraryIDs
             showsBadges = try values.decodeIfPresent(Bool.self, forKey: .showsBadges) ?? showsBadges
             showsSpecials = try values.decodeIfPresent(Bool.self, forKey: .showsSpecials) ?? showsSpecials
             colorMode = (try? values.decode(ReleaseCalendarColorMode.self, forKey: .colorMode)) ?? colorMode
