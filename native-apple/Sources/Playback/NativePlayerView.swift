@@ -79,11 +79,32 @@ struct NativePlayerView: View {
     }
 
     #if os(tvOS)
-    private var showsJellyfinMusicArtwork: Bool {
+    private var showsJellyfinMusicNowPlaying: Bool {
         let request = session.request
         return request.isAudio && request.serverKind == .jellyfin && request.serverURL != nil && request.localURL == nil
             && !request.isLive && !synchronized && !showsAudioNowPlaying
             && !session.isLoading && !session.isFinished && session.prompt == nil
+    }
+
+    private var jellyfinMusicNowPlaying: some View {
+        VStack(spacing: 12) {
+            AudioPlaybackCover(request: session.request, size: 360, usesBookPlaceholder: false)
+            if let artist = session.request.musicArtist {
+                Text(verbatim: artist)
+                    .font(.headline)
+                    .accessibilityIdentifier("playback.music.artist")
+            }
+            if let album = session.request.musicAlbum {
+                Text(verbatim: album)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("playback.music.album")
+            }
+        }
+        .lineLimit(1)
+        .frame(maxWidth: 760)
+        .padding(.bottom, 90)
+        .allowsHitTesting(false)
     }
     #endif
     private var subtitleSource: RemoteSubtitleDownloadTarget? {
@@ -332,10 +353,8 @@ struct NativePlayerView: View {
                     .accessibilityIdentifier("playback-screen")
             }
             #if os(tvOS)
-            if showsJellyfinMusicArtwork {
-                AudioPlaybackCover(request: session.request, size: 360, usesBookPlaceholder: false)
-                    .padding(.bottom, 90)
-                    .allowsHitTesting(false)
+            if showsJellyfinMusicNowPlaying {
+                jellyfinMusicNowPlaying
             }
             #endif
         }

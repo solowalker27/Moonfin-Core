@@ -81,9 +81,21 @@ final class LiveTVChannelPickerTests: XCTestCase {
 
     @MainActor
     func testSeedAppleTVJellyfinAudiobookSiblingViewers() async throws {
-        guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_AUDIOBOOK_SIBLINGS_FIXTURE"],
+        try await seedAppleTVStockAudioViewers(fixtureKey: "MOONFIN_TV_JELLYFIN_AUDIOBOOK_SIBLINGS_FIXTURE",
+                                              serverName: "Jellyfin Audiobooks Fixture", resumePlayback: true)
+    }
+
+    @MainActor
+    func testSeedAppleTVJellyfinMusicCreditViewer() async throws {
+        try await seedAppleTVStockAudioViewers(fixtureKey: "MOONFIN_TV_JELLYFIN_MUSIC_CREDITS_FIXTURE",
+                                              serverName: "Jellyfin Music Credits Fixture", resumePlayback: false)
+    }
+
+    @MainActor
+    private func seedAppleTVStockAudioViewers(fixtureKey: String, serverName: String, resumePlayback: Bool) async throws {
+        guard let value = ProcessInfo.processInfo.environment[fixtureKey],
               let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {
-            throw XCTSkip("Seed only the stock Jellyfin audiobook sibling fixture.")
+            throw XCTSkip("Seed only the disposable stock Jellyfin audio fixture.")
         }
         struct Profile: Decodable {
             let userID: String
@@ -92,7 +104,7 @@ final class LiveTVChannelPickerTests: XCTestCase {
         }
         struct Profiles: Decodable {
             let selected: Profile
-            let other: Profile
+            let other: Profile?
         }
         let (data, response) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/profiles"))
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
@@ -100,10 +112,10 @@ final class LiveTVChannelPickerTests: XCTestCase {
         let defaults = UserDefaults.standard
         defaults.set(true, forKey: "finishedWelcome")
         defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
-        defaults.set(true, forKey: "resumePlayback")
+        defaults.set(resumePlayback, forKey: "resumePlayback")
         let accounts = Accounts(demo: false, defaults: defaults)
-        for profile in [profiles.other, profiles.selected] {
-            let session = ServerSession(baseURL: baseURL, serverName: "Jellyfin Audiobooks Fixture", kind: .jellyfin,
+        for profile in [profiles.other, profiles.selected].compactMap({ $0 }) {
+            let session = ServerSession(baseURL: baseURL, serverName: serverName, kind: .jellyfin,
                                         userID: profile.userID, userName: profile.name, token: profile.token,
                                         deviceID: accounts.deviceID)
             try accounts.add(session)

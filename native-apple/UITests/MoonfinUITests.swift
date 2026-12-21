@@ -2170,6 +2170,134 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(Set(events.filter { $0.event == "playlist" }.map(\.item)), ["road-trip"])
     }
 
+    @MainActor
+    // Flutter audio_player_screen.dart presents the current track's artist and album under the artwork.
+    func testAppleTVJellyfinMusicShowsTheExactCurrentTracksArtistAndAlbum() async throws {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_MUSIC_CREDITS_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Music fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Track: Decodable {
+                let id: String
+                let title: String
+                let artist: String
+                let album: String
+            }
+            struct Music: Decodable {
+                let viewer: String
+                let tracks: [Track]
+            }
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let viewer: String?
+                let source: String?
+                let session: String?
+                let position: Int64?
+                let paused: Bool?
+                let status: Int?
+            }
+            let music: Music
+            let transport: [Event]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, response) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func waitForReceipt(where predicate: (Receipt) -> Bool) async throws -> Receipt {
+            var current = try await receipt()
+            let deadline = ContinuousClock.now + .seconds(12)
+            while !predicate(current), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                current = try await receipt()
+            }
+            return current
+        }
+        continueAfterFailure = false
+        let expected = try await receipt().music
+        XCTAssertEqual(expected.tracks.count, 2)
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let player = element("playback-close", in: app)
+        let artist = app.staticTexts["playback.music.artist"].firstMatch
+        let album = app.staticTexts["playback.music.album"].firstMatch
+
+        for (index, track) in expected.tracks.enumerated() {
+            let field = searchAppleTVCatalog("", in: app, remote: remote, launch: index == 0)
+            if let query = field.value as? String, !query.isEmpty, query != field.placeholderValue {
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: query.count))
+            }
+            field.typeText(track.title)
+            XCTAssertEqual(field.value as? String, track.title)
+            let result = element("catalog.item.\(track.id)", in: app)
+            XCTAssertTrue(result.waitForExistence(timeout: 12), app.debugDescription)
+            for _ in 0..<9 where !result.hasFocus { remote.press(.down) }
+            XCTAssertTrue(result.hasFocus, app.debugDescription)
+            remote.press(.select)
+            let play = element("detail.play", in: app)
+            XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+            if !play.hasFocus { remote.press(.down) }
+            for _ in 0..<4 where !play.hasFocus { remote.press(.left) }
+            XCTAssertTrue(play.hasFocus, app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(player.waitForExistence(timeout: 8), app.debugDescription)
+            let title = app.staticTexts.matching(NSPredicate(format: "label == %@", track.title))
+            XCTAssertTrue(title.allElementsBoundByIndex.contains(where: \.isEnabled), app.debugDescription)
+            let advancing = try await waitForReceipt { value in
+                value.transport.contains { $0.item == track.id && $0.event == "progress" && ($0.position ?? 0) > 0 }
+            }
+            let start = try XCTUnwrap(advancing.transport.first { $0.item == track.id && $0.event == "start" })
+            XCTAssertEqual(start.viewer, expected.viewer)
+            XCTAssertTrue((200..<300).contains(start.status ?? 0))
+            XCTAssertTrue(artist.waitForExistence(timeout: 5), "Show the current track’s artist. \(app.debugDescription)")
+            XCTAssertEqual(artist.label, track.artist)
+            XCTAssertTrue(album.exists, app.debugDescription)
+            XCTAssertEqual(album.label, track.album)
+            XCTAssertFalse(app.staticTexts["playback.audio.chapter.current"].exists)
+
+            if index == 0 {
+                remote.press(.down)
+                remote.press(.playPause)
+                let paused = try await waitForReceipt { value in
+                    value.transport.contains { $0.item == track.id && $0.event == "progress" && $0.paused == true }
+                }
+                XCTAssertTrue(paused.transport.contains { $0.item == track.id && $0.event == "progress" && $0.paused == true })
+                XCTAssertEqual(artist.label, track.artist)
+                XCTAssertEqual(album.label, track.album)
+                remote.press(.playPause)
+                let resumed = try await waitForReceipt { value in
+                    value.transport.dropFirst(paused.transport.count).contains {
+                        $0.item == track.id && $0.event == "progress" && $0.paused == false
+                    }
+                }
+                XCTAssertTrue(resumed.transport.dropFirst(paused.transport.count).contains {
+                    $0.item == track.id && $0.event == "progress" && $0.paused == false
+                })
+            }
+
+            remote.press(.menu)
+            XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(artist.exists)
+            XCTAssertFalse(album.exists)
+            XCTAssertTrue(play.waitForExistence(timeout: 6), app.debugDescription)
+            let closed = try await waitForReceipt { value in
+                value.transport.contains { $0.item == track.id && $0.event == "stop" }
+            }
+            let stop = try XCTUnwrap(closed.transport.first { $0.item == track.id && $0.event == "stop" })
+            XCTAssertEqual(stop.source, start.source)
+            XCTAssertEqual(stop.session, start.session)
+            XCTAssertTrue((200..<300).contains(stop.status ?? 0))
+            if index == 0 { remote.press(.menu) }
+        }
+
+        let final = try await receipt()
+        XCTAssertEqual(final.transport.filter { $0.event == "start" }.map(\.item), expected.tracks.map(\.id))
+        XCTAssertEqual(final.transport.filter { $0.event == "stop" }.map(\.item), expected.tracks.map(\.id))
+        XCTAssertTrue(final.transport.allSatisfy { $0.viewer == expected.viewer })
+    }
+
     func testAppleTVJellyfinMusicShowsCurrentArtworkAndKeepsRemoteTransport() async throws {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_MUSIC_FIXTURE"],
               let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {

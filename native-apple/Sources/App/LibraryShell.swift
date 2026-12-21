@@ -892,6 +892,17 @@ struct MoonfinLibraryShell: View {
             chapterStart: chapterStart
         )
         if !synchronized {
+            #if os(tvOS)
+            if request.serverKind == .jellyfin, item.type == "Audio", !request.isAudiobook {
+                let artist = (item.artists ?? [])
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                    .joined(separator: ", ")
+                let album = item.album?.trimmingCharacters(in: .whitespacesAndNewlines)
+                request.musicArtist = artist.isEmpty ? nil : artist
+                request.musicAlbum = album?.isEmpty == false ? album : nil
+            }
+            #endif
             if request.serverKind == .jellyfin, !request.isAudio, !request.isLive, request.localURL == nil {
                 request.pauseDescription = PlaybackPauseDescription(overview: item.overview, tagline: item.taglines?.first)
             }

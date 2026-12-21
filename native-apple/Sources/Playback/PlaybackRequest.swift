@@ -24,6 +24,10 @@ struct PlaybackRequest: Identifiable {
     var isAudiobook = false
     var accountID: String?
     var audiobookArtworkURL: URL?
+    #if os(tvOS)
+    var musicArtist: String?
+    var musicAlbum: String?
+    #endif
     var unpauseRewind: PlaybackRewindInterval = .disabled
     var cinemaPreroll: CinemaPreroll? = nil
     var trackSelection: PlaybackTrackSelection? = nil

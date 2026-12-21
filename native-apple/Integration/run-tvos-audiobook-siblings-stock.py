@@ -180,6 +180,8 @@ class Observer(BaseHTTPRequestHandler):
                 self.server.receipt["lookups"].append({"viewer": viewer, "parent": query["ParentId"][0],
                                                        "types": query.get("IncludeItemTypes", [""])[0]})
         event = {"/Sessions/Playing": "start", "/Sessions/Playing/Stopped": "stop"}.get(route)
+        if route == "/Sessions/Playing/Progress" and getattr(self.server, "records_progress", False):
+            event = "progress"
         event_body = json.loads(body) if event else None
         if event == "stop":
             with self.server.lock:
@@ -211,7 +213,8 @@ class Observer(BaseHTTPRequestHandler):
                 self.server.receipt["transport"].append({"event": event, "item": event_body["ItemId"],
                                                          "session": event_body.get("PlaySessionId"),
                                                          "source": event_body.get("MediaSourceId"), "viewer": viewer,
-                                                         "position": event_body["PositionTicks"], "status": status})
+                                                         "position": event_body["PositionTicks"], "status": status,
+                                                         "paused": event_body.get("IsPaused")})
         return self.respond(status, payload, reply_headers)
 
     do_GET = handle_request
