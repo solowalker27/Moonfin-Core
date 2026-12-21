@@ -9,7 +9,6 @@ struct AudioNowPlayingView: View {
     @Environment(\.locale) private var locale
     @AppStorage(MusicPlaybackTimePreferences.storageKey) private var musicTimeData = Data()
     private var playbackSkips = PlaybackSkipPreferences()
-    @State private var cover: CGImage?
     @State private var scrubbedPosition: Double?
     @State private var isScrubbing = false
     @State private var isApplyingPosition = false
@@ -19,7 +18,7 @@ struct AudioNowPlayingView: View {
             let size = max(100, min(360, geometry.size.width - 48, geometry.size.height * 0.46))
             ScrollView {
                 VStack(spacing: 20) {
-                    coverArt(size: size)
+                    AudioPlaybackCover(request: session.request, size: size, usesBookPlaceholder: session.offersAudiobookControls)
                     Text(session.request.title)
                         .font(.title2.weight(.bold))
                         .multilineTextAlignment(.center)
@@ -40,29 +39,9 @@ struct AudioNowPlayingView: View {
         }
         .padding(.top, 58)
         .padding(.bottom, 24)
-        .task { await loadArtwork() }
         #if os(tvOS)
         .onPlayPauseCommand(perform: session.togglePlayback)
         #endif
-    }
-
-    private func coverArt(size: CGFloat) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 24).fill(.regularMaterial)
-            if let cover {
-                Image(cover, scale: 1, label: Text("Cover Art"))
-                    .resizable()
-                    .scaledToFit()
-                    .accessibilityIdentifier("playback.audio.cover")
-            } else {
-                Image(systemName: session.offersAudiobookControls ? "book.closed" : "music.note")
-                    .font(.system(size: size / 4, weight: .regular))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: 24))
     }
 
     private func chapterControls(_ chapter: PlaybackChapter) -> some View {
@@ -246,13 +225,40 @@ struct AudioNowPlayingView: View {
         }
     }
     #endif
+}
+
+struct AudioPlaybackCover: View {
+    let request: PlaybackRequest
+    let size: CGFloat
+    let usesBookPlaceholder: Bool
+    @State private var cover: CGImage?
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 24).fill(.regularMaterial)
+            if let cover {
+                Image(cover, scale: 1, label: Text("Cover Art"))
+                    .resizable()
+                    .scaledToFit()
+                    .accessibilityIdentifier("playback.audio.cover")
+            } else {
+                Image(systemName: usesBookPlaceholder ? "book.closed" : "music.note")
+                    .font(.system(size: size / 4, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: 24))
+        .task { await loadArtwork() }
+    }
 
     private func loadArtwork() async {
-        let artworkURL = session.request.audiobookArtworkURL ?? session.request.nextUpArtworkURL
+        let artworkURL = request.audiobookArtworkURL ?? request.nextUpArtworkURL
         if let data = await AudiobookArtwork.data(at: artworkURL),
            let image = AudiobookArtwork.image(from: data), !Task.isCancelled {
             cover = image
-        } else if let data = await AudiobookArtwork.embedded(in: session.request.localURL),
+        } else if let data = await AudiobookArtwork.embedded(in: request.localURL),
                   let image = AudiobookArtwork.image(from: data), !Task.isCancelled {
             cover = image
         }

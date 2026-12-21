@@ -51,6 +51,10 @@ def book(include_chapters=False, kind="audiobook"):
 
 
 class Fixture(BaseHTTPRequestHandler):
+    @property
+    def records_tv_music(self):
+        return getattr(self.server, "tv_music_transport", False)
+
     def authorized(self):
         authorization = self.headers.get("Authorization", "")
         return authorization.startswith(self.server.scheme + " ") and f'Token="{TOKEN}"' in authorization
@@ -85,6 +89,15 @@ class Fixture(BaseHTTPRequestHandler):
                 if available:
                     self.server.places[collection] = payload
             self.json(200 if available else 503, {})
+        elif path in ("/Sessions/Playing", "/Sessions/Playing/Progress", "/Sessions/Playing/Stopped"):
+            if self.records_tv_music:
+                payload = json.loads(body)
+                event = {"event": path.rsplit("/", 1)[-1], "item": payload["ItemId"],
+                         "source": payload.get("MediaSourceId"), "session": payload.get("PlaySessionId"),
+                         "position": payload["PositionTicks"], "paused": payload["IsPaused"]}
+                with self.server.state_lock:
+                    self.server.transport_events.append(event)
+            self.json(200, {})
         elif path.startswith(("/Sessions/", "/UserItems/", "/Users/viewer/Items/")):
             self.json(200, {})
         else:
@@ -100,6 +113,10 @@ class Fixture(BaseHTTPRequestHandler):
             with self.server.state_lock:
                 counts = dict(self.server.counts)
             self.json(200, counts)
+        elif path == "/_fixture/audio-transport" and self.records_tv_music:
+            with self.server.state_lock:
+                receipt = {"events": list(self.server.transport_events), "streams": self.server.counts.get("streams", 0)}
+            self.json(200, receipt)
         elif path == "/_fixture/offline":
             with self.server.state_lock:
                 self.server.offline = True
@@ -146,6 +163,9 @@ class Fixture(BaseHTTPRequestHandler):
                 self.json(200, book(kind=self.server.kind))
             elif self.record("chapterDetails"):
                 self.json(200, book(include_chapters=True, kind=self.server.kind))
+        elif self.records_tv_music and path == "/Users/viewer/Views":
+            self.json(200, {"Items": [{"Id": "fixture-music-library", "Name": "Fixture Music",
+                                      "Type": "CollectionFolder", "CollectionType": "music"}], "TotalRecordCount": 1})
         elif path.endswith("/Latest"):
             self.json(200, [book(kind=self.server.kind)])
         elif path.startswith(("/Users/", "/Shows/", "/UserItems/")):
@@ -196,11 +216,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", choices=("jellyfin", "emby"))
     parser.add_argument("--saved-places", action="store_true")
+    parser.add_argument("--tv-music-transport", action="store_true")
     kinds = parser.add_mutually_exclusive_group()
     kinds.add_argument("--music", action="store_const", dest="kind", const="music", default="audiobook")
     kinds.add_argument("--chaptered-music", action="store_const", dest="kind", const="chaptered-music")
     kinds.add_argument("--legacy-audio", action="store_const", dest="kind", const="legacy-audio")
     args = parser.parse_args()
+    if args.tv_music_transport and (args.provider != "jellyfin" or args.kind != "music"):
+        parser.error("--tv-music-transport requires jellyfin --music")
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.scheme = "Emby" if args.provider == "emby" else "MediaBrowser"
         server.state_lock = Lock()
@@ -209,6 +232,8 @@ if __name__ == "__main__":
         server.has_places = args.saved_places
         server.kind = args.kind
         server.places_online = True
+        server.tv_music_transport = args.tv_music_transport
+        server.transport_events = []
         server.places = {"bookmarks": [], "notes": []}
         server.audio_data = media(MUSIC_RUNTIME if args.kind in {"music", "chaptered-music"} else RUNTIME)
         environment_key = {"music": "MOONFIN_MUSIC_TIME_FIXTURE_URL",

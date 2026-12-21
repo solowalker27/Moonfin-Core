@@ -68,6 +68,14 @@ struct NativePlayerView: View {
         return canUseAudiobookControls
         #endif
     }
+    #if os(tvOS)
+    private var showsJellyfinMusicArtwork: Bool {
+        let request = session.request
+        return request.isAudio && request.serverKind == .jellyfin && request.serverURL != nil && request.localURL == nil
+            && !request.isLive && !synchronized && !showsAudioNowPlaying
+            && !session.isLoading && !session.isFinished && session.prompt == nil
+    }
+    #endif
     private var subtitleSource: RemoteSubtitleDownloadTarget? {
         guard !synchronized, !kidsModePolicy.enabled else { return nil }
         return session.remoteSubtitleTarget
@@ -309,6 +317,13 @@ struct NativePlayerView: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("playback-screen")
             }
+            #if os(tvOS)
+            if showsJellyfinMusicArtwork {
+                AudioPlaybackCover(request: session.request, size: 360, usesBookPlaceholder: false)
+                    .padding(.bottom, 90)
+                    .allowsHitTesting(false)
+            }
+            #endif
         }
         .overlay(alignment: .top) {
             let leadingActions = HStack {

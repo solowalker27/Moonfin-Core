@@ -1496,6 +1496,96 @@ final class MoonfinUITests: XCTestCase {
     }
 
     @MainActor
+    func testAppleTVJellyfinMusicShowsCurrentArtworkAndKeepsRemoteTransport() async throws {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_MUSIC_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Apple TV Jellyfin Music fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let source: String?
+                let session: String?
+                let position: Int64
+                let paused: Bool
+            }
+            let events: [Event]
+            let streams: Int
+        }
+        func receipt() async throws -> Receipt {
+            let (data, response) = try await URLSession.shared.data(from: baseURL.appending(path: "_fixture/audio-transport"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func waitForReceipt(where predicate: (Receipt) -> Bool) async throws -> Receipt {
+            var current = try await receipt()
+            let deadline = ContinuousClock.now + .seconds(15)
+            while !predicate(current), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                current = try await receipt()
+            }
+            return current
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        let song = element("catalog.item.fixture-audiobook", in: app)
+        XCTAssertTrue(song.waitForExistence(timeout: 15), app.debugDescription)
+        for _ in 0..<8 where !song.hasFocus { remote.press(.down) }
+        XCTAssertTrue(song.hasFocus, app.debugDescription)
+        remote.press(.select)
+        let play = element("detail.play", in: app)
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        if !play.hasFocus { remote.press(.down) }
+        for _ in 0..<4 where !play.hasFocus { remote.press(.left) }
+        XCTAssertTrue(play.hasFocus, app.debugDescription)
+        remote.press(.select)
+        let playing = try await waitForReceipt { $0.streams > 0 && $0.events.contains { $0.event == "Playing" } }
+        XCTAssertGreaterThan(playing.streams, 0)
+        XCTAssertEqual(playing.events.first(where: { $0.event == "Playing" })?.session, "audiobook-session")
+
+        let cover = app.images["playback.audio.cover"].firstMatch
+        XCTAssertTrue(cover.waitForExistence(timeout: 8), "The active Apple TV Music player should show the current track’s cover art. \(app.debugDescription)")
+        let titledElements = app.staticTexts.matching(NSPredicate(format: "label == %@", "The Music Fixture"))
+        XCTAssertTrue(titledElements.allElementsBoundByIndex.contains(where: \.isEnabled), app.debugDescription)
+        let elapsed = app.staticTexts["Elapsed Time Scrubbing Marker"].firstMatch
+        XCTAssertTrue(elapsed.waitForExistence(timeout: 8), app.debugDescription)
+        let advancingClock = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            elapsed.label.split(separator: ":").compactMap { Int($0) }.contains { $0 > 0 }
+        }, object: nil)
+        await fulfillment(of: [advancingClock], timeout: 8)
+        XCTAssertFalse(app.buttons["playback.audio.controls"].exists)
+        XCTAssertFalse(app.staticTexts["playback.audio.chapter.current"].exists)
+        remote.press(.down)
+        remote.press(.playPause)
+        let paused = try await waitForReceipt { $0.events.dropFirst(playing.events.count).contains { $0.event == "Progress" && $0.paused } }
+        let pausedMark = try XCTUnwrap(paused.events.last(where: { $0.event == "Progress" && $0.paused }), app.debugDescription)
+        let pausedTime = elapsed.label
+        try await Task.sleep(for: .milliseconds(1300))
+        XCTAssertEqual(elapsed.label, pausedTime)
+        XCTAssertGreaterThan(pausedMark.position, 0)
+
+        remote.press(.playPause)
+        let resumed = try await waitForReceipt { $0.events.dropFirst(paused.events.count).contains { $0.event == "Progress" && !$0.paused } }
+        XCTAssertTrue(resumed.events.dropFirst(paused.events.count).contains { $0.event == "Progress" && !$0.paused })
+        remote.press(.menu)
+        XCTAssertTrue(cover.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        let stopped = try await waitForReceipt { $0.events.contains { $0.event == "Stopped" } }
+        XCTAssertEqual(stopped.events.filter { $0.event == "Playing" }.count, 1)
+        XCTAssertEqual(stopped.events.filter { $0.event == "Stopped" }.count, 1)
+        XCTAssertTrue(stopped.events.allSatisfy { $0.item == "fixture-audiobook" && $0.source == "narration" && $0.session == "audiobook-session" })
+        var pauseTransitions: [Bool] = []
+        for event in stopped.events where event.event != "Stopped" && event.paused != pauseTransitions.last {
+            pauseTransitions.append(event.paused)
+        }
+        XCTAssertEqual(pauseTransitions, [false, true, false])
+    }
+
+    @MainActor
     func testAppleTVQuickConnectBackCancelsAndOnlyRetrySignsIn() async throws {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_QUICK_CONNECT_FIXTURE"],
               let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {
@@ -2246,6 +2336,7 @@ final class MoonfinUITests: XCTestCase {
 
         let close = app.playerCloseControl
         XCTAssertTrue(close.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertFalse(app.images["playback.audio.cover"].exists)
         remote.press(.menu)
         XCTAssertTrue(close.waitForNonExistence(timeout: timeout),
                       "A single Menu press should exit Featured playback. \(app.debugDescription)")

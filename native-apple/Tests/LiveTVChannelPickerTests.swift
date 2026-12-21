@@ -62,6 +62,24 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinMusicViewer() async throws {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_MUSIC_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Seed only the disposable Jellyfin Music fixture.")
+        }
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(false, forKey: "resumePlayback")
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let viewer = try await MediaServer.signIn(baseURL: baseURL, kind: .jellyfin, username: "viewer", password: "",
+                                                  deviceID: accounts.deviceID)
+        try accounts.add(viewer)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active?.userID, "viewer")
+    }
+
+    @MainActor
     func testSeedAppleTVQuickConnectViewer() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_QUICK_CONNECT_FIXTURE"],
               let url = URL(string: address), url.host == "127.0.0.1" else {
