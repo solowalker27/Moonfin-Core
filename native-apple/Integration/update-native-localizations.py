@@ -16,6 +16,7 @@ LITERALS = re.compile(
 )
 TRANSLATION_KEYS = {
     "App Banner": "topShelfAppBanner",
+    "Select Version": "selectVersion",
     "Apple TV Home Screen": "appleTvHomeScreen",
     "Latest Media": "topShelfLatestMedia",
     "Secondary Subtitles": "secondarySubtitleTrack",
@@ -51,6 +52,7 @@ TRANSLATION_KEYS = {
     "Clear Conversation": "chatClear",
 }
 INTERPOLATED_TRANSLATION_KEYS = {
+    "Version %@": ("versionNumber", "{number}"),
     "%@ days": ("adminLibRefreshDays", "{days}"),
     "Every %@ seconds": ("adminLibThumbnailEverySeconds", "{count}"),
     "Ends at %@": ("endsAt", "{time}"),

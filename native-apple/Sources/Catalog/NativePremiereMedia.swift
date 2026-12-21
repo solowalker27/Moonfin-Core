@@ -54,6 +54,120 @@ struct NativeTitleMediaDetails {
     }
 }
 
+#if os(tvOS)
+struct JellyfinTVMediaVersionPicker: View {
+    let sources: [MediaItem.Source]
+    @Binding var selection: String?
+    @Environment(\.locale) private var locale
+    @State private var showsVersions = false
+    @FocusState private var versionButtonFocused: Bool
+
+    private var choices: [TVMediaVersionChoice] {
+        [TVMediaVersionChoice(id: .automatic, name: String(localized: "Automatic", locale: locale), details: nil)]
+            + sources.enumerated().map { index, source in
+                TVMediaVersionChoice(id: .source(source.id), name: name(for: source, at: index), details: details(for: source))
+            }
+    }
+
+    private var currentVersion: TVMediaVersionChoice {
+        let choices = choices
+        let selected = selection.map(TVMediaVersionChoice.ID.source) ?? .automatic
+        return choices.first { $0.id == selected } ?? choices[0]
+    }
+
+    var body: some View {
+        Button {
+            showsVersions = true
+        } label: {
+            HStack {
+                Label("Version", systemImage: "film.stack")
+                Text(currentVersion.name).foregroundStyle(.secondary)
+            }
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel("Version")
+        .accessibilityValue(currentVersion.name)
+        .focused($versionButtonFocused)
+        .sheet(isPresented: $showsVersions, onDismiss: { versionButtonFocused = true }) {
+            JellyfinTVMediaVersionSheet(choices: choices, selected: currentVersion.id) { choice in
+                switch choice {
+                case .automatic: selection = nil
+                case let .source(id): selection = id
+                }
+                showsVersions = false
+            }
+        }
+    }
+
+    private func name(for source: MediaItem.Source, at index: Int) -> String {
+        if let name = source.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { return name }
+        let number = (index + 1).formatted(.number.locale(locale))
+        return String(localized: "Version \(number)", locale: locale)
+    }
+
+    private func details(for source: MediaItem.Source) -> String? {
+        var details: [String] = []
+        let container = (source.mediaInformation?.container ?? source.container)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let container, !container.isEmpty { details.append(container.uppercased()) }
+        if let bitrate = source.mediaInformation?.bitRate, bitrate > 0 {
+            let formatted = (Double(bitrate) / 1_000_000).formatted(.number.precision(.fractionLength(1)).locale(locale))
+            details.append(String(localized: "\(formatted) Mbps", locale: locale))
+        }
+        return details.isEmpty ? nil : details.joined(separator: " · ")
+    }
+}
+
+private struct TVMediaVersionChoice: Identifiable {
+    enum ID: Hashable { case automatic, source(String) }
+    let id: ID
+    let name: String
+    let details: String?
+}
+
+private struct JellyfinTVMediaVersionSheet: View {
+    let choices: [TVMediaVersionChoice]
+    let selected: TVMediaVersionChoice.ID
+    let select: (TVMediaVersionChoice.ID) -> Void
+
+    private var choicesInDisplayOrder: [TVMediaVersionChoice] {
+        guard let active = choices.first(where: { $0.id == selected }) else { return choices }
+        // Apple TV enters the list at its first row. Keep the current edition within immediate reach.
+        return [active] + choices.filter { $0.id != selected }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(choicesInDisplayOrder) { choice in
+                row(choice)
+            }
+            .navigationTitle("Select Version")
+        }
+    }
+
+    private func row(_ choice: TVMediaVersionChoice) -> some View {
+        Button {
+            select(choice.id)
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(choice.name)
+                    if let details = choice.details {
+                        Text(details).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if choice.id == selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(choice.name)
+        .accessibilityValue(choice.details ?? "")
+        .accessibilityAddTraits(choice.id == selected ? .isSelected : [])
+    }
+}
+#endif
+
 struct NativePremiereRatingsStrip: View {
     let ratings: NativeTitleRatings
     @Environment(\.locale) private var locale

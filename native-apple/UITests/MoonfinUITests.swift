@@ -6583,6 +6583,130 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [focused], timeout: timeout), .completed, app.debugDescription)
     }
 
+    // Pinned Flutter's Select Version dialog distinguishes the exact media sources before playback.
+    @MainActor
+    func testAppleTVJellyfinVersionPickerKeepsExactEditionAndEDLClock() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let value = environment["MOONFIN_TV_JELLYFIN_TITLE_VERSIONS"],
+              let address = URL(string: value), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated Apple TV Jellyfin title editions fixture.")
+        }
+        struct EditionEvent: Decodable {
+            let event: String
+            let source: String?
+            let session: String?
+            let ticks: Int64?
+        }
+        struct Receipt: Decodable { let events: [EditionEvent] }
+        func receipt() async throws -> [EditionEvent] {
+            let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/title-versions"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data).events
+        }
+        func waitForReceipt(_ predicate: ([EditionEvent]) -> Bool) async throws -> [EditionEvent] {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var events = try await receipt()
+            while !predicate(events), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                events = try await receipt()
+            }
+            return events
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-resumePlayback", "YES", "-applyEDL", "YES"]
+        app.launch()
+        func move(to target: XCUIElement, directions: [XCUIRemote.Button]) {
+            for direction in directions where !hasTVPlaylistFocus(target) { remote.press(direction) }
+            XCTAssertTrue(hasTVPlaylistFocus(target), app.debugDescription)
+        }
+        let featured = element("catalog.featured", in: app)
+        XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
+        move(to: featured, directions: Array(repeating: .down, count: 6))
+        remote.press(.select)
+        let play = app.buttons["detail.play"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 10), app.debugDescription)
+        let inlineVersions = app.segmentedControls["detail.version"].firstMatch
+        if inlineVersions.exists {
+            let visibleEdition = inlineVersions.buttons["Extended Cut"].firstMatch
+            XCTAssertTrue(visibleEdition.exists, app.debugDescription)
+            XCTAssertTrue((visibleEdition.value as? String)?.contains("2.5 Mbps") == true,
+                          "The existing version choices show the edition name without its bitrate.")
+        }
+        let version = app.descendants(matching: .any).matching(identifier: "detail.version").firstMatch
+        XCTAssertTrue(version.waitForExistence(timeout: 8), app.debugDescription)
+        move(to: version, directions: Array(repeating: .down, count: 7))
+        remote.press(.select)
+
+        let alternate = app.buttons["Extended Cut"].firstMatch
+        XCTAssertTrue(alternate.waitForExistence(timeout: 8), app.debugDescription)
+        let bitrate = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@ OR value CONTAINS %@", "2.5 Mbps", "2.5 Mbps"
+        )).firstMatch
+        XCTAssertTrue(bitrate.waitForExistence(timeout: 4), "Select Version should expose the exact alternate edition's container and bitrate.")
+        let standard = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@ OR value CONTAINS %@", "1.5 Mbps", "1.5 Mbps"
+        )).firstMatch
+        XCTAssertTrue(standard.exists, app.debugDescription)
+        let container = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@ OR value CONTAINS %@", "MP4", "MP4"
+        )).firstMatch
+        XCTAssertTrue(container.exists, app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(alternate.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(version.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(version.value as? String, "Automatic")
+        let extended = environment["MOONFIN_TV_JELLYFIN_VERSION_PLAYBACK"] != "automatic"
+        remote.press(.select)
+        XCTAssertTrue(alternate.waitForExistence(timeout: 8), app.debugDescription)
+        move(to: alternate, directions: Array(repeating: .down, count: 5))
+        remote.press(.select)
+        XCTAssertTrue(alternate.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(version.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(version.value as? String, "Extended Cut")
+        remote.press(.select)
+        XCTAssertTrue(alternate.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(alternate.isSelected)
+        let automatic = app.buttons["Automatic"].firstMatch
+        XCTAssertTrue(automatic.exists, app.debugDescription)
+        XCTAssertLessThan(alternate.frame.midY, automatic.frame.midY)
+        if extended {
+            remote.press(.menu)
+        } else {
+            move(to: automatic, directions: [.down, .down, .down])
+            remote.press(.select)
+        }
+        XCTAssertTrue(alternate.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(version.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(version.value as? String, extended ? "Extended Cut" : "Automatic")
+        let before = try await receipt()
+        XCTAssertTrue(before.isEmpty)
+        move(to: play, directions: [.up, .left, .left, .up, .left])
+        remote.press(.select)
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await waitForReceipt { $0.contains { $0.event == "start" } && $0.contains { $0.event == "stream" } }
+        let expected = String(repeating: extended ? "b" : "a", count: 32)
+        let start = try XCTUnwrap(playing.first { $0.event == "start" })
+        XCTAssertEqual(start.source, expected)
+        XCTAssertEqual(start.session, "edition-playback-1")
+        XCTAssertEqual(Double(try XCTUnwrap(start.ticks)) / 10_000_000, extended ? 9 : 6, accuracy: 0.25)
+        XCTAssertEqual(playing.filter { $0.event == "negotiate" }.map(\.source), [extended ? expected : nil])
+        XCTAssertEqual(Set(playing.filter { $0.event == "stream" }.compactMap(\.source)), [expected])
+        XCTAssertEqual(playing.filter { $0.event == "edl" }.compactMap(\.source), [expected])
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(version.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(version.value as? String, extended ? "Extended Cut" : "Automatic")
+        let ended = try await waitForReceipt { $0.contains { $0.event == "stop" } }
+        let stops = ended.filter { $0.event == "stop" }
+        XCTAssertEqual(stops.count, 1)
+        XCTAssertEqual(stops.first?.source, expected)
+        XCTAssertEqual(stops.first?.session, start.session)
+    }
+
     func testAppleTVPlayPauseStartsTheFocusedFeaturedTitleAndReturnsToItsDetails() {
         continueAfterFailure = false
         let app = launchDemo()

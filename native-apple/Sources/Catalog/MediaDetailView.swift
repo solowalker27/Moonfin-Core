@@ -870,17 +870,31 @@ struct MediaDetailView: View {
 
     @ViewBuilder private var mediaVersionPicker: some View {
         if canChooseVersion, let sources = current.mediaSources {
-            Picker("Version", selection: $mediaSourceID) {
-                Text("Automatic").tag(String?.none)
-                ForEach(sources) { source in
-                    Text(source.name ?? source.container?.uppercased() ?? "Video").tag(Optional(source.id))
+            Group {
+                #if os(tvOS)
+                if catalog.server?.session.kind == .jellyfin {
+                    JellyfinTVMediaVersionPicker(sources: sources, selection: $mediaSourceID)
+                } else {
+                    systemVersionPicker(sources)
                 }
+                #else
+                systemVersionPicker(sources)
+                #endif
             }
-            #if os(iOS)
-            .pickerStyle(.menu)
-            #endif
             .accessibilityIdentifier("detail.version")
         }
+    }
+
+    private func systemVersionPicker(_ sources: [MediaItem.Source]) -> some View {
+        Picker("Version", selection: $mediaSourceID) {
+            Text("Automatic").tag(String?.none)
+            ForEach(sources) { source in
+                Text(source.name ?? source.container?.uppercased() ?? "Video").tag(Optional(source.id))
+            }
+        }
+        #if os(iOS)
+        .pickerStyle(.menu)
+        #endif
     }
 
     @ViewBuilder private var overview: some View {
