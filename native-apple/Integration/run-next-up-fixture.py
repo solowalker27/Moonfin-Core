@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Yield an authorized Jellyfin queue at an EDL ending and hold its first Stop receipt."""
+"""Serve an authorized Jellyfin episode queue with an optional held Stop receipt."""
 
 import argparse
 import json
@@ -100,24 +100,24 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
                 return self.send_error(422)
             self.record("negotiate", item)
             return self.reply({"PlaySessionId": "session-" + item, "MediaSources": [
-                {"Id": SOURCES[item], "Container": "mp4", "SupportsDirectPlay": True, "RunTimeTicks": SHARED["RUNTIME"]}
+                {"Id": SOURCES[item], "Container": "mp4", "SupportsDirectPlay": True, "RunTimeTicks": self.server.runtime}
             ]})
         item = body.get("ItemId")
         if item not in SOURCES or body.get("PlaySessionId") != "session-" + item or body.get("MediaSourceId") != SOURCES[item]:
             return self.send_error(422)
         ticks = body.get("PositionTicks")
         if path.endswith("/Stopped"):
-            self.record("stopping", item, ticks=ticks)
+            self.record("stopping", item, ticks=ticks, paused=body.get("IsPaused"))
             if item == FIRST and getattr(self.server, "reject_stop", False):
                 self.record("stop-rejected", item, ticks=ticks)
                 return self.send_error(503)
-            if item == FIRST and not self.server.stop_release.wait(timeout=25):
+            if item == self.server.held_stop_item and not self.server.stop_release.wait(timeout=25):
                 self.record("stop-timeout", item)
                 return self.send_error(409)
             self.record("stop", item, ticks=ticks)
         elif path == "/scope/Sessions/Playing":
             self.record("start", item, ticks=ticks)
-        elif path.endswith("/Progress") and self.server.preview_windows:
+        elif path.endswith("/Progress") and self.server.records_progress:
             self.record("progress", item, ticks=ticks, paused=body.get("IsPaused"))
         return self.reply({})
 
@@ -144,21 +144,32 @@ def main():
     parser.add_argument("--remote-preview-start", action="store_true",
                         help="Start shortly before the preview so remote transport tests can park and set speed.")
     parser.add_argument("--unedited", action="store_true")
+    parser.add_argument("--still-watching", action="store_true",
+                        help="Serve short complete episodes and hold the second Stop for the After 2 Episodes workflow.")
     args = parser.parse_args()
+    if args.still_watching and (args.preview_windows or args.hold_stop or args.reject_stop):
+        parser.error("--still-watching uses short unedited sources and its own second Stop hold")
     if args.remote_preview_start and not args.preview_windows:
         parser.error("--remote-preview-start requires --preview-windows")
     with tempfile.TemporaryDirectory(prefix="moonfin-next-up-") as scratch:
-        movie = SHARED["generate_movie"](Path(scratch) / "episode.mp4")
+        duration = 6 if args.still_watching else 120
+        movie = SHARED["generate_movie"](Path(scratch) / "episode.mp4", duration=duration)
         with ThreadingHTTPServer(("127.0.0.1", args.port), NextUpFixture) as server:
             server.video = movie
             server.track_carry = False
             server.different_audio_default = False
             server.event_lock = Lock()
             server.events = []
-            server.edl = None if args.unedited else EDL
+            server.edl = None if args.unedited or args.still_watching else EDL
+            server.runtime = duration * 10_000_000
             server.preview_windows = args.preview_windows
+            server.records_progress = args.preview_windows or args.still_watching
             server.reject_stop = args.reject_stop
             server.rows = dict(ROWS)
+            if args.still_watching:
+                server.rows = {item: dict(row, RunTimeTicks=server.runtime,
+                                          UserData={"PlaybackPositionTicks": 0, "Played": False})
+                               for item, row in ROWS.items()}
             if args.preview_windows:
                 end = 120 if args.unedited else 117
                 bookmark = end * 10_000_000 - 50_000_000 if args.remote_preview_start else 950_000_000
@@ -169,9 +180,8 @@ def main():
                                              ("Inside Minimal", 3_000_000)]
                 ]
             server.stop_release = Event()
-            if not args.hold_stop:
-                server.stop_release.set()
-            suffix = "HELD" if args.hold_stop else "DISMISS"
+            server.held_stop_item = SECOND if args.still_watching else FIRST if args.hold_stop else None
+            suffix = "HELD" if server.held_stop_item is not None else "DISMISS"
             print(f"MOONFIN_NEXT_UP_{suffix}_FIXTURE_URL=http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()
 

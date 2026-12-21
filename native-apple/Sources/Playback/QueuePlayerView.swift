@@ -743,7 +743,7 @@ struct QueuePlayerView: View {
                 if requiresJellyfinStop { episodeStopUnconfirmed = true }
                 return
             }
-            if afterPreviewCountdown, holdsNextUpForStillWatching(prompt) { return }
+            if (afterPreviewCountdown || requiresJellyfinStop), holdsNextUpForStillWatching(prompt) { return }
             if let mixed {
                 queue.advance(prompt, requiringMixedPlexTarget: mixed)
             } else {

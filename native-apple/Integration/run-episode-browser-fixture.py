@@ -69,7 +69,7 @@ def carried_streams(item, different_audio_default=False):
     return audio + captions
 
 
-def generate_movie(path, reverse=False, multitrack=False, languages=("eng", "jpn")):
+def generate_movie(path, reverse=False, multitrack=False, languages=("eng", "jpn"), duration=120):
     arguments = ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi",
                  "-i", "color=c=teal:s=320x180:r=12"]
     if multitrack:
@@ -83,7 +83,7 @@ def generate_movie(path, reverse=False, multitrack=False, languages=("eng", "jpn
                       "-disposition:a:1", "default" if reverse else "0"]
     else:
         arguments += ["-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo"]
-    subprocess.run([*arguments, "-t", "120", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+    subprocess.run([*arguments, "-t", str(duration), "-c:v", "libx264", "-pix_fmt", "yuv420p",
                     "-c:a", "aac", "-movflags", "+faststart", str(path)], check=True)
     return path.read_bytes()
 

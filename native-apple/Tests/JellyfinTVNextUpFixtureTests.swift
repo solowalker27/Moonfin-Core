@@ -12,7 +12,23 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
               address.host == "127.0.0.1", let port = address.port else {
             throw XCTSkip("Seed only the disposable Apple TV Jellyfin Next Up fixture.")
         }
-        let server = ServerSession(baseURL: address.appending(path: "scope"), serverName: "Jellyfin Next Up Fixture \(port)",
+        try seedAccount(address, name: "Jellyfin Next Up Fixture \(port)")
+    }
+
+    @MainActor
+    func testSeedAppleTVJellyfinStillWatchingAccount() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_JELLYFIN_TV_STILL_WATCHING_SEED"] == "1",
+              let address = environment["MOONFIN_JELLYFIN_TV_STILL_WATCHING_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let port = address.port else {
+            throw XCTSkip("Seed only the disposable Apple TV Jellyfin Still Watching fixture.")
+        }
+        try seedAccount(address, name: "Jellyfin Still Watching Fixture \(port)")
+    }
+
+    @MainActor
+    private func seedAccount(_ address: URL, name: String) throws {
+        let server = ServerSession(baseURL: address.appending(path: "scope"), serverName: name,
                                    kind: .jellyfin, userID: "fixture", userName: "Viewer", token: "scope-fixture-token",
                                    deviceID: "fixture-next-up-tv")
         let defaults = UserDefaults.standard
