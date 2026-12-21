@@ -13,7 +13,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV system Now Playing | Auditing the current AVKit session and Flutter reference | Verify exact item metadata, source elapsed time and supported system media actions. Track simulator limits and physical acceptance separately. |
-| Jellyfin iPhone Controls Lock | Stock EDL and ordinary playback passed, with the VoiceOver affordance in final verification | Verify final signed playback, the persistent VoiceOver unlock hint and exact simulator cleanup. |
+| Jellyfin iPhone offline bitmap captions | Auditing Jellyfin PGS extraction and native playback | Verify the exact selected Jellyfin source and track, sidecar repair, and a supported offline display route before implementing. |
 | Jellyfin Apple TV secondary subtitle controls | Translating Siri Remote tests | Verify directional transport entry, exact primary and secondary selection, spacing, Off, Back and the Jellyfin source clock. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -40,6 +40,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 - Jellyfin Apple TV Top Shelf, `3de3472c5`. Signed Home Screen extension rendering, exact title selection, and five cache and identity tests passed. The dedicated simulator, shared cache, fixtures and builds were retired. Physical App Group provisioning remains open.
 
+- Jellyfin iPhone Controls Lock, `f6547c159`. Signed stock EDL and ordinary pause, Close and rotation passed. The ten hosted checks covered the persistent VoiceOver unlock affordance. Signed Apple TV compilation passed. The dedicated simulator, fixtures and builds were retired.
+
 ## Jellyfin iPhone and shared implementation
 
 ### 1. Playback, downloads and DVR
@@ -48,7 +50,7 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 - [ ] Finish the DVR Details experience. Own artwork and profile-specific interactions come first. Audit remaining Flutter record actions, source options, and status handling against confirmed DVR contracts. Cover actual recording playback, tuner buffering and time shifting, stream recovery, and advanced one-time, series and tuner settings. Verify guide preview and recording playback on device where available.
 - [ ] Complete eligible Jellyfin pre-play choices, embedded and external captions, and audio and primary subtitle carry across episode picks and menu paths. Include accepted Stop, one logical clock, original-file identity, explicit Off, forced and ambiguous tracks, and a fresh reopen. Add picture subtitle downloads and the remaining supported subtitle appearance and timing controls.
-- [ ] Finish shared queue and timeline paths. Cover the remaining eligible Jellyfin Next Up preview timing, supported Video Timeline player paths, native menu parity, Still Watching and reminder behavior. Check the progress clock through edits and quality changes, iPhone Controls Lock, and system Picture in Picture, Live TV preview and casting continuity on applicable Apple platforms. The Flutter in-app minimized video bar belongs to desktop layout. Audit native playback entry from search and text input. The Flutter takeover tests cover image-cache and keyboard handoff on startup. Match the provider’s playback diagnostics where the information is exposed. Add direct TMDB or other automation transports where Flutter has a verified integration, and cover supported automation sync and hardware delivery.
+- [ ] Finish shared queue and timeline paths. Cover the remaining eligible Jellyfin Next Up preview timing, supported Video Timeline player paths, native menu parity, Still Watching and reminder behavior. Check the progress clock through edits and quality changes, physical VoiceOver use of iPhone Controls Lock, and system Picture in Picture, Live TV preview and casting continuity on applicable Apple platforms. The Flutter in-app minimized video bar belongs to desktop layout. Audit native playback entry from search and text input. The Flutter takeover tests cover image-cache and keyboard handoff on startup. Match the provider’s playback diagnostics where the information is exposed. Add direct TMDB or other automation transports where Flutter has a verified integration, and cover supported automation sync and hardware delivery.
 - [ ] Expand Jellyfin playback transport and device routes. Check protected, encrypted and low-latency HLS against actual sources, client certificate compatibility, Aether codec and HDR support, external players, supported casting, and on-device AirPlay, Picture in Picture and rotation. Keep HEVC and audio stream-copy, Playback Info classification and EDL source-time assertions in stock Jellyfin regression.
 - [ ] Close Jellyfin offline gaps. Audit picture subtitle downloads, recovered completion notices for durably identified batches, preference synchronization, and real iOS background fetch, suspension, cellular changes and low storage.
 
