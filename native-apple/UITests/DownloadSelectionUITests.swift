@@ -44,7 +44,10 @@ final class DownloadSelectionUITests: XCTestCase {
         let storage = app.descendants(matching: .any)["downloads.storage.summary"].firstMatch
         XCTAssertTrue(storage.label.contains("1 item"), app.debugDescription)
         tap(savedMovie, in: app)
-        XCTAssertTrue(app.playerCloseControl.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["playback.timeline.open"].waitForExistence(timeout: 8), app.debugDescription)
+        let close = app.revealPlayerCloseControl()
+        if !close.waitForExistence(timeout: 2) { _ = app.revealPlayerCloseControl() }
+        XCTAssertTrue(close.waitForExistence(timeout: 8), app.debugDescription)
     }
 
     @MainActor

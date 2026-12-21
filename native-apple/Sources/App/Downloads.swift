@@ -2049,15 +2049,49 @@ private struct DownloadSeriesView: View {
     let accountID: String
     let series: DownloadCatalog.Series
     let play: (DownloadedMedia) -> Void
+    @State private var selectedSeason: Season?
+
+    private enum Season: Hashable {
+        case numbered(Int)
+        case unnumbered
+
+        var sortNumber: Int {
+            switch self {
+            case .numbered(let number): number
+            case .unnumbered: Int.max
+            }
+        }
+    }
 
     var body: some View {
-        let episodes = DownloadCatalog(items: library.items(for: accountID)).series
-            .first { $0.id == series.id }?.episodes ?? []
-        let seasons = Dictionary(grouping: episodes) { $0.episodeMetadata?.season }
+        let current = DownloadCatalog(items: library.items(for: accountID)).series.first { $0.id == series.id }
+        let episodesBySeason = Dictionary(grouping: current?.episodes ?? []) { episode in
+            episode.episodeMetadata?.season.map(Season.numbered) ?? .unnumbered
+        }
+        let seasons = episodesBySeason.keys.sorted { $0.sortNumber < $1.sortNumber }
+        let season = selectedSeason.flatMap { seasons.contains($0) ? $0 : nil } ?? seasons.first
         List {
-            ForEach(seasons.keys.sorted { ($0 ?? Int.max) < ($1 ?? Int.max) }, id: \.self) { season in
-                Section(season.map { $0 == 0 ? "Specials" : "Season \($0)" } ?? "Episodes") {
-                    ForEach(seasons[season] ?? []) { episode in
+            if let current, let season {
+                Section {
+                    LabeledContent {
+                        let bytes = current.episodes.compactMap { $0.localFileSize(in: library.folder) }.reduce(0, +)
+                        DownloadFileSize(bytes: bytes)
+                    } label: {
+                        Text(current.episodeCountLabel)
+                            .accessibilityIdentifier("downloads.series.episode-count")
+                    }
+                    if seasons.count > 1 {
+                        Picker("Season", selection: Binding(get: { season }, set: { selectedSeason = $0 })) {
+                            ForEach(seasons, id: \.self) { option in
+                                seasonLabel(option).tag(option)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .accessibilityIdentifier("downloads.series.season")
+                    }
+                }
+                Section {
+                    ForEach(episodesBySeason[season] ?? []) { episode in
                         DownloadMediaRow(library: library, item: episode, showSeriesName: false,
                                          bytes: episode.localFileSize(in: library.folder)) { play(episode) }
                     }
@@ -2065,9 +2099,18 @@ private struct DownloadSeriesView: View {
             }
         }
         .overlay {
-            if episodes.isEmpty { ContentUnavailableView("No Downloaded Episodes", systemImage: "tv") }
+            if current == nil { ContentUnavailableView("No Downloaded Episodes", systemImage: "tv") }
         }
         .navigationTitle(series.title)
+    }
+
+    @ViewBuilder
+    private func seasonLabel(_ season: Season) -> some View {
+        switch season {
+        case .numbered(0): Text("Specials")
+        case .numbered(let number): Text("Season \(number.formatted())")
+        case .unnumbered: Text("Episodes")
+        }
     }
 }
 

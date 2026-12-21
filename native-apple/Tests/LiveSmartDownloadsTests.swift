@@ -6,6 +6,71 @@ import XCTest
 
 final class LiveSmartDownloadsTests: XCTestCase {
     @MainActor
+    func testSeedStockSavedShowsWithPlayableOriginals() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_SAVED_SHOW_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run the disposable stock Saved Shows fixture.")
+        }
+        continueAfterFailure = false
+
+        func signIn(user: String, password: String, device: String) async throws -> ServerSession {
+            try await MediaServer.signIn(baseURL: url, kind: .jellyfin, username: try XCTUnwrap(environment[user]),
+                                         password: try XCTUnwrap(environment[password]), deviceID: device)
+        }
+
+        let owner = try await signIn(user: "MOONFIN_SAVED_SHOW_USER", password: "MOONFIN_SAVED_SHOW_PASSWORD",
+                                     device: "saved-show-owner")
+        let foreign = try await signIn(user: "MOONFIN_SAVED_SHOW_OTHER_USER", password: "MOONFIN_SAVED_SHOW_OTHER_PASSWORD",
+                                       device: "saved-show-other")
+        XCTAssertEqual(owner.userID, environment["MOONFIN_SAVED_SHOW_OWNER"])
+        XCTAssertEqual(foreign.userID, environment["MOONFIN_SAVED_SHOW_OTHER_ID"])
+        XCTAssertNotEqual(owner.accountID, foreign.accountID)
+        let payload = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_EPISODES"])
+        let episodes = try JSONDecoder().decode([String: String].self, from: Data(payload.utf8))
+        let library = DownloadLibrary.production
+
+        for (key, season, episode) in [
+            ("special", 0, 1), ("first", 1, 1), ("secondStart", 2, 1),
+            ("secondResume", 2, 2), ("foreign", 2, 3), ("solo", 1, 1),
+        ] {
+            let id = try XCTUnwrap(episodes[key])
+            let profile = key == "foreign" ? foreign : owner
+            let server = MediaServer(session: profile)
+            let media = try await server.item(id)
+            let source = try XCTUnwrap(media.mediaSources?.first?.id)
+            let series = environment[key == "solo" ? "MOONFIN_SAVED_SHOW_SOLO" : "MOONFIN_SAVED_SHOW_GROUP"]
+            XCTAssertEqual(media.seriesID, series)
+            XCTAssertEqual(media.parentIndexNumber, season)
+            XCTAssertEqual(media.indexNumber, episode)
+            let request = try server.downloadRequest(for: id, mediaSourceID: source)
+            library.download(itemID: id, title: media.name, accountID: profile.accountID, request: request,
+                             runtimeTicks: media.runtimeTicks, mediaType: media.type, seriesID: media.seriesID,
+                             episodeMetadata: DownloadEpisodeMetadata(media), mediaSourceID: source, useBackgroundTransfer: false)
+            let deadline = ContinuousClock.now + .seconds(15)
+            while library.items(for: profile.accountID).first(where: { $0.itemID == id }) == nil,
+                  library.error == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            let saved = try XCTUnwrap(library.items(for: profile.accountID).first { $0.itemID == id },
+                                      library.error ?? "The exact stock Original did not finish.")
+            let playable = try await AVURLAsset(url: library.file(for: saved)).load(.isPlayable)
+            XCTAssertTrue(playable)
+            XCTAssertEqual(saved.mediaSourceID, source)
+            if key == "secondResume" { library.savePosition(240_000_000, for: saved) }
+        }
+        XCTAssertEqual(library.items(for: owner.accountID).count, 5)
+        XCTAssertEqual(library.items(for: foreign.accountID).count, 1)
+        await library.refreshOfflinePlaybackProgress(session: owner, includeSynced: false)
+        let resumedID = try XCTUnwrap(episodes["secondResume"])
+        let resumed = try XCTUnwrap(library.items(for: owner.accountID).first { $0.itemID == resumedID })
+        XCTAssertEqual(resumed.resumeTicks, 240_000_000)
+        let stockBookmark = try await OfflineResumeReader(server: MediaServer(session: owner)).bookmark(for: resumedID)
+        XCTAssertEqual(stockBookmark?.ticks, 240_000_000)
+        XCTAssertEqual(stockBookmark?.completed, false)
+    }
+
+    @MainActor
     func testRealJellyfinFillsSubscriptionAndReplacesACompletedDownload() async throws {
         let (server, series, episodes) = try await fixture()
         let session = server.session

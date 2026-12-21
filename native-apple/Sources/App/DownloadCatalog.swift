@@ -94,10 +94,13 @@ struct DownloadCatalog {
         let title: String
         let episodes: [DownloadedMedia]
 
+        var episodeCountLabel: String {
+            episodes.count == 1 ? String(localized: "1 episode") : String(localized: "\(episodes.count) episodes")
+        }
+
         var savedSubtitle: String {
             let year = episodes.first?.presentationMetadata?.productionYear
-            let count = episodes.count == 1 ? String(localized: "1 episode") : String(localized: "\(episodes.count) episodes")
-            return [year.map(String.init), count].compactMap { $0 }.joined(separator: " • ")
+            return [year.map(String.init), episodeCountLabel].compactMap { $0 }.joined(separator: " • ")
         }
     }
 
