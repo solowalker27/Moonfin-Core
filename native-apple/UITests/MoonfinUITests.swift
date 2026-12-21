@@ -5982,6 +5982,156 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertFalse(result.exists)
     }
 
+    // The reference TV FolderBrowseScreen keeps direct child directories ahead of paged media.
+    @MainActor
+    func testAppleTVJellyfinPlainFolderOpensDirectPagesAndRestoresParentFocus() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"],
+              let libraryID = fixture["MOONFIN_BROWSE_SEARCH_FOLDER_LIBRARY"],
+              let folderID = fixture["MOONFIN_BROWSE_SEARCH_FOLDER_TARGET"],
+              let nestedID = fixture["MOONFIN_BROWSE_SEARCH_FOLDER_NESTED"],
+              let otherID = fixture["MOONFIN_BROWSE_SEARCH_FOLDER_OTHER"],
+              let firstID = fixture["MOONFIN_BROWSE_SEARCH_FOLDER_FIRST"],
+              let lastID = fixture["MOONFIN_BROWSE_SEARCH_FOLDER_LAST"],
+              let insideID = fixture["MOONFIN_BROWSE_SEARCH_FOLDER_INSIDE"] else {
+            throw XCTSkip("Run with the disposable stock Apple TV Jellyfin folder fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Page: Decodable {
+                let parent: String
+                let recursive: String
+                let startindex: String
+                let limit: String
+                let sortby: String
+                let sortorder: String
+                let includeitemtypes: String
+                let excludeitemtypes: String
+            }
+            let pages: [Page]
+            let serverSearches: Int
+            let wrongViewer: Int
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            let host = control.otherElements.firstMatch
+            return control.hasFocus || (host.exists && host.hasFocus)
+                || app.cells.containing(.button, identifier: control.identifier).allElementsBoundByIndex.contains(where: \.hasFocus)
+                || app.cells.containing(.other, identifier: control.identifier).allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+        func expectFocus(_ control: XCUIElement) {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(control) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, app.debugDescription)
+        }
+        let home = element("Home", in: app)
+        let libraries = element("Libraries", in: app)
+        XCTAssertTrue(libraries.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<5 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        XCTAssertTrue(libraries.hasFocus, app.debugDescription)
+        let library = app.cells["Field Library"].firstMatch
+        let libraryLink = element("catalog.library.\(libraryID)", in: app)
+        if !library.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(library.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(libraryLink.exists, app.debugDescription)
+        for _ in 0..<6 where !focused(library) && !focused(libraryLink) { remote.press(.down) }
+        XCTAssertTrue(focused(library) || focused(libraryLink), app.debugDescription)
+        remote.press(.select)
+
+        let libraryBar = app.navigationBars["Field Library"]
+        let folder = element("catalog.item.\(folderID)", in: app)
+        let other = element("catalog.item.\(otherID)", in: app)
+        let search = app.textFields["catalog.library.search"].firstMatch
+        let genres = element("catalog.genres", in: app)
+        let options = element("catalog.view-options", in: app)
+        let jump = element("catalog.alphabet.jump", in: app)
+        XCTAssertTrue(folder.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(other.exists)
+        XCTAssertTrue(search.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<5 where !focused(search) && !focused(genres) && !focused(options) && !focused(jump) { remote.press(.up) }
+        for _ in 0..<5 where !focused(search) { remote.press(.right) }
+        XCTAssertTrue(focused(search), app.debugDescription)
+        remote.press(.select)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: timeout), app.debugDescription)
+        search.typeText("Field Notes")
+        remote.press(.menu)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(libraryBar.exists)
+        XCTAssertEqual(search.value as? String, "Field Notes")
+        XCTAssertFalse(other.exists)
+        for _ in 0..<5 where !focused(folder) { remote.press(.down) }
+        XCTAssertTrue(focused(folder), app.debugDescription)
+        remote.press(.select)
+
+        let folderBar = app.navigationBars["Field Notes"]
+        let directory = element("catalog.item.\(nestedID)", in: app)
+        let first = element("catalog.item.\(firstID)", in: app)
+        let last = element("catalog.item.\(lastID)", in: app)
+        let inside = element("catalog.item.\(insideID)", in: app)
+        XCTAssertTrue(folderBar.waitForExistence(timeout: timeout),
+                      "Select on a plain Apple TV Jellyfin folder must open its own browse page. \(app.debugDescription)")
+        XCTAssertTrue(directory.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(first.exists, app.debugDescription)
+        XCTAssertLessThan(directory.frame.midY, first.frame.midY)
+        XCTAssertFalse(inside.exists)
+        XCTAssertFalse(last.exists)
+        expectFocus(directory)
+
+        remote.press(.select)
+        let nestedBar = app.navigationBars["Zulu Workbook"]
+        XCTAssertTrue(nestedBar.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(inside.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertFalse(first.exists)
+        remote.press(.menu)
+        XCTAssertTrue(nestedBar.waitForNonExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(folderBar.exists)
+        expectFocus(directory)
+
+        let loadMore = element("Load More", in: app)
+        for _ in 0..<68 where !focused(loadMore) { remote.press(.down) }
+        XCTAssertTrue(focused(loadMore), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(last.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertFalse(loadMore.exists)
+        remote.press(.menu)
+        XCTAssertTrue(folderBar.waitForNonExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(libraryBar.exists)
+        XCTAssertEqual(search.value as? String, "Field Notes")
+        expectFocus(folder)
+        XCTAssertFalse(other.exists)
+
+        let final = try await receipt()
+        XCTAssertEqual(final.serverSearches, 0)
+        XCTAssertEqual(final.wrongViewer, 0)
+        XCTAssertTrue(final.pages.contains { $0.parent == "library" })
+        XCTAssertFalse(final.pages.contains { $0.parent == "other" })
+        let childPages = final.pages.filter { ["target", "nested"].contains($0.parent) }
+        XCTAssertTrue(childPages.allSatisfy { $0.recursive == "false" && $0.sortby == "SortName" && $0.sortorder == "Ascending" })
+        let types = Set(["Folder", "CollectionFolder", "UserView", "PhotoAlbum"])
+        let directories = childPages.filter { !$0.includeitemtypes.isEmpty }
+        XCTAssertEqual(Set(directories.map(\.parent)), Set(["target", "nested"]))
+        XCTAssertEqual(directories.count, 2)
+        XCTAssertTrue(directories.allSatisfy { Set($0.includeitemtypes.components(separatedBy: ",")) == types })
+        let pages = childPages.filter { !$0.excludeitemtypes.isEmpty }
+        XCTAssertEqual(pages.filter { $0.parent == "target" }.map(\.startindex), ["0", "60"])
+        XCTAssertEqual(pages.filter { $0.parent == "nested" }.map(\.startindex), ["0"])
+        XCTAssertTrue(pages.allSatisfy { $0.limit == "60" && Set($0.excludeitemtypes.components(separatedBy: ",")) == types })
+    }
+
     // library_browse_search_test.dart and the TV LocalSearchField search the current paged library.
     @MainActor
     func testAppleTVJellyfinLibrarySearchKeepsItsExactFilteredPagesAndResultOnBack() async throws {

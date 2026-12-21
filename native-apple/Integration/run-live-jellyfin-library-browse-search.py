@@ -30,6 +30,10 @@ CLEAR_FILTERS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                       "testStockJellyfinClearFiltersRestoresOnlyTheSelectedLibrary")
 TV_LETTER_INDEX_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                         "testAppleTVJellyfinAlphabetJumpsToAFilteredTitleAndReturnsToTheIndex")
+TV_FOLDER_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                  "testAppleTVJellyfinPlainFolderOpensDirectPagesAndRestoresParentFocus")
+TV_FOLDER_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
+                  "testSeedAppleTVJellyfinFolderViewer")
 TV_LIBRARY_SEARCH_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                           "testAppleTVJellyfinLibrarySearchKeepsItsExactFilteredPagesAndResultOnBack")
 TV_LETTER_INDEX_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
@@ -471,6 +475,7 @@ def main():
     mode.add_argument("--tv-letter-index", action="store_true", help="Exercise Apple TV letter jumps and Back.")
     mode.add_argument("--tv-clear-filters", action="store_true", help="Exercise Apple TV scoped Clear Filters.")
     mode.add_argument("--tv-library-search", action="store_true", help="Exercise Apple TV selected-library search.")
+    mode.add_argument("--tv-folders", action="store_true", help="Exercise Apple TV direct stock folder browsing.")
     options = parser.parse_args()
     result = options.result_bundle.resolve()
     if result.exists():
@@ -486,6 +491,8 @@ def main():
         fixture, test, handler = "library-clear-filters", CLEAR_FILTERS_TEST, FilterRelay
     elif options.folder_view:
         fixture, test, handler = "folder-view", FOLDER_VIEW_TEST, FolderRelay
+    elif options.tv_folders:
+        fixture, test, handler = "tv-folder-browse", TV_FOLDER_TEST, FolderRelay
     elif options.folders:
         fixture, test, handler = "folder-browse", FOLDER_TEST, FolderRelay
     else:
@@ -525,7 +532,7 @@ def main():
             elif options.folder_view:
                 folder_ids = arrange_folder_view(root, administrator, viewer, viewer_id)
                 fixture_values = {"PREFERENCE_" + key: value for key, value in folder_ids.items()}
-            elif options.folders:
+            elif options.folders or options.tv_folders:
                 folder_ids = arrange_folders(root, administrator, viewer, viewer_id)
                 fixture_values = {"FOLDER_" + key: value for key, value in folder_ids.items()}
             else:
@@ -549,7 +556,7 @@ def main():
                     relay.known_parents = {filter_ids[key]: key.lower() for key in ("SELECTED", "OUTSIDE")}
                 elif options.folder_view:
                     relay.known_parents = {folder_ids[key]: key.lower() for key in folder_ids if not key.endswith("_TITLE")}
-                elif options.folders:
+                elif options.folders or options.tv_folders:
                     relay.known_parents = {folder_ids[key]: key.lower() for key in ("LIBRARY", "TARGET", "NESTED", "OTHER")}
                 else:
                     relay.owned, relay.other = owned, other
@@ -564,7 +571,7 @@ def main():
                     print("Stock ordinary-viewer browse proved the populated library and an empty Played + Subtitles + tag result.", flush=True)
                 elif options.folder_view:
                     print("Stock ordinary-viewer browse proved alternate direct and recursive results in mixed, home-video and movie libraries.", flush=True)
-                elif options.folders:
+                elif options.folders or options.tv_folders:
                     print("Stock ordinary-viewer browse proved the exact folder, real directory, and 60+1 direct media.", flush=True)
                 else:
                     print("Stock ordinary-viewer browse proved the first 60 records and the exact SortName match at offset 60.", flush=True)
@@ -575,13 +582,15 @@ def main():
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
                     **{"TEST_RUNNER_MOONFIN_BROWSE_SEARCH_" + key: value for key, value in fixture_values.items()},
                 })
-                tv = options.tv_letter_index or options.tv_clear_filters or options.tv_library_search
+                tv = options.tv_letter_index or options.tv_clear_filters or options.tv_library_search or options.tv_folders
                 scheme = "MoonfinNativeTV" if tv else "MoonfinNative"
                 tests = [test]
                 if options.tv_letter_index or options.tv_library_search:
                     tests.append(TV_LETTER_INDEX_SEED)
                 if options.tv_clear_filters:
                     tests.append(TV_CLEAR_FILTERS_SEED)
+                if options.tv_folders:
+                    tests.append(TV_FOLDER_SEED)
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,

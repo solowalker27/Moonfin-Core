@@ -72,7 +72,12 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
-    private func seedAppleTVStockLibraryPreferences(libraryKey: String, year: Int) async throws {
+    func testSeedAppleTVJellyfinFolderViewer() async throws {
+        try await seedAppleTVStockLibraryPreferences(libraryKey: "MOONFIN_BROWSE_SEARCH_FOLDER_LIBRARY")
+    }
+
+    @MainActor
+    private func seedAppleTVStockLibraryPreferences(libraryKey: String, year: Int? = nil) async throws {
         let fixture = ProcessInfo.processInfo.environment
         guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"],
               let baseURL = URL(string: address), baseURL.host == "127.0.0.1",
@@ -95,7 +100,7 @@ final class LiveTVChannelPickerTests: XCTestCase {
         var preferences = LibraryBrowsingPreferences()
         var options = preferences.options(scope: scope, initialFilter: .all)
         options.showsAlphabet = true
-        options.filters.years = [year]
+        if let year { options.filters.years = [year] }
         preferences.save(options, scope: scope)
         defaults.set(preferences.data, forKey: LibraryBrowsingPreferences.storageKey)
     }

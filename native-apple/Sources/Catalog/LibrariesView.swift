@@ -406,7 +406,6 @@ struct JellyfinFolderBrowse {
     }
 }
 
-#if os(iOS)
 struct JellyfinFolderView: View {
     let catalog: CatalogModel
     let folder: MediaItem
@@ -515,7 +514,6 @@ struct JellyfinFolderView: View {
         }
     }
 }
-#endif
 
 struct LibraryItemsView: View {
     let catalog: CatalogModel
