@@ -3657,6 +3657,113 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(final.invalidRequests, 0)
     }
 
+    func testSiriRemoteSchedulesTheCurrentAiringWithoutChangingTheLiveTuner() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_PLAYER_TV_CURRENT_RECORD"] == "1" else {
+            throw XCTSkip("Run with the authenticated Apple TV current recording fixture.")
+        }
+        let url = try seededGuideFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let expectedTuner = ["prepare:alpha", "start:alpha"]
+        app.launch()
+        openAlpha(in: app, with: remote)
+
+        let fullscreenRecord = app.buttons["playback.liveRecording"].firstMatch
+        let guideRecord = app.buttons["playback.guide.liveRecording"].firstMatch
+        let preview = app.buttons["playback.guide.preview"]
+        let current = app.buttons["playback.guide.current"]
+        let next = app.buttons["playback.guide.next"]
+        let dialog = app.navigationBars["Alpha Program"]
+        let close = app.buttons["dvr.player.close"].firstMatch
+        let schedule = app.cells["Record Current Program"].firstMatch
+        let cancelRecording = app.cells["Cancel Current Recording"].firstMatch
+
+        func focusRecord() -> XCUIElement {
+            if fullscreenRecord.exists {
+                for _ in 0..<4 where !hasFocus(fullscreenRecord) { remote.press(.up) }
+                if hasFocus(fullscreenRecord) { return fullscreenRecord }
+            }
+            if !preview.exists { openProgramGuide(in: app, with: remote) }
+            XCTAssertTrue(current.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(current.label.contains("Alpha Program"), app.debugDescription)
+            XCTAssertTrue(guideRecord.waitForExistence(timeout: 5),
+                          "The visible live Record control must be reachable with Siri Remote in the player or its Guide.")
+            for _ in 0..<5 where !hasFocus(guideRecord) {
+                if hasFocus(next) && guideRecord.frame.midY < next.frame.minY { remote.press(.up) }
+                else { remote.press(.right) }
+            }
+            XCTAssertTrue(hasFocus(guideRecord), app.debugDescription)
+            return guideRecord
+        }
+
+        let record = focusRecord()
+        let focused = try await state(url)
+        XCTAssertEqual(focused.lifecycle, expectedTuner)
+        XCTAssertEqual(focused.recordingWrites, 0)
+        remote.press(.select)
+        XCTAssertTrue(dialog.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(schedule.waitForExistence(timeout: 8), app.debugDescription)
+        let initialDialog = XCTAttachment(screenshot: app.screenshot())
+        initialDialog.name = "Alpha current programme recording confirmation before any write"
+        initialDialog.lifetime = .keepAlways
+        add(initialDialog)
+        XCTAssertTrue(close.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(hasFocus(close), app.debugDescription)
+        let opened = try await state(url)
+        XCTAssertEqual(opened.recordingWrites, 0)
+        XCTAssertEqual(opened.lifecycle, expectedTuner)
+        remote.press(.select)
+        XCTAssertTrue(dialog.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(record.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let cancelled = try await state(url)
+        XCTAssertEqual(cancelled.recordingWrites, 0)
+
+        remote.press(.select)
+        XCTAssertTrue(schedule.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<4 where !hasFocus(schedule) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(schedule), app.debugDescription)
+        let ready = try await state(url)
+        XCTAssertEqual(ready.recordingWrites, 0)
+        remote.press(.select)
+
+        let result = app.alerts["Recording"]
+        XCTAssertTrue(result.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(result.staticTexts["Recording scheduled."].exists, app.debugDescription)
+        XCTAssertTrue(result.buttons["OK"].firstMatch.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(result.waitForNonExistence(timeout: 8), app.debugDescription)
+        let scheduled = try await state(url)
+        XCTAssertEqual(scheduled.recordingWrites, 1)
+        XCTAssertEqual(scheduled.lifecycle, expectedTuner)
+        let requests = try XCTUnwrap(scheduled.playerRecordReceipts)
+        XCTAssertEqual(requests.filter { $0.hasPrefix("schedule:") }, ["schedule:alpha-program"])
+        let writeIndex = try XCTUnwrap(requests.firstIndex(of: "schedule:alpha-program"))
+        XCTAssertEqual(requests[..<writeIndex].last, "airing:alpha-program")
+        XCTAssertTrue(requests[..<writeIndex].contains("defaults:alpha-program"))
+
+        if !hasFocus(record) { _ = focusRecord() }
+        remote.press(.select)
+        XCTAssertTrue(cancelRecording.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(schedule.exists, app.debugDescription)
+        let confirmed = try await state(url)
+        let readback = try XCTUnwrap(confirmed.playerRecordReceipts)
+        XCTAssertTrue(readback.dropFirst(writeIndex + 1).contains("timer:alpha-program"))
+        let confirmation = XCTAttachment(screenshot: app.screenshot())
+        confirmation.name = "Exact Alpha programme shows its scheduled recording after readback"
+        confirmation.lifetime = .keepAlways
+        add(confirmation)
+        remote.press(.menu)
+        XCTAssertTrue(dialog.waitForNonExistence(timeout: 8), app.debugDescription)
+        if !preview.exists { openProgramGuide(in: app, with: remote) }
+        try await assertMovingPreview(preview, in: app, name: "Moving Alpha after recording the current programme")
+        let returned = try await state(url)
+        XCTAssertEqual(returned.lifecycle, expectedTuner)
+        XCTAssertEqual(returned.recordingWrites, 1)
+        XCTAssertEqual(returned.media["beta"], 0)
+        XCTAssertEqual(returned.invalidRequests, 0)
+    }
+
     func testSiriRemoteChangesTheCurrentChannelFavoriteAndKeepsItsLiveTuner() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_PLAYER_TV_CURRENT_FAVORITE"] == "1" else {
             throw XCTSkip("Run with the authenticated Apple TV current-channel favorite fixture.")
@@ -6600,6 +6707,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let media: [String: Int]
         let artwork: [String: Int]?
         let playerFavoriteReceipts: [String]?
+        let playerRecordReceipts: [String]?
         let invalidRequests: Int
         let recordingWrites: Int
         let recordingReads: [String]?

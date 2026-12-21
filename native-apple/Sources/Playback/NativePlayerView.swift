@@ -352,7 +352,13 @@ struct NativePlayerView: View {
                 }
                 if !synchronized, !session.isLoading, !session.isFinished, session.prompt == nil,
                    let liveTVSession, liveTVSession.kind != .plex {
+                    #if os(tvOS)
+                    if liveTVSession.kind != .jellyfin || hasCompatibilityPlayback || tvLiveChannels == nil {
+                        LiveTVPlaybackRecordingButton(client: LiveTVClient(session: liveTVSession), channelID: session.request.itemID)
+                    }
+                    #else
                     LiveTVPlaybackRecordingButton(client: LiveTVClient(session: liveTVSession), channelID: session.request.itemID)
+                    #endif
                     if onLiveChannelSelected != nil {
                         Button("Channels", systemImage: "list.bullet.rectangle") { showsLiveChannels = true }
                             .labelStyle(.iconOnly)

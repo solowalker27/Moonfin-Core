@@ -3,6 +3,8 @@ import SwiftUI
 struct LiveTVPlaybackRecordingButton: View {
     let client: LiveTVClient
     let channelID: String
+    var guideScope: LiveTVGuideProgramWatch? = nil
+    var onRecordingChanged: (() -> Void)? = nil
 
     @State private var status: LiveTVRecordingAiring?
     @State private var hasGuideData = true
@@ -10,19 +12,18 @@ struct LiveTVPlaybackRecordingButton: View {
     @State private var task: Task<Void, Never>?
     @State private var resultAfterClose: String?
     @State private var message: String?
+    #if os(tvOS)
+    @FocusState private var recordFocused: Bool
+    #endif
 
     var body: some View {
         Group {
             if hasGuideData {
-                Button("Record", systemImage: status?.isRecording == true ? "record.circle.fill" : "record.circle") {
-                    openRecording()
+                if guideScope != nil {
+                    recordButton.labelStyle(.titleAndIcon).fixedSize(horizontal: true, vertical: false)
+                } else {
+                    recordButton.labelStyle(.iconOnly)
                 }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.glass)
-                .tint(status?.isRecording == true ? .red : nil)
-                .disabled(task != nil)
-                .accessibilityIdentifier("playback.liveRecording")
-                .accessibilityValue(status?.isRecording == true ? "Recording in Progress" : "")
             }
         }
         .task {
@@ -33,22 +34,48 @@ struct LiveTVPlaybackRecordingButton: View {
         }
         .onDisappear { task?.cancel() }
         .sheet(item: $presented, onDismiss: finishPresentation) { airing in
-            LiveTVPlaybackRecordingView(client: client, airing: airing) { result in
+            let details = LiveTVPlaybackRecordingView(client: client, airing: airing, guideScope: guideScope) { result in
                 resultAfterClose = result
                 presented = nil
             }
+            #if os(tvOS)
+            if guideScope != nil {
+                details.frame(idealWidth: 960, idealHeight: 560).presentationSizing(.fitted)
+            } else {
+                details
+            }
+            #else
+            details
+            #endif
         }
         .alert("Recording", isPresented: Binding(
             get: { message != nil }, set: { if !$0 { message = nil } }
         )) {
-            Button("OK", role: .cancel) { message = nil }
+            Button("OK", role: .cancel) {
+                message = nil
+                restoreGuideFocus()
+            }
         } message: { Text(message ?? "") }
+    }
+
+    private var recordButton: some View {
+        Button("Record", systemImage: status?.isRecording == true ? "record.circle.fill" : "record.circle", action: openRecording)
+            .buttonStyle(.glass)
+            .tint(status?.isRecording == true ? .red : nil)
+            .disabled(task != nil)
+            .accessibilityIdentifier(guideScope == nil ? "playback.liveRecording" : "playback.guide.liveRecording")
+            .accessibilityValue(status?.isRecording == true ? "Recording in Progress" : "")
+            #if os(tvOS)
+            .focused($recordFocused)
+            #endif
     }
 
     private func refreshStatus() async {
         do {
+            try guideScope?.requireAuthorization()
             let latest = try await client.recordingAiring(channelID: channelID)
             guard !Task.isCancelled else { return }
+            try guideScope?.requireAuthorization()
             status = latest
             hasGuideData = latest != nil
         } catch {
@@ -61,8 +88,10 @@ struct LiveTVPlaybackRecordingButton: View {
         task = Task {
             defer { task = nil }
             do {
+                try guideScope?.requireAuthorization()
                 let latest = try await client.recordingAiring(channelID: channelID)
                 guard !Task.isCancelled else { return }
+                try guideScope?.requireAuthorization()
                 status = latest
                 hasGuideData = latest != nil
                 if let latest {
@@ -83,7 +112,21 @@ struct LiveTVPlaybackRecordingButton: View {
             message = resultAfterClose
             self.resultAfterClose = nil
             status = nil
+            onRecordingChanged?()
+            if guideScope != nil { Task { await refreshStatus() } }
+        } else {
+            restoreGuideFocus()
         }
+    }
+
+    private func restoreGuideFocus() {
+        #if os(tvOS)
+        guard let guideScope else { return }
+        Task { @MainActor in
+            await Task.yield()
+            if guideScope.authorized() { recordFocused = true }
+        }
+        #endif
     }
 }
 
@@ -102,6 +145,7 @@ private struct LiveTVPlaybackRecordingView: View {
 
     let client: LiveTVClient
     let airing: LiveTVRecordingAiring
+    let guideScope: LiveTVGuideProgramWatch?
     let onSuccess: (String) -> Void
 
 
@@ -116,44 +160,11 @@ private struct LiveTVPlaybackRecordingView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    if let start = airing.program.start, let end = airing.program.end, start < end {
-                        Text(start..<end, format: Date.IntervalFormatStyle(date: .omitted, time: .shortened))
-                            .foregroundStyle(.secondary)
-                    }
-                    if airing.program.title != airing.program.name { Text(airing.program.title) }
-                    if airing.isRecording {
-                        Label("Recording in Progress", systemImage: "record.circle.fill")
-                            .foregroundStyle(.red)
-                    }
-                    if airing.seriesTimerID != nil {
-                        if airing.timerID == nil {
-                            Text("This series rule skips the current airing.")
-                                .foregroundStyle(.secondary)
-                        }
-                        if let next = airing.nextSeriesRecording {
-                            LabeledContent("Next Series Recording", value: next.formatted(date: .abbreviated, time: .shortened))
-                        } else {
-                            Text("No upcoming series recording")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                Section {
-                    if task != nil || recordingCurrent { ProgressView() }
-                    ForEach(airing.actions, id: \.self, content: action)
-                }
-                .disabled(task != nil || recordingCurrent)
-            }
+            content
             .navigationTitle(airing.program.name)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
-                        .accessibilityIdentifier("dvr.player.close")
-                        #if os(tvOS)
-                        .focused($closeFocused)
-                        #endif
+                if guideScope == nil {
+                    ToolbarItem(placement: .cancellationAction) { closeButton }
                 }
             }
             #if os(tvOS)
@@ -182,13 +193,65 @@ private struct LiveTVPlaybackRecordingView: View {
         }
     }
 
+    @ViewBuilder private var content: some View {
+        if guideScope != nil {
+            VStack(alignment: .leading, spacing: 0) {
+                closeButton.buttonStyle(.bordered).padding(.horizontal).padding(.bottom, 8)
+                options
+            }
+        } else {
+            options
+        }
+    }
+
+    private var closeButton: some View {
+        Button("Close") { dismiss() }
+            .accessibilityIdentifier("dvr.player.close")
+            #if os(tvOS)
+            .focused($closeFocused)
+            #endif
+    }
+
+    private var options: some View {
+        List {
+            Section {
+                if let start = airing.program.start, let end = airing.program.end, start < end {
+                    Text(start..<end, format: Date.IntervalFormatStyle(date: .omitted, time: .shortened))
+                        .foregroundStyle(.secondary)
+                }
+                if airing.program.title != airing.program.name { Text(airing.program.title) }
+                if airing.isRecording {
+                    Label("Recording in Progress", systemImage: "record.circle.fill")
+                        .foregroundStyle(.red)
+                }
+                if airing.seriesTimerID != nil {
+                    if airing.timerID == nil {
+                        Text("This series rule skips the current airing.")
+                            .foregroundStyle(.secondary)
+                    }
+                    if let next = airing.nextSeriesRecording {
+                        LabeledContent("Next Series Recording", value: next.formatted(date: .abbreviated, time: .shortened))
+                    } else {
+                        Text("No upcoming series recording")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Section {
+                if task != nil || recordingCurrent { ProgressView() }
+                ForEach(airing.actions, id: \.self, content: action)
+            }
+            .disabled(task != nil || recordingCurrent)
+        }
+    }
+
     @ViewBuilder private func action(_ action: LiveTVRecordingAction) -> some View {
         switch action {
         case .recordProgram:
             LiveTVCurrentAiringRecordingButton(client: client, program: airing.program, channelID: airing.channelID,
                                               expectedAiring: airing,
                                               title: airing.program.isSeries == true ? "Record Current Episode" : "Record Current Program",
-                                              busy: $recordingCurrent) { outcome in
+                                              busy: $recordingCurrent, authorize: { try guideScope?.requireAuthorization() }) { outcome in
                 onSuccess(outcome.message)
             }
         case .cancelProgram:
@@ -199,7 +262,9 @@ private struct LiveTVPlaybackRecordingView: View {
             if let timerID = airing.seriesTimerID {
                 NavigationLink {
                     LiveTVSeriesRecordingView(client: client, timerID: timerID, name: airing.program.name, beforeSaving: {
+                        try guideScope?.requireAuthorization()
                         try await client.validateRecording(.editSeries, airing: airing)
+                        try guideScope?.requireAuthorization()
                     })
                 } label: {
                     Label("Series Settings", systemImage: "calendar.badge.clock")
@@ -217,10 +282,12 @@ private struct LiveTVPlaybackRecordingView: View {
             case .recordSeries:
                 try await client.record(target, seriesEpisodes: episodes) {
                     try await client.validateRecording(action, airing: airing)
+                    try guideScope?.requireAuthorization()
                 }
                 return "Series recording scheduled."
             case .cancelProgram, .cancelSeries:
                 try await client.validateRecording(action, airing: airing)
+                try guideScope?.requireAuthorization()
                 try await client.cancel(target, series: action == .cancelSeries)
                 return action == .cancelProgram ? "Recording canceled." : "Series recording canceled."
             case .recordProgram, .editSeries:
@@ -234,6 +301,7 @@ private struct LiveTVPlaybackRecordingView: View {
         task = Task {
             defer { task = nil }
             do {
+                try guideScope?.requireAuthorization()
                 if let message = try await operation(), !Task.isCancelled { onSuccess(message) }
             } catch where Task.isCancelled {
                 return

@@ -12,6 +12,7 @@ struct LiveTVCurrentAiringRecordingButton: View {
     var expectedAiring: LiveTVRecordingAiring? = nil
     let title: String
     @Binding var busy: Bool
+    var authorize: () throws -> Void = {}
     let onResult: (MoonbaseCompleteShowingWorkflow.Outcome) -> Void
 
     @State private var pending: Pending?
@@ -60,8 +61,10 @@ struct LiveTVCurrentAiringRecordingButton: View {
                 throw LiveTVPlaybackRecordingError.airingChanged
             }
             try expectedAiring?.validate(.recordProgram, against: airing)
+            try authorize()
             if let offer = try await moonbase.offer(for: airing) {
                 try await client.validateRecording(.recordProgram, airing: airing)
+                try authorize()
                 pending = Pending(airing: airing, offer: offer)
                 return nil
             }
@@ -73,6 +76,7 @@ struct LiveTVCurrentAiringRecordingButton: View {
     private func createCurrentRecording(_ airing: LiveTVRecordingAiring) async throws {
         try await client.record(airing.program.id) {
             try await client.validateRecording(.recordProgram, airing: airing)
+            try authorize()
         }
     }
 
@@ -86,6 +90,7 @@ struct LiveTVCurrentAiringRecordingButton: View {
                 try await moonbase.schedule(pending.offer, for: airing) {
                     let latest = try await client.recordingAiring(channelID: channelID)
                     try airing.validateCurrent(against: latest)
+                    try authorize()
                 }
             })
         }
@@ -100,6 +105,7 @@ struct LiveTVCurrentAiringRecordingButton: View {
                 busy = false
             }
             do {
+                try authorize()
                 if let result = try await operation(), !Task.isCancelled { onResult(result) }
             } catch where Task.isCancelled {
                 return

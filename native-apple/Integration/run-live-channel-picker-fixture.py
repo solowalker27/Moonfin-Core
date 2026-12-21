@@ -301,6 +301,12 @@ class Fixture(DVR["Fixture"]):
         if route.path == "/fixture/state":
             with self.server.lock:
                 return self.reply(200, self.server.state)
+        if self.server.current_record and route.path == "/LiveTv/Timers/Defaults":
+            if not self.authenticated() or "Authorization" not in self.headers or query != {"ProgramId": ["alpha-program"]}:
+                return self.reject()
+            with self.server.lock:
+                self.server.state["playerRecordReceipts"].append("defaults:alpha-program")
+            return self.reply(200, {"ProgramId": "alpha-program", "ChannelId": "alpha", "PrePaddingSeconds": 90})
         if self.server.guide_recordings and route.path == "/LiveTv/Recordings":
             if not self.authenticated():
                 return self.reply(401)
@@ -445,6 +451,15 @@ class Fixture(DVR["Fixture"]):
                     return self.reject()
                 start_time = None
                 with self.server.lock:
+                    if self.server.current_record and channels == ["alpha"] and "EnableTotalRecordCount" not in query:
+                        fields = [query.get(key, [""])[0] for key in ("MinEndDate", "MaxStartDate")]
+                        try:
+                            lower, upper = (datetime.fromisoformat(field.replace("Z", "+00:00")) for field in fields)
+                        except ValueError:
+                            self.server.state["invalidRequests"] += 1
+                            return self.reply(422)
+                        if upper - lower == timedelta(seconds=60):
+                            self.server.state["playerRecordReceipts"].append("airing:alpha-program")
                     if "guideWindows" in self.server.state and "EnableTotalRecordCount" not in query:
                         start = query.get("MinEndDate", [""])[0]
                         end = query.get("MaxStartDate", [""])[0]
@@ -511,6 +526,9 @@ class Fixture(DVR["Fixture"]):
                         for timer in receipt["timerIDs"]
                     ] if receipt else []
                 )
+                if self.server.current_record and self.server.state["recordingWrites"] == 1:
+                    self.server.state["playerRecordReceipts"].append("timer:alpha-program")
+                    rows.append({"Id": "alpha-recording", "ProgramId": "alpha-program", "Status": "New"})
             return self.reply(200, {"Items": rows})
         return super().do_GET()
 
@@ -677,6 +695,13 @@ class Fixture(DVR["Fixture"]):
         with self.server.lock:
             state = self.server.state
             channel = self.server.active
+            if self.server.current_record and path == "/LiveTv/Timers" and channel == "alpha" and not state["recordingWrites"]:
+                if "Authorization" in self.headers and payload == {
+                    "ProgramId": "alpha-program", "ChannelId": "alpha", "PrePaddingSeconds": 90,
+                }:
+                    state["recordingWrites"] += 1
+                    state["playerRecordReceipts"].append("schedule:alpha-program")
+                    return self.reply(204)
             if path in ("/LiveTv/Timers", "/LiveTv/SeriesTimers"):
                 state["recordingWrites"] += 1
                 return self.reply(422)
@@ -766,6 +791,7 @@ def main():
     parser.add_argument("--guide-cancel", action="store_true")
     parser.add_argument("--guide-favorite", action="store_true")
     parser.add_argument("--current-channel-favorite", action="store_true")
+    parser.add_argument("--current-record", action="store_true")
     parser.add_argument("--guide-filter", action="store_true")
     parser.add_argument("--guide-tv-favorites", action="store_true")
     parser.add_argument("--guide-categories", action="store_true")
@@ -798,6 +824,7 @@ def main():
             server.guide_cancel = args.guide_cancel
             server.guide_favorite = args.guide_favorite or args.guide_filter
             server.current_channel_favorite = args.current_channel_favorite
+            server.current_record = args.current_record
             server.guide_filter = args.guide_filter or args.guide_tv_favorites
             server.guide_categories = args.guide_categories
             server.guide_extra_categories = args.guide_extra_categories
@@ -879,6 +906,8 @@ def main():
                                 media={"alpha": 0, "beta": 0}, artwork={"alpha": 0, "beta": 0})
             if server.current_channel_favorite:
                 server.state["playerFavoriteReceipts"] = []
+            if server.current_record:
+                server.state["playerRecordReceipts"] = []
             if server.guide_recordings:
                 server.state["recordingReads"] = []
             if server.guide_focus:

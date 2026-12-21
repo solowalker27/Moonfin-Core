@@ -95,6 +95,11 @@ struct LiveTVPlayerGuideView: View {
             } else {
                 programSchedule
             }
+            if client.session.kind == .jellyfin, authorizesChannelWatch() {
+                LiveTVPlaybackRecordingButton(client: client, channelID: channelID,
+                    guideScope: LiveTVGuideProgramWatch(channelID: channelID, authorized: authorizesChannelWatch, tune: selectChannel),
+                    onRecordingChanged: recordingChanged)
+            }
             #else
             programSchedule
             #endif

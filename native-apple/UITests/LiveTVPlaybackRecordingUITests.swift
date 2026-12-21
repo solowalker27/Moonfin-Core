@@ -128,8 +128,7 @@ final class LiveTVPlaybackRecordingUITests: XCTestCase {
         tap(app.buttons["Fixture Channel"])
         tap(app.buttons["Watch Live"])
 
-        let record = app.buttons["playback.liveRecording"]
-        tap(record)
+        openRecording(in: app)
         XCTAssertTrue(app.navigationBars["Original Airing"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["Recording in Progress"].exists)
         XCTAssertTrue(app.buttons["Series Settings"].exists)
@@ -137,25 +136,25 @@ final class LiveTVPlaybackRecordingUITests: XCTestCase {
         tap(app.buttons["Cancel Recording"])
         tap(app.alerts.buttons["OK"])
 
-        tap(record)
+        openRecording(in: app)
         tap(app.buttons["Record Current Episode"])
         XCTAssertTrue(app.alerts.staticTexts["The current program or recording changed. Open Record to see its latest options."]
             .waitForExistence(timeout: 8), app.debugDescription)
         tap(app.alerts.buttons["OK"])
         tap(app.buttons["dvr.player.close"])
 
-        tap(record)
+        openRecording(in: app)
         XCTAssertTrue(app.navigationBars["New Airing"].waitForExistence(timeout: 8))
         tap(app.buttons["Record Series"])
         tap(app.buttons["New Episodes Only"])
         tap(app.alerts.buttons["OK"])
 
-        tap(record)
+        openRecording(in: app)
         tap(app.buttons["Cancel Series Recording"])
         tap(app.buttons["Cancel Series"])
         tap(app.alerts.buttons["OK"])
 
-        tap(record)
+        openRecording(in: app)
         tap(app.buttons["Record Current Episode"])
         tap(app.alerts.buttons["OK"])
         XCTAssertTrue(app.buttons["playback-close"].exists)
@@ -166,7 +165,10 @@ final class LiveTVPlaybackRecordingUITests: XCTestCase {
         XCTAssertEqual(beforeClose.stopped, 0)
         XCTAssertGreaterThan(beforeClose.mediaReads, 0)
 
-        tap(app.buttons["playback-close"])
+        let closePlayer = app.playerCloseControl
+        activatePlayerControl(closePlayer, in: app) {
+            closePlayer.waitForNonExistence(timeout: 2)
+        }
         var final = try await state(url)
         for _ in 0..<50 where final.tunersClosed == 0 {
             try await Task.sleep(for: .milliseconds(100))
@@ -195,6 +197,34 @@ final class LiveTVPlaybackRecordingUITests: XCTestCase {
     private func state(_ url: URL) async throws -> FixtureState {
         let (data, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/state"))
         return try JSONDecoder().decode(FixtureState.self, from: data)
+    }
+
+    @MainActor
+    private func openRecording(in app: XCUIApplication) {
+        let close = app.buttons["dvr.player.close"]
+        activatePlayerControl(app.buttons["playback.liveRecording"], in: app) {
+            close.waitForExistence(timeout: 2)
+        }
+    }
+
+    @MainActor
+    private func activatePlayerControl(_ control: XCUIElement, in app: XCUIApplication, completed: () -> Bool) {
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.41))
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        for _ in 0..<4 {
+            if control.exists, control.isEnabled {
+                let viewport = app.frame
+                let frame = control.frame
+                let center = CGPoint(x: frame.midX, y: frame.midY)
+                if !frame.isEmpty, center.x.isFinite, center.y.isFinite, viewport.contains(center) {
+                    origin.withOffset(CGVector(dx: center.x - viewport.minX, dy: center.y - viewport.minY)).tap()
+                    if completed() { return }
+                    continue
+                }
+            }
+            picture.tap()
+        }
+        XCTFail("The live player control must complete its action. \(control.debugDescription)")
     }
 
     @MainActor
