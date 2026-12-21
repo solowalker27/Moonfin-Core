@@ -529,6 +529,8 @@ Run `python3 native-apple/Integration/run-terminal-download-notice-fixture.py` a
 
 The hosted recovery test queues a manual original, reopens the library with a real background `URLSession`, and checks that its completion request follows the saved file and index. The recovery tests also cover staged files, owner authentication after relaunch, and single delivery.
 
+Use `run-download-edition-fixture.py --recover-notice` with the signed test product to verify a recovered stock Jellyfin Original against two ordinary viewers. The hosted check drives a real background `URLSession` completion with a reconstructed library, switches profiles during the controlled authorization read, and verifies one stable notification when the owner returns.
+
 ## Download activity fixtures
 
 Run `python3 native-apple/Integration/run-download-activity-fixture.py` and set `TEST_RUNNER_MOONFIN_DOWNLOAD_ACTIVITY_FIXTURE_URL` for `MoonfinNativeUITests/DownloadActivityUITests`. To verify real dashboard and concurrent bookmark behavior, run `run-download-activity-stock-contract.py --server jellyfin` or `--server emby` with Docker and FFmpeg. The runner also supports signed simulator execution with `--signed-device`, `--products` and `--result-bundle`.

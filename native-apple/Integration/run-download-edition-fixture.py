@@ -22,6 +22,8 @@ STEM = f"{TITLE} (2025)"
 TEST = "MoonfinNativeUITests/OfflineDownloadEditionUITests"
 REPAIR_TEST = ("MoonfinNativeTests/LiveJellyfinPlaybackTests/"
                "testStockJellyfinRepairsEmbeddedTextForTheDownloadedAlternate")
+NOTICE_TEST = ("MoonfinNativeTests/LiveDownloadTerminalNoticeTests/"
+               "testStockRecoveredOriginalDefersItsNoticeUntilTheExactOwnerReturns")
 
 
 def run(*command, environment=None, capture=False):
@@ -112,8 +114,7 @@ def selection(server, movie, sources, media):
     return alternate
 
 
-def repair_viewer(admin, movie, alternate):
-    username = "offline-caption-viewer"
+def ordinary_downloader(admin, username):
     password = secrets.token_urlsafe(18)
     account = admin.request("/Users/New", "POST", {"Name": username, "Password": password})
     policy = admin.request(f"/Users/{account['Id']}")["Policy"]
@@ -122,9 +123,15 @@ def repair_viewer(admin, movie, alternate):
     viewer = Jellyfin(admin.address)
     signed_in = viewer.request("/Users/AuthenticateByName", "POST", {"Username": username, "Pw": password})
     if signed_in["User"]["Policy"]["IsAdministrator"]:
-        raise RuntimeError("The offline caption fixture requires an ordinary non-admin viewer")
+        raise RuntimeError("The download fixture requires an ordinary non-admin viewer")
     viewer.authorization += f', Token="{signed_in["AccessToken"]}"'
-    item = viewer.request(f"/Users/{account['Id']}/Items/{movie['Id']}?Fields=MediaSources")
+    return viewer, account["Id"], password
+
+
+def repair_viewer(admin, movie, alternate):
+    username = "offline-caption-viewer"
+    viewer, viewer_id, password = ordinary_downloader(admin, username)
+    item = viewer.request(f"/Users/{viewer_id}/Items/{movie['Id']}?Fields=MediaSources")
     source = next(source for source in item["MediaSources"] if source["Id"] == alternate["Id"])
     text = [stream for stream in source["MediaStreams"] if stream["Type"] == "Subtitle"]
     kept = next(stream for stream in text if stream["IsExternal"])
@@ -153,7 +160,32 @@ def repair_viewer(admin, movie, alternate):
     }
 
 
-def run_repair_test(device, xctestrun, result, environment):
+def notice_viewers(admin, movie, alternate, expected):
+    owner_name, other_name = "notice-owner", "notice-other"
+    owner, owner_id, owner_password = ordinary_downloader(admin, owner_name)
+    _, other_id, other_password = ordinary_downloader(admin, other_name)
+    query = urlencode({"MediaSourceId": alternate["Id"]})
+    authorized = owner.request(f"/Items/{alternate['Id']}/Download?{query}")
+    if authorized != expected.read_bytes() or owner_id == other_id:
+        raise RuntimeError("The ordinary viewer must be authorized for the exact stock alternate original")
+    version = owner.request("/System/Info/Public")["Version"]
+    print(f"Stock Jellyfin {version} verified two ordinary viewers and the owner's exact alternate original.", flush=True)
+    return {
+        "MOONFIN_RECOVERED_DOWNLOAD_URL": admin.address,
+        "MOONFIN_RECOVERED_DOWNLOAD_USER": owner_name,
+        "MOONFIN_RECOVERED_DOWNLOAD_PASSWORD": owner_password,
+        "MOONFIN_RECOVERED_DOWNLOAD_OWNER": owner_id,
+        "MOONFIN_RECOVERED_DOWNLOAD_OTHER": other_name,
+        "MOONFIN_RECOVERED_DOWNLOAD_OTHER_PASSWORD": other_password,
+        "MOONFIN_RECOVERED_DOWNLOAD_OTHER_ID": other_id,
+        "MOONFIN_RECOVERED_DOWNLOAD_TITLE": movie["Name"],
+        "MOONFIN_RECOVERED_DOWNLOAD_ITEM": movie["Id"],
+        "MOONFIN_RECOVERED_DOWNLOAD_SOURCE": alternate["Id"],
+        "MOONFIN_RECOVERED_DOWNLOAD_SHA256": hashlib.sha256(authorized).hexdigest(),
+    }
+
+
+def run_hosted_test(device, xctestrun, result, environment, selector):
     config = plistlib.loads(xctestrun.read_bytes())
     if "TestConfigurations" in config:
         targets = [target for group in config["TestConfigurations"] for target in group["TestTargets"]]
@@ -162,11 +194,11 @@ def run_repair_test(device, xctestrun, result, environment):
     target = next(target for target in targets if target["BlueprintName"] == "MoonfinNativeTests")
     target.setdefault("EnvironmentVariables", {}).update(environment)
     # Keep __TESTROOT__ relative to the signed build products and protect disposable credentials.
-    with tempfile.NamedTemporaryFile(prefix="OfflineTextRepair-", suffix=".xctestrun", dir=xctestrun.parent) as plan:
+    with tempfile.NamedTemporaryFile(prefix="OfflineDownload-", suffix=".xctestrun", dir=xctestrun.parent) as plan:
         plan.write(plistlib.dumps(config))
         plan.flush()
         run("xcodebuild", "test-without-building", "-xctestrun", plan.name, "-destination", f"id={device}",
-            "-parallel-testing-enabled", "NO", f"-only-testing:{REPAIR_TEST}", "-resultBundlePath", str(result))
+            "-parallel-testing-enabled", "NO", f"-only-testing:{selector}", "-resultBundlePath", str(result))
 
 
 def verify(device, address, viewer, movie, alternate, expected):
@@ -192,8 +224,11 @@ def main():
     parser.add_argument("--device", required=True, help="Simulator ID with a signed test product")
     parser.add_argument("--xctestrun", required=True, type=Path)
     parser.add_argument("--result", required=True, type=Path)
-    parser.add_argument("--repair-text", action="store_true",
-                        help="Run the signed hosted alternate embedded text repair and local playback check")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--repair-text", action="store_true",
+                       help="Run the signed hosted alternate embedded text repair and local playback check")
+    modes.add_argument("--recover-notice", action="store_true",
+                       help="Run the signed hosted Original completion notice while alternating ordinary viewers")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="moonfin-download-edition-stock-") as work:
         root = Path(work)
@@ -211,7 +246,11 @@ def main():
             alternate = selection(server, movie, sources, media)
             if options.repair_text:
                 environment = repair_viewer(server, movie, alternate)
-                run_repair_test(options.device, options.xctestrun.resolve(), options.result.resolve(), environment)
+                run_hosted_test(options.device, options.xctestrun.resolve(), options.result.resolve(), environment, REPAIR_TEST)
+                return
+            if options.recover_notice:
+                environment = notice_viewers(server, movie, alternate, media["Z Alternate"])
+                run_hosted_test(options.device, options.xctestrun.resolve(), options.result.resolve(), environment, NOTICE_TEST)
                 return
             environment = os.environ.copy()
             for key, value in {"URL": address, "USER": user, "PASSWORD": password, "TITLE": movie["Name"],

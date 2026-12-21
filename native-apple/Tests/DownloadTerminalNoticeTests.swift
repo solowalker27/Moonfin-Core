@@ -270,6 +270,25 @@ final class DownloadTerminalNoticeTests: XCTestCase {
         XCTAssertEqual(restored.authorizationChecks, 1)
     }
 
+    func testNoticeCenterReceiptForTheExactAttemptSuppressesRecoveredRedelivery() async throws {
+        let folder = recoveryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let starting = Fixture(owner: "owner")
+        let attempt = try queueForRecovery(in: folder, fixture: starting)
+        try stageFileNamed("\(attempt.uuidString).mp4", in: folder)
+
+        let restored = Fixture(owner: "owner")
+        restored.existing = [
+            DownloadTerminalNoticeRequest.identifier(for: "other", attempt: attempt),
+            DownloadTerminalNoticeRequest.identifier(for: "owner", attempt: attempt),
+        ]
+        let library = DownloadLibrary(folder: folder, background: CapturingBackground(), terminalNotices: restored.notices)
+        await until { library.items(for: "owner").first?.recoveredTerminalNotice == nil }
+        XCTAssertEqual(library.items(for: "owner").map(\.itemID), ["recovered"])
+        XCTAssertTrue(restored.requests.isEmpty)
+        XCTAssertEqual(restored.authorizationChecks, 1)
+    }
+
     func testRecoveredNoticeHonorsDeniedOrUnrequestedPermission() async throws {
         for status in [UNAuthorizationStatus.notDetermined, .denied] {
             let folder = recoveryFolder()

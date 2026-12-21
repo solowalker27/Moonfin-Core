@@ -774,28 +774,23 @@ final class DownloadLibrary {
 
     func deliverRecoveredDownloadNotices(for accountID: String) async {
         guard let terminalNotices else { return }
-        let candidates = items(for: accountID).filter { $0.recoveredTerminalNotice == true }.map(\.id)
-        for id in candidates {
+        for media in items(for: accountID) where media.recoveredTerminalNotice == true {
             guard !Task.isCancelled else { return }
-            guard let index = items.firstIndex(where: {
-                $0.id == id && $0.accountID == accountID && $0.recoveredTerminalNotice == true
-            }),
-                  let itemID = items[index].itemID else { continue }
-            let media = items[index]
+            // Recovered background files already use their durable attempt ID for the filename.
+            let file = URL(fileURLWithPath: media.fileName).deletingPathExtension().lastPathComponent
+            guard let itemID = media.itemID, let attempt = UUID(uuidString: file) else { continue }
             let item = DownloadTerminalNoticeItem(id: itemID, title: media.title, episode: media.episodeMetadata)
-            guard let batch = terminalNotices.begin(accountID: accountID, items: [item]) else { return }
+            let settled = await terminalNotices.deliverRecovered(item, owner: accountID, attempt: attempt) {
+                guard let index = currentDownload(matching: media) else { return false }
+                return items[index].recoveredTerminalNotice == true && items[index].localFileSize(in: folder) != nil
+            }
+            guard settled, let index = currentDownload(matching: media),
+                  items[index].recoveredTerminalNotice == true else { continue }
 
-            // Claim the receipt before asking iOS to post so a second callback or launch cannot repost it.
             var next = items
             next[index].recoveredTerminalNotice = nil
-            do {
-                try setItems(next)
-            } catch {
-                await terminalNotices.finish(batch, itemID: itemID, result: .canceled)
-                return
-            }
-            let result: DownloadTerminalNotices.Result = media.localFileSize(in: folder) == nil ? .canceled : .stored
-            await terminalNotices.finish(batch, itemID: itemID, result: result)
+            do { try setItems(next) }
+            catch { return }
         }
     }
 

@@ -25,8 +25,8 @@ enum DownloadTerminalNoticeRequest {
         prefix + DownloadStorageAlertRequest.scope(for: accountID) + "."
     }
 
-    static func identifier(for accountID: String) -> String {
-        scopePrefix(for: accountID) + UUID().uuidString
+    static func identifier(for accountID: String, attempt: UUID = UUID()) -> String {
+        scopePrefix(for: accountID) + attempt.uuidString
     }
 
     static func matches(_ identifier: String, accountID: String) -> Bool {
@@ -42,7 +42,7 @@ enum DownloadTerminalNoticeRequest {
         return String(fields[0])
     }
 
-    static func completed(_ items: [DownloadTerminalNoticeItem], owner: String) -> UNNotificationRequest {
+    static func completed(_ items: [DownloadTerminalNoticeItem], owner: String, attempt: UUID = UUID()) -> UNNotificationRequest {
         let title: String
         let body: String
         if let first = items.first, items.count == 1 {
@@ -56,20 +56,20 @@ enum DownloadTerminalNoticeRequest {
                 body = String(localized: "\(items.count) items saved for offline")
             }
         }
-        return make(title: title, body: body, owner: owner)
+        return make(title: title, body: body, owner: owner, attempt: attempt)
     }
 
     static func failed(_ item: DownloadTerminalNoticeItem, reason: String, owner: String) -> UNNotificationRequest {
         make(title: String(localized: "Download failed"), body: String(localized: "\(item.label): \(reason)"), owner: owner)
     }
 
-    private static func make(title: String, body: String, owner: String) -> UNNotificationRequest {
+    private static func make(title: String, body: String, owner: String, attempt: UUID = UUID()) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
         content.threadIdentifier = scopePrefix(for: owner)
-        return UNNotificationRequest(identifier: identifier(for: owner), content: content, trigger: nil)
+        return UNNotificationRequest(identifier: identifier(for: owner, attempt: attempt), content: content, trigger: nil)
     }
 }
 
@@ -104,6 +104,12 @@ final class DownloadTerminalNotices {
         var unsuccessful = false
     }
 
+    private enum RecoveryDelivery: Equatable {
+        case checking(UUID)
+        case posting(UUID)
+        case settled
+    }
+
     private var activeAccount: () -> String?
     private let authorization: () async -> UNAuthorizationStatus
     private let post: (UNNotificationRequest) async throws -> Void
@@ -112,6 +118,7 @@ final class DownloadTerminalNotices {
     private var generations: [String: UUID] = [:]
     private var batches: [UUID: Batch] = [:]
     private var submitting: [String: Set<String>] = [:]
+    private var recoveryDeliveries: [String: RecoveryDelivery] = [:]
 
     init(activeAccount: @escaping () -> String?, authorization: @escaping () async -> UNAuthorizationStatus,
          post: @escaping (UNNotificationRequest) async throws -> Void,
@@ -131,11 +138,8 @@ final class DownloadTerminalNotices {
     }
 
     func begin(accountID: String, items: [DownloadTerminalNoticeItem]) -> UUID? {
-        guard !accountID.isEmpty, activeAccount() == accountID else { return nil }
         let unique = Dictionary(items.filter { !$0.id.isEmpty }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        guard !unique.isEmpty else { return nil }
-        let generation = generations[accountID] ?? UUID()
-        generations[accountID] = generation
+        guard !unique.isEmpty, let generation = activeGeneration(for: accountID) else { return nil }
         let id = UUID()
         batches[id] = Batch(owner: accountID, generation: generation, remaining: unique)
         return id
@@ -160,16 +164,70 @@ final class DownloadTerminalNotices {
         guard let notice, permits(batch.owner, generation: batch.generation) else { return }
         let status = await authorization()
         guard DownloadStorageAlerts.allowsPosting(status), permits(batch.owner, generation: batch.generation) else { return }
-        submitting[batch.owner, default: []].insert(notice.identifier)
+        _ = await submit(notice, owner: batch.owner, generation: batch.generation)
+    }
+
+    func deliverRecovered(_ item: DownloadTerminalNoticeItem, owner: String, attempt: UUID,
+                          isAvailable: () -> Bool) async -> Bool {
+        guard let generation = activeGeneration(for: owner) else { return false }
+        let notice = DownloadTerminalNoticeRequest.completed([item], owner: owner, attempt: attempt)
+        let identifier = notice.identifier
+        switch recoveryDeliveries[identifier] {
+        case .settled: return true
+        case .posting: return false
+        case .checking(let previous) where previous == generation: return false
+        default: break
+        }
+        recoveryDeliveries[identifier] = .checking(generation)
         defer {
-            submitting[batch.owner]?.remove(notice.identifier)
-            if submitting[batch.owner]?.isEmpty == true { submitting[batch.owner] = nil }
+            if recoveryDeliveries[identifier] == .checking(generation) ||
+                recoveryDeliveries[identifier] == .posting(generation) {
+                recoveryDeliveries[identifier] = nil
+            }
+        }
+
+        let status = await authorization()
+        guard permits(owner, generation: generation) else { return false }
+        guard DownloadStorageAlerts.allowsPosting(status) else {
+            recoveryDeliveries[identifier] = .settled
+            return true
+        }
+
+        let prior = await existing()
+        guard permits(owner, generation: generation) else { return false }
+        if prior.contains(identifier) || !isAvailable() {
+            recoveryDeliveries[identifier] = .settled
+            return true
+        }
+
+        recoveryDeliveries[identifier] = .posting(generation)
+        let settled = await submit(notice, owner: owner, generation: generation)
+        if settled { recoveryDeliveries[identifier] = .settled }
+        return settled
+    }
+
+    private func activeGeneration(for accountID: String) -> UUID? {
+        guard !Task.isCancelled, !accountID.isEmpty, activeAccount() == accountID else { return nil }
+        let generation = generations[accountID] ?? UUID()
+        generations[accountID] = generation
+        return generation
+    }
+
+    private func submit(_ notice: UNNotificationRequest, owner: String, generation: UUID) async -> Bool {
+        submitting[owner, default: []].insert(notice.identifier)
+        defer {
+            submitting[owner]?.remove(notice.identifier)
+            if submitting[owner]?.isEmpty == true { submitting[owner] = nil }
         }
         do {
             try await post(notice)
-            if !permits(batch.owner, generation: batch.generation) { remove([notice.identifier]) }
+            guard permits(owner, generation: generation) else {
+                remove([notice.identifier])
+                return false
+            }
+            return true
         } catch {
-            // A notice must never change the saved file or transfer result.
+            return false
         }
     }
 
