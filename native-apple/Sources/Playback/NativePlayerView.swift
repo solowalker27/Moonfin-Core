@@ -68,6 +68,16 @@ struct NativePlayerView: View {
         return canUseAudiobookControls
         #endif
     }
+    private var usesNativeAudiobookChapterList: Bool {
+        #if os(tvOS)
+        let request = session.request
+        return canUseAudiobookControls && request.isAudiobook && request.serverKind == .jellyfin
+            && request.serverURL != nil && request.localURL == nil && !request.isLive
+        #else
+        false
+        #endif
+    }
+
     #if os(tvOS)
     private var showsJellyfinMusicArtwork: Bool {
         let request = session.request
@@ -252,7 +262,7 @@ struct NativePlayerView: View {
     private var playerBody: some View {
         let offersNavigation = !synchronized && session.offersNavigation
         #if os(tvOS)
-        let showsNavigationButton = offersNavigation && !isStandaloneJellyfinVideo
+        let showsNavigationButton = offersNavigation && !isStandaloneJellyfinVideo && !usesNativeAudiobookChapterList
         #else
         let showsNavigationButton = offersNavigation
         #endif
@@ -336,6 +346,20 @@ struct NativePlayerView: View {
                         .labelStyle(.iconOnly)
                         .buttonStyle(.glass)
                         .accessibilityIdentifier("playback.episodes.open")
+                }
+                #endif
+                #if os(tvOS)
+                if usesNativeAudiobookChapterList, offersNavigation {
+                    NavigationLink {
+                        PlaybackNavigationView(session: session, insideNavigationStack: true)
+                            .onAppear(perform: session.pauseForNavigation)
+                            .onDisappear(perform: session.resumeAfterNavigation)
+                    } label: {
+                        Label("Chapters", systemImage: "list.bullet")
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+                    .accessibilityIdentifier("playback.timeline.open")
                 }
                 #endif
                 if showsNavigationButton {
@@ -649,7 +673,13 @@ struct NativePlayerView: View {
                 if !Task.isCancelled, castingSelection == owner { castingSelection = nil }
             }
         #else
-        let playerPresentation = content.onExitCommand {
+        let playerPresentation = Group {
+            if usesNativeAudiobookChapterList {
+                NavigationStack { content }
+            } else {
+                content
+            }
+        }.onExitCommand {
             if showsTVExternalSubtitles { showsTVExternalSubtitles = false }
             else if showsPrimarySubtitleDelay { showsPrimarySubtitleDelay = false }
             else if onDismissPlaybackPrompt?() != true { close() }

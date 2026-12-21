@@ -4,6 +4,7 @@ struct PlaybackNavigationView: View {
     @Environment(\.dismiss) private var dismiss
     let session: NativePlayerSession
     private let seeksBackwardOnSelect: Bool
+    private let insideNavigationStack: Bool
     private var playbackSkips = PlaybackSkipPreferences()
     @State private var position: Double
     @State private var cachedImage: (ImageKey, CGImage)?
@@ -14,15 +15,16 @@ struct PlaybackNavigationView: View {
         case local(Double)
     }
 
-    init(session: NativePlayerSession, seeksBackwardOnSelect: Bool = false) {
+    init(session: NativePlayerSession, seeksBackwardOnSelect: Bool = false, insideNavigationStack: Bool = false) {
         self.session = session
         self.seeksBackwardOnSelect = seeksBackwardOnSelect
+        self.insideNavigationStack = insideNavigationStack
         let duration = session.navigationDuration ?? session.navigationPosition
         _position = State(initialValue: min(session.navigationPosition, duration))
     }
 
     var body: some View {
-        NavigationStack {
+        let navigation = Group {
             List {
                 if let duration = session.navigationDuration {
                     Section {
@@ -99,7 +101,15 @@ struct PlaybackNavigationView: View {
                 cachedImage = (imageKey, image)
             }
         }
-        .interactiveDismissDisabled(isJumping)
+        if insideNavigationStack {
+            navigation
+            #if os(tvOS)
+                .onExitCommand { if !isJumping { dismiss() } }
+            #endif
+        } else {
+            NavigationStack { navigation }
+                .interactiveDismissDisabled(isJumping)
+        }
     }
 
     private var skipBackwardButton: some View {
