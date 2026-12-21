@@ -28,6 +28,8 @@ Pass `--pause-description` to run the signed iPhone pause-description and settin
 
 Pass `--controls-lock` to verify the signed iPhone Controls Lock on stock Jellyfin. The test exercises the playing idle lock, a top-trailing unlock hint, short-tap refusal, long-press recovery, the source-clock timeline, and manual lock while the paused description is visible. It confirms that unlock restores a single transport before the same title resumes and returns to Details.
 
+Pass `--pgs-subtitle` to verify signed iPhone selection of an embedded Jellyfin PGS track. The disposable server indexes a Matroska fixture with H.264 video, AAC audio, an authored bitmap track, and EDL. The test verifies the exact negotiated HLS rendition, visible bitmap pixels, explicit Off, and playback reporting on the same paused source clock.
+
 Pass `--aether-compatibility` to prepare the opt-in signed iPhone build and add a Matroska title to the live server. The test resolves the authenticated direct stream, decodes video, pauses and seeks, and checks that Jellyfin stores the final source position. The EDL suite runs in the same build.
 
 Pass `--remote-subtitles` to install a synthetic subtitle provider alongside the EDL plugin. Its signed iPhone test asks stock Jellyfin to save the caption, waits for the chosen source to publish its track, then confirms the edited AVPlayer item renders it without replacement.

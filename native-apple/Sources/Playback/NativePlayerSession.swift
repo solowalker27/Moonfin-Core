@@ -2,6 +2,9 @@ import AVFoundation
 import CoreGraphics
 import Foundation
 import Observation
+#if os(iOS)
+import UIKit
+#endif
 
 @MainActor
 @Observable
@@ -132,7 +135,7 @@ final class NativePlayerSession {
     private(set) var isSeekingLiveTV = false
     private(set) var liveRecoveryAttempt: Int?
     private(set) var externalSubtitleTracks: [PlaybackSubtitleTrack] = []
-    private(set) var burnedSubtitleTracks: [PlexBurnedSubtitleTrack] = []
+    private(set) var burnedSubtitleTracks: [ServerRenderedSubtitleTrack] = []
     private(set) var selectedBurnedSubtitleID: Int?
     private(set) var isSwitchingBurnedSubtitle = false
     private(set) var streamingQuality: StreamingQuality
@@ -2126,6 +2129,14 @@ final class NativePlayerSession {
     }
 
     private func updateBurnedSubtitleControls(for stream: PlaybackServer.Stream) {
+        if request.serverKind == .jellyfin {
+            #if os(iOS)
+            let offersSelection = UIDevice.current.userInterfaceIdiom == .phone && !startsPaused
+            burnedSubtitleTracks = offersSelection ? stream.jellyfinBitmapTracks : []
+            selectedBurnedSubtitleID = offersSelection ? stream.selectedBurnedSubtitleID : nil
+            #endif
+            return
+        }
         burnedSubtitleTracks = startsPaused || request.isAudio ? [] : stream.burnedSubtitleTracks
         selectedBurnedSubtitleID = stream.selectedBurnedSubtitleID
     }
@@ -2182,9 +2193,13 @@ final class NativePlayerSession {
     }
 
     func switchBurnedSubtitle(_ id: Int?) async throws {
-        guard !isSwitchingBurnedSubtitle, !isSwitchingCappedPlexAudio, !isLoading, !isFinished, !startsPaused, prompt == nil,
-              let previous = stream, let server, let previousItem = player.currentItem,
-              !burnedSubtitleTracks.isEmpty, id != selectedBurnedSubtitleID else { return }
+        guard !isSwitchingBurnedSubtitle, !isSwitchingCappedPlexAudio, !isChangingStreamingQuality, !isLoading,
+              !isFinished, !startsPaused, prompt == nil, let previous = stream, let server,
+              let previousItem = player.currentItem, !burnedSubtitleTracks.isEmpty, id != selectedBurnedSubtitleID else { return }
+        if request.serverKind == .jellyfin {
+            try await switchJellyfinBitmapSubtitle(id, replacing: previous, server: server, previousItem: previousItem)
+            return
+        }
         let attempt = generation
         isSwitchingBurnedSubtitle = true
         subtitleError = nil
@@ -2224,8 +2239,69 @@ final class NativePlayerSession {
         }
     }
 
+    private func switchJellyfinBitmapSubtitle(_ id: Int?, replacing previous: PlaybackServer.Stream,
+                                             server: PlaybackServer, previousItem: AVPlayerItem) async throws {
+        guard startedReporting, !seeking else { throw PlaybackFailure("Wait for playback to settle before changing subtitles.") }
+        let attempt = generation
+        isSwitchingBurnedSubtitle = true
+        subtitleError = nil
+        defer { if generation == attempt { isSwitchingBurnedSubtitle = false } }
+
+        let replacement = try await server.replacingJellyfinBitmapSubtitle(
+            id, in: previous, position: currentMediaTime, quality: streamingQuality
+        )
+        let prepared: PreparedItem
+        do {
+            prepared = try await prepareItem(for: replacement)
+            guard try await prepared.playerItem.asset.load(.isPlayable) else {
+                throw PlaybackFailure("Jellyfin could not open playback with the selected subtitle.")
+            }
+            guard generation == attempt, player.currentItem === previousItem, !isFinished, !Task.isCancelled else {
+                throw CancellationError()
+            }
+            guard startedReporting, !seeking else {
+                throw PlaybackFailure("Wait for playback to settle before changing subtitles.")
+            }
+        } catch {
+            await server.release(replacement)
+            throw error
+        }
+
+        let position = currentMediaTime
+        let autoplay = !isPaused
+        let rate = player.rate > 0 ? player.rate : player.defaultRate
+        let policy = timeline.policy
+        isLoading = true
+        seeking = true
+        player.pause()
+        reportProgress(.stop, at: position, requiresAcceptedJellyfinStop: true)
+        startedReporting = false
+        let accepted = await reportTask?.value == true
+        guard generation == attempt, player.currentItem === previousItem, !isFinished else {
+            await server.release(replacement)
+            return
+        }
+        guard accepted else {
+            startedReporting = true
+            seeking = false
+            isLoading = false
+            if autoplay { player.playImmediately(atRate: rate) }
+            await server.release(replacement)
+            throw PlaybackFailure("Jellyfin did not confirm the previous playback session ended.")
+        }
+
+        removeItemObservers()
+        selectExternalSubtitle(nil)
+        selectSecondaryExternalSubtitle(nil)
+        canReportPosition = false
+        stream = replacement
+        lastObservedPlaybackTime = nil
+        await install(stream: replacement, policy: policy, initialTime: position, attempt: attempt,
+                      preparedItem: prepared, autoplay: autoplay)
+    }
+
     func changeStreamingQuality(_ choice: StreamingQuality) async throws {
-        guard offersStreamingQuality, !isChangingStreamingQuality, choice != streamingQuality,
+        guard offersStreamingQuality, !isChangingStreamingQuality, !isSwitchingBurnedSubtitle, choice != streamingQuality,
               let previous = stream, let server, let previousItem = player.currentItem else { return }
         if request.isLive {
             try await changeLiveStreamingQuality(choice, previous: previous, server: server)
@@ -3071,7 +3147,7 @@ final class NativePlayerSession {
     }
 
     private func reportProgress(_ event: PlaybackServer.PlaybackEvent = .progress, at time: Double? = nil,
-                                confirmsPlexEncoderRelease: Bool = false) {
+                                confirmsPlexEncoderRelease: Bool = false, requiresAcceptedJellyfinStop: Bool = false) {
         guard let server, let stream else { return }
         let position = time ?? currentMediaTime
         let paused = isPaused
@@ -3084,7 +3160,8 @@ final class NativePlayerSession {
         reportTask = Task {
             _ = await previous?.value
             return await server.report(event, stream: stream, seconds: position, paused: paused, muted: muted,
-                                       volume: gain, canSeek: canSeek, confirmsPlexEncoderRelease: confirmsPlexEncoderRelease)
+                                       volume: gain, canSeek: canSeek, confirmsPlexEncoderRelease: confirmsPlexEncoderRelease,
+                                       requiresAcceptedJellyfinStop: requiresAcceptedJellyfinStop)
         }
     }
 

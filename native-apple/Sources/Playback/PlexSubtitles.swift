@@ -10,7 +10,7 @@ struct PlexSubtitleSource: Hashable, Sendable {
     }
 }
 
-struct PlexBurnedSubtitleTrack: Equatable, Identifiable {
+struct ServerRenderedSubtitleTrack: Equatable, Identifiable, Sendable {
     let id: Int
     let title: String
 }
@@ -114,7 +114,7 @@ struct PlexSubtitleStream: Decodable {
     let serverID: Int?
     var selected: Bool
     let canBurn: Bool
-    let burnedTrack: PlexBurnedSubtitleTrack?
+    let burnedTrack: ServerRenderedSubtitleTrack?
     private let trackIdentity: PlaybackEpisodeTrackIdentity?
     private let serverRenderedFormat: PlexPreplayCaptions.Choice.ServerFormat?
 
@@ -179,7 +179,7 @@ struct PlexSubtitleStream: Decodable {
             track = nil
         }
         if canBurn, let serverID {
-            burnedTrack = PlexBurnedSubtitleTrack(id: serverID, title: label ?? "Subtitle \(serverID)")
+            burnedTrack = ServerRenderedSubtitleTrack(id: serverID, title: label ?? "Subtitle \(serverID)")
         } else {
             burnedTrack = nil
         }

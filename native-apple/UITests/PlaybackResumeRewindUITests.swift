@@ -4,6 +4,113 @@ import XCTest
 #if os(iOS)
 final class PlaybackResumeRewindUITests: XCTestCase {
     @MainActor
+    func testStockJellyfinSwitchesExactPGSOnTheEDLSourceClock() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_LIVE_JELLYFIN_PGS_SUBTITLE"] == "1",
+              let address = environment["MOONFIN_LIVE_JELLYFIN_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let user = environment["MOONFIN_LIVE_JELLYFIN_USER"],
+              let password = environment["MOONFIN_LIVE_JELLYFIN_PASSWORD"],
+              let authorization = environment["MOONFIN_LIVE_JELLYFIN_REPORT_AUTHORIZATION"],
+              let sourceID = environment["MOONFIN_LIVE_JELLYFIN_PGS_SOURCE"],
+              let itemID = environment["MOONFIN_LIVE_JELLYFIN_PGS_ITEM"],
+              let rawTrack = environment["MOONFIN_LIVE_JELLYFIN_PGS_TRACK"], let track = Int(rawTrack) else {
+            throw XCTSkip("Run the disposable Jellyfin integration with --pgs-subtitle.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0",
+                               "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], user),
+                               (app.secureTextFields["login.password"], password)] {
+            reveal(field, in: app)
+            tap(field)
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        reveal(signIn, in: app)
+        tap(signIn)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10))
+        let title = "Moonfin PGS Fixture"
+        selectTab("Search", in: app, destination: app.searchFields.firstMatch)
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText(title)
+        tap(app.buttons["catalog.item.\(itemID)"])
+        tap(app.buttons["detail.play"])
+
+        let initial = try await reportedPosition(at: url, authorization: authorization, titleName: title, sourceID: sourceID)
+        XCTAssertTrue((39_500_000..<120_000_000).contains(initial), "Expected the reported source position after the opening EDL cut.")
+        let plain = try await waitsForJellyfinBitmap(burned: false)
+        XCTAssertTrue(plain)
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.23, dy: 0.48))
+        let nativePause = app.buttons["Pause"].firstMatch
+        if !nativePause.isHittable { picture.tap() }
+        tap(nativePause)
+        let paused = try await reportedPosition(at: url, authorization: authorization, titleName: title, sourceID: sourceID, paused: true)
+
+        let menu = app.buttons["playback.externalSubtitles"]
+        if !menu.isHittable { picture.tap() }
+        tap(menu)
+        let bitmap = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Exact PGS bitmap")).firstMatch
+        tap(bitmap)
+        let burned = try await reportedPosition(at: url, authorization: authorization, titleName: title,
+                                                sourceID: sourceID, paused: true, selectedSubtitle: track, timeout: .seconds(25))
+        XCTAssertLessThanOrEqual(abs(burned - paused), 2_000_000)
+        let rendered = try await waitsForJellyfinBitmap(burned: true)
+        XCTAssertTrue(rendered, "Yellow PGS glyphs must be rendered in the actual Jellyfin video.")
+        recordPauseState("Jellyfin renders selected embedded PGS", app: app)
+
+        if !menu.isHittable { picture.tap() }
+        tap(menu)
+        tap(app.buttons["Off"])
+        let off = try await reportedPosition(at: url, authorization: authorization, titleName: title,
+                                             sourceID: sourceID, paused: true, selectedSubtitle: -1, timeout: .seconds(25))
+        XCTAssertLessThanOrEqual(abs(off - burned), 2_000_000)
+        let cleared = try await waitsForJellyfinBitmap(burned: false)
+        XCTAssertTrue(cleared, "The next video must show the same source without PGS pixels.")
+        recordPauseState("Jellyfin restores the same paused source with PGS Off", app: app)
+        tap(app.revealPlayerCloseControl())
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    private func waitsForJellyfinBitmap(burned: Bool) async throws -> Bool {
+        let width = 160
+        let height = 320
+        for _ in 0..<28 {
+            let screenshot = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+                guard let context = CGContext(
+                    data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                ) else { return false }
+                context.interpolationQuality = .none
+                context.draw(screenshot, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+                return true
+            }
+            XCTAssertTrue(drawn)
+            var yellow = 0
+            var navy = 0
+            for y in 97..<223 {
+                for x in 32..<128 {
+                    let offset = (y * width + x) * 4
+                    let red = Int(pixels[offset]), green = Int(pixels[offset + 1]), blue = Int(pixels[offset + 2])
+                    if red > 100, green > 100, min(red, green) > blue + 60, abs(red - green) < 45 { yellow += 1 }
+                    if blue > red + 50, blue > green + 45 { navy += 1 }
+                }
+            }
+            if navy > 400, burned ? yellow > 60 : yellow < 10 { return true }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        return false
+    }
+
+    @MainActor
     func testStockJellyfinControlsLockRestoresTrailingTransportOnLongPress() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["MOONFIN_LIVE_JELLYFIN_CONTROLS_LOCK"] == "1",
@@ -261,18 +368,23 @@ final class PlaybackResumeRewindUITests: XCTestCase {
         add(attachment)
     }
 
-    private func reportedPosition(at url: URL, authorization: String) async throws -> Int64 {
+    private func reportedPosition(at url: URL, authorization: String, titleName: String = "Moonfin EDL Fixture",
+                                  sourceID: String? = nil, paused: Bool? = nil, selectedSubtitle: Int? = nil,
+                                  timeout: Duration = .seconds(8)) async throws -> Int64 {
         var request = URLRequest(url: url.appending(path: "Sessions"))
         request.setValue(authorization, forHTTPHeaderField: "Authorization")
-        let deadline = ContinuousClock.now + .seconds(8)
+        let deadline = ContinuousClock.now + timeout
         repeat {
             let (data, response) = try await URLSession.shared.data(for: request)
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
             let sessions = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
             for session in sessions where session["Client"] as? String == "Moonfin" {
                 guard let title = session["NowPlayingItem"] as? [String: Any],
-                      title["Name"] as? String == "Moonfin EDL Fixture",
+                      title["Name"] as? String == titleName,
                       let state = session["PlayState"] as? [String: Any],
+                      sourceID == nil || state["MediaSourceId"] as? String == sourceID,
+                      paused == nil || state["IsPaused"] as? Bool == paused,
+                      selectedSubtitle == nil || state["SubtitleStreamIndex"] as? Int == selectedSubtitle,
                       let ticks = state["PositionTicks"] as? Int64 else { continue }
                 return ticks
             }

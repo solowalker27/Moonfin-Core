@@ -25,6 +25,8 @@ struct PlaybackServer {
         var verifiedCappedPlexEmbeddedSubtitle: PlaybackEpisodeTrackIdentity?
         var usesServerEncoder = false
         var allowsLegacyVideoFallback = false
+        var jellyfinBitmapTracks: [ServerRenderedSubtitleTrack] = []
+        var jellyfinBitmapSelection: PlaybackSubtitleChoice?
 
         var hasMultipleParts: Bool { (plexMedia?.parts.count ?? 0) > 1 }
 
@@ -66,13 +68,15 @@ struct PlaybackServer {
             return tracks.choices
         }
 
-        var burnedSubtitleTracks: [PlexBurnedSubtitleTrack] {
+        var burnedSubtitleTracks: [ServerRenderedSubtitleTrack] {
+            if !jellyfinBitmapTracks.isEmpty { return jellyfinBitmapTracks }
             guard method == "Transcode", let plexPart, plexPart.id.map({ $0 > 0 }) == true else { return [] }
             var seen: Set<Int> = []
             return plexPart.subtitles.compactMap(\.burnedTrack).filter { seen.insert($0.id).inserted }
         }
 
         var selectedBurnedSubtitleID: Int? {
+            if case .track(let id) = jellyfinBitmapSelection { return id }
             guard method == "Transcode", !usesPlexPreplaySubtitle else { return nil }
             return plexPart?.subtitles.first(where: \.selected)?.burnedTrack?.id
         }
@@ -116,7 +120,8 @@ struct PlaybackServer {
 
     func resolve(forceTranscoding: Bool = false, initialTime: Double? = nil,
                  allowsMatroska: Bool = false, sourceID: String? = nil, quality: StreamingQuality? = nil,
-                 timeout: TimeInterval = 180, googleCast: Bool = false) async throws -> Stream {
+                 timeout: TimeInterval = 180, googleCast: Bool = false,
+                 jellyfinBitmapSelection: PlaybackSubtitleChoice? = nil) async throws -> Stream {
         if let plex {
             if googleCast { return try await plex.resolveForChromecast(request) }
             return try await plex.resolve(request, forceTranscoding: forceTranscoding, initialTime: initialTime)
@@ -125,10 +130,16 @@ struct PlaybackServer {
             (request.serverKind == .jellyfin || request.serverKind == .emby) && !request.isLive && selection.isExplicit ? selection : nil
         }
         let requestedSource = sourceID ?? request.mediaSourceID ?? preferredTracks?.sourceID
-        let selectedTracks: PlaybackTrackSelection? = preferredTracks.flatMap { selection in
+        var selectedTracks: PlaybackTrackSelection? = preferredTracks.flatMap { selection in
             guard let requestedSource, let selectedSource = selection.sourceID,
                   selectedSource.caseInsensitiveCompare(requestedSource) == .orderedSame else { return nil }
             return selection
+        }
+        if let jellyfinBitmapSelection, request.serverKind == .jellyfin, !googleCast, let requestedSource {
+            var selection = selectedTracks ?? PlaybackTrackSelection()
+            selection.changeSource(to: requestedSource)
+            selection.subtitles = jellyfinBitmapSelection
+            selectedTracks = selection
         }
         // A static file does not let AVFoundation resolve a provider stream index.
         let explicitCastTrack = selectedTracks.map { ($0.audioIndex ?? -1) >= 0 || $0.subtitles.needsEncoding } ?? false
@@ -144,8 +155,10 @@ struct PlaybackServer {
         } else {
             request.maxStreamingBitrate
         }
+        let encodesJellyfinBitmap = isJellyfinVideo && jellyfinBitmapSelection?.needsEncoding == true
         var profile = googleCast ? ChromecastDeviceProfile.make(maximum: request.maxStreamingBitrate)
-            : Self.negotiationProfile(allowsMatroska: allowsMatroska, offersOptimizedHLS: offersOptimizedHLS)
+            : Self.negotiationProfile(allowsMatroska: allowsMatroska, offersOptimizedHLS: offersOptimizedHLS,
+                                      encodesJellyfinBitmap: encodesJellyfinBitmap)
         if quality != nil, let bitrate { profile["MaxStreamingBitrate"] = bitrate }
         if selectedTracks?.subtitles.needsEncoding == true,
            let subtitles = profile["SubtitleProfiles"] as? [[String: String]] {
@@ -242,6 +255,10 @@ struct PlaybackServer {
         if let selectedTracks, !googleCast || requiresTranscoding {
             try Self.apply(selectedTracks, source: source.id, to: &query)
         }
+        if jellyfinBitmapSelection == .off, Self.jellyfinSubtitleQuery(in: query).methods == ["encode"] {
+            // Jellyfin 12.4 keeps its default Encode method even when no subtitle index is selected.
+            query.removeAll { $0.name.caseInsensitiveCompare("SubtitleMethod") == .orderedSame }
+        }
         func appendIfAbsent(_ name: String, _ value: String?) {
             guard let value, !value.isEmpty, !query.contains(where: {
                 $0.name.caseInsensitiveCompare(name) == .orderedSame
@@ -257,6 +274,17 @@ struct PlaybackServer {
         guard let finalURL = streamURL.url else { throw PlaybackFailure("The server provided an invalid stream address.") }
 
         let ticks = source.runtimeTicks ?? request.runtimeTicks ?? 0
+        let bitmapTracks: [ServerRenderedSubtitleTrack] = isJellyfinVideo && !googleCast
+            ? Self.jellyfinBitmapTracks(source.information.tracks) : []
+        let selectedBitmap: PlaybackSubtitleChoice?
+        let (subtitleIndices, subtitleMethods) = Self.jellyfinSubtitleQuery(in: query)
+        if urlAndMethod.1 == "Transcode", finalURL.pathExtension.lowercased() == "m3u8",
+           subtitleMethods == ["encode"], subtitleIndices.count == 1,
+           let index = Int(subtitleIndices[0]), index >= 0, bitmapTracks.contains(where: { $0.id == index }) {
+            selectedBitmap = .track(index)
+        } else {
+            selectedBitmap = selectedTracks?.subtitles == .off && !bitmapTracks.isEmpty ? .off : nil
+        }
         return Stream(
             url: finalURL,
             sourceID: source.id,
@@ -271,8 +299,19 @@ struct PlaybackServer {
             usesServerEncoder: usesServerEncoder,
             allowsLegacyVideoFallback: offersOptimizedHLS && finalURL.pathExtension.lowercased() == "m3u8"
                 && query.contains(where: { $0.name.caseInsensitiveCompare("SegmentContainer") == .orderedSame
-                    && $0.value?.caseInsensitiveCompare("mp4") == .orderedSame })
+                    && $0.value?.caseInsensitiveCompare("mp4") == .orderedSame }),
+            jellyfinBitmapTracks: bitmapTracks,
+            jellyfinBitmapSelection: selectedBitmap
         )
+    }
+
+    private static func jellyfinBitmapTracks(_ streams: [PlaybackInformation.Track]) -> [ServerRenderedSubtitleTrack] {
+        let byIndex = Dictionary(grouping: streams.filter { $0.kind == .subtitle }, by: \.id)
+        return streams.compactMap { stream in
+            guard stream.kind == .subtitle, stream.codec == "PGS", stream.isExternal == false, byIndex[stream.id]?.count == 1 else { return nil }
+            let title = stream.title ?? stream.displayTitle ?? String(localized: "Subtitle \(stream.id)")
+            return ServerRenderedSubtitleTrack(id: stream.id, title: title)
+        }
     }
 
     private static func isExplicitRemux(_ url: URL) -> Bool {
@@ -312,13 +351,15 @@ struct PlaybackServer {
         }
     }
 
-    func resolveQuality(_ choice: StreamingQuality, replacing stream: Stream, position: Double) async throws -> Stream {
+    func resolveQuality(_ choice: StreamingQuality, replacing stream: Stream, position: Double,
+                        jellyfinBitmapSelection: PlaybackSubtitleChoice? = nil) async throws -> Stream {
         guard request.serverKind == .jellyfin || request.serverKind == .emby,
               let source = stream.sourceID, !source.isEmpty, let session = stream.sessionID, !session.isEmpty else {
             throw PlaybackFailure("The current stream cannot change streaming quality.")
         }
+        let selectedBitmap = jellyfinBitmapSelection ?? stream.jellyfinBitmapSelection
         let replacement = try await resolve(forceTranscoding: choice != .automatic, initialTime: position,
-                                            sourceID: source, quality: choice)
+                                            sourceID: source, quality: choice, jellyfinBitmapSelection: selectedBitmap)
         guard let replacementID = replacement.sessionID, !replacementID.isEmpty, replacementID != session else {
             throw PlaybackFailure("The server did not provide a new playback session.")
         }
@@ -328,11 +369,44 @@ struct PlaybackServer {
         guard urlSource?.caseInsensitiveCompare(source) == .orderedSame, urlSession == replacementID,
               replacement.liveStreamID == nil, replacement.method == "DirectPlay"
                 || (replacement.url.pathExtension.lowercased() == "m3u8"
-                    && (replacement.method == "Transcode" || (choice == .automatic && replacement.method == "DirectStream"))) else {
+                    && (replacement.method == "Transcode" || (choice == .automatic && replacement.method == "DirectStream"))),
+              selectedBitmap == nil || Self.confirmsJellyfinBitmapSelection(selectedBitmap, previous: stream, replacement: replacement) else {
             await release(replacement)
             throw PlaybackFailure("The server did not provide a stream on the original media timeline.")
         }
         return replacement
+    }
+
+    func replacingJellyfinBitmapSubtitle(_ id: Int?, in previous: Stream, position: Double,
+                                        quality: StreamingQuality) async throws -> Stream {
+        guard request.serverKind == .jellyfin, !request.isAudio, !request.isLive, request.localURL == nil,
+              !previous.jellyfinBitmapTracks.isEmpty,
+              id.map({ candidate in previous.jellyfinBitmapTracks.contains { $0.id == candidate } })
+                ?? (previous.selectedBurnedSubtitleID != nil) else {
+            throw Self.selectedTrackFailure
+        }
+        return try await resolveQuality(quality, replacing: previous, position: position,
+                                        jellyfinBitmapSelection: id.map(PlaybackSubtitleChoice.track) ?? .off)
+    }
+
+    private static func confirmsJellyfinBitmapSelection(_ selection: PlaybackSubtitleChoice?,
+                                                       previous: Stream, replacement: Stream) -> Bool {
+        guard replacement.jellyfinBitmapSelection == selection,
+              replacement.jellyfinBitmapTracks == previous.jellyfinBitmapTracks,
+              replacement.url.pathExtension.lowercased() == "m3u8",
+              let index = selection?.serverIndex else { return false }
+        let query = URLComponents(url: replacement.url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let (indices, methods) = jellyfinSubtitleQuery(in: query)
+        guard indices == [String(index)],
+              !query.contains(where: { $0.name.caseInsensitiveCompare("Params") == .orderedSame }) else { return false }
+        return index < 0 ? methods.isEmpty : replacement.method == "Transcode" && methods == ["encode"]
+    }
+
+    private static func jellyfinSubtitleQuery(in query: [URLQueryItem]) -> (indices: [String], methods: [String]) {
+        func values(_ name: String) -> [String] {
+            query.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }.map { $0.value ?? "" }
+        }
+        return (values("SubtitleStreamIndex"), values("SubtitleMethod").map { $0.lowercased() })
     }
 
     func resolveLiveQuality(_ choice: StreamingQuality, replacing stream: Stream) async throws -> Stream {
@@ -400,7 +474,8 @@ struct PlaybackServer {
 
     @discardableResult
     func report(_ event: PlaybackEvent, stream: Stream, seconds: Double, paused: Bool, muted: Bool,
-                volume: Int? = nil, canSeek: Bool? = nil, confirmsPlexEncoderRelease: Bool = false) async -> Bool {
+                volume: Int? = nil, canSeek: Bool? = nil, confirmsPlexEncoderRelease: Bool = false,
+                requiresAcceptedJellyfinStop: Bool = false) async -> Bool {
         if let plex {
             return await plex.report(event, playback: request, stream: stream, seconds: seconds, paused: paused,
                                      confirmsEncoderRelease: confirmsPlexEncoderRelease)
@@ -418,6 +493,7 @@ struct PlaybackServer {
         payload["VolumeLevel"] = volume
         payload["MediaSourceId"] = stream.sourceID
         payload["PlaySessionId"] = stream.sessionID
+        payload["SubtitleStreamIndex"] = stream.jellyfinBitmapSelection?.serverIndex
         if event != .stop {
             payload["LiveStreamId"] = stream.liveStreamID
         }
@@ -426,6 +502,7 @@ struct PlaybackServer {
         // Leave that release to the explicit close so shared viewers stay connected.
         let reported = (try? await send(baseURL.appending(path: event.rawValue), method: "POST", body: payload)) != nil
         guard event == .stop else { return reported }
+        if requiresAcceptedJellyfinStop && !reported { return false }
         let released = await release(stream)
         return reported && released
     }
@@ -544,21 +621,26 @@ struct PlaybackServer {
         }
     }
 
-    private static func negotiationProfile(allowsMatroska: Bool, offersOptimizedHLS: Bool) -> [String: Any] {
+    private static func negotiationProfile(allowsMatroska: Bool, offersOptimizedHLS: Bool,
+                                           encodesJellyfinBitmap: Bool) -> [String: Any] {
         var profile = deviceProfile
         if allowsMatroska {
             var directPlay = profile["DirectPlayProfiles"] as? [[String: String]] ?? []
             directPlay.append(["Container": "mkv", "Type": "Video", "VideoCodec": "h264", "AudioCodec": "aac"])
             profile["DirectPlayProfiles"] = directPlay
         }
-        if offersOptimizedHLS {
+        if offersOptimizedHLS || encodesJellyfinBitmap {
             var routes = profile["TranscodingProfiles"] as? [[String: Any]] ?? []
             routes.insert([
                 "Container": "mp4", "Type": "Video", "Protocol": "hls", "Context": "Streaming",
-                "VideoCodec": "h264,hevc", "AudioCodec": "aac,ac3,eac3", "MaxAudioChannels": "8",
+                "VideoCodec": encodesJellyfinBitmap ? "h264" : "h264,hevc",
+                "AudioCodec": encodesJellyfinBitmap ? "aac" : "aac,ac3,eac3",
+                "MaxAudioChannels": encodesJellyfinBitmap ? "2" : "8",
                 "MinSegments": 1, "SegmentLength": 3, "CopyTimestamps": false
             ], at: 0)
             profile["TranscodingProfiles"] = routes
+        }
+        if offersOptimizedHLS {
             // Jellyfin can strip the unsupported dual-layer Dolby Vision metadata
             // while copying its compatible HEVC HDR10 base layer into HLS.
             profile["CodecProfiles"] = [[

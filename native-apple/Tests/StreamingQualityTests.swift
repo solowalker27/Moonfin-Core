@@ -3,6 +3,125 @@ import XCTest
 @testable import MoonfinNative
 
 final class StreamingQualityTests: XCTestCase {
+    func testJellyfinBitmapSelectionAndOffRequireTheExactSourceAndFreshSession() async throws {
+        let base = URL(string: "https://fixture.invalid/jellyfin")!
+        let request = PlaybackRequest(title: "PGS Fixture", itemID: "movie", serverURL: base, userID: "viewer",
+                                      authorization: "MediaBrowser Token=fixture", accessToken: "fixture",
+                                      usesJellyfinEDL: true, mediaSourceID: "version", deviceID: "device", serverKind: .jellyfin)
+        let tracks = [
+            ["Type": "Subtitle", "Index": 4, "Codec": "pgssub", "IsExternal": false, "Title": "Exact PGS"],
+            ["Type": "Subtitle", "Index": 5, "Codec": "pgssub", "IsExternal": true, "Title": "External decoy"],
+            ["Type": "Subtitle", "Index": 6, "Codec": "dvdsub", "IsExternal": false, "Title": "Other bitmap"],
+            ["Type": "Subtitle", "Index": 9, "Codec": "pgssub", "IsExternal": false],
+            ["Type": "Subtitle", "Index": 9, "Codec": "subrip", "IsExternal": true],
+        ]
+        let server = PlaybackServer(request: request, baseURL: base) { call in
+            XCTAssertEqual(call.url?.path, "/jellyfin/Items/movie/PlaybackInfo")
+            XCTAssertEqual(call.value(forHTTPHeaderField: "Authorization"), request.authorization)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(call.httpBody)) as? [String: Any])
+            XCTAssertEqual(body["MediaSourceId"] as? String, "version")
+            let selected = body["SubtitleStreamIndex"] as? Int
+            var source: [String: Any] = ["Id": "version", "RunTimeTicks": 480_000_000, "MediaStreams": tracks]
+            let session: String
+            switch selected {
+            case 4:
+                let capped = body["MaxStreamingBitrate"] as? Int == 12_000_000
+                XCTAssertEqual(body["StartTimeTicks"] as? Int, capped ? 159_000_000 : 142_500_000)
+                XCTAssertEqual(body["AlwaysBurnInSubtitleWhenTranscoding"] as? Bool, true)
+                let profile = try XCTUnwrap(body["DeviceProfile"] as? [String: Any])
+                let renditions = try XCTUnwrap(profile["TranscodingProfiles"] as? [[String: Any]])
+                XCTAssertEqual(renditions.prefix(2).compactMap { $0["Container"] as? String }, ["mp4", "ts"])
+                XCTAssertEqual(renditions.first?["VideoCodec"] as? String, "h264")
+                source["TranscodingUrl"] = "/jellyfin/Videos/movie/master.m3u8?MediaSourceId=version&SubtitleStreamIndex=4&SubtitleMethod=Encode"
+                session = capped ? "capped-burn" : "burn"
+            case -1:
+                XCTAssertEqual(body["StartTimeTicks"] as? Int, 176_000_000)
+                XCTAssertNil(body["AlwaysBurnInSubtitleWhenTranscoding"])
+                source["TranscodingUrl"] = "/jellyfin/Videos/movie/master.m3u8?MediaSourceId=version&SubtitleMethod=Encode"
+                session = "off"
+            default:
+                XCTAssertNil(selected)
+                source["SupportsDirectPlay"] = true
+                session = "first"
+            }
+            let response = try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(call.url), statusCode: 200, httpVersion: nil, headerFields: nil))
+            return (try JSONSerialization.data(withJSONObject: ["PlaySessionId": session, "MediaSources": [source]]), response)
+        }
+        let original = try await server.resolve()
+        XCTAssertEqual(original.burnedSubtitleTracks.map(\.id), [4])
+        XCTAssertNil(original.selectedBurnedSubtitleID)
+
+        do {
+            _ = try await server.replacingJellyfinBitmapSubtitle(5, in: original, position: 14.25, quality: .automatic)
+            XCTFail("The external PGS decoy must not be planned.")
+        } catch {}
+
+        let burned = try await server.replacingJellyfinBitmapSubtitle(4, in: original, position: 14.25, quality: .automatic)
+        XCTAssertEqual(burned.method, "Transcode")
+        XCTAssertEqual(burned.sourceID, original.sourceID)
+        XCTAssertEqual(burned.sessionID, "burn")
+        XCTAssertEqual(burned.selectedBurnedSubtitleID, 4)
+        XCTAssertFalse(burned.url.absoluteString.contains("StartTimeTicks"))
+        let limited = try await server.resolveQuality(.mbps12, replacing: burned, position: 15.9)
+        XCTAssertEqual(limited.sessionID, "capped-burn")
+        XCTAssertEqual(limited.sourceID, original.sourceID)
+        XCTAssertEqual(limited.selectedBurnedSubtitleID, 4)
+        let off = try await server.replacingJellyfinBitmapSubtitle(nil, in: limited, position: 17.6, quality: .automatic)
+        XCTAssertEqual(off.sourceID, original.sourceID)
+        XCTAssertEqual(off.sessionID, "off")
+        XCTAssertNil(off.selectedBurnedSubtitleID)
+        XCTAssertTrue(off.url.absoluteString.contains("SubtitleStreamIndex=-1"))
+        XCTAssertFalse(off.url.absoluteString.contains("SubtitleMethod="))
+    }
+
+    func testJellyfinShowsAnAutomaticallyBurnedEmbeddedTrackAsSelected() async throws {
+        let base = URL(string: "https://fixture.invalid")!
+        let request = PlaybackRequest(title: "PGS Fixture", itemID: "movie", serverURL: base, userID: "viewer",
+                                      authorization: "MediaBrowser Token=fixture", accessToken: "fixture",
+                                      usesJellyfinEDL: true, mediaSourceID: "version", deviceID: "device", serverKind: .jellyfin)
+        let server = PlaybackServer(request: request, baseURL: base) { call in
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(call.httpBody)) as? [String: Any])
+            let isOff = body["SubtitleStreamIndex"] as? Int == -1
+            let streams: [[String: Any]] = [
+                ["Type": "Subtitle", "Index": 4, "Codec": "PGSSUB", "IsExternal": false,
+                 "Title": "Commentary signs", "DisplayTitle": "English - PGSSUB"],
+            ]
+            let query = isOff ? "&SubtitleMethod=Encode" : "&SubtitleStreamIndex=4&SubtitleMethod=Encode"
+            let source: [String: Any] = [
+                "Id": "version", "RunTimeTicks": 480_000_000, "MediaStreams": streams,
+                "TranscodingUrl": "/Videos/movie/master.m3u8?MediaSourceId=version" + query,
+            ]
+            let result: [String: Any] = ["PlaySessionId": isOff ? "off" : "auto", "MediaSources": [source]]
+            let response = try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(call.url), statusCode: 200, httpVersion: nil, headerFields: nil))
+            return (try JSONSerialization.data(withJSONObject: result), response)
+        }
+        let original = try await server.resolve()
+        XCTAssertEqual(original.burnedSubtitleTracks.first?.title, "Commentary signs")
+        XCTAssertEqual(original.selectedBurnedSubtitleID, 4)
+        let cleared = try await server.replacingJellyfinBitmapSubtitle(nil, in: original, position: 12, quality: .automatic)
+        XCTAssertNil(cleared.selectedBurnedSubtitleID)
+    }
+
+    func testRejectedJellyfinSubtitleStopDoesNotReleaseTheExistingEncoder() async throws {
+        let base = URL(string: "https://fixture.invalid")!
+        let request = PlaybackRequest(title: "PGS Fixture", itemID: "movie", serverURL: base, userID: "viewer",
+                                      authorization: "MediaBrowser Token=fixture", accessToken: "fixture",
+                                      usesJellyfinEDL: true, mediaSourceID: "version", deviceID: "device", serverKind: .jellyfin)
+        let server = PlaybackServer(request: request, baseURL: base) { call in
+            XCTAssertEqual(call.httpMethod, "POST")
+            XCTAssertEqual(call.url?.path, "/Sessions/Playing/Stopped")
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(call.httpBody)) as? [String: Any])
+            XCTAssertEqual(object["PlaySessionId"] as? String, "active")
+            XCTAssertEqual(object["PositionTicks"] as? Int, 143_000_000)
+            return (Data(), try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(call.url), statusCode: 403, httpVersion: nil, headerFields: nil)))
+        }
+        let stream = PlaybackServer.Stream(url: base, sourceID: "version", sessionID: "active", liveStreamID: nil,
+                                           runtime: 45, method: "Transcode", usesServerEncoder: true)
+        let accepted = await server.report(.stop, stream: stream, seconds: 14.3, paused: true, muted: false,
+                                           requiresAcceptedJellyfinStop: true)
+        XCTAssertFalse(accepted)
+    }
+
     func testChoicesMatchTheFlutterPlayerBitrateMenu() {
         XCTAssertEqual(StreamingQuality.allCases.map(\.bitrate), [nil, 40_000_000, 20_000_000, 12_000_000, 8_000_000, 4_000_000, 2_000_000])
     }

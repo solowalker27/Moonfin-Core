@@ -23,7 +23,7 @@ MANIFEST = f"{HLS}/main.m3u8?st=bitmap-signed"
 WIDTH, HEIGHT = 320, 240
 
 
-def write_bitmap(path):
+def write_bitmap(path, display_times=(0.25,)):
     glyphs = (
         ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
         ("01111", "10000", "10000", "10111", "10001", "10001", "01111"),
@@ -42,21 +42,22 @@ def write_bitmap(path):
         pts = round(time * 90_000)
         return pack(">2sIIBH", b"PG", pts, pts, kind, len(data)) + data
 
-    presentation = pack(">HHBHBBBB", WIDTH, HEIGHT, 0x10, 0, 0x80, 0, 0, 1)
     reference = pack(">HBBHH", 0, 0, 0, x, y)
     window = pack(">BBHHHH", 1, 0, x, y, width, height)
     palette = bytes((0, 0, 0, 16, 128, 128, 0, 1, 210, 146, 17, 255))
     picture = pack(">HBB", 0, 0, 0xC0) + (len(bitmap) + 4).to_bytes(3, "big") + pack(">HH", width, height) + bitmap
-    empty = pack(">HHBHBBBB", WIDTH, HEIGHT, 0x10, 1, 0x00, 0, 0, 0)
-    path.write_bytes(b"".join([
-        segment(0.25, 0x16, presentation + reference),
-        segment(0.25, 0x17, window),
-        segment(0.25, 0x14, palette),
-        segment(0.25, 0x15, picture),
-        segment(0.25, 0x80),
-        segment(59, 0x16, empty),
-        segment(59, 0x80),
-    ]))
+    display_sets = []
+    for number, time in enumerate(display_times):
+        presentation = pack(">HHBHBBBB", WIDTH, HEIGHT, 0x10, number, 0x80, 0, 0, 1)
+        display_sets.extend([
+            segment(time, 0x16, presentation + reference),
+            segment(time, 0x17, window),
+            segment(time, 0x14, palette),
+            segment(time, 0x15, picture),
+            segment(time, 0x80),
+        ])
+    empty = pack(">HHBHBBBB", WIDTH, HEIGHT, 0x10, len(display_times), 0x00, 0, 0, 0)
+    path.write_bytes(b"".join(display_sets + [segment(59, 0x16, empty), segment(59, 0x80)]))
 
 
 def make_renditions(source, bitmap, plain, burned):

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import runpy
 import secrets
 import shutil
 import subprocess
@@ -12,12 +13,13 @@ import sys
 import tempfile
 import time
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 
 NATIVE = Path(__file__).resolve().parents[1]
 EDL_SUITE = "MoonfinNativeTests/LiveJellyfinPlaybackTests"
+PGS_SUBTITLE_SUITE = "MoonfinNativeUITests/PlaybackResumeRewindUITests/testStockJellyfinSwitchesExactPGSOnTheEDLSourceClock"
 RESUME_SUITE = "MoonfinNativeUITests/PlaybackResumeRewindUITests"
 PAUSE_DESCRIPTION_SUITE = RESUME_SUITE + "/testStockJellyfinPauseDescriptionPreviewAndSourceClock"
 CONTROLS_LOCK_SUITE = RESUME_SUITE + "/testStockJellyfinControlsLockRestoresTrailingTransportOnLongPress"
@@ -31,6 +33,7 @@ REMOTE_SUBTITLE_SUITE = "MoonfinNativeTests/LiveRemoteSubtitleDownloadTests"
 SMART_SERIES = "Moonfin Smart Fixture"
 EDL_TITLE = "Moonfin EDL Fixture"
 PLAIN_TITLE = "Moonfin Plain Fixture"
+PGS_TITLE = "Moonfin PGS Fixture"
 MATROSKA_TITLE = "Moonfin Matroska Fixture"
 PROFILE7_TITLE = "Moonfin Profile 7 Fixture"
 AAC_SURROUND_TITLE = "Moonfin HEVC AAC 7.1 Fixture"
@@ -47,7 +50,7 @@ def run(*parts, capture=False, environment=None):
     return subprocess.run(parts, check=True, text=True, stdout=subprocess.PIPE if capture else None, env=environment).stdout
 
 
-def fixture_media(folder, include_smart, include_aether, native_remux=False, profile7_source=None, pause_description=False):
+def fixture_media(folder, include_smart, include_aether, native_remux=False, profile7_source=None, pause_description=False, pgs_subtitle=False):
     movies = folder / "movies"
     for title in [EDL_TITLE, PLAIN_TITLE]:
         directory = movies / f"{title} (2025)"
@@ -84,6 +87,26 @@ def fixture_media(folder, include_smart, include_aether, native_remux=False, pro
                 )
         if title == PLAIN_TITLE:
             Path(str(stem) + ".en.srt").write_text("1\n00:00:01,500 --> 00:00:09,000\nLive subtitle cue\n")
+
+    if pgs_subtitle:
+        folder = movies / f"{PGS_TITLE} (2025)"
+        folder.mkdir(parents=True)
+        subtitles = folder / "authored-pgs.sup"
+        bitmap = runpy.run_path(str(NATIVE / "Integration/run-silo-bitmap-subtitle-fixture.py"))
+        # Give each HLS seek segment a complete PGS display set to decode.
+        bitmap["write_bitmap"](subtitles, display_times=tuple(0.25 + n / 2 for n in range(117)))
+        source = folder / f"{folder.name}.mkv"
+        run("ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=navy:s=320x240:r=25",
+            "-f", "lavfi", "-i", "sine=frequency=550:sample_rate=48000", "-f", "sup", "-i", str(subtitles),
+            "-map", "0:v", "-map", "1:a", "-map", "2:s", "-t", "60", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-preset", "ultrafast", "-g", "75", "-c:a", "aac", "-c:s", "copy", "-disposition:s:0", "0",
+            "-metadata:s:a:0", "language=eng", "-metadata:s:s:0", "language=eng",
+            "-metadata:s:s:0", "title=Exact PGS bitmap", str(source))
+        subtitles.unlink()
+        source.with_suffix(".nfo").write_text(f"<movie><title>{PGS_TITLE}</title><year>2025</year></movie>\n")
+        sidecars = folder / "edl"
+        sidecars.mkdir()
+        (sidecars / f"{source.stem}.edl").write_text(EDL)
 
     template = movies / f"{PLAIN_TITLE} (2025)" / f"{PLAIN_TITLE} (2025).mp4"
     if include_aether:
@@ -161,7 +184,7 @@ class Jellyfin:
             raise RuntimeError(f"{method} {route.split('?')[0]} returned HTTP {error.code}") from None
 
     def setup(self, include_smart, include_aether, resume_rewind=False, episode_browser=False, playback_automation=False,
-              native_remux=False, include_profile7=False, pause_description=False, controls_lock=False):
+              native_remux=False, include_profile7=False, pause_description=False, controls_lock=False, pgs_subtitle=False):
         for _ in range(40):
             try:
                 self.request("/health")
@@ -200,6 +223,8 @@ class Jellyfin:
         self.request("/Library/Refresh", "POST")
         search = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie", "SearchTerm": "Moonfin", "Fields": "MediaSources"})
         required_movies = {EDL_TITLE, PLAIN_TITLE}
+        if pgs_subtitle:
+            required_movies.add(PGS_TITLE)
         if include_aether:
             required_movies.add(MATROSKA_TITLE)
         if native_remux:
@@ -270,9 +295,54 @@ class Jellyfin:
             environment["MOONFIN_LIVE_JELLYFIN_PAUSE_DESCRIPTION"] = "1"
         if controls_lock:
             environment["MOONFIN_LIVE_JELLYFIN_CONTROLS_LOCK"] = "1"
-        if resume_rewind or pause_description or controls_lock:
+        if pgs_subtitle:
+            movie = movies[PGS_TITLE]
+            self.verify_edl(movie)
+            source_id = movie["MediaSources"][0]["Id"]
+            opened = self.request(f"/Items/{movie['Id']}/PlaybackInfo?" + urlencode({"userId": user}), "POST",
+                                  {"UserId": user, "MediaSourceId": source_id})
+            source = next(row for row in opened["MediaSources"] if row["Id"] == source_id)
+            subtitles = [row for row in source["MediaStreams"] if row.get("Type") == "Subtitle"]
+            tracks = [row for row in subtitles if str(row.get("Codec", "")).lower() in ("pgs", "pgssub", "hdmv_pgs_subtitle")
+                      and row.get("IsExternal") is False]
+            if len(tracks) != 1:
+                details = [{key: row.get(key) for key in ("Index", "Codec", "IsExternal", "Title")} for row in subtitles]
+                raise RuntimeError(f"Stock Jellyfin did not index exactly one authored embedded PGS track: {details}")
+            print(f"Stock Jellyfin indexed embedded PGS stream {tracks[0]['Index']}: {tracks[0].get('Codec')}.", flush=True)
+            environment["MOONFIN_LIVE_JELLYFIN_PGS_SUBTITLE"] = "1"
+            environment["MOONFIN_LIVE_JELLYFIN_PGS_ITEM"] = movie["Id"]
+            environment["MOONFIN_LIVE_JELLYFIN_PGS_SOURCE"] = source["Id"]
+            environment["MOONFIN_LIVE_JELLYFIN_PGS_TRACK"] = str(tracks[0]["Index"])
+            self.verify_pgs_plans(movie["Id"], source["Id"], user, tracks[0]["Index"])
+        if resume_rewind or pause_description or controls_lock or pgs_subtitle:
             environment["MOONFIN_LIVE_JELLYFIN_REPORT_AUTHORIZATION"] = self.authorization
         return environment
+
+    def verify_pgs_plans(self, item_id, source_id, user, index):
+        for selected in (index, -1):
+            payload = {
+                "UserId": user, "MediaSourceId": source_id, "SubtitleStreamIndex": selected,
+                "EnableTranscoding": True, "EnableDirectPlay": False, "EnableDirectStream": False,
+                "AlwaysBurnInSubtitleWhenTranscoding": selected >= 0,
+                "DeviceProfile": {
+                    "TranscodingProfiles": [{"Type": "Video", "Container": "ts", "Protocol": "hls", "Context": "Streaming",
+                                             "VideoCodec": "h264", "AudioCodec": "aac", "MaxAudioChannels": "2"}],
+                    "SubtitleProfiles": [{"Format": format, "Method": "Encode"}
+                                         for format in ("pgs", "pgssub", "hdmv_pgs_subtitle")]
+                },
+            }
+            info = self.request(f"/Items/{item_id}/PlaybackInfo?" + urlencode({"userId": user}), "POST", payload)
+            media = next(row for row in info["MediaSources"] if row["Id"] == source_id)
+            route = media["TranscodingUrl"]
+            fields = { key.lower(): values for key, values in parse_qs(urlsplit(route).query).items() }
+            if not urlsplit(route).path.endswith(".m3u8"):
+                raise RuntimeError("The embedded PGS request did not receive HLS.")
+            if selected >= 0 and (fields.get("subtitlestreamindex") != [str(selected)]
+                                  or fields.get("subtitlemethod", [""])[0].lower() != "encode"):
+                raise RuntimeError(f"Stock Jellyfin did not confirm PGS burn-in in its plan: {fields.get('subtitlestreamindex')} {fields.get('subtitlemethod')}")
+            if selected < 0 and fields.get("subtitlestreamindex", ["-1"]) != ["-1"]:
+                raise RuntimeError("Stock Jellyfin did not return an Off plan.")
+        print("Verified distinct stock Jellyfin HLS plans for exact embedded PGS burn-in and Off.", flush=True)
 
     def verify_edl(self, movie):
         source_query = urlencode({"mediaSourceId": movie["MediaSources"][0]["Id"]})
@@ -318,7 +388,7 @@ class Jellyfin:
 
 
 def test_run(device, work, result, environment, include_aether, resume_rewind=False, episode_browser=False,
-             playback_automation=False, pause_description=False, controls_lock=False):
+             playback_automation=False, pause_description=False, controls_lock=False, pgs_subtitle=False):
     destination = "id=" + device
     derived_data = work / "DerivedData"
     remote_subtitles = environment.get("MOONFIN_LIVE_JELLYFIN_REMOTE_SUBTITLES") == "1"
@@ -336,8 +406,8 @@ def test_run(device, work, result, environment, include_aether, resume_rewind=Fa
         )]
     if "MOONFIN_LIVE_JELLYFIN_PROFILE_SEVEN_TITLE" in environment:
         suites.append(f"-only-testing:{EDL_SUITE}/testLiveJellyfinProfile7PlaysTheHEVCHDR10BaseOnTheSourceClock")
-    if pause_description or controls_lock:
-        suite = CONTROLS_LOCK_SUITE if controls_lock else PAUSE_DESCRIPTION_SUITE
+    if pause_description or controls_lock or pgs_subtitle:
+        suite = PGS_SUBTITLE_SUITE if pgs_subtitle else (CONTROLS_LOCK_SUITE if controls_lock else PAUSE_DESCRIPTION_SUITE)
         suites = [f"-only-testing:{suite}"]
         signing = []
     if resume_rewind:
@@ -381,7 +451,7 @@ def test_run(device, work, result, environment, include_aether, resume_rewind=Fa
     # Xcode forwards TEST_RUNNER_ variables to the UI runner. Scheme environment
     # variables for an application-hosted XCTest target are set in its test plan.
     runner_environment = None
-    if resume_rewind or episode_browser or playback_automation or pause_description or controls_lock:
+    if resume_rewind or episode_browser or playback_automation or pause_description or controls_lock or pgs_subtitle:
         runner_environment = os.environ.copy()
         runner_environment.update((f"TEST_RUNNER_{key}", value) for key, value in environment.items())
     run(
@@ -414,7 +484,13 @@ def main():
                            help="Verify the signed pause description and live Jellyfin EDL source clock")
     arguments.add_argument("--controls-lock", action="store_true",
                            help="Verify the signed iPhone Controls Lock against stock Jellyfin and EDL")
+    arguments.add_argument("--pgs-subtitle", action="store_true",
+                           help="Verify exact Jellyfin embedded PGS burn-in and Off with signed iPhone playback")
     options = arguments.parse_args()
+    if options.pgs_subtitle and any((options.controls_lock, options.pause_description, options.resume_rewind, options.smart_downloads,
+                                     options.library_lists, options.episode_browser, options.playback_automation, options.sync_play,
+                                     options.aether_compatibility, options.remote_subtitles, options.native_remux, options.profile7_source)):
+        arguments.error("--pgs-subtitle runs its own fixture; run the other opt-in suites separately.")
     if options.controls_lock and any((options.pause_description, options.resume_rewind, options.smart_downloads,
                                      options.library_lists, options.episode_browser, options.playback_automation,
                                      options.sync_play, options.aether_compatibility, options.remote_subtitles,
@@ -461,7 +537,7 @@ def main():
         media = root / "media"
         fixture_media(media, include_series, options.aether_compatibility, native_remux=options.native_remux,
                       profile7_source=options.profile7_source,
-                      pause_description=options.pause_description or options.controls_lock)
+                      pause_description=options.pause_description or options.controls_lock, pgs_subtitle=options.pgs_subtitle)
         run(
             "docker", "run", "--rm", "--mount", f"type=bind,source={source},target=/source,readonly",
             "--mount", f"type=bind,source={plugin},target=/out",
@@ -494,7 +570,7 @@ def main():
             credentials = Jellyfin(f"http://{address}").setup(
                 include_series, options.aether_compatibility, options.resume_rewind, options.episode_browser,
                 options.playback_automation, native_remux=options.native_remux, include_profile7=options.profile7_source is not None,
-                pause_description=options.pause_description, controls_lock=options.controls_lock
+                pause_description=options.pause_description, controls_lock=options.controls_lock, pgs_subtitle=options.pgs_subtitle
             )
             if options.library_lists:
                 credentials["MOONFIN_LIVE_LIBRARY_LISTS"] = "1"
@@ -504,7 +580,7 @@ def main():
                 credentials["MOONFIN_LIVE_JELLYFIN_REMOTE_SUBTITLES"] = "1"
             test_run(options.device, root, result.absolute(), credentials, options.aether_compatibility,
                      options.resume_rewind, options.episode_browser, options.playback_automation,
-                     options.pause_description, options.controls_lock)
+                     options.pause_description, options.controls_lock, options.pgs_subtitle)
         finally:
             run("docker", "stop", container, capture=True)
     print(f"Live Jellyfin test result: {result}")
