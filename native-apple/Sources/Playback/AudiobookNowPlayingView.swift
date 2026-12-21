@@ -24,7 +24,7 @@ struct AudioNowPlayingView: View {
         GeometryReader { geometry in
             let size = max(100, min(360, geometry.size.width - 48, geometry.size.height * 0.46))
             #if os(tvOS)
-            if usesNativeAudiobookRows {
+            if isJellyfinAudiobook {
                 audiobookList(coverSize: size)
             } else {
                 scrollingPlayer(coverSize: size, height: geometry.size.height)
@@ -84,10 +84,6 @@ struct AudioNowPlayingView: View {
             && request.localURL == nil && !request.isLive
     }
 
-    private var usesNativeAudiobookRows: Bool {
-        isJellyfinAudiobook && (!session.navigation.chapters.isEmpty || canAdvanceCurrentFile || canEndCurrentFile)
-    }
-
     private func audiobookList(coverSize: CGFloat) -> some View {
         List {
             heading(coverSize: coverSize)
@@ -102,7 +98,10 @@ struct AudioNowPlayingView: View {
                 } footer: {
                     audiobookStopRejection
                 }
-            } else if session.navigation.chapters.isEmpty, canAdvanceCurrentFile {
+            }
+            timeline
+            transport
+            if session.navigation.chapters.isEmpty, canAdvanceCurrentFile {
                 Section {
                     Button("Next File", systemImage: "forward.end", action: nextAudioItem)
                         .accessibilityIdentifier("playback.audiobook.file.next")
@@ -113,8 +112,6 @@ struct AudioNowPlayingView: View {
                 Button("Finish Audiobook", systemImage: "forward.end", action: nextAudioItem)
                     .accessibilityIdentifier("playback.audiobook.finish")
             }
-            timeline
-            transport
             additionalControls
             quickSavedPlaces
         }
