@@ -686,11 +686,14 @@ struct LibraryItemsView: View {
     }
 
     private var canClearLibraryFilters: Bool {
+        guard options.filters != LibraryBrowseFilters(legacy: initialFilter) else { return false }
         #if os(iOS)
-        UIDevice.current.userInterfaceIdiom == .phone && searchScope != nil &&
-            options.filters != LibraryBrowseFilters(legacy: initialFilter)
+        return UIDevice.current.userInterfaceIdiom == .phone && searchScope != nil
+        #elseif os(tvOS)
+        return catalog.server?.session.kind == .jellyfin && library?.type == "CollectionFolder"
+            && genre == nil && studio == nil && initialFilter == .all && !kidsModePolicy.enabled
         #else
-        false
+        return false
         #endif
     }
 

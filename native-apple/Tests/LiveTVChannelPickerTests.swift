@@ -63,13 +63,23 @@ final class LiveTVChannelPickerTests: XCTestCase {
 
     @MainActor
     func testSeedAppleTVJellyfinLetterIndexViewer() async throws {
+        try await seedAppleTVStockLibraryPreferences(libraryKey: "MOONFIN_BROWSE_SEARCH_OWNED", year: 2025)
+    }
+
+    @MainActor
+    func testSeedAppleTVJellyfinClearFiltersViewer() async throws {
+        try await seedAppleTVStockLibraryPreferences(libraryKey: "MOONFIN_BROWSE_SEARCH_TV_CLEAR_SELECTED", year: 2024)
+    }
+
+    @MainActor
+    private func seedAppleTVStockLibraryPreferences(libraryKey: String, year: Int) async throws {
         let fixture = ProcessInfo.processInfo.environment
         guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"],
               let baseURL = URL(string: address), baseURL.host == "127.0.0.1",
-              let library = fixture["MOONFIN_BROWSE_SEARCH_OWNED"],
+              let library = fixture[libraryKey],
               let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
               let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"] else {
-            throw XCTSkip("Seed only the disposable stock Apple TV letter index fixture.")
+            throw XCTSkip("Seed only the disposable stock Apple TV library fixture.")
         }
         let defaults = UserDefaults.standard
         defaults.set(true, forKey: "finishedWelcome")
@@ -85,7 +95,7 @@ final class LiveTVChannelPickerTests: XCTestCase {
         var preferences = LibraryBrowsingPreferences()
         var options = preferences.options(scope: scope, initialFilter: .all)
         options.showsAlphabet = true
-        options.filters.years = [2025]
+        options.filters.years = [year]
         preferences.save(options, scope: scope)
         defaults.set(preferences.data, forKey: LibraryBrowsingPreferences.storageKey)
     }

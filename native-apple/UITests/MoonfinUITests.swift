@@ -5871,6 +5871,167 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertFalse(result.exists)
     }
 
+    // test/data/viewmodels/library_browse_filters_test.dart clears every criterion in the current scope.
+    @MainActor
+    func testAppleTVJellyfinClearFiltersRecoversAnEmptyLibraryAndRestoresItsAlphabet() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"],
+              let libraryID = fixture["MOONFIN_BROWSE_SEARCH_TV_CLEAR_SELECTED"],
+              let firstID = fixture["MOONFIN_BROWSE_SEARCH_TV_CLEAR_FIRST"],
+              let taggedID = fixture["MOONFIN_BROWSE_SEARCH_TV_CLEAR_TAGGED"],
+              let lastID = fixture["MOONFIN_BROWSE_SEARCH_TV_CLEAR_LAST"],
+              let decoyID = fixture["MOONFIN_BROWSE_SEARCH_TV_CLEAR_DECOY"],
+              let tag = fixture["MOONFIN_BROWSE_SEARCH_TV_CLEAR_TAG"] else {
+            throw XCTSkip("Run with the disposable stock Apple TV Clear Filters fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Page: Decodable {
+                let parent: String
+                let startindex: String
+                let sortby: String
+                let sortorder: String
+                let filters: String
+                let years: String
+                let tags: String
+            }
+            let pages: [Page]
+            let serverSearches: Int
+            let wrongViewer: Int
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            let host = control.otherElements.firstMatch
+            return control.hasFocus || (host.exists && host.hasFocus)
+        }
+        func menuItemFocused(_ name: String) -> Bool {
+            let item = element(name, in: app)
+            let rows = app.cells.containing(.other, identifier: name)
+            return focused(item) || rows.allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+
+        let libraries = element("Libraries", in: app)
+        let home = element("Home", in: app)
+        XCTAssertTrue(libraries.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<5 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        XCTAssertTrue(libraries.hasFocus, app.debugDescription)
+        let library = app.cells["Filter Archive"].firstMatch
+        let libraryLink = element("catalog.library.\(libraryID)", in: app)
+        func openLibrary() {
+            XCTAssertTrue(library.waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertTrue(libraryLink.exists)
+            for _ in 0..<6 where !library.hasFocus && !libraryLink.hasFocus { remote.press(.down) }
+            XCTAssertTrue(library.hasFocus || libraryLink.hasFocus, app.debugDescription)
+            remote.press(.select)
+        }
+        if !library.waitForExistence(timeout: 2) { remote.press(.select) }
+        openLibrary()
+
+        let first = element("catalog.item.\(firstID)", in: app)
+        let tagged = element("catalog.item.\(taggedID)", in: app)
+        let last = element("catalog.item.\(lastID)", in: app)
+        let options = element("catalog.view-options", in: app)
+        let genres = element("catalog.genres", in: app)
+        let jump = element("catalog.alphabet.jump", in: app)
+        let sortMenu = element("Sort By", in: app)
+        func openViewOptions() {
+            for _ in 0..<5 where !focused(options) && !focused(genres) && !focused(jump) { remote.press(.up) }
+            if focused(jump) { remote.press(.left) }
+            for _ in 0..<2 where !focused(options) { remote.press(.right) }
+            XCTAssertTrue(focused(options), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(sortMenu.waitForExistence(timeout: timeout), app.debugDescription)
+        }
+        XCTAssertTrue(first.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertFalse(tagged.exists)
+        XCTAssertFalse(last.exists)
+        XCTAssertTrue(jump.exists)
+        openViewOptions()
+        for _ in 0..<18 where !menuItemFocused("Tags") { remote.press(.down) }
+        XCTAssertTrue(menuItemFocused("Tags"), app.debugDescription)
+        remote.press(.select)
+        let tagRow = element(tag, in: app)
+        XCTAssertTrue(tagRow.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<6 where !menuItemFocused(tag) { remote.press(.down) }
+        XCTAssertTrue(menuItemFocused(tag), app.debugDescription)
+        remote.press(.select)
+        for _ in 0..<2 where tagRow.exists || sortMenu.exists { remote.press(.menu) }
+
+        let empty = app.staticTexts["No Titles"].firstMatch
+        XCTAssertTrue(empty.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertFalse(first.exists)
+        let filtered = try await receipt()
+        let combination = try XCTUnwrap(filtered.pages.last)
+        XCTAssertEqual(combination.parent, "selected")
+        XCTAssertEqual(combination.years, "2024")
+        XCTAssertEqual(combination.tags, tag)
+        XCTAssertEqual(combination.sortby, "SortName")
+        XCTAssertEqual(combination.sortorder, "Ascending")
+        openViewOptions()
+
+        let clear = element("catalog.clear-filters", in: app)
+        let clearLabel = element("Clear Filters", in: app)
+        func clearFocused() -> Bool { focused(clear) || menuItemFocused("Clear Filters") }
+        for _ in 0..<20 where !clearFocused() { remote.press(.down) }
+        XCTAssertTrue(clearFocused(),
+                      "The empty combination must have one Clear Filters action in View Options. \(app.debugDescription)")
+        remote.press(.select)
+        XCTAssertTrue(empty.waitForNonExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(first.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(tagged.exists)
+        XCTAssertTrue(last.exists)
+        XCTAssertFalse(element("catalog.item.\(decoyID)", in: app).exists)
+        XCTAssertTrue(jump.exists, "Clear must retain the selected library's alphabet preference.")
+
+        let reset = Array(try await receipt().pages.dropFirst(filtered.pages.count))
+        let page = try XCTUnwrap(reset.first)
+        XCTAssertEqual(reset.count, 1)
+        XCTAssertEqual(page.parent, "selected")
+        XCTAssertEqual(page.startindex, "0")
+        XCTAssertEqual(page.sortby, combination.sortby)
+        XCTAssertEqual(page.sortorder, combination.sortorder)
+        XCTAssertTrue(page.filters.isEmpty && page.years.isEmpty && page.tags.isEmpty)
+
+        openViewOptions()
+        for _ in 0..<20 where !clear.exists && !clearLabel.exists { remote.press(.down) }
+        XCTAssertFalse(clear.exists || clearLabel.exists)
+        remote.press(.menu)
+        XCTAssertTrue(sortMenu.waitForNonExistence(timeout: timeout), app.debugDescription)
+        func gridFocused() -> Bool { [first, tagged, last].contains(where: focused) }
+        for _ in 0..<5 where !gridFocused() { remote.press(.down) }
+        XCTAssertTrue(gridFocused(), app.debugDescription)
+        remote.press(.menu)
+        let returnedToAlphabet = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(jump) }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [returnedToAlphabet], timeout: timeout), .completed, app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(library.waitForExistence(timeout: timeout), app.debugDescription)
+        openLibrary()
+        XCTAssertTrue(first.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(tagged.exists)
+        XCTAssertTrue(jump.exists)
+        let reopened = try await receipt()
+        XCTAssertEqual(reopened.pages.map(\.parent), Array(repeating: "selected", count: reopened.pages.count))
+        XCTAssertEqual(reopened.pages.last?.sortby, "SortName")
+        XCTAssertEqual(reopened.pages.last?.years, "")
+        XCTAssertEqual(reopened.pages.last?.tags, "")
+        XCTAssertEqual(reopened.serverSearches, 0)
+        XCTAssertEqual(reopened.wrongViewer, 0)
+    }
+
     // library_browse_search_test.dart and library_browse_screen.dart's TV letter selection and grid Back.
     func testAppleTVJellyfinAlphabetJumpsToAFilteredTitleAndReturnsToTheIndex() throws {
         let fixture = ProcessInfo.processInfo.environment

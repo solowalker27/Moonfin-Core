@@ -32,6 +32,10 @@ TV_LETTER_INDEX_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                         "testAppleTVJellyfinAlphabetJumpsToAFilteredTitleAndReturnsToTheIndex")
 TV_LETTER_INDEX_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
                         "testSeedAppleTVJellyfinLetterIndexViewer")
+TV_CLEAR_FILTERS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                         "testAppleTVJellyfinClearFiltersRecoversAnEmptyLibraryAndRestoresItsAlphabet")
+TV_CLEAR_FILTERS_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
+                         "testSeedAppleTVJellyfinClearFiltersViewer")
 USERNAME = "library-viewer"
 OWNED = "Owned Archive"
 OUTSIDE = "Other Archive"
@@ -287,6 +291,47 @@ def arrange_clear_filters(root, administrator, viewer, viewer_id):
     raise RuntimeError(f"Stock Jellyfin did not expose the three independently working filters: {status}")
 
 
+def arrange_tv_clear_filters(root, administrator, viewer, viewer_id):
+    template = create_template(root)
+    selected_name, outside_name = "Filter Archive", "Other Filter Archive"
+    first, tagged, last, decoy = "Amber Vault", "Larch IMAX", "Zinnia Archive", "Outside Matinee"
+    tag = "imax"
+    for folder, library, records in (
+        ("selected", selected_name, [(first, "vault", 2024), (tagged, tag, 2025), (last, "vault", 2025)]),
+        ("outside", outside_name, [(decoy, tag, 2024)]),
+    ):
+        for name, movie_tag, year in records:
+            entry = root / "media" / folder / f"{name} ({year})"
+            entry.mkdir(parents=True)
+            os.link(template, entry / f"{entry.name}.mp4")
+            (entry / f"{entry.name}.nfo").write_text(
+                f"<movie><title>{name}</title><tag>{movie_tag}</tag><year>{year}</year></movie>\n"
+            )
+        administrator.add_library(library, "movies", "/media/" + folder)
+    administrator.request("/Library/Refresh", "POST")
+
+    def items(library, **filters):
+        query = urlencode({"ParentId": library, "SortBy": "SortName", "SortOrder": "Ascending", **filters})
+        return viewer.request(f"/Users/{viewer_id}/Items?{query}")["Items"]
+
+    for _ in range(55):
+        views = {item["Name"]: item["Id"] for item in viewer.request(f"/Users/{viewer_id}/Views")["Items"]}
+        if selected_name in views and outside_name in views:
+            selected, outside = views[selected_name], views[outside_name]
+            titles = {item["Name"]: item["Id"] for item in items(selected)}
+            other = items(outside, Years="2024", Tags=tag)
+            facets = urlencode({"UserId": viewer_id, "ParentId": selected, "IncludeItemTypes": "Movie"})
+            tags = viewer.request("/Items/Filters?" + facets).get("Tags") or []
+            if ({first, tagged, last} == titles.keys() and tag in tags and
+                    [item["Name"] for item in items(selected, Years="2024")] == [first] and
+                    not items(selected, Years="2024", Tags=tag) and
+                    [item["Name"] for item in other] == [decoy]):
+                return dict(SELECTED=selected, OUTSIDE=outside, FIRST=titles[first],
+                            TAGGED=titles[tagged], LAST=titles[last], DECOY=other[0]["Id"], TAG=tag)
+        time.sleep(1)
+    raise RuntimeError("Stock Jellyfin did not expose the scoped Year and Tags combination.")
+
+
 class LibraryRelay(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -409,7 +454,7 @@ class FolderRelay(LibraryRelay):
 
 
 class FilterRelay(FolderRelay):
-    captured_keys = FolderRelay.captured_keys + ("filters", "hassubtitles", "tags")
+    captured_keys = FolderRelay.captured_keys + ("filters", "hassubtitles", "tags", "years")
 
 
 def main():
@@ -422,6 +467,7 @@ def main():
     mode.add_argument("--folder-view", action="store_true", help="Exercise the per-library stock Folder View preference.")
     mode.add_argument("--clear-filters", action="store_true", help="Exercise clearing a stock library's combined filters.")
     mode.add_argument("--tv-letter-index", action="store_true", help="Exercise Apple TV letter jumps and Back.")
+    mode.add_argument("--tv-clear-filters", action="store_true", help="Exercise Apple TV scoped Clear Filters.")
     options = parser.parse_args()
     result = options.result_bundle.resolve()
     if result.exists():
@@ -429,6 +475,8 @@ def main():
 
     if options.tv_letter_index:
         fixture, test, handler = "tv-letter-index", TV_LETTER_INDEX_TEST, TVAlphabetRelay
+    elif options.tv_clear_filters:
+        fixture, test, handler = "tv-clear-filters", TV_CLEAR_FILTERS_TEST, FilterRelay
     elif options.clear_filters:
         fixture, test, handler = "library-clear-filters", CLEAR_FILTERS_TEST, FilterRelay
     elif options.folder_view:
@@ -463,6 +511,9 @@ def main():
             viewer_id = login["User"]["Id"]
             if options.tv_letter_index:
                 fixture_values = arrange_catalog(root, administrator, viewer, viewer_id, alphabet=True)
+            elif options.tv_clear_filters:
+                filter_ids = arrange_tv_clear_filters(root, administrator, viewer, viewer_id)
+                fixture_values = {"TV_CLEAR_" + key: value for key, value in filter_ids.items()}
             elif options.clear_filters:
                 filter_ids = arrange_clear_filters(root, administrator, viewer, viewer_id)
                 fixture_values = {"CLEAR_" + key: value for key, value in filter_ids.items()}
@@ -488,7 +539,7 @@ def main():
                     relay.owned, relay.other = fixture_values["OWNED"], fixture_values["OTHER"]
                     relay.receipt["letterPages"] = []
                     relay.released.set()
-                elif options.clear_filters:
+                elif options.clear_filters or options.tv_clear_filters:
                     relay.known_parents = {filter_ids[key]: key.lower() for key in ("SELECTED", "OUTSIDE")}
                 elif options.folder_view:
                     relay.known_parents = {folder_ids[key]: key.lower() for key in folder_ids if not key.endswith("_TITLE")}
@@ -501,6 +552,8 @@ def main():
                 print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
                 if options.tv_letter_index:
                     print("Stock ordinary-viewer browse proved two full pages and the eligible Zulu title at offset 120.", flush=True)
+                elif options.tv_clear_filters:
+                    print("Stock viewer verified Year 2024, an empty Year plus Tags combination, and an outside decoy.", flush=True)
                 elif options.clear_filters:
                     print("Stock ordinary-viewer browse proved the populated library and an empty Played + Subtitles + tag result.", flush=True)
                 elif options.folder_view:
@@ -516,8 +569,12 @@ def main():
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
                     **{"TEST_RUNNER_MOONFIN_BROWSE_SEARCH_" + key: value for key, value in fixture_values.items()},
                 })
-                scheme = "MoonfinNativeTV" if options.tv_letter_index else "MoonfinNative"
-                tests = [test, TV_LETTER_INDEX_SEED] if options.tv_letter_index else [test]
+                scheme = "MoonfinNativeTV" if options.tv_letter_index or options.tv_clear_filters else "MoonfinNative"
+                tests = [test]
+                if options.tv_letter_index:
+                    tests.append(TV_LETTER_INDEX_SEED)
+                if options.tv_clear_filters:
+                    tests.append(TV_CLEAR_FILTERS_SEED)
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
