@@ -103,6 +103,60 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
         XCTAssertEqual(plan.resumeTicks, 0)
     }
 
+    @MainActor
+    func testAppleTVJellyfinCollectionPlaylistRowKeepsTheAuthorizedSortedPrefixAndSuffix() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_COLLECTION_ROW_MODE"] == "play" else {
+            throw XCTSkip("Run with the authenticated Apple TV Collection playlist row fixture.")
+        }
+        let viewer = try await signInToTVPlaylistFixture()
+        let catalog = CatalogModel(session: viewer)
+        let lists = try await LibraryListsClient(server: MediaServer(session: viewer)).lists(.collection)
+        let collection = try XCTUnwrap(lists.first { $0.id == "cinema-duology" })
+        let archive = try XCTUnwrap(lists.first { $0.id == "archive-collection" })
+        let archived = try await catalog.children(of: archive)
+        let outside = try XCTUnwrap(archived.first)
+        let policy = KidsModePolicy(enabled: false)
+        let index = try await catalog.jellyfinCollectionPlaylistIndex(for: collection, policy: policy)
+        let items = CatalogModel.jellyfinCollectionPlaylistItems(index, sortedBy: .title)
+        let opening = "11111111111111111111111111111111"
+        let episode = "22222222222222222222222222222222"
+        let closing = "33333333333333333333333333333333"
+        let audio = "55555555555555555555555555555555"
+        XCTAssertEqual(items.map(\.id), [closing, audio, episode, opening])
+        let selected = try XCTUnwrap(items.first { $0.id == episode })
+        let visibleOrder = [outside.id] + items.map(\.id)
+        let result = try await catalog.jellyfinCollectionPlaylistPlayback(for: collection, row: selected,
+                                                                        orderedIDs: visibleOrder, resume: false, policy: policy)
+        let plan = try XCTUnwrap(result)
+        XCTAssertEqual(plan.preceding.map(\.id), [closing, audio])
+        XCTAssertEqual(plan.first.id, episode)
+        XCTAssertEqual(plan.resumeTicks, 0)
+        XCTAssertEqual(plan.upcoming.map(\.id), [opening])
+        func request(_ id: String) -> PlaybackRequest {
+            PlaybackRequest(title: id, itemID: id, serverURL: viewer.baseURL, userID: viewer.userID,
+                            authorization: viewer.authorization, accessToken: viewer.token, usesJellyfinEDL: false,
+                            serverKind: .jellyfin, accountID: viewer.accountID)
+        }
+        let target = request(plan.first.id)
+        let prefix = plan.preceding.map { request($0.id) }
+        var queue = PlaybackQueue(request: target, preceding: prefix)
+        XCTAssertEqual(queue.current.itemID, episode)
+        XCTAssertEqual(queue.previous?.itemID, audio)
+        let clip = MediaItem(id: "preview", name: "Collection Preview", type: "Trailer", runtimeTicks: 120_000_000)
+        let prerolls = CinemaModePlan.requests(from: [clip], before: target, skipButton: true)
+        queue = PlaybackQueue(request: queue.current, prerolls: prerolls, preceding: queue.preceding)
+        queue.append(plan.upcoming.map { request($0.id) })
+        XCTAssertEqual(queue.current.itemID, "preview")
+        XCTAssertEqual(queue.preceding.map(\.itemID), [closing, audio])
+        XCTAssertTrue(queue.advanceCinemaPreroll(playbackID: queue.playbackID))
+        XCTAssertEqual(queue.current.itemID, episode)
+        XCTAssertEqual(queue.upcoming.map(\.itemID), [opening])
+
+        let rejected = try await catalog.jellyfinCollectionPlaylistPlayback(for: collection, row: outside,
+                                                                          orderedIDs: visibleOrder, resume: false, policy: policy)
+        XCTAssertNil(rejected)
+    }
+
     // Pinned Shuffle chooses loaded top-level titles before filtering, with a recursive fallback for one row.
     @MainActor
     func testAppleTVJellyfinCollectionShufflePreparesTheExactCandidateSet() async throws {

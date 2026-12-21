@@ -23,8 +23,17 @@ struct ContainerPlaybackPlan {
 
     let kind: Kind
     let first: MediaItem
+    let preceding: [MediaItem]
     let upcoming: [MediaItem]
     let resumeTicks: Int64
+
+    init(kind: Kind, first: MediaItem, preceding: [MediaItem] = [], upcoming: [MediaItem], resumeTicks: Int64) {
+        self.kind = kind
+        self.first = first
+        self.preceding = preceding
+        self.upcoming = upcoming
+        self.resumeTicks = resumeTicks
+    }
 }
 
 enum ContainerPlaybackPlanner {

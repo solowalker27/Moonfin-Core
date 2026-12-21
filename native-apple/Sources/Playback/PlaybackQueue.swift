@@ -171,8 +171,9 @@ struct PlaybackQueue {
     private var plexCappedSplitEpisode: PlexSplitEpisode?
     private var plexDirectSplitEpisode: PlexSplitEpisode?
 
-    init(request: PlaybackRequest, prerolls: [PlaybackRequest] = []) {
-        items = (prerolls + [request]).map(Entry.init(request:))
+    init(request: PlaybackRequest, prerolls: [PlaybackRequest] = [], preceding: [PlaybackRequest] = []) {
+        items = (preceding + prerolls + [request]).map(Entry.init(request:))
+        position = preceding.count
     }
 
     @discardableResult
@@ -234,6 +235,7 @@ struct PlaybackQueue {
         items[position].request.maxStreamingBitrate == nil ? plexEpisodePlayback?.tracks : nil
     }
 
+    var preceding: [PlaybackRequest] { items.prefix(position).map(\.request) }
     var previous: PlaybackRequest? { position > 0 ? items[position - 1].request : nil }
     var upcoming: [PlaybackRequest] { upcomingEntries.map(\.request) }
 

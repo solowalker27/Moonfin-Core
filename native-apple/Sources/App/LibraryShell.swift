@@ -549,6 +549,7 @@ struct MoonfinLibraryShell: View {
             allowRepeats: playback.containerKind == .playlist,
             offersNativeQueue: playback.containerKind == .collection,
             requiresAudiobookStop: playback.jellyfinAudiobookLeaf != nil,
+            preceding: kidsModePolicy.visibleItems(playback.plannedPreceding).map { makeRequest(for: $0, startAtBeginning: true) },
             loadUpcoming: {
                 let upcoming: [MediaItem]
                 var audiobookListingIsComplete = false
@@ -865,7 +866,7 @@ struct MoonfinLibraryShell: View {
         presentPlayback(
             request,
             episode: plan.kind == .episodic ? plan.first : nil,
-            plannedUpcoming: kidsModePolicy.visibleItems(plan.upcoming), containerKind: plan.kind,
+            plannedUpcoming: kidsModePolicy.visibleItems(plan.upcoming), plannedPreceding: plan.preceding, containerKind: plan.kind,
             cinemaMode: cinemaMode(for: plan.first, request: request, openingTicks: plan.resumeTicks)
         )
     }
@@ -960,7 +961,7 @@ struct MoonfinLibraryShell: View {
 
     private func presentPlayback(
         _ request: PlaybackRequest, episode: MediaItem? = nil, jellyfinAudiobookLeaf: MediaItem? = nil,
-        plannedUpcoming: [MediaItem] = [], containerKind: ContainerPlaybackPlan.Kind? = nil,
+        plannedUpcoming: [MediaItem] = [], plannedPreceding: [MediaItem] = [], containerKind: ContainerPlaybackPlan.Kind? = nil,
         cinemaMode: CinemaModeOptions? = nil, syncPlay: SyncPlayPlayback? = nil, watchParty: MoonbaseWatchPartyPlayer? = nil
     ) {
         guard (!request.isLive || kidsModePolicy.allows(.liveTV)),
@@ -972,7 +973,7 @@ struct MoonfinLibraryShell: View {
         #endif
         playback = PresentedPlayback(
             request: request, episode: episode, jellyfinAudiobookLeaf: jellyfinAudiobookLeaf,
-            plannedUpcoming: plannedUpcoming, containerKind: containerKind,
+            plannedUpcoming: plannedUpcoming, plannedPreceding: plannedPreceding, containerKind: containerKind,
             cinemaMode: cinemaMode, syncPlay: syncPlay, watchParty: watchParty, automationSelection: automationSelection
         )
     }
@@ -1305,6 +1306,7 @@ private struct PresentedPlayback: Identifiable {
     let episode: MediaItem?
     let jellyfinAudiobookLeaf: MediaItem?
     let plannedUpcoming: [MediaItem]
+    let plannedPreceding: [MediaItem]
     let containerKind: ContainerPlaybackPlan.Kind?
     let cinemaMode: CinemaModeOptions?
     let syncPlay: SyncPlayPlayback?

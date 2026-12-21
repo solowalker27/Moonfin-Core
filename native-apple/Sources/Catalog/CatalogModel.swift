@@ -409,6 +409,24 @@ final class CatalogModel {
                                                          readsSavedOrder: true, includesServerOrder: true)
     }
 
+    func jellyfinCollectionPlaylistPlayback(for item: MediaItem, row: MediaItem, orderedIDs: [String],
+                                           resume: Bool, policy: KidsModePolicy) async throws -> ContainerPlaybackPlan? {
+        guard let server, ContainerPlaybackPlan.Kind(item, serverKind: server.session.kind) == .collection else { return nil }
+        let collection = try await details(for: item)
+        guard collection.type == "BoxSet", policy.allows(collection) else { return nil }
+        let playable = try await jellyfinCollectionPlayable(collection.id, server: server, policy: policy)
+        // Keep the displayed order, with fresh membership from the authorized collection.
+        var members = Dictionary(playable.map { ($0.id.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
+        let entries = orderedIDs.compactMap { members.removeValue(forKey: $0.lowercased()) }.map(resolved)
+        guard let selected = entries.first(where: { $0.id.caseInsensitiveCompare(row.id) == .orderedSame }),
+              selected.type == row.type,
+              let plan = ContainerPlaybackPlanner.plan(for: collection, entries: entries, resume: resume,
+                                                       startingAt: selected.id, serverKind: server.session.kind) else { return nil }
+        return ContainerPlaybackPlan(kind: plan.kind, first: plan.first,
+                                     preceding: Array(entries.prefix { $0.id != plan.first.id }),
+                                     upcoming: plan.upcoming, resumeTicks: plan.resumeTicks)
+    }
+
     private func jellyfinCollectionPlaybackOrders(_ item: MediaItem, server: MediaServer, policy: KidsModePolicy,
                                                   readsSavedOrder: Bool, includesServerOrder: Bool = false) async throws
         -> JellyfinCollectionPlaylistIndex {

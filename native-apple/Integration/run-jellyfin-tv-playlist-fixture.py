@@ -121,6 +121,8 @@ class PlaylistFixture(NEXT_UP["NextUpFixture"]):
                         return self.send_error(422)
                     if recursive:
                         rows = [self.server.rows[item] for item in self.server.collection_playable]
+                        if self.server.collection_row_revoked.is_set():
+                            rows = [row for row in rows if row["Id"] != SECOND]
                         event = "collection-playable"
                     elif not query.get("SortBy"):
                         event = "collection-server-order"
@@ -176,6 +178,12 @@ class PlaylistFixture(NEXT_UP["NextUpFixture"]):
 
     def do_POST(self):
         path = urlsplit(self.path).path
+        if path == "/collection-playlist-fixture/revoke-nested":
+            if not self.server.collection_row_revocation or self.headers.get("X-Moonfin-Fixture") != "revoke-nested":
+                return self.send_error(404)
+            self.server.collection_row_revoked.set()
+            self.record("collection-row-revoked", SECOND)
+            return self.reply({})
         if self.server.collection_sort_index and path.startswith("/scope/Moonfin/Collections/"):
             if self.authorized("scope"):
                 self.record("collection-order-write", path)
@@ -209,6 +217,7 @@ def main():
     parser.add_argument("--collection-shuffle", choices=("top-level", "recursive-fallback"))
     parser.add_argument("--collection-order", choices=("saved", "empty", "denied", "absent"))
     parser.add_argument("--collection-sort-index", action="store_true")
+    parser.add_argument("--collection-row-revocation", action="store_true")
     parser.add_argument("--queue-stop", choices=("hold", "reject"))
     args = parser.parse_args()
     if args.collection_order and args.collection_playback != "fresh":
@@ -235,6 +244,8 @@ def main():
             server.collection_playback = args.collection_playback or args.collection_shuffle
             server.collection_order = args.collection_order
             server.collection_sort_index = args.collection_sort_index
+            server.collection_row_revocation = args.collection_row_revocation
+            server.collection_row_revoked = Event()
             server.mixed_queue = mixed_queue
             server.collection_details = args.collection_details or args.collection_chronology or server.collection_playback
             server.collection_chronology = args.collection_chronology

@@ -3777,7 +3777,7 @@ final class MoonfinUITests: XCTestCase {
             XCTAssertTrue(hasTVPlaylistFocus(target), app.debugDescription)
         }
         func row(_ id: String) -> XCUIElement {
-            app.staticTexts["detail.collection-playlist.item." + id].firstMatch
+            app.descendants(matching: .any)["detail.collection-playlist.item." + id].firstMatch
         }
         func choose(_ sort: String, using direction: XCUIRemote.Button = .down) {
             let matches = app.buttons.matching(identifier: "detail.collection-sort." + sort)
@@ -3874,6 +3874,117 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(ended.filter { $0.event == "negotiate" }.map(\.item), [episode])
         XCTAssertEqual(ended.filter { $0.event == "stop" }.map(\.item), [episode])
         XCTAssertFalse(ended.contains { $0.event == "collection-order-write" })
+    }
+
+    // The pinned Playlist row starts at that index in the entire displayed queue.
+    @MainActor
+    func testAppleTVJellyfinCollectionPlaylistStartsTheExactFocusedEpisodeAndRestoresItsRow() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let mode = environment["MOONFIN_TV_JELLYFIN_COLLECTION_ROW_MODE"],
+              let value = environment["MOONFIN_TV_JELLYFIN_PLAYLIST_FIXTURE"], let baseURL = URL(string: value),
+              baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated Apple TV Collection playlist row fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let collection = openTVSavedTitleList("Collections", named: "Cinema Duology", in: app, remote: remote)
+        let play = app.buttons["detail.play-container"].firstMatch
+        let showOrder = app.buttons["detail.collection-playlist"].firstMatch
+        XCTAssertTrue(showOrder.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<4 where !hasTVPlaylistFocus(play) { remote.press(.down) }
+        for _ in 0..<4 where !hasTVPlaylistFocus(play) { remote.press(.left) }
+        XCTAssertTrue(hasTVPlaylistFocus(play), app.debugDescription)
+        for _ in 0..<6 where !hasTVPlaylistFocus(showOrder) { remote.press(.right) }
+        XCTAssertTrue(hasTVPlaylistFocus(showOrder), app.debugDescription)
+        remote.press(.select)
+
+        let titleOptions = app.buttons.matching(identifier: "detail.collection-sort.title")
+        let title = titleOptions.firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<6 where !titleOptions.allElementsBoundByIndex.contains(where: hasTVPlaylistFocus) { remote.press(.down) }
+        XCTAssertTrue(titleOptions.allElementsBoundByIndex.contains(where: hasTVPlaylistFocus), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(title.wait(for: \.isSelected, toEqual: true, timeout: 8), app.debugDescription)
+
+        let episode = "22222222222222222222222222222222"
+        let opening = "11111111111111111111111111111111"
+        let rows = app.descendants(matching: .any).matching(identifier: "detail.collection-playlist.item." + episode)
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<10 where !rows.allElementsBoundByIndex.contains(where: hasTVPlaylistFocus) { remote.press(.down) }
+        XCTAssertTrue(rows.allElementsBoundByIndex.contains(where: hasTVPlaylistFocus), app.debugDescription)
+        let before = try await tvPlaylistReceipt(baseURL)
+        XCTAssertFalse(before.contains { ["negotiate", "stream", "start", "stop"].contains($0.event) })
+        if mode == "revoked" {
+            var revoke = URLRequest(url: baseURL.appending(path: "collection-playlist-fixture/revoke-nested"))
+            revoke.httpMethod = "POST"
+            revoke.setValue("revoke-nested", forHTTPHeaderField: "X-Moonfin-Fixture")
+            let (_, response) = try await URLSession.shared.data(for: revoke)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        }
+        remote.press(.select)
+
+        let close = app.playerCloseControl
+        if mode == "revoked" {
+            let unavailable = app.alerts["Playback Unavailable"]
+            XCTAssertTrue(unavailable.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(close.exists, app.debugDescription)
+            XCTAssertTrue(title.exists, app.debugDescription)
+            let denied = try await tvPlaylistReceipt(baseURL)
+            let refreshed = try XCTUnwrap(denied.last { $0.event == "collection-playable" })
+            XCTAssertFalse(refreshed.members?.contains(episode) ?? true)
+            XCTAssertFalse(denied.contains { ["negotiate", "stream", "start", "stop"].contains($0.event) })
+            return
+        }
+
+        XCTAssertTrue(close.waitForExistence(timeout: 10), "Select must start the exact focused Episode in the sorted playlist.")
+        XCTAssertFalse(title.exists, app.debugDescription)
+        func waitForEvents(where predicate: ([TVPlaylistEvent]) -> Bool) async throws -> [TVPlaylistEvent] {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var current = try await tvPlaylistReceipt(baseURL)
+            while !predicate(current), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(250))
+                current = try await tvPlaylistReceipt(baseURL)
+            }
+            return current
+        }
+        let playing = try await waitForEvents { $0.contains { $0.event == "start" } }
+        XCTAssertEqual(playing.filter { $0.event == "negotiate" }.map(\.item), [episode])
+        let started = try XCTUnwrap(playing.first { $0.event == "start" })
+        XCTAssertEqual(started.item, episode)
+        XCTAssertEqual(started.ticks, 0)
+        XCTAssertEqual(started.source, String(repeating: "b", count: 32))
+        XCTAssertEqual(started.session, "session-" + episode)
+        XCTAssertTrue(playing.contains { $0.event == "stream" && $0.item == episode && $0.source == started.source })
+
+        let queue = openTVPlaylistPlaybackQueue(app, remote: remote)
+        XCTAssertTrue(app.buttons["Previous: Hidden Soundtrack"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["playback.queue.item." + opening].firstMatch.exists, app.debugDescription)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "playback.queue.item.")).count, 1)
+        remote.press(.menu)
+        XCTAssertTrue(queue.waitForNonExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(title.wait(for: \.isSelected, toEqual: true, timeout: 8), app.debugDescription)
+        let focusDeadline = ContinuousClock.now + .seconds(8)
+        while !rows.allElementsBoundByIndex.contains(where: hasTVPlaylistFocus), ContinuousClock.now < focusDeadline {
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertTrue(rows.allElementsBoundByIndex.contains(where: hasTVPlaylistFocus), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(title.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(showOrder.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(app.navigationBars["Collections"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(hasTVPlaylistFocus(collection), app.debugDescription)
+
+        let completed = try await waitForEvents { $0.contains { $0.event == "stop" } }
+        XCTAssertEqual(completed.filter { $0.event == "negotiate" }.map(\.item), [episode])
+        XCTAssertEqual(completed.filter { $0.event == "stop" }.map(\.item), [episode])
+        XCTAssertEqual(Set(completed.filter { $0.event == "stream" }.map(\.item)), [episode])
+        let stopped = try XCTUnwrap(completed.first { $0.event == "stop" })
+        XCTAssertEqual(stopped.source, started.source)
+        XCTAssertEqual(stopped.session, started.session)
     }
 
     // Translate pinned BoxSet Shuffle's top-level and single-loaded-row recursive membership rules.

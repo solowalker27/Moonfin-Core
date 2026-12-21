@@ -84,6 +84,7 @@ struct QueuePlayerView: View {
         allowRepeats: Bool = false,
         offersNativeQueue: Bool = false,
         requiresAudiobookStop: Bool = false,
+        preceding: [PlaybackRequest] = [],
         loadUpcoming: @escaping @MainActor () async -> (requests: [PlaybackRequest], audiobookListingIsComplete: Bool) = { ([], false) },
         onFinish: @escaping (PlaybackRequest) -> Void,
         onPosition: @escaping (PlaybackRequest, Int64) -> Void,
@@ -96,7 +97,7 @@ struct QueuePlayerView: View {
         episodeBrowserAccess: @escaping @MainActor () -> Bool = { false },
         makeEpisodePlayback: ((MediaItem) -> PlaybackRequest)? = nil
     ) {
-        _queue = State(initialValue: PlaybackQueue(request: request))
+        _queue = State(initialValue: PlaybackQueue(request: request, preceding: preceding))
         _preparingCinema = State(initialValue: loadCinemaPrerolls != nil)
         self.autoplay = autoplay
         self.automation = automation
@@ -150,7 +151,7 @@ struct QueuePlayerView: View {
         .task {
             let prerolls = await loadCinemaPrerolls?() ?? []
             guard !Task.isCancelled, authorizesAutomation() else { return }
-            queue = PlaybackQueue(request: queue.current, prerolls: prerolls)
+            queue = PlaybackQueue(request: queue.current, prerolls: prerolls, preceding: queue.preceding)
             preparingCinema = false
         }
     }
