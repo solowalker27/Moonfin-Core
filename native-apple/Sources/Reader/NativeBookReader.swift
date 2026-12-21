@@ -632,4 +632,30 @@ private enum ComicDirection: String, CaseIterable {
     case rightToLeft = "Right to Left"
 }
 
+#elseif os(tvOS)
+import SwiftUI
+
+struct TVBookReadingAvailabilityButton: View {
+    @State private var showsNotice = false
+    @FocusState private var readFocused: Bool
+
+    var body: some View {
+        Button("Read", systemImage: "book") { showsNotice = true }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("bookReader.open")
+            .focused($readFocused)
+            .alert("Books can't be read on Apple TV", isPresented: $showsNotice) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Open it in Moonfin on a phone, tablet or computer to read it. Audiobooks still play here.")
+            }
+            .onChange(of: showsNotice) { wasPresented, isPresented in
+                guard wasPresented, !isPresented else { return }
+                Task { @MainActor in
+                    await Task.yield()
+                    readFocused = true
+                }
+            }
+    }
+}
 #endif

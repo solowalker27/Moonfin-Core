@@ -808,6 +808,11 @@ struct MediaDetailView: View {
                 AutoDownloadSeriesControl(library: downloads, session: server.session, series: current)
             }
         }
+        #elseif os(tvOS)
+        if catalog.server?.session.kind == .jellyfin, kidsModePolicy.allows(.read),
+           current.type == "Book", current.mediaType != "Audio" {
+            TVBookReadingAvailabilityButton()
+        }
         #endif
         if detailStyle != .premiere { mediaVersionPicker }
     }
