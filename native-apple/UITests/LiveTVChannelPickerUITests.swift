@@ -5022,6 +5022,105 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(closed.recordingWrites, 0)
     }
 
+    func testSiriRemoteStandaloneGuideRestoresTheChannelTunedInPlayer() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_TV_STANDALONE_RETURN"] == "1" else {
+            throw XCTSkip("Run with the standalone Apple TV Guide return fixture.")
+        }
+        let url = try seededGuideFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openStandaloneProgramGuide(in: app, with: remote)
+
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        let alpha = grid.buttons["liveGuide.channel.alpha"]
+        let beta = grid.buttons["liveGuide.channel.beta"]
+        let all = app.buttons["liveGuide.tvFilter.all"]
+        let favorites = app.buttons["liveGuide.tvFilter.favorites"]
+        let dateControls = [app.buttons["Earlier"], app.buttons["Now"], app.buttons["Later"]]
+        let later = app.buttons["Later"]
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+        let original = try await state(url)
+        let originalWindow = try XCTUnwrap(original.guideWindows?.last)
+
+        focusGuideFilters(all: all, favorites: favorites, in: app, with: remote)
+        if !hasFocus(favorites) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(favorites), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(favorites.wait(for: \.isSelected, toEqual: true, timeout: 8), app.debugDescription)
+        if !dateControls.contains(where: hasFocus) { remote.press(.down) }
+        XCTAssertTrue(dateControls.contains(where: hasFocus), app.debugDescription)
+        for _ in 0..<3 where !hasFocus(later) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(later), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(alpha.waitForExistence(timeout: 8), app.debugDescription)
+        var selectedGuide = try await state(url)
+        for _ in 0..<30 where selectedGuide.guideWindows?.last?.start == originalWindow.start {
+            try await Task.sleep(for: .milliseconds(100))
+            selectedGuide = try await state(url)
+        }
+        let shiftedWindow = try XCTUnwrap(selectedGuide.guideWindows?.last)
+        XCTAssertNotEqual(shiftedWindow.start, originalWindow.start)
+        let shiftedStart = try XCTUnwrap(ISO8601DateFormatter().date(from: shiftedWindow.start))
+        let shiftedTime = grid.staticTexts[shiftedStart.formatted(.dateTime.hour().minute())].firstMatch
+        XCTAssertTrue(shiftedTime.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(beta.exists, app.debugDescription)
+        XCTAssertLessThan(alpha.frame.minY, beta.frame.minY)
+        XCTAssertTrue(selectedGuide.lifecycle.isEmpty)
+
+        remote.press(.up)
+        for _ in 0..<8 where !hasFocus(all) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(all), app.debugDescription)
+        for _ in 0..<7 where !hasFocus(alpha) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(alpha), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(element("playback-close", in: app).waitForExistence(timeout: 12), app.debugDescription)
+
+        openCarousel(in: app, with: remote)
+        let playingAlpha = app.buttons["playback.channel.carousel.alpha"]
+        let switchToBeta = app.buttons["playback.channel.carousel.beta"]
+        XCTAssertTrue(playingAlpha.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let beforeSwitch = try await state(url)
+        XCTAssertEqual(beforeSwitch.lifecycle, ["prepare:alpha", "start:alpha"])
+        XCTAssertGreaterThan(beforeSwitch.media["alpha"] ?? 0, 0)
+        remote.press(.right)
+        XCTAssertTrue(switchToBeta.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(switchToBeta.waitForNonExistence(timeout: 8), app.debugDescription)
+        let switched = beforeSwitch.lifecycle + ["stop:alpha", "close:alpha", "prepare:beta", "start:beta"]
+        var playing = try await state(url)
+        for _ in 0..<60 where playing.lifecycle != switched || (playing.media["beta"] ?? 0) == 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            playing = try await state(url)
+        }
+        XCTAssertEqual(playing.lifecycle, switched)
+        XCTAssertGreaterThan(playing.media["beta"] ?? 0, 0)
+
+        remote.press(.menu)
+        XCTAssertTrue(grid.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(favorites.isSelected, app.debugDescription)
+        XCTAssertTrue(shiftedTime.exists, app.debugDescription)
+        var returned = try await state(url)
+        for _ in 0..<50 where returned.lifecycle.last != "close:beta" {
+            try await Task.sleep(for: .milliseconds(100))
+            returned = try await state(url)
+        }
+        XCTAssertEqual(returned.lifecycle, switched + ["stop:beta", "close:beta"])
+        XCTAssertEqual(returned.guideWindows, playing.guideWindows)
+        XCTAssertTrue(returned.favoriteChanges.isEmpty)
+        XCTAssertEqual(returned.recordingWrites, 0)
+        XCTAssertEqual(returned.invalidRequests, 0)
+
+        for _ in 0..<30 where !hasFocus(beta) { try await Task.sleep(for: .milliseconds(100)) }
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Standalone Favorites guide after returning from Beta playback"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        XCTAssertTrue(hasFocus(beta), app.debugDescription)
+        XCTAssertFalse(hasFocus(alpha), app.debugDescription)
+    }
+
     func testSiriRemoteStandaloneGuideUpFromLaterAiringReachesGuideControls() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_TV_STANDALONE_TOP_EDGE"] == "1" else {
             throw XCTSkip("Run with the standalone Apple TV guide top-edge fixture.")

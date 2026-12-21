@@ -177,7 +177,11 @@ struct QueuePlayerView: View {
             guard queue.playbackID == playbackID, authorizesAutomation() else { return }
             nextUpPreview = preview.window == .outside ? nil : (playbackID, preview)
         }, isPresentingNextUp: displayedNextUp != nil || displayedUpcomingEpisode != nil, onPosition: { ticks in
-            if request.cinemaPreroll == nil, authorizesAutomation() { onPosition(request, ticks) }
+            guard request.cinemaPreroll == nil, authorizesAutomation() else { return }
+            #if os(tvOS)
+            guard !request.isLive || queue.playbackID == playbackID else { return }
+            #endif
+            onPosition(request, ticks)
         }, onReplay: {
             if queue.playbackID == playbackID, authorizesAutomation() {
                 stillWatching.noteActivity()

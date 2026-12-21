@@ -53,6 +53,9 @@ struct MoonfinLibraryShell: View {
     @AppStorage(DownloadNetworkPolicy.wifiOnlyKey) private var wifiOnlyDownloads = false
     #endif
     @State private var playback: PresentedPlayback?
+    #if os(tvOS)
+    @State private var tvGuidePlaybackReturn: LiveTVGuidePlaybackReturn?
+    #endif
     @State private var quickLook: PresentedQuickLook?
     @State private var quickLookPlacement = NativeQuickLookPlacement.sheet
     @State private var afterQuickLook: (() -> Void)?
@@ -407,6 +410,7 @@ struct MoonfinLibraryShell: View {
         ZStack {
             browsingSurface
                 .environment(\.tvPlaybackIsPresented, playback != nil)
+                .environment(\.tvGuidePlaybackReturn, playback == nil ? tvGuidePlaybackReturn : nil)
                 .disabled(playback != nil)
                 .opacity(playback == nil ? 1 : 0)
                 .accessibilityHidden(playback != nil)
@@ -553,7 +557,9 @@ struct MoonfinLibraryShell: View {
                     makeRequest(for: $0, startAtBeginning: true)
                 }
             },
-            onFinish: playbackFinished, onPosition: playbackPositionChanged, onClose: onClose,
+            onFinish: playbackFinished, onPosition: { request, ticks in
+                playbackPositionChanged(request, ticks, presentation: playback)
+            }, onClose: onClose,
             remoteSignal: remoteSignal, screensaverCatalog: catalog, liveTVSession: session,
             loadCinemaPrerolls: cinemaPrerollLoader(for: playback),
             episodeBrowserProfile: session,
@@ -922,6 +928,8 @@ struct MoonfinLibraryShell: View {
               let automationSelection = accounts.playbackAutomationSelection(for: session) else { return }
         #if os(iOS)
         downloads.setSmartDownloadPlayback(itemID: request.itemID, accountID: accountID)
+        #elseif os(tvOS)
+        tvGuidePlaybackReturn = nil
         #endif
         playback = PresentedPlayback(
             request: request, episode: episode, plannedUpcoming: plannedUpcoming, containerKind: containerKind,
@@ -1087,7 +1095,20 @@ struct MoonfinLibraryShell: View {
         #endif
     }
 
-    private func playbackPositionChanged(_ request: PlaybackRequest, _ ticks: Int64) {
+    private func playbackPositionChanged(
+        _ request: PlaybackRequest, _ ticks: Int64, presentation: PresentedPlayback? = nil
+    ) {
+        #if os(tvOS)
+        // Live startup can report position zero before the first periodic update.
+        if request.isLive, request.serverKind == .jellyfin,
+           let presentation, presentation.request.isLive, playback?.tvPresentationID == presentation.tvPresentationID,
+           let scope = HomeLiveTV.scope(session: session, accounts: accounts),
+           request.accountID == scope.session.accountID {
+            let returned = LiveTVGuidePlaybackReturn(scope: scope, entryChannelID: presentation.request.itemID,
+                                                     channelID: request.itemID)
+            if tvGuidePlaybackReturn != returned { tvGuidePlaybackReturn = returned }
+        }
+        #endif
         if request.localURL == nil && !request.isLive {
             catalog.updateLocalProgress(itemID: request.itemID, ticks: ticks, finished: false)
         }
@@ -1234,6 +1255,9 @@ struct MoonfinLibraryShell: View {
 }
 
 private struct PresentedPlayback: Identifiable {
+    #if os(tvOS)
+    let tvPresentationID = UUID()
+    #endif
     let request: PlaybackRequest
     let episode: MediaItem?
     let plannedUpcoming: [MediaItem]
@@ -1401,5 +1425,6 @@ extension EnvironmentValues {
     #if os(tvOS)
     @Entry var opensJellyfinTVTitleLink = false
     @Entry var tvPlaybackIsPresented = false
+    @Entry var tvGuidePlaybackReturn: LiveTVGuidePlaybackReturn?
     #endif
 }

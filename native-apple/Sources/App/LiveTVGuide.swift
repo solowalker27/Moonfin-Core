@@ -693,6 +693,14 @@ struct LiveTVGuideFavoriteRow: View {
     }
 }
 
+#if os(tvOS)
+struct LiveTVGuidePlaybackReturn: Equatable {
+    let scope: HomeLiveTV.Scope
+    let entryChannelID: String
+    let channelID: String
+}
+#endif
+
 struct LiveTVGuideView: View {
     let client: LiveTVClient
     var currentChannelID: String? = nil
@@ -707,6 +715,10 @@ struct LiveTVGuideView: View {
     @FocusState private var focusedTarget: LiveTVGuideFocusDetails.Target?
     @State private var positionedPlaybackChannelID: String?
     @Namespace private var playbackGuideScheduleFocus
+    @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
+    @Environment(\.tvGuidePlaybackReturn) private var tvGuidePlaybackReturn
+    @State private var standalonePlaybackEntryChannelID: String?
+    @State private var standaloneReturnFocusChannelID: String?
     #endif
     let tune: (LiveTVItem) -> Void
 
@@ -900,7 +912,7 @@ struct LiveTVGuideView: View {
         .task(id: channelWatch) {
             guard let selection = channelWatch, let authorized = filteredChannelAuthorization else { return }
             defer { channelWatch = nil }
-            let action = LiveTVGuideProgramWatch(channelID: selection.channelID, authorized: authorized, tune: tune)
+            let action = LiveTVGuideProgramWatch(channelID: selection.channelID, authorized: authorized, tune: tuneFromChannelRow)
             do {
                 try await action.watchChannel(in: client.channels)
             } catch where Task.isCancelled {
@@ -942,8 +954,35 @@ struct LiveTVGuideView: View {
             }
         }
         .onDisappear { onFocusedDetailsChanged?(nil) }
+        .onChange(of: tvPlaybackIsPresented) { wasPresented, isPresented in
+            if wasPresented, !isPresented { restoreStandalonePlaybackFocus() }
+        }
         #endif
     }
+
+    private func tuneFromChannelRow(_ channel: LiveTVItem) {
+        #if os(tvOS)
+        if currentChannelID == nil, client.session.kind == .jellyfin, authorizesFilteredChannelWatch?() == true {
+            standalonePlaybackEntryChannelID = channel.id
+        }
+        #endif
+        tune(channel)
+    }
+
+    #if os(tvOS)
+    private func restoreStandalonePlaybackFocus() {
+        guard let entry = standalonePlaybackEntryChannelID else { return }
+        standalonePlaybackEntryChannelID = nil
+        guard authorizesFilteredChannelWatch?() == true, let page = visiblePage else { return }
+        let visible = displayedChannels(in: page)
+        if let returned = tvGuidePlaybackReturn, returned.entryChannelID == entry,
+           returned.scope.session == client.session, visible.contains(where: { $0.id == returned.channelID }) {
+            standaloneReturnFocusChannelID = returned.channelID
+        } else if visible.contains(where: { $0.id == entry }) {
+            standaloneReturnFocusChannelID = entry
+        }
+    }
+    #endif
 
     private func changeChannelSort(_ order: LiveTVChannelSort) {
         var preferences = LiveTVChannelSortPreferences(data: channelSortData)
@@ -1278,7 +1317,16 @@ struct LiveTVGuideView: View {
                     }
             }
         } else {
-            grid
+            ScrollViewReader { proxy in
+                grid.task(id: standaloneReturnFocusChannelID) {
+                    guard let channelID = standaloneReturnFocusChannelID else { return }
+                    proxy.scrollTo(channelID)
+                    await Task.yield()
+                    guard !Task.isCancelled, authorizesFilteredChannelWatch?() == true else { return }
+                    focusedTarget = .channel(channelID)
+                    standaloneReturnFocusChannelID = nil
+                }
+            }
         }
         #endif
     }
@@ -1364,7 +1412,7 @@ struct LiveTVGuideView: View {
                     || (filter.filtersPrograms && filteredChannelAuthorization != nil) {
                     channelWatch = ChannelWatch(channelID: channel.id, refreshIfUnavailable: true)
                 } else {
-                    tune(channel)
+                    tuneFromChannelRow(channel)
                 }
             } label: {
                 Text(channel.label)
