@@ -226,6 +226,7 @@ class EpisodesFixture(CatalogFixture):
         media = self.server.reordered_video if self.server.track_carry and item == PICKED["Id"] else self.server.video
         if self.server.different_audio_default and item == CURRENT["Id"]:
             media = self.server.different_default_video
+        media, content_type = getattr(self.server, "fixture_media", {}).get(item, (media, "video/mp4"))
         size = len(media)
         start, end = 0, size - 1
         interval = self.headers.get("Range")
@@ -239,7 +240,7 @@ class EpisodesFixture(CatalogFixture):
             if start > end:
                 return self.send_error(416)
         self.send_response(206 if interval else 200)
-        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(end - start + 1))
         self.send_header("Accept-Ranges", "bytes")
         if interval:

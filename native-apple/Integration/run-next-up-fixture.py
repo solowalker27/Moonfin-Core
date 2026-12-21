@@ -126,7 +126,8 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
                     or parse_qs(route.query).get("userId") != [SHARED["USER"]]):
                 return self.send_error(422)
             self.record("negotiate", item)
-            source = {"Id": SOURCES[item], "Container": "mp4", "SupportsDirectPlay": True, "RunTimeTicks": self.server.runtime}
+            container = getattr(self.server, "fixture_containers", {}).get(item, "mp4")
+            source = {"Id": SOURCES[item], "Container": container, "SupportsDirectPlay": True, "RunTimeTicks": self.server.runtime}
             if self.server.tv_secondary_captions and item == FIRST:
                 source["MediaStreams"] = self.server.caption_streams
             return self.reply({"PlaySessionId": "session-" + item, "MediaSources": [source]})
@@ -134,19 +135,22 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
         if item not in SOURCES or body.get("PlaySessionId") != "session-" + item or body.get("MediaSourceId") != SOURCES[item]:
             return self.send_error(422)
         ticks = body.get("PositionTicks")
+        delivery = {"source": body["MediaSourceId"], "session": body["PlaySessionId"]}
         if path.endswith("/Stopped"):
-            self.record("stopping", item, ticks=ticks, paused=body.get("IsPaused"))
+            self.record("stopping", item, ticks=ticks, paused=body.get("IsPaused"), **delivery)
             if item == FIRST and getattr(self.server, "reject_stop", False):
-                self.record("stop-rejected", item, ticks=ticks)
+                if getattr(self.server, "reject_stop_once", False):
+                    self.server.reject_stop = False
+                self.record("stop-rejected", item, ticks=ticks, **delivery)
                 return self.send_error(503)
             if item == self.server.held_stop_item and not self.server.stop_release.wait(timeout=25):
                 self.record("stop-timeout", item)
                 return self.send_error(409)
-            self.record("stop", item, ticks=ticks)
+            self.record("stop", item, ticks=ticks, **delivery)
         elif path == "/scope/Sessions/Playing":
-            self.record("start", item, ticks=ticks)
+            self.record("start", item, ticks=ticks, **delivery)
         elif path.endswith("/Progress") and self.server.records_progress:
-            self.record("progress", item, ticks=ticks, paused=body.get("IsPaused"))
+            self.record("progress", item, ticks=ticks, paused=body.get("IsPaused"), **delivery)
         return self.reply({})
 
     def stream(self, item, query, headers_only):

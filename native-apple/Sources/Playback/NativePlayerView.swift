@@ -175,6 +175,7 @@ struct NativePlayerView: View {
     let canAdvanceAudiobookFile: Bool
     let canEndAudiobookFile: Bool
     let isPlaylistQueue: Bool
+    let isCollectionQueue: Bool
     let audiobookFileStopRejected: Bool
     typealias QueueSelectionStop = @MainActor () async -> Bool
     let onShowQueue: ((QueueSelectionStop?) -> Void)?
@@ -204,6 +205,7 @@ struct NativePlayerView: View {
         canAdvanceAudiobookFile: Bool = false,
         canEndAudiobookFile: Bool = false,
         isPlaylistQueue: Bool = false,
+        isCollectionQueue: Bool = false,
         audiobookFileStopRejected: Bool = false,
         onShowQueue: ((QueueSelectionStop?) -> Void)? = nil,
         onShowEpisodes: ((PlaybackEpisodeStop) -> Void)? = nil,
@@ -239,6 +241,7 @@ struct NativePlayerView: View {
         self.canAdvanceAudiobookFile = canAdvanceAudiobookFile
         self.canEndAudiobookFile = canEndAudiobookFile
         self.isPlaylistQueue = isPlaylistQueue
+        self.isCollectionQueue = isCollectionQueue
         self.audiobookFileStopRejected = audiobookFileStopRejected
         self.onShowQueue = onShowQueue
         self.onShowEpisodes = onShowEpisodes
@@ -585,7 +588,11 @@ struct NativePlayerView: View {
                     separateActions
                 }
                 #else
-                separateActions
+                if isCollectionQueue && showsJellyfinMusicNowPlaying && onShowQueue != nil {
+                    separateActions.focusSection()
+                } else {
+                    separateActions
+                }
                 #endif
             }
             .padding()
@@ -1089,7 +1096,7 @@ struct NativePlayerView: View {
 
     private var usesTVPlaylistQueue: Bool {
         #if os(tvOS)
-        isPlaylistQueue && isStandaloneJellyfinVideo
+        (isPlaylistQueue || isCollectionQueue) && isStandaloneJellyfinVideo
         #else
         false
         #endif

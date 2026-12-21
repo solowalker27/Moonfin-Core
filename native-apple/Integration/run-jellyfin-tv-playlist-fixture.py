@@ -5,6 +5,7 @@ import argparse
 import re
 import runpy
 import signal
+import subprocess
 import tempfile
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -71,6 +72,8 @@ class PlaylistFixture(NEXT_UP["NextUpFixture"]):
         route = urlsplit(self.path)
         path = route.path
         query = parse_qs(route.query)
+        if self.server.collection_playback == "mixed-queue" and path == f"/scope/Audio/{SECOND}/stream":
+            return self.stream(SECOND, query, headers_only=False)
         viewer_items = f"/scope/Users/{USER}/Items"
         if self.server.collection_playback:
             series = re.fullmatch(r"/scope/Shows/([^/]+)/Episodes", path)
@@ -154,12 +157,19 @@ class PlaylistFixture(NEXT_UP["NextUpFixture"]):
                 return
         return super().do_GET()
 
+    def do_HEAD(self):
+        route = urlsplit(self.path)
+        if self.server.collection_playback == "mixed-queue" and route.path == f"/scope/Audio/{SECOND}/stream":
+            return self.stream(SECOND, parse_qs(route.query), headers_only=True)
+        return super().do_HEAD()
+
     def stream(self, item, query, headers_only):
         allowed = (item in NEXT_UP["SOURCES"] and query.get("api_key") == ["scope-fixture-token"]
                    and query.get("Static") == ["true"] and query.get("MediaSourceId") == [NEXT_UP["SOURCES"][item]]
                    and query.get("PlaySessionId") == ["session-" + item])
         if allowed and not headers_only:
-            self.record("stream", item, source=NEXT_UP["SOURCES"][item], session="session-" + item)
+            self.record("stream", item, source=NEXT_UP["SOURCES"][item], session="session-" + item,
+                        route=urlsplit(self.path).path)
         return super().stream(item, query, headers_only)
 
 
@@ -173,15 +183,19 @@ def main():
     parser.add_argument("--watched-prefix", action="store_true")
     parser.add_argument("--collection-details", action="store_true")
     parser.add_argument("--collection-chronology", action="store_true")
-    parser.add_argument("--collection-playback", choices=("fresh", "resume", "selected-member", "selected-member-movie"))
+    parser.add_argument("--collection-playback", choices=("fresh", "resume", "selected-member", "selected-member-movie", "mixed-queue"))
     parser.add_argument("--collection-shuffle", choices=("top-level", "recursive-fallback"))
     parser.add_argument("--queue-stop", choices=("hold", "reject"))
     args = parser.parse_args()
+    mixed_queue = args.collection_playback == "mixed-queue"
+    if mixed_queue and not args.queue_stop:
+        parser.error("mixed-queue requires --queue-stop hold or reject")
+    duration = 80 if mixed_queue else RUN_SECONDS
     with tempfile.TemporaryDirectory(prefix="moonfin-tv-playlist-media-") as scratch:
-        movie = SHARED["generate_movie"](Path(scratch) / "playlist.mp4", duration=RUN_SECONDS)
+        movie = SHARED["generate_movie"](Path(scratch) / "playlist.mp4", duration=duration)
         with ThreadingHTTPServer(("127.0.0.1", args.port), PlaylistFixture) as server:
             server.video = movie
-            server.runtime = RUN_SECONDS * 10_000_000
+            server.runtime = duration * 10_000_000
             server.road_trip_order = (SECOND, FIRST) if args.watched_prefix else (FIRST, SECOND)
             server.rows = {
                 FIRST: film(FIRST, "Opening Film"),
@@ -224,6 +238,23 @@ def main():
                 server.rows[THIRD]["Overview"] = "The verified selected video synopsis."
                 if args.collection_playback == "selected-member-movie":
                     server.rows[THIRD]["Type"] = "Movie"
+            if mixed_queue:
+                audio = Path(scratch) / "soundtrack.m4a"
+                subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi",
+                                "-i", "sine=frequency=440:sample_rate=44100", "-t", str(duration),
+                                "-c:a", "aac", "-movflags", "+faststart", str(audio)], check=True)
+                server.fixture_media = {NEXT_UP["ALIASES"][SECOND]: (audio.read_bytes(), "audio/mp4")}
+                server.fixture_containers = {SECOND: "m4a"}
+                server.rows.update({
+                    FIRST: {**film(FIRST, "Opening Camera Roll"), "Type": "Video", "ProductionYear": 2010},
+                    SECOND: {**film(SECOND, "Harbor Soundtrack"), "Type": "Audio", "MediaType": "Audio",
+                             "ProductionYear": 2020, "Artists": ["Fixture Quartet"], "Album": "Screening Sessions"},
+                    THIRD: {**film(THIRD, "Final Camera Roll"), "Type": "Video", "ProductionYear": 2021},
+                })
+                for item in (FIRST, SECOND, THIRD):
+                    server.rows[item]["RunTimeTicks"] = server.runtime
+                server.collection_members["cinema-duology"] = (FIRST, SECOND, THIRD)
+                server.collection_playable = (THIRD, FIRST, SECOND)
             if args.collection_shuffle == "top-level":
                 server.rows[FIRST]["UserData"] = {"Played": False, "PlaybackPositionTicks": 60_000_000}
                 server.rows[THIRD]["UserData"] = {"Played": True, "PlaybackPositionTicks": 0}
@@ -245,6 +276,7 @@ def main():
             server.records_progress = True
             server.held_stop_item = FIRST if args.queue_stop == "hold" else None
             server.reject_stop = args.queue_stop == "reject"
+            server.reject_stop_once = mixed_queue
             server.stop_release = Event()
             print(f"MOONFIN_TV_JELLYFIN_PLAYLIST_FIXTURE=http://127.0.0.1:{server.server_port}", flush=True)
             server.serve_forever()
