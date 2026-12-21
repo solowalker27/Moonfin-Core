@@ -9,6 +9,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     let selectedSpeed: PlaybackVideoSpeed
     let onSelectSpeed: (PlaybackVideoSpeed) -> Void
     var onOpenEpisodes: (() -> Void)?
+    var onOpenTimeline: (() -> Void)?
     var onOpenChapters: (() -> Void)?
     var liveChannels: LiveChannels? = nil
     var onOpenLiveChannels: (() -> Void)? = nil
@@ -34,6 +35,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         if controller.player !== player { controller.player = player }
         let coordinator = context.coordinator
         coordinator.onOpenEpisodes = onOpenEpisodes
+        coordinator.onOpenTimeline = onOpenTimeline
         coordinator.onOpenChapters = onOpenChapters
         coordinator.onOpenLiveChannels = onOpenLiveChannels
         coordinator.onOpenLiveGuide = onOpenLiveGuide
@@ -41,7 +43,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         coordinator.onSelectSpeed = onSelectSpeed
         configureLiveOverlay(controller, coordinator: coordinator)
         let configuration = MenuConfiguration(speeds: speeds, selectedSpeed: selectedSpeed,
-                                              showsEpisodes: onOpenEpisodes != nil, showsChapters: onOpenChapters != nil,
+                                              showsEpisodes: onOpenEpisodes != nil, showsTimeline: onOpenTimeline != nil,
+                                              showsChapters: onOpenChapters != nil,
                                               showsLiveChannels: onOpenLiveChannels != nil,
                                               showsLiveGuide: onOpenLiveGuide != nil)
         guard coordinator.configuration != configuration else { return }
@@ -52,6 +55,12 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
             items.append(UIAction(title: String(localized: "Episodes"), image: UIImage(systemName: "rectangle.stack.badge.play"),
                                   identifier: UIAction.Identifier("playback.episodes.open")) { [weak coordinator] _ in
                 coordinator?.onOpenEpisodes?()
+            })
+        }
+        if configuration.showsTimeline {
+            items.append(UIAction(title: String(localized: "Playback Timeline"), image: UIImage(systemName: "film.stack"),
+                                  identifier: UIAction.Identifier("playback.timeline.open")) { [weak coordinator] _ in
+                coordinator?.onOpenTimeline?()
             })
         }
         if configuration.showsChapters {
@@ -111,6 +120,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let speeds: [PlaybackVideoSpeed]
         let selectedSpeed: PlaybackVideoSpeed
         let showsEpisodes: Bool
+        let showsTimeline: Bool
         let showsChapters: Bool
         let showsLiveChannels: Bool
         let showsLiveGuide: Bool
@@ -121,6 +131,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var configuration: MenuConfiguration?
         var liveChannels: LiveChannels?
         var onOpenEpisodes: (() -> Void)?
+        var onOpenTimeline: (() -> Void)?
         var onOpenChapters: (() -> Void)?
         var onOpenLiveChannels: (() -> Void)?
         var onOpenLiveGuide: (() -> Void)?

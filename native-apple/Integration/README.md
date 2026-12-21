@@ -237,6 +237,10 @@ Run `python3 native-apple/Integration/run-federated-activity-playback-fixture.py
 
 Start the fixture with `--paging` and add `TEST_RUNNER_MOONFIN_PLEX_HOME_ACTIVITY_PAGING=1` to the seed and `NativeMediaBarUITests/testCombinedPlexHomePagesBothShelvesForItsAuthorizedProfile` runs. The signed test starts with separate rows, enables the combined shelf, and opens a newly loaded episode through the same Plex profile. Hidden titles and a duplicate across the two activity rows exercise pagination against the raw row counts.
 
+## Apple TV Playback Timeline
+
+Run `run-next-up-fixture.py --tv-timeline` and pass its printed loopback address as `MOONFIN_JELLYFIN_TV_TIMELINE_URL` to both signed TV test targets. Set `MOONFIN_JELLYFIN_TV_TIMELINE_SEED=1` for the hosted `JellyfinTVNextUpFixtureTests/testSeedAppleTVJellyfinTimelineAccount` on the same simulator. Run `PlaybackEpisodeBrowserUITests/testJellyfinTimelineSiriRemoteCoversCancelAndExactChapterSeek`. The authenticated fixture resumes at 12 source seconds and advertises a chapter at 42.5. Siri Remote focus moves from Episodes into Playback Timeline. Back preserves the original paused position, and selecting the chapter reports the exact new position in the existing session before Play/Pause resumes playback.
+
 ## Explicit Next Up
 
 Use `python3 native-apple/Integration/run-next-up-fixture.py --hold-stop` and a second instance without the flag. Pass the printed loopback addresses to the signed iPhone UI tests as `TEST_RUNNER_MOONFIN_NEXT_UP_HELD_FIXTURE_URL` and `TEST_RUNNER_MOONFIN_NEXT_UP_DISMISS_FIXTURE_URL`. The fixtures use actual video, a source-matched Jellyfin EDL cut, and separate playback sessions. The tests exercise the off timeout, explicit selection after the edited end, the old Stop receipt, and dismissal with autoplay off.

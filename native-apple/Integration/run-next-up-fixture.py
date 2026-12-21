@@ -146,7 +146,11 @@ def main():
     parser.add_argument("--unedited", action="store_true")
     parser.add_argument("--still-watching", action="store_true",
                         help="Serve short complete episodes and hold the second Stop for the After 2 Episodes workflow.")
+    parser.add_argument("--tv-timeline", action="store_true",
+                        help="Start a Jellyfin episode early with known source-time chapters for Apple TV navigation.")
     args = parser.parse_args()
+    if args.tv_timeline and (args.preview_windows or args.still_watching):
+        parser.error("--tv-timeline uses its own starting bookmark and chapters")
     if args.still_watching and (args.preview_windows or args.hold_stop or args.reject_stop):
         parser.error("--still-watching uses short unedited sources and its own second Stop hold")
     if args.remote_preview_start and not args.preview_windows:
@@ -163,7 +167,7 @@ def main():
             server.edl = None if args.unedited or args.still_watching else EDL
             server.runtime = duration * 10_000_000
             server.preview_windows = args.preview_windows
-            server.records_progress = args.preview_windows or args.still_watching
+            server.records_progress = args.preview_windows or args.still_watching or args.tv_timeline
             server.reject_stop = args.reject_stop
             server.rows = dict(ROWS)
             if args.still_watching:
@@ -178,6 +182,13 @@ def main():
                     {"Name": name, "StartPositionTicks": end * 10_000_000 - before_end}
                     for name, before_end in [("Before Next Up", 12_000_000), ("Inside Extended", 8_000_000),
                                              ("Inside Minimal", 3_000_000)]
+                ]
+            if args.tv_timeline:
+                server.rows[FIRST] = SHARED["episode"](FIRST, "The First Light", 1, 1, 120_000_000)
+                server.rows[FIRST]["Chapters"] = [
+                    {"Name": "Opening Light", "StartPositionTicks": 0},
+                    {"Name": "Harbor Turn", "StartPositionTicks": 425_000_000},
+                    {"Name": "Far Shore", "StartPositionTicks": 900_000_000},
                 ]
             server.stop_release = Event()
             server.held_stop_item = SECOND if args.still_watching else FIRST if args.hold_stop else None

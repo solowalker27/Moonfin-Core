@@ -219,6 +219,11 @@ struct NativePlayerView: View {
 
     private var playerBody: some View {
         let offersNavigation = !synchronized && session.offersNavigation
+        #if os(tvOS)
+        let showsNavigationButton = offersNavigation && !usesTVTimelineAction
+        #else
+        let showsNavigationButton = offersNavigation
+        #endif
         let hasPlaybackInformation = session.playbackInformation != nil
         let showsNowPlaying = showsAudioNowPlaying
         let playerActionsTopInset: CGFloat = usesPictureInPictureSurface ? 44 : 0
@@ -294,11 +299,8 @@ struct NativePlayerView: View {
                         .accessibilityIdentifier("playback.episodes.open")
                 }
                 #endif
-                if offersNavigation {
-                    Button {
-                        session.pauseForNavigation()
-                        showsNavigation = true
-                    } label: {
+                if showsNavigationButton {
+                    Button(action: openPlaybackNavigation) {
                         if session.request.isAudio {
                             Label("Chapters", systemImage: "list.bullet")
                         } else {
@@ -896,6 +898,7 @@ struct NativePlayerView: View {
             TVVideoPlaybackSurface(player: session.player, speeds: session.request.isLive ? [] : session.videoPlaybackSpeedOptions,
                                    selectedSpeed: session.videoPlaybackSpeed, onSelectSpeed: session.setVideoPlaybackSpeed,
                                    onOpenEpisodes: canBrowseEpisodes ? openEpisodeBrowser : nil,
+                                   onOpenTimeline: usesTVTimelineAction && session.offersNavigation ? openPlaybackNavigation : nil,
                                    liveChannels: liveChannels,
                                    onOpenLiveChannels: liveChannels != nil && session.canSwitchLiveChannel && channelSwitch == nil
                                      ? { showsLiveChannels = true } : nil,
@@ -908,12 +911,23 @@ struct NativePlayerView: View {
     }
 
     #if os(tvOS)
+    private var usesTVTimelineAction: Bool {
+        session.request.serverKind == .jellyfin && session.request.serverURL != nil && session.request.localURL == nil
+            && !synchronized && !session.request.isAudio && !session.request.isLive
+    }
+
     private var tvLiveChannels: TVVideoPlaybackSurface.LiveChannels? {
         guard session.request.isLive, !synchronized, let liveTVSession, liveTVSession.kind != .plex,
               onLiveChannelSelected != nil else { return nil }
         return .init(session: liveTVSession, channelID: session.request.itemID)
     }
     #endif
+
+    private func openPlaybackNavigation() {
+        guard !synchronized, session.offersNavigation, !showsNavigation else { return }
+        session.pauseForNavigation()
+        showsNavigation = true
+    }
 
     private var canBrowseEpisodes: Bool {
         let changesCappedPlexStream = session.request.serverKind == .plex && session.request.maxStreamingBitrate != nil
