@@ -5399,6 +5399,136 @@ final class AdministrationMediaSummaryUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmbyLibrarySubtitleLanguagesUseExactNamedSelectionAndFreshSave() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let raw = environment["MOONFIN_ADMIN_LIBRARY_SUBTITLE_LANGUAGES_FIXTURE_URL"],
+              let fixture = URL(string: raw), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable existing-library subtitle languages fixture.")
+        }
+        let emby = environment["MOONFIN_ADMIN_LIBRARY_SUBTITLE_LANGUAGES_PROVIDER"] == "emby"
+        func request(_ operation: String) async throws -> [String: Any] {
+            let route = fixture.appendingPathComponent("library-subtitle-languages-fixture/\(operation)")
+            let (data, response) = try await URLSession.shared.data(from: route)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+
+        let app = launch()
+        let address = app.textFields["login.address"]
+        for _ in 0..<25 where !address.exists || !address.isHittable { app.swipeUp(velocity: .fast) }
+        if emby {
+            tap(app.buttons["login.type"], in: app)
+            tap(app.buttons["Emby"].firstMatch, in: app)
+        }
+        connect("admin", fixture: fixture, in: app)
+        openAdmin(in: app)
+        tap(app.buttons["Manage Libraries"].firstMatch, in: app)
+        XCTAssertTrue(app.navigationBars["Manage Libraries"].waitForExistence(timeout: 10))
+
+        let storage = app.switches["admin.library.scanning.subtitleStorage"].firstMatch
+        let link = app.buttons["admin.library.scanning.subtitleLanguages"].firstMatch
+        let libraryScreen = app.navigationBars["Library Scanning"]
+        let english = app.switches["admin.library.subtitleLanguage.eng"].firstMatch
+        let french = app.switches["admin.library.subtitleLanguage.fre"].firstMatch
+        let save = app.buttons["admin.library.subtitleLanguages.save"].firstMatch
+        let discard = app.buttons["admin.library.subtitleLanguages.discard"].firstMatch
+        let saved = app.staticTexts["Library Scanning Settings Saved"]
+
+        @MainActor func openLibrary(_ name: String) {
+            tap(app.buttons.containing(.staticText, identifier: name).firstMatch, in: app)
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 10))
+            tap(app.buttons["admin.library.scanning"].firstMatch, in: app)
+            XCTAssertTrue(libraryScreen.waitForExistence(timeout: 10))
+            for _ in 0..<3 where !storage.exists || !storage.isHittable { app.swipeUp() }
+            XCTAssertTrue(storage.waitForExistence(timeout: 10), app.debugDescription)
+        }
+
+        @MainActor func change(_ choice: XCUIElement, to enabled: Bool) async throws {
+            let value = enabled ? "1" : "0"
+            guard choice.value as? String != value else { return }
+            XCTAssertTrue(choice.isEnabled && choice.isHittable)
+            let width = choice.frame.width
+            choice.coordinate(withNormalizedOffset: CGVector(dx: width > 100 ? (width - 48) / width : 0.5, dy: 0.5)).tap()
+            for _ in 0..<20 {
+                if choice.value as? String == value { return }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTAssertEqual(choice.value as? String, value)
+        }
+
+        let initial = try await request("state")
+        let initialLibraries = try XCTUnwrap(initial["libraries"] as? [NSDictionary])
+        if emby {
+            openLibrary("Fixture Music Videos")
+            XCTAssertFalse(link.exists)
+            tap(libraryScreen.buttons["BackButton"].firstMatch, in: app)
+            tap(app.navigationBars["Fixture Music Videos"].buttons["BackButton"].firstMatch, in: app)
+        }
+        openLibrary("Fixture Mixed")
+        let beforeOpen = try await request("state")
+        XCTAssertEqual(beforeOpen["cultures"] as? [String], [])
+        if !emby {
+            XCTAssertFalse(link.exists)
+            XCTAssertEqual(beforeOpen["catalogTypes"] as? [String], [])
+            XCTAssertEqual((beforeOpen["posts"] as? [NSDictionary])?.count, 0)
+            XCTAssertEqual(beforeOpen["libraries"] as? [NSDictionary], initialLibraries)
+            return
+        }
+
+        guard link.waitForExistence(timeout: 5) else {
+            return XCTFail("The advertised Emby Mixed library should offer the named download-language selector.")
+        }
+        tap(link, in: app)
+        XCTAssertTrue(app.navigationBars["Download languages"].waitForExistence(timeout: 10))
+        XCTAssertTrue(english.waitForExistence(timeout: 10))
+        XCTAssertTrue(french.exists)
+        XCTAssertFalse(app.staticTexts["French duplicate"].exists)
+        XCTAssertFalse(app.staticTexts["Two-letter fallback"].exists)
+        XCTAssertEqual(english.value as? String, "1")
+        XCTAssertEqual(french.value as? String, "0")
+        XCTAssertFalse(save.isEnabled)
+
+        try await change(french, to: true)
+        tap(discard, in: app)
+        XCTAssertEqual(french.value as? String, "0")
+        let discarded = try await request("state")
+        XCTAssertEqual((discarded["posts"] as? [NSDictionary])?.count, 0)
+
+        try await change(english, to: false)
+        try await change(french, to: true)
+        _ = try await request("concurrent")
+        tap(save, in: app)
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertEqual(french.value as? String, "1")
+        let confirmed = try await request("state")
+        let written = try XCTUnwrap(confirmed["posts"] as? [NSDictionary])
+        XCTAssertEqual(written.count, 1)
+        let post = try XCTUnwrap(written.first)
+        XCTAssertEqual(post["Id"] as? String, initialLibraries.first?["ItemId"] as? String)
+        let options = try XCTUnwrap(post["LibraryOptions"] as? NSDictionary)
+        XCTAssertEqual(options["SubtitleDownloadLanguages"] as? [String], ["opaque", "ENG", "fre"])
+        XCTAssertEqual(options["SubtitleFetcherOrder"] as? [String], ["Open Subtitles", "legacy order", "fresh order"])
+        XCTAssertEqual(options["DisabledSubtitleFetchers"] as? [String], ["legacy", "other"])
+        XCTAssertEqual(options["RequirePerfectSubtitleMatch"] as? Bool, true)
+        let libraries = try XCTUnwrap(confirmed["libraries"] as? [NSDictionary])
+        XCTAssertEqual(Array(libraries.dropFirst()), Array(initialLibraries.dropFirst()))
+
+        try await change(french, to: false)
+        _ = try await request("retire-culture")
+        tap(save, in: app)
+        XCTAssertTrue(app.staticTexts["Library Scanning Settings Changed on the Server"].waitForExistence(timeout: 10))
+        tap(app.buttons["Reload Settings"].firstMatch, in: app)
+        XCTAssertTrue(english.waitForExistence(timeout: 10))
+        XCTAssertTrue(french.waitForNonExistence(timeout: 5))
+        let retired = try await request("state")
+        XCTAssertEqual(retired["posts"] as? [NSDictionary], written)
+        XCTAssertEqual(retired["libraries"] as? [NSDictionary], libraries)
+        XCTAssertEqual(retired["rejected"] as? [String], [])
+        XCTAssertEqual((retired["otherWrites"] as? [NSDictionary])?.count, 0)
+    }
+
+
+    @MainActor
     func testEmbyLibrarySubtitleFetchersToggleOnlyTheExactAdvertisedSelection() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let raw = environment["MOONFIN_ADMIN_LIBRARY_SUBTITLE_FETCHERS_FIXTURE_URL"],

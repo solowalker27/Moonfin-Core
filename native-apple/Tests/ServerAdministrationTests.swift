@@ -4474,6 +4474,146 @@ final class ServerAdministrationTests: XCTestCase {
         }
     }
 
+    func testEmbySubtitleLanguageSettingsUseNamedCulturesAndPreserveRawPreferences() async throws {
+        let inventory = "/media/Library/VirtualFolders/Query"
+        let catalog = "/media/Libraries/AvailableOptions"
+        let cultures = "/media/Localization/Cultures"
+        let write = "/media/Library/VirtualFolders/LibraryOptions"
+        let trace = EncodingConfigurationTrace()
+        let client = makeClient(kind: .emby) { request in
+            let calls = await trace.record(request)
+            let reads = calls.filter { $0 == "GET \(inventory)" }.count
+            let submitted = calls.contains("POST \(write)")
+            let options: [String: Any] = [
+                "PathInfos": [["Path": "/srv/mixed", "NetworkPath": reads > 2 ? "/fresh" : "/old"]],
+                "SubtitleDownloadLanguages": submitted ? ["opaque", "ENG", "fre"] : ["eng", "opaque", "ENG", "eng"],
+                "SubtitleFetcherOrder": reads > 2 ? ["Open Subtitles", "fresh", "legacy"] : ["Open Subtitles", "legacy"],
+                "DisabledSubtitleFetchers": ["other", "other"],
+                "RequirePerfectSubtitleMatch": true, "SaveSubtitlesWithMedia": true,
+                "FutureOptions": ["queue": [true, NSNull(), "keep"] as [Any]],
+            ]
+            switch (request.httpMethod, request.url?.path) {
+            case ("GET", "/media/Users/current"): return Self.adminPolicy
+            case ("GET", catalog):
+                let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+                XCTAssertEqual(Set(query), [URLQueryItem(name: "LibraryContentType", value: "mixed"),
+                                            URLQueryItem(name: "IsNewLibrary", value: "false")])
+                XCTAssertEqual(query.count, 2)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                return Data(#"{"SubtitleFetchers":[{"Name":"Open Subtitles","DefaultEnabled":true}]}"#.utf8)
+            case ("GET", cultures):
+                XCTAssertNil(request.url?.query)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                let entries: [[String: String]] = [
+                    ["ThreeLetterISOLanguageName": "eng", "DisplayName": "English"],
+                    ["ThreeLetterISOLanguageName": "fre", "TwoLetterISOLanguageName": "fr", "DisplayName": "French", "Name": "fr"],
+                    ["ThreeLetterISOLanguageName": "FRE", "DisplayName": "French duplicate"],
+                    ["TwoLetterISOLanguageName": "fr", "DisplayName": "Two-letter fallback"],
+                ]
+                let fresh = entries + [["ThreeLetterISOLanguageName": "deu", "Name": "German"]]
+                return try JSONSerialization.data(withJSONObject: reads > 2 ? fresh : entries)
+            case ("GET", inventory):
+                let row: [String: Any] = ["ItemId": "mixed-exact", "Name": "Mixed", "CollectionType": "mixed",
+                                          "Locations": ["/srv/mixed"], "LibraryOptions": options]
+                return try JSONSerialization.data(withJSONObject: ["Items": [row], "TotalRecordCount": 1])
+            case ("POST", write):
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+                XCTAssertNil(request.url?.query)
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary)
+                XCTAssertEqual(body, ["Id": "mixed-exact", "LibraryOptions": options] as NSDictionary)
+                throw URLError(.timedOut)
+            default:
+                throw MediaServerError.invalidResponse
+            }
+        }
+        let libraries = try await client.managedLibraries()
+        let original = try await client.librarySubtitleLanguageSettings(for: XCTUnwrap(libraries.first), isCurrent: { true })
+        XCTAssertEqual(original.choices, [
+            AdministrationGeneralOption(code: "eng", title: "English"), AdministrationGeneralOption(code: "fre", title: "French"),
+        ])
+        XCTAssertEqual(original.selectedCodes, ["eng"])
+        for invalid in [["fr"], ["fra"], ["ENG"], ["fre", "fre"], ["deu"]] {
+            do {
+                _ = try await client.saveLibrarySubtitleLanguageSettings(invalid, from: original, isCurrent: { true })
+                XCTFail("A draft must choose an exact offered three-letter code.")
+            } catch AdministrationConfigurationError.unsupported {}
+        }
+        let saved = try await client.saveLibrarySubtitleLanguageSettings(["fre"], from: original, isCurrent: { true })
+        XCTAssertEqual(saved.selectedCodes, ["fre"])
+        XCTAssertEqual(saved.choices.last, AdministrationGeneralOption(code: "deu", title: "German"))
+        let calls = await trace.paths.filter { !$0.hasSuffix("/media/Users/current") }
+        XCTAssertEqual(calls, ["GET \(inventory)", "GET \(inventory)", "GET \(catalog)", "GET \(cultures)",
+                               "GET \(inventory)", "GET \(catalog)", "GET \(cultures)", "POST \(write)", "GET \(inventory)"])
+    }
+
+    func testSubtitleLanguageSettingsRejectUnavailableAndRetiredChoicesBeforeWrite() async throws {
+        for scenario in ["absent", "null", "malformed", "no offer", "no cultures", "jellyfin", "retired language", "retired fetcher", "stale values", "revoked role"] {
+            let emby = scenario != "jellyfin"
+            let inventory = "/media/Library/VirtualFolders" + (emby ? "/Query" : "")
+            let catalog = "/media/Libraries/AvailableOptions"
+            let cultures = "/media/Localization/Cultures"
+            let admin = emby ? "/media/Users/current" : "/media/Users/Me"
+            let trace = EncodingConfigurationTrace()
+            let client = makeClient(kind: emby ? .emby : .jellyfin) { request in
+                let calls = await trace.record(request)
+                let reads = calls.filter { $0 == "GET \(inventory)" }.count
+                XCTAssertEqual(request.httpMethod, "GET", scenario)
+                switch request.url?.path {
+                case admin:
+                    if scenario == "revoked role", calls.contains("GET \(cultures)") {
+                        return Data(#"{"Policy":{"IsAdministrator":false}}"#.utf8)
+                    }
+                    return Self.adminPolicy
+                case inventory:
+                    var options: [String: Any] = ["PathInfos": [["Path": "/srv/films"]], "SaveSubtitlesWithMedia": true]
+                    switch scenario {
+                    case "absent": break
+                    case "null": options["SubtitleDownloadLanguages"] = NSNull()
+                    case "malformed": options["SubtitleDownloadLanguages"] = [NSNull(), "eng"] as [Any]
+                    case "stale values" where reads > 2: options["SubtitleDownloadLanguages"] = ["eng", "new current"]
+                    default: options["SubtitleDownloadLanguages"] = ["eng", "legacy"]
+                    }
+                    let row: [String: Any] = ["ItemId": "exact", "Name": "Films", "CollectionType": "movies",
+                                              "Locations": ["/srv/films"], "LibraryOptions": options]
+                    return try JSONSerialization.data(withJSONObject: emby ? ["Items": [row], "TotalRecordCount": 1] as Any : [row])
+                case catalog:
+                    let calls = calls.filter { $0 == "GET \(catalog)" }.count
+                    if scenario == "no offer" || (scenario == "retired fetcher" && calls > 1) {
+                        return Data(#"{"SubtitleFetchers":[]}"#.utf8)
+                    }
+                    return Data(#"{"SubtitleFetchers":[{"Name":"Open Subtitles"}]}"#.utf8)
+                case cultures:
+                    let calls = calls.filter { $0 == "GET \(cultures)" }.count
+                    if scenario == "no cultures" { return Data("[]".utf8) }
+                    if scenario == "retired language" && calls > 1 {
+                        return Data(#"[{"ThreeLetterISOLanguageName":"eng","DisplayName":"English"}]"#.utf8)
+                    }
+                    return Data(#"[{"ThreeLetterISOLanguageName":"eng","DisplayName":"English"},{"ThreeLetterISOLanguageName":"fre","DisplayName":"French"}]"#.utf8)
+                default:
+                    throw MediaServerError.invalidResponse
+                }
+            }
+            let libraries = try await client.managedLibraries()
+            do {
+                let original = try await client.librarySubtitleLanguageSettings(for: XCTUnwrap(libraries.first), isCurrent: { true })
+                _ = try await client.saveLibrarySubtitleLanguageSettings(["fre"], from: original, isCurrent: { true })
+                XCTFail("Subtitle language settings cannot change for \(scenario).")
+            } catch AdministrationConfigurationError.changed {
+                XCTAssertTrue(["retired language", "retired fetcher", "stale values"].contains(scenario), scenario)
+            } catch AdministrationConfigurationError.unsupported {
+                XCTAssertTrue(["absent", "null", "malformed", "no offer", "no cultures", "jellyfin"].contains(scenario), scenario)
+            } catch MediaServerError.http(403) {
+                XCTAssertEqual(scenario, "revoked role")
+            }
+            let calls = await trace.paths
+            XCTAssertFalse(calls.contains { $0.hasPrefix("POST ") }, scenario)
+            if ["absent", "null", "malformed", "no offer", "jellyfin"].contains(scenario) {
+                XCTAssertFalse(calls.contains("GET \(cultures)"), scenario)
+            }
+        }
+    }
+
+
     func testEmbySubtitleFetcherEditPreservesExactRawArraysAndConfirmsOnce() async throws {
         let field = try XCTUnwrap(AdministrationLibraryScanningField(rawValue: "DisabledSubtitleFetchers"))
         let inventory = "/media/Library/VirtualFolders/Query"

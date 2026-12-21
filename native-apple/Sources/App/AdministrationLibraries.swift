@@ -21,6 +21,7 @@ enum AdministrationLibraryScanningField: String, CaseIterable, Sendable {
     case skipSubtitlesIfEmbeddedSubtitlesPresent = "SkipSubtitlesIfEmbeddedSubtitlesPresent"
     case forcedSubtitlesOnly = "ForcedSubtitlesOnly"
     case disabledSubtitleFetchers = "DisabledSubtitleFetchers"
+    case subtitleDownloadLanguages = "SubtitleDownloadLanguages"
 
     static let subtitleRuleFields: [Self] = [
         .requirePerfectSubtitleMatch, .skipSubtitlesIfAudioTrackMatches,
@@ -70,6 +71,11 @@ struct AdministrationLibraryScanningSettings: Sendable {
         })
     }
 
+    var canEditSubtitleDownloadLanguages: Bool {
+        let stored: [String]? = value(.subtitleDownloadLanguages)
+        return !subtitleFetchers.isEmpty && stored != nil
+    }
+
     var editableSubtitleFetchers: [Data] {
         guard disabledSubtitleFetcherNames != nil else { return [] }
         return subtitleFetchers.sorted { $0.lexicographicallyPrecedes($1) }
@@ -112,7 +118,7 @@ struct AdministrationLibraryScanningSettings: Sendable {
 
     var hasEditableSettings: Bool {
         monitor != nil || refreshDays != nil || hasImageSettings || saveSubtitlesWithMedia != nil
-            || !subtitleRules.isEmpty || !editableSubtitleFetchers.isEmpty
+            || !subtitleRules.isEmpty || !editableSubtitleFetchers.isEmpty || canEditSubtitleDownloadLanguages
     }
     var hasImageSettings: Bool {
         extractChapterImages != nil || extractChapterImagesDuringScan != nil
@@ -142,6 +148,19 @@ struct AdministrationLibraryScanningSettings: Sendable {
     private func value<T: Decodable>(_ field: AdministrationLibraryScanningField) -> T? {
         guard let fragment = fields[field] else { return nil }
         return try? JSONDecoder().decode(T.self, from: fragment)
+    }
+}
+
+struct AdministrationLibrarySubtitleLanguageSettings: Sendable {
+    let library: AdministrationLibrary
+    let choices: [AdministrationGeneralOption]
+    fileprivate let accountID: String
+    fileprivate let stored: [String]
+    fileprivate let fetchers: Set<Data>
+
+    var selectedCodes: [String] {
+        let selected = Set(stored)
+        return choices.map(\.code).filter(selected.contains)
     }
 }
 
@@ -717,6 +736,68 @@ extension ServerAdministrationClient {
                 throw AdministrationLibraryError.scanningOptionsUnconfirmed
             }
             return confirmed
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if administrationLiveTVAccessDenied(error) { throw error }
+            throw AdministrationLibraryError.scanningOptionsUnconfirmed
+        }
+    }
+
+    func librarySubtitleLanguageSettings(for library: AdministrationLibrary, isCurrent: @escaping CurrentScope) async throws
+        -> AdministrationLibrarySubtitleLanguageSettings {
+        guard isEmby else { throw AdministrationConfigurationError.unsupported }
+        let field = AdministrationLibraryScanningField.subtitleDownloadLanguages.rawValue
+        let document = try await readLibraryOptionsDocument(for: library, isCurrent: isCurrent)
+        guard let stored = document.options[field] as? [String] else { throw AdministrationConfigurationError.unsupported }
+        let fetchers = try await librarySubtitleFetchers(for: document.library, options: document.options, isCurrent: isCurrent)
+        guard !fetchers.isEmpty else { throw AdministrationConfigurationError.unsupported }
+        let choices = try await librarySubtitleLanguageChoices(isCurrent: isCurrent)
+        guard !choices.isEmpty else { throw AdministrationConfigurationError.unsupported }
+        return AdministrationLibrarySubtitleLanguageSettings(library: document.library, choices: choices,
+                                                               accountID: currentAccountID, stored: stored, fetchers: fetchers)
+    }
+
+    func saveLibrarySubtitleLanguageSettings(_ selected: [String], from previous: AdministrationLibrarySubtitleLanguageSettings,
+                                             isCurrent: @escaping CurrentScope) async throws
+        -> AdministrationLibrarySubtitleLanguageSettings {
+        guard isEmby else { throw AdministrationConfigurationError.unsupported }
+        guard previous.accountID == currentAccountID, !Task.isCancelled, await isCurrent() else { throw CancellationError() }
+        let offered = Set(previous.choices.map(\.code))
+        let selection = Set(selected)
+        guard selection.count == selected.count, selection.isSubset(of: offered) else {
+            throw AdministrationConfigurationError.unsupported
+        }
+        let original = Set(previous.selectedCodes)
+        let changed = original.symmetricDifference(selection)
+        guard !changed.isEmpty else { return previous }
+
+        let field = AdministrationLibraryScanningField.subtitleDownloadLanguages.rawValue
+        let current = try await readLibraryOptionsDocument(for: previous.library, isCurrent: isCurrent)
+        guard let stored = current.options[field] as? [String],
+              stored.map({ Data($0.utf8) }) == previous.stored.map({ Data($0.utf8) }) else {
+            throw AdministrationConfigurationError.changed
+        }
+        let fetchers = try await librarySubtitleFetchers(for: current.library, options: current.options, isCurrent: isCurrent)
+        guard fetchers == previous.fetchers else { throw AdministrationConfigurationError.changed }
+        let choices = try await librarySubtitleLanguageChoices(isCurrent: isCurrent)
+        guard changed.isSubset(of: Set(choices.map(\.code))) else { throw AdministrationConfigurationError.changed }
+
+        let removed = original.subtracting(selection)
+        let added = selection.subtracting(original)
+        let expected = stored.filter { !removed.contains($0) } + previous.choices.map(\.code).filter(added.contains)
+        var merged = current.options
+        merged[field] = expected
+        try await submitLibraryOptions(merged, for: current.library, isCurrent: isCurrent)
+        do {
+            let confirmed = try await readLibraryOptionsDocument(for: current.library, isCurrent: isCurrent)
+            guard let confirmedLanguages = confirmed.options[field] as? [String],
+                  confirmedLanguages.map({ Data($0.utf8) }) == expected.map({ Data($0.utf8) }) else {
+                throw AdministrationLibraryError.scanningOptionsUnconfirmed
+            }
+            return AdministrationLibrarySubtitleLanguageSettings(library: confirmed.library, choices: choices,
+                                                                   accountID: currentAccountID, stored: confirmedLanguages,
+                                                                   fetchers: fetchers)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -1408,6 +1489,7 @@ extension ServerAdministrationClient {
         guard isEmby, let type = library.collectionType.flatMap(AdministrationLibraryKind.init(rawValue:)),
               [.movies, .shows, .musicVideos, .mixed].contains(type),
               options[AdministrationLibraryScanningField.disabledSubtitleFetchers.rawValue] is [String]
+                || options[AdministrationLibraryScanningField.subtitleDownloadLanguages.rawValue] is [String]
                 || AdministrationLibraryScanningField.subtitleRuleFields.contains(where: { options[$0.rawValue] != nil }) else { return [] }
         do {
             let available = try await availableLibraryOptions(type: type, isCurrent: isCurrent,
@@ -1423,6 +1505,30 @@ extension ServerAdministrationClient {
         } catch {
             if administrationLiveTVAccessDenied(error) { throw error }
             return []
+        }
+    }
+
+    private func librarySubtitleLanguageChoices(isCurrent: @escaping CurrentScope) async throws -> [AdministrationGeneralOption] {
+        let response: Data
+        do {
+            response = try await administrationRequest(path: ["Localization", "Cultures"],
+                                                       isCurrent: isCurrent, cacheControl: "no-store")
+        } catch MediaServerError.http(404) {
+            return []
+        }
+        guard let rows = try? JSONSerialization.jsonObject(with: response) as? [Any] else { return [] }
+        var seen: Set<String> = []
+        return rows.compactMap { entry in
+            guard let row = entry as? [String: Any],
+                  let advertised = row["ThreeLetterISOLanguageName"] as? String,
+                  advertised.utf8.count == 3,
+                  advertised.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) }),
+                  let title = ["DisplayName", "Name"].compactMap({ row[$0] as? String })
+                    .first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+            else { return nil }
+            let code = advertised.lowercased()
+            guard seen.insert(code).inserted else { return nil }
+            return AdministrationGeneralOption(code: code, title: title)
         }
     }
 

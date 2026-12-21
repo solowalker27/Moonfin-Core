@@ -436,7 +436,7 @@ private struct AdministrationLibraryDetail: View {
 }
 
 private struct AdministrationLibraryScanningView: View {
-    private enum Issue: Equatable {
+    fileprivate enum Issue: Equatable {
         case permission, changed, unconfirmed, unavailable, failed
 
         init(_ error: any Error) {
@@ -565,8 +565,15 @@ private struct AdministrationLibraryScanningView: View {
                         imagesSection(original)
                     }
                     let offeredRules = original.subtitleRules
-                    if original.saveSubtitlesWithMedia != nil || !offeredRules.isEmpty {
+                    if original.saveSubtitlesWithMedia != nil || !offeredRules.isEmpty || original.canEditSubtitleDownloadLanguages {
                         Section("Subtitles") {
+                            if original.canEditSubtitleDownloadLanguages {
+                                NavigationLink("Download languages") {
+                                    AdministrationLibrarySubtitleLanguagesView(client: client, library: original.library,
+                                                                                isCurrent: isCurrent)
+                                }
+                                .accessibilityIdentifier("admin.library.scanning.subtitleLanguages")
+                            }
                             ForEach(AdministrationLibraryScanningField.subtitleRuleFields, id: \.self) { rule in
                                 if let stored = offeredRules[rule], let title = rule.subtitleRuleTitle {
                                     Toggle(isOn: Binding(get: { subtitleRules[rule] ?? stored }, set: { subtitleRules[rule] = $0 })) {
@@ -711,6 +718,118 @@ private struct AdministrationLibraryScanningView: View {
                 guard !Task.isCancelled, isCurrent() else { return }
                 present(confirmed)
                 updated(confirmed.library)
+                saved = true
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                issue = Issue(error)
+            }
+        }
+    }
+}
+
+private struct AdministrationLibrarySubtitleLanguagesView: View {
+    private typealias Issue = AdministrationLibraryScanningView.Issue
+
+    let client: ServerAdministrationClient
+    let library: AdministrationLibrary
+    let isCurrent: ServerAdministrationClient.CurrentScope
+
+    @State private var original: AdministrationLibrarySubtitleLanguageSettings?
+    @State private var selected: Set<String> = []
+    @State private var saveTask: Task<Void, Never>?
+    @State private var issue: Issue?
+    @State private var saved = false
+    @State private var revision = 0
+
+    private var hasChanges: Bool {
+        guard let original else { return false }
+        return Set(original.selectedCodes) != selected
+    }
+
+    var body: some View {
+        Form {
+            if !isCurrent() {
+                Label("Administrator Access Required", systemImage: "lock")
+            } else {
+                if let issue {
+                    Label(issue.title, systemImage: issue == .permission ? "lock" : "exclamationmark.triangle")
+                    if issue != .permission {
+                        Button("Reload Settings") { revision += 1 }
+                    }
+                }
+                if saved && !hasChanges {
+                    Label("Library Scanning Settings Saved", systemImage: "checkmark.circle")
+                }
+                if let original, issue != .permission {
+                    Section {
+                        ForEach(original.choices) { choice in
+                            Toggle(isOn: Binding(get: { selected.contains(choice.code) }, set: { enabled in
+                                if enabled { selected.insert(choice.code) }
+                                else { selected.remove(choice.code) }
+                            })) {
+                                Text(verbatim: choice.title)
+                            }
+                            .accessibilityIdentifier("admin.library.subtitleLanguage.\(choice.code)")
+                        }
+                    }
+                    .disabled(issue != nil || saveTask != nil)
+                    if hasChanges {
+                        Button("Discard Changes", role: .destructive) {
+                            selected = Set(original.selectedCodes)
+                            saved = false
+                        }
+                        .accessibilityIdentifier("admin.library.subtitleLanguages.discard")
+                        .disabled(issue != nil || saveTask != nil)
+                    }
+                } else if issue == nil {
+                    ProgressView("Loading Settings…")
+                }
+            }
+        }
+        .navigationTitle("Download languages")
+        .toolbar {
+            if original != nil, isCurrent() {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save", action: save)
+                        .accessibilityIdentifier("admin.library.subtitleLanguages.save")
+                        .disabled(!hasChanges || issue != nil || saveTask != nil)
+                }
+            }
+        }
+        .task(id: revision) { await load() }
+        .onDisappear { saveTask?.cancel() }
+    }
+
+    private func load() async {
+        guard isCurrent() else { return }
+        original = nil
+        issue = nil
+        saved = false
+        do {
+            let loaded = try await client.librarySubtitleLanguageSettings(for: library, isCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent() else { return }
+            original = loaded
+            selected = Set(loaded.selectedCodes)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, isCurrent() else { return }
+            issue = Issue(error)
+        }
+    }
+
+    private func save() {
+        guard let original, hasChanges, issue == nil, saveTask == nil, isCurrent() else { return }
+        let selection = original.choices.map(\.code).filter(selected.contains)
+        saveTask = Task {
+            defer { saveTask = nil }
+            do {
+                let updated = try await client.saveLibrarySubtitleLanguageSettings(selection, from: original, isCurrent: isCurrent)
+                guard !Task.isCancelled, isCurrent() else { return }
+                self.original = updated
+                selected = Set(updated.selectedCodes)
                 saved = true
             } catch is CancellationError {
                 return
