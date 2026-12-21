@@ -6,12 +6,16 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Recording Details own Backdrop hero | Recovering exact test and implementation from the retained handoff record | Signed Jellyfin and Emby iPhone, compact iPad and shared tvOS build, exact artwork and explicit Play |
+| Saved Recording Favorites | Next DVR slice | Verify exact per-viewer Favorite and Unfavorite on the selected recording, then signed Details checks |
 | Plex manual Subtitle Off from a single file into a split episode | In progress from pushed source | Exact selected original and bookmark, visible Off, no preference write, independent reopen |
 | Emby preferred subtitle download languages | In progress from pushed source | Stock culture codes, exact library save, preserved legacy codes and provider settings |
 | iPad playback controls | Paired focused checks passed on the branch | Repeat broad iPad regression at the next shared playback checkpoint and retain the observed control visibility timing in the inventory |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
+
+## Completed slices
+
+- Saved Recording Details backdrop, `9727eb0b9`. Signed Jellyfin and Emby iPhone tests and 16 hosted checks passed in the recovery run. Published with the original signed iPad and tvOS evidence. The dedicated recovery simulator, fixtures and build were retired.
 
 ## iPhone and shared implementation
 
