@@ -19,6 +19,7 @@ ACCOUNTS = {
 OTHER = {"id": 88, "displayName": "Fellow Viewer"}
 ENTRIES = {
     29: {"id": 29, "type": "movie", "status": 1, "requestedBy": ACCOUNTS["viewer"],
+         "createdAt": "2026-08-14T16:00:00Z",
          "media": {"tmdbId": 117, "title": "Own Pending Film", "status": 2}},
     28: {"id": 28, "type": "movie", "status": 1, "requestedBy": OTHER,
          "media": {"tmdbId": 118, "title": "Fellow Pending Film", "status": 2}},
@@ -60,6 +61,14 @@ TITLES[("tv", 602)] = {"id": 602, "mediaType": "tv", "name": "Arr Series",
                        "externalIds": {"tvdbId": 921}, "mediaInfo": {"status": 4}}
 RADARR_REMOVED = set()
 LOCK = Lock()
+CAPTION_REQUESTER = "Alexandria Rosamund Whitfield-Mortensen Delacroix Montgomery Lancaster"
+CAPTION_SERIES = "Caption Fixture Series"
+
+
+def caption_request(entry_id, title_id, viewer, status, date, hd_status, four_k_status=None):
+    media = {"tmdbId": title_id, "name": CAPTION_SERIES, "status": hd_status, "status4k": four_k_status}
+    return {"id": entry_id, "type": "tv", "status": status, "requestedBy": viewer,
+            "is4k": four_k_status is not None, "createdAt": date, "media": media}
 TITLE_CANCELLATION = {
     "id": 719, "mediaType": "tv", "name": "Returning Fixture Series", "status": "Returning Series",
     "seasons": [{"seasonNumber": number} for number in range(1, 7)],
@@ -74,6 +83,10 @@ def title_request(entry_id, owner, season, is4k=False):
 
 
 class Fixture(BaseHTTPRequestHandler):
+    request_captions = False
+    caption_request_queries = []
+    caption_title_reads = []
+    caption_mutations = []
     title_cancellation = False
     title_cancellation_deletes = []
     title_cancellation_preflights = []
@@ -114,6 +127,9 @@ class Fixture(BaseHTTPRequestHandler):
         if not account:
             self.send({}, 401)
             return
+        if self.request_captions:
+            with LOCK:
+                self.caption_mutations.append({"viewer": account, "method": self.command, "path": path})
         if path == "/Moonfin/Seerr/Radarr/Queue/71" and self.command == "DELETE":
             with LOCK:
                 if account != "queueadmin":
@@ -199,6 +215,11 @@ class Fixture(BaseHTTPRequestHandler):
                             f"/Users/{account}/Items", f"/Users/{account}/Views")):
             self.send({"Items": [], "TotalRecordCount": 0})
             return
+        if self.request_captions and path == "/fixture/request-caption-state" and account == "viewer":
+            with LOCK:
+                self.send({"queries": self.caption_request_queries, "titleReads": self.caption_title_reads,
+                           "mutations": self.caption_mutations})
+            return
         if self.title_cancellation and path == "/fixture/title-cancellation-state" and account == "viewer":
             with LOCK:
                 self.send({"deleteAttempts": self.title_cancellation_deletes,
@@ -221,7 +242,12 @@ class Fixture(BaseHTTPRequestHandler):
                 self.send(dict(TITLE_CANCELLATION, mediaInfo={"status": 4, "status4k": 4, "requests": requests,
                                "seasons": [{"seasonNumber": 1, "status": 5, "status4k": 5}]}))
         elif route == "/request":
-            self.requests(account, parse_qs(url.query))
+            query = parse_qs(url.query)
+            if self.request_captions:
+                with LOCK:
+                    self.caption_request_queries.append({"viewer": account, "requestedBy": query.get("requestedBy", [None])[0],
+                                                         "filter": query.get("filter", ["all"])[0]})
+            self.requests(account, query)
         elif route.startswith("/request/") and route.rsplit("/", 1)[-1].isdigit():
             with LOCK:
                 request_id = int(route.rsplit("/", 1)[-1])
@@ -243,6 +269,9 @@ class Fixture(BaseHTTPRequestHandler):
         elif len(parts := route.strip("/").split("/")) == 2 and parts[1].isdigit() and (
             title := TITLES.get((parts[0], int(parts[1])))
         ):
+            if self.request_captions:
+                with LOCK:
+                    self.caption_title_reads.append({"viewer": account, "path": route})
             self.send(title)
         else:
             self.send({"unknown": route}, 404)
@@ -266,9 +295,23 @@ class Fixture(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--title-cancellation", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--title-cancellation", action="store_true")
+    modes.add_argument("--request-captions", action="store_true")
     args = parser.parse_args()
+    Fixture.request_captions = args.request_captions
     Fixture.title_cancellation = args.title_cancellation
+    if args.request_captions:
+        viewer = dict(ACCOUNTS["viewer"], displayName=CAPTION_REQUESTER)
+        ACCOUNTS["viewer"] = viewer
+        STATES["viewer"] = {
+            261: caption_request(261, 819, viewer, 2, "2026-08-26T16:00:00Z", 5, 4),
+            262: caption_request(262, 820, viewer, 1, "2026-09-02T16:00:00Z", 2),
+            263: caption_request(263, 821, OTHER, 1, "2026-08-27T16:00:00Z", 2),
+        }
+        for identifier, overview in ((819, "Exact details for the 4K request"), (820, "Exact details for the pending request"),
+                                     (821, "Another viewer’s title")):
+            TITLES[("tv", identifier)] = {"id": identifier, "mediaType": "tv", "name": CAPTION_SERIES, "overview": overview}
     if args.title_cancellation:
         STATES["viewer"].update({
             141: title_request(141, ACCOUNTS["viewer"], 2),

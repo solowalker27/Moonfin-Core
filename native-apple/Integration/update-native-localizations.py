@@ -54,6 +54,7 @@ INTERPOLATED_TRANSLATION_KEYS = {
     "%@ wants to be friends": ("friendsRequestFrom", "{name}"),
     "Request sent to %@": ("friendsRequestSent", "{name}"),
     "Open %@": ("friendsOpenItem", "{title}"),
+    "Requested by %@": ("requestedByName", "{name}"),
     "You: %@": ("chatYouSaid", "{text}"),
     "Take back the request you sent to %@?": ("friendsCancelRequestBody", "{name}"),
     "Remove %@ from your friends? You can add them again later.": ("friendsRemoveBody", "{name}"),

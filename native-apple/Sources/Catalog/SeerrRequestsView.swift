@@ -20,6 +20,14 @@ struct SeerrRequestsView: View {
 
     private var arrClient: SeerrArrQueueClient { client.arrQueueClient }
 
+    private var showsViewerCaption: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone && client.server.session.kind == .jellyfin && user?.canManageRequests == false
+        #else
+        false
+        #endif
+    }
+
     private struct Selection: Equatable {
         let userID: Int
         let filter: SeerrRequestFilter
@@ -127,7 +135,26 @@ struct SeerrRequestsView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 if let requester = entry.requestedBy?.displayTitle {
-                    Text(requester)
+                    Group {
+                        if showsViewerCaption {
+                            ViewThatFits(in: .horizontal) {
+                                Text("Requested by \(requester)")
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Requested by")
+                                    Text(requester).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        } else {
+                            Text(requester)
+                        }
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                }
+                if showsViewerCaption, let date = entry.date {
+                    Text(date, format: .dateTime.year().month(.abbreviated).day())
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

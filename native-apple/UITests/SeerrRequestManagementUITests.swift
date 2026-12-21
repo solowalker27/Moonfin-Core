@@ -49,6 +49,7 @@ final class SeerrRequestManagementUITests: XCTestCase {
         let ownRequest = app.buttons["seerr.requests.row.29"]
         XCTAssertTrue(ownRequest.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertFalse(app.buttons["seerr.requests.row.28"].exists)
+        XCTAssertTrue(ownRequest.staticTexts["Requested by Fixture Viewer"].exists, "A short requester stays on the label line.")
         ownRequest.tap()
         XCTAssertFalse(app.buttons["seerr.requests.action.approve"].exists)
         XCTAssertFalse(app.buttons["seerr.requests.action.decline"].exists)
@@ -142,6 +143,76 @@ final class SeerrRequestManagementUITests: XCTestCase {
         XCTAssertGreaterThan(confirmed.titleReads, changed.titleReads)
         tap(details.buttons["BackButton"], in: app)
         XCTAssertTrue(series.waitForExistence(timeout: 8))
+    }
+
+    // test/ui/widgets/seerr/seerr_request_tile_caption_test.dart
+    @MainActor
+    func testViewerCaptionsShowDateAndReadableRequesterWithoutChangingTheRequest() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_SEERR_REQUEST_CAPTIONS_FIXTURE"] == "1",
+              let address = ProcessInfo.processInfo.environment["MOONFIN_SEERR_REQUEST_MANAGEMENT_FIXTURE_URL"],
+              let origin = URL(string: address), origin.host == "127.0.0.1" else {
+            throw XCTSkip("Run the disposable Seerr request management fixture with --request-captions.")
+        }
+        struct Receipt: Decodable {
+            struct Query: Decodable { let viewer: String; let requestedBy: String?; let filter: String }
+            struct TitleRead: Decodable { let viewer: String; let path: String }
+            struct Mutation: Decodable { let viewer: String; let method: String; let path: String }
+            let queries: [Query]
+            let titleReads: [TitleRead]
+            let mutations: [Mutation]
+        }
+        func requestDate(_ month: Int, _ day: Int) throws -> String {
+            let date = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: month, day: day)))
+            return date.formatted(.dateTime.year().month(.abbreviated).day())
+        }
+
+        let app = try openRequests(username: "viewer")
+        let ultraHD = app.buttons["seerr.requests.row.261"]
+        let pending = app.buttons["seerr.requests.row.262"]
+        XCTAssertTrue(ultraHD.waitForExistence(timeout: 10))
+        XCTAssertTrue(ultraHD.staticTexts["Partially Available"].exists)
+        XCTAssertTrue(ultraHD.staticTexts["4K"].exists)
+        let date = ultraHD.staticTexts[try requestDate(8, 26)]
+        XCTAssertTrue(date.exists, "The Requests caption shows this exact request’s recorded date.")
+        let label = ultraHD.staticTexts["Requested by"]
+        let requester = ultraHD.staticTexts["Alexandria Rosamund Whitfield-Mortensen Delacroix Montgomery Lancaster"]
+        XCTAssertTrue(label.exists && requester.exists)
+        XCTAssertGreaterThan(requester.frame.minY, label.frame.minY)
+        XCTAssertGreaterThan(requester.frame.height, label.frame.height, "The long requester can wrap instead of being clipped.")
+        XCTAssertGreaterThanOrEqual(date.frame.minY, requester.frame.maxY - 1)
+        XCTAssertTrue(ultraHD.frame.contains(date.frame), "The request row reserves room for the date after wrapping.")
+        XCTAssertTrue(pending.staticTexts[try requestDate(9, 2)].exists)
+        XCTAssertFalse(app.buttons["seerr.requests.row.263"].exists)
+
+        ultraHD.tap()
+        XCTAssertTrue(app.staticTexts["Quality, 4K"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Status, Partially Available"].exists)
+        let title = app.buttons["seerr.requests.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 8))
+        title.tap()
+        XCTAssertTrue(app.staticTexts["Exact details for the 4K request"].waitForExistence(timeout: 8))
+        app.navigationBars["Caption Fixture Series"].buttons["BackButton"].tap()
+        backToRequests(in: app)
+        XCTAssertTrue(ultraHD.waitForExistence(timeout: 8))
+        XCTAssertTrue(date.exists)
+        let layoutOnly = ProcessInfo.processInfo.environment["MOONFIN_SEERR_REQUEST_CAPTIONS_LAYOUT_ONLY"] == "1"
+        if !layoutOnly {
+            selectFilter("Pending", in: app)
+            XCTAssertTrue(pending.waitForExistence(timeout: 8))
+            XCTAssertTrue(ultraHD.waitForNonExistence(timeout: 8))
+            XCTAssertTrue(pending.staticTexts[try requestDate(9, 2)].exists)
+        }
+
+        var request = URLRequest(url: origin.appending(path: "fixture/request-caption-state"))
+        request.setValue("MediaBrowser Token=\"fixture-viewer\"", forHTTPHeaderField: "Authorization")
+        let (payload, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let receipt = try JSONDecoder().decode(Receipt.self, from: payload)
+        XCTAssertEqual(receipt.queries.map(\.filter), layoutOnly ? ["all"] : ["all", "pending"])
+        XCTAssertTrue(receipt.queries.allSatisfy { $0.viewer == "viewer" && $0.requestedBy == "42" })
+        XCTAssertTrue(receipt.titleReads.contains { $0.viewer == "viewer" && $0.path == "/tv/819" })
+        XCTAssertTrue(receipt.titleReads.allSatisfy { $0.viewer == "viewer" && ["/tv/819", "/tv/820"].contains($0.path) })
+        XCTAssertTrue(receipt.mutations.isEmpty)
     }
 
     @MainActor
@@ -274,7 +345,9 @@ final class SeerrRequestManagementUITests: XCTestCase {
         let menu = app.buttons["seerr.requests.filter"]
         XCTAssertTrue(menu.waitForExistence(timeout: 8), app.debugDescription)
         menu.tap()
-        app.buttons[title].tap()
+        let choice = app.buttons[title]
+        XCTAssertTrue(choice.waitForExistence(timeout: 8))
+        choice.tap()
     }
 }
 #endif
