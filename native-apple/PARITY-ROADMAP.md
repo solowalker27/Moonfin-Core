@@ -13,8 +13,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV in-player audiobook chapters | Reproducing the opening and Select failure in the native player | Verify real chapter selection and the original source clock without changing normal transport. |
-| Jellyfin iPhone playlist editing | Auditing ordinary pinned Add or Remove actions | Verify the exact viewer, playlist and entry and one deliberate readback-confirmed change. |
-| Jellyfin Apple TV playlist Shuffle | Translating the pinned Playlist action and queue behavior | Verify exact authorized entries, deliberate shuffle and Back. |
+| Jellyfin iPhone personal Playlists navigation | Auditing the iOS 27 directory-to-Details issue | Verify the exact personal playlist opens and one Back restores the directory. |
+| Jellyfin Apple TV playlist Queue access | Translating the missing native focus route | Verify the existing Queue sheet is reachable from AVKit without interrupting playback. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -127,6 +127,10 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV Playlist Details and Play All, `8267b084a`. Signed exact playlist navigation, first source, one Stop, restored Play All focus and Back to the exact row passed. Featured playback passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV multi-file audiobook continuation, `6fc285ddf`. Signed stock Jellyfin verified exact chapter start, later files in disc/track order, accepted Stop before each new file and no advance after refusal. Episode Next Up passed. Dedicated resources were retired.
+
+- Jellyfin Apple TV playlist Shuffle, `17bbfe910`. Signed whole-queue membership, watched-prefix inclusion, exact Direct Play, accepted Stop, Shuffle focus and normal Play All passed. Dedicated resources were retired.
+
+- Jellyfin iPhone Playlist Details removal, `a36f35037`. Signed stock exact-entry mutation and readback preserved other entries, playlists and original media. Repeated provider keys hid removal. Twenty-one hosted cases and signed Apple TV build passed. Dedicated resources were retired. Separate Edit Playlist ambiguity remains open.
 
 ## Jellyfin iPhone and shared implementation
 
