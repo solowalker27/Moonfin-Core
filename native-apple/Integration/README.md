@@ -30,6 +30,8 @@ The fixture uses private stock Jellyfin playlists and an ordinary viewer. It che
 
 Pass `--personal-directory` with a new result bundle to verify Libraries → Saved Titles → Playlists on iPhone. The signed test opens the selected playlist’s Details, uses one Back to return to the same directory, then reopens the playlist and verifies confirmed entry removal. The relay checks that directory navigation sends no playback or mutation requests.
 
+Pass `--edit-playlist` with a new result bundle to test the iPhone Edit Playlist sheet against stock Jellyfin. The fixture presents both an ambiguous key and a unique key that becomes ambiguous while confirmation is open. The signed test verifies that neither selection sends a DELETE, then cancels and confirms removal of a unique entry in a different playlist. Stock readback verifies the exact changes.
+
 Pass `--sync-play` to use two authenticated device sessions to create and join a group, start shared AVPlayer playback, pause, seek, resume and stop on both sessions. The tests also cover queue edits, repeat and shuffle, correcting a forced playback gap, and reconnecting a client.
 
 Run `--native-remux` separately to verify HEVC stream copy with Dolby Digital Plus 5.1 and AAC 7.1, HEVC copy while converting DTS to AAC, and the MP4 Direct Play and H.264 conversion EDL regressions. Pass `--profile7-source /path/to/synthetic-profile7.mkv` to include a synthetic HEVC Main 10 MKV with a Profile 7 enhancement layer. The server verifies the media range and the fixture’s EDL export. A simulator without HDR may select Jellyfin’s SDR fallback. The physical iPhone test requires HEVC video and audio stream copy.

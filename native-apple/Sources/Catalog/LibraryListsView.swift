@@ -124,16 +124,32 @@ struct EditLibraryListView: View {
     let client: LibraryListsClient
     let list: MediaItem
     let kind: LibraryListKind
+    var playlistRemovalScope: PlaylistEntryRemoval.Scope?
+    var isPlaylistRemovalCurrent: (PlaylistEntryRemoval.Scope) -> Bool = { _ in false }
 
     @State private var entries: [MediaItem]?
-    @State private var pendingRemoval: MediaItem?
+    @State private var pendingRemoval: RemovalSelection?
     @State private var saving = false
     @State private var error: String?
+
+    private struct RemovalSelection {
+        let item: MediaItem
+        let occurrence: PlaylistEntryRemoval?
+    }
+
+    private var requiresExactPlaylistRemoval: Bool {
+        #if os(iOS)
+        return UIDevice.current.userInterfaceIdiom == .phone && kind == .playlist && client.server.session.kind == .jellyfin
+        #else
+        return false
+        #endif
+    }
 
     var body: some View {
         NavigationStack {
             List {
                 if let entries {
+                    let uniqueIDs = requiresExactPlaylistRemoval ? PlaylistEntryRemoval.uniqueEntryIDs(in: entries) : []
                     if entries.isEmpty {
                         ContentUnavailableView("No Titles", systemImage: kind.icon)
                     }
@@ -152,9 +168,9 @@ struct EditLibraryListView: View {
                                     moveButton("Move Down", symbol: "arrow.down", entries: entries, from: index, to: index + 1)
                                 }
                                 Button("Remove from \(kind.singular)", systemImage: "minus.circle", role: .destructive) {
-                                    pendingRemoval = item
+                                    chooseRemoval(item)
                                 }
-                                .disabled(kind == .playlist && item.playlistEntryID?.isEmpty != false)
+                                .disabled(!canRemove(item, uniqueIDs: uniqueIDs))
                             }
                             .labelStyle(.iconOnly)
                             .disabled(saving)
@@ -178,13 +194,13 @@ struct EditLibraryListView: View {
             .confirmationDialog("Remove from \(kind.singular)?", isPresented: Binding(
                 get: { pendingRemoval != nil },
                 set: { if !$0 { pendingRemoval = nil } }
-            ), titleVisibility: .visible, presenting: pendingRemoval) { item in
+            ), titleVisibility: .visible, presenting: pendingRemoval) { selection in
                 Button("Remove", role: .destructive) {
                     pendingRemoval = nil
-                    update { try await client.remove(entryID: item.playlistEntryID, itemID: item.id, from: list, kind: kind) }
+                    remove(selection)
                 }
-            } message: { item in
-                Text("Remove \(item.name) from \(list.name)?")
+            } message: { selection in
+                Text("Remove \(selection.item.name) from \(list.name)?")
             }
             .interactiveDismissDisabled(saving)
         }
@@ -194,7 +210,44 @@ struct EditLibraryListView: View {
     private func moveButton(_ title: String, symbol: String, entries: [MediaItem], from: Int, to: Int) -> some View {
         if let move = PlaylistEntryMove(entries: entries, from: from, to: to) {
             Button(title, systemImage: symbol) {
-                update { try await client.move(move, in: list) }
+                update {
+                    try await client.move(move, in: list)
+                    await reload()
+                }
+            }
+        }
+    }
+
+    private func canRemove(_ item: MediaItem, uniqueIDs: Set<String>) -> Bool {
+        guard kind == .playlist else { return true }
+        guard let id = item.playlistEntryID, !id.isEmpty else { return false }
+        guard requiresExactPlaylistRemoval else { return true }
+        return uniqueIDs.contains(id) && playlistRemovalScope.map(isPlaylistRemovalCurrent) == true
+    }
+
+    private func chooseRemoval(_ item: MediaItem) {
+        let occurrence = playlistRemovalScope.flatMap { PlaylistEntryRemoval(scope: $0, playlist: list, entry: item) }
+        if requiresExactPlaylistRemoval {
+            guard let occurrence, isPlaylistRemovalCurrent(occurrence.scope),
+                  let entries, occurrence.isPresent(in: entries) else { return }
+        }
+        pendingRemoval = .init(item: item, occurrence: occurrence)
+    }
+
+    private func remove(_ selection: RemovalSelection) {
+        update {
+            if requiresExactPlaylistRemoval {
+                guard let removal = selection.occurrence, playlistRemovalScope == removal.scope,
+                      isPlaylistRemovalCurrent(removal.scope),
+                      let entries, removal.isPresent(in: entries) else { return }
+                try await client.removePlaylistEntry(removal, from: list, whileCurrent: {
+                    playlistRemovalScope == removal.scope && isPlaylistRemovalCurrent(removal.scope)
+                }) {
+                    self.entries = $0
+                }
+            } else {
+                try await client.remove(entryID: selection.item.playlistEntryID, itemID: selection.item.id, from: list, kind: kind)
+                await reload()
             }
         }
     }
@@ -214,7 +267,6 @@ struct EditLibraryListView: View {
             defer { saving = false }
             do {
                 try await work()
-                await reload()
             } catch {
                 self.error = error.localizedDescription
             }

@@ -234,7 +234,9 @@ struct MediaDetailView: View {
             Task { await load() }
         }) {
             if kidsModePolicy.allows(.editLibrary), let server = catalog.server, let kind = LibraryListKind(item: current) {
-                EditLibraryListView(client: LibraryListsClient(server: server), list: current, kind: kind)
+                EditLibraryListView(client: LibraryListsClient(server: server), list: current, kind: kind,
+                                    playlistRemovalScope: playlistRemovalScope,
+                                    isPlaylistRemovalCurrent: { playlistRemovalScope == $0 })
             }
         }
         .sheet(isPresented: $editingMetadata) {
@@ -1355,23 +1357,9 @@ struct MediaDetailView: View {
         mutate {
             guard playlistRemovalScope == removal.scope, removal.isPresent(in: children),
                   let server = catalog.server else { return }
-            let playlist = current
             let client = LibraryListsClient(server: server)
-            do {
-                let fresh = try await client.entries(in: playlist, kind: .playlist)
-                guard playlistRemovalScope == removal.scope else { return }
-                guard removal.isPresent(in: fresh) else {
-                    children = kidsModePolicy.visibleItems(fresh)
-                    return
-                }
-                try await client.remove(entryID: removal.entryID, itemID: removal.entry.id, from: playlist, kind: .playlist)
-                guard playlistRemovalScope == removal.scope else { return }
-                children.removeAll(where: removal.matches)
-                let updated = try await client.entries(in: playlist, kind: .playlist)
-                guard playlistRemovalScope == removal.scope else { return }
-                children = kidsModePolicy.visibleItems(updated)
-            } catch where playlistRemovalScope != removal.scope {
-                return
+            try await client.removePlaylistEntry(removal, from: current, whileCurrent: { playlistRemovalScope == removal.scope }) {
+                children = kidsModePolicy.visibleItems($0)
             }
         }
     }

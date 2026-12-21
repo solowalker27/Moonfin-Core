@@ -23,10 +23,13 @@ TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
         "testStockJellyfinPlaylistDetailsRemovesOnlyTheConfirmedEntry")
 PERSONAL_DIRECTORY_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                            "testStockJellyfinPersonalPlaylistsOpenDetailsAndReturnToTheDirectory")
+EDIT_PLAYLIST_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
+                      "testStockJellyfinEditPlaylistRejectsAmbiguousAndChangedEntries")
 USERNAME = "playlist-viewer"
 TARGET = "Evening Queue"
 OTHER = "Keep This List"
 AMBIGUOUS = "Repeated Media Queue"
+STALE = "Changed Queue"
 REPEATED = "Twice Featured"
 SEPARATOR = "Between Features"
 
@@ -37,7 +40,7 @@ def entries(viewer, user, playlist):
     return [(item["Id"], item["PlaylistItemId"]) for item in items]
 
 
-def arrange_catalog(root, administrator, viewer, user):
+def arrange_catalog(root, administrator, viewer, user, edit_playlist=False):
     template = BROWSE["create_template"](root)
     records = {"front cut": REPEATED, "intermission": SEPARATOR, "rear cut": REPEATED}
     for sort, name in records.items():
@@ -86,7 +89,14 @@ def arrange_catalog(root, administrator, viewer, user):
         raise RuntimeError("Stock Jellyfin did not expose the untouched private playlist.")
     if [item for item, _ in duplicate] != [repeated, separator, repeated] or duplicate[0][1] != duplicate[2][1]:
         raise RuntimeError("Stock Jellyfin did not expose the expected ambiguous duplicate key.")
-    return target, second_list, ambiguous, selected_media, initial, separate, duplicate
+    stale = create(STALE, [selected_media]) if edit_playlist else None
+    if stale:
+        append(stale, separator)
+    stale_initial = entries(viewer, user, stale) if stale else []
+    if stale and ([item for item, _ in stale_initial] != [selected_media, separator]
+                  or len({key for _, key in stale_initial}) != 2):
+        raise RuntimeError("Stock Jellyfin did not expose the initially unique race playlist.")
+    return target, second_list, ambiguous, selected_media, initial, separate, duplicate, stale, stale_initial
 
 
 class PlaylistRelay(BROWSE["LibraryRelay"]):
@@ -114,14 +124,32 @@ class PlaylistRelay(BROWSE["LibraryRelay"]):
                 else:
                     server.receipt["unexpectedWrites"] += 1
                     return 403
-        elif self.command == "GET" and path in {f"/Playlists/{server.target}/Items", f"/Playlists/{server.ambiguous}/Items"}:
+        elif self.command == "GET" and path in server.playlist_reads:
             with server.lock:
                 if query.get("userid") != server.viewer_id or not token or token[1] not in server.tokens:
                     server.receipt["wrongViewerReads"] += 1
                     return 403
-                key = "targetReads" if path == f"/Playlists/{server.target}/Items" else "ambiguousReads"
+                key = server.playlist_reads[path]
                 server.receipt[key] += 1
         return None
+
+    def do_POST(self):
+        server = self.server
+        if self.path != "/fixture/change-playlist":
+            return self.exchange()
+        if not server.stale_playlist or self.headers.get("X-Moonfin-Fixture-Key") != server.fixture_key:
+            return self.reply(404)
+        with server.lock:
+            if server.receipt["changedStock"]:
+                return self.reply(409)
+            playlist = server.stale_playlist
+            query = urlencode({"Ids": server.selected_media})
+            server.viewer.request(f"/Playlists/{playlist}/Items?{query}", "POST")
+            actual = entries(server.viewer, server.viewer_id, playlist)
+            if actual != server.stale_initial + server.stale_initial[:1]:
+                return self.reply(409)
+            server.receipt["changedStock"] = True
+        return self.reply(200, b'{"changed":true}')
 
     do_DELETE = BROWSE["LibraryRelay"].exchange
     do_PATCH = BROWSE["LibraryRelay"].exchange
@@ -133,7 +161,9 @@ def main():
     parser.add_argument("device", help="A dedicated booted iPhone simulator identifier.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
-    parser.add_argument("--personal-directory", action="store_true", help="Open Playlist Details through the personal directory.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--personal-directory", action="store_true", help="Open Playlist Details through the personal directory.")
+    modes.add_argument("--edit-playlist", action="store_true", help="Exercise exact entries in the native Edit Playlist sheet.")
     options = parser.parse_args()
     result = options.result_bundle.resolve()
     if result.exists():
@@ -163,7 +193,8 @@ def main():
                 raise RuntimeError("This fixture requires an ordinary Jellyfin viewer.")
             viewer.authorization += ', Token="' + login["AccessToken"] + '"'
             user = login["User"]["Id"]
-            target, other, ambiguous, removed_media, initial, separate, duplicate = arrange_catalog(root, administrator, viewer, user)
+            target, other, ambiguous, removed_media, initial, separate, duplicate, stale, stale_initial = arrange_catalog(
+                root, administrator, viewer, user, edit_playlist=options.edit_playlist)
 
             with ThreadingHTTPServer(("127.0.0.1", 0), PlaylistRelay) as relay:
                 relay.upstream = urlsplit(address)
@@ -171,12 +202,21 @@ def main():
                 relay.target = target
                 relay.ambiguous = ambiguous
                 relay.expected = initial[2][1]
+                relay.playlist_reads = {f"/Playlists/{target}/Items": "targetReads",
+                                        f"/Playlists/{ambiguous}/Items": "ambiguousReads"}
+                if stale:
+                    relay.playlist_reads[f"/Playlists/{stale}/Items"] = "staleReads"
+                relay.stale_playlist = stale
+                relay.stale_initial = stale_initial
+                relay.selected_media = removed_media
+                relay.viewer = viewer
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.lock = Lock()
                 relay.released = Event()
                 relay.tokens = set()
                 relay.receipt = dict(directoryReads=0, targetReads=0, ambiguousReads=0, confirmedEntries=[],
-                                     unexpectedWrites=0, wrongViewerReads=0, playbackRequests=0)
+                                     unexpectedWrites=0, wrongViewerReads=0, playbackRequests=0,
+                                     staleReads=0, changedStock=False)
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
@@ -192,13 +232,18 @@ def main():
                     "TEST_RUNNER_MOONFIN_PLAYLIST_REMOVAL_AMBIGUOUS": duplicate[0][1],
                     "TEST_RUNNER_MOONFIN_PLAYLIST_REMOVAL_AMBIGUOUS_MIDDLE": duplicate[1][1],
                 })
+                test = TEST
+                if options.personal_directory:
+                    test = PERSONAL_DIRECTORY_TEST
+                elif options.edit_playlist:
+                    test = EDIT_PLAYLIST_TEST
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
                         "-scheme", "MoonfinNative", "-destination", "id=" + options.device,
                         "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                        "-only-testing:" + (PERSONAL_DIRECTORY_TEST if options.personal_directory else TEST),
+                        "-only-testing:" + test,
                         "-resultBundlePath", str(result),
                     ], env=environment, check=True)
                     summary = json.loads(subprocess.check_output([
@@ -210,6 +255,9 @@ def main():
                         raise RuntimeError("The exact stock playlist readback did not preserve the other entries.")
                     if entries(viewer, user, ambiguous) != duplicate:
                         raise RuntimeError("The ambiguous stock playlist changed.")
+                    if options.edit_playlist and (not relay.receipt["changedStock"]
+                                                  or entries(viewer, user, stale) != stale_initial + stale_initial[:1]):
+                        raise RuntimeError("The signed app changed the stock playlist with the stale selection.")
                     if viewer.request(f"/Users/{user}/Items/{removed_media}")["Name"] != REPEATED:
                         raise RuntimeError("The original stock title did not survive playlist entry removal.")
                     print("Stock readback preserved the same-name row, intervening title, other playlists, and original media.",

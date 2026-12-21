@@ -181,6 +181,29 @@ struct LibraryListsClient {
         }
     }
 
+    @MainActor
+    func removePlaylistEntry(_ removal: PlaylistEntryRemoval, from playlist: MediaItem, whileCurrent: () -> Bool,
+                             updateEntries: ([MediaItem]) -> Void) async throws {
+        guard !Task.isCancelled, removal.scope.session == server.session, playlist.type == "Playlist",
+              removal.scope.playlistID == playlist.id, whileCurrent() else { return }
+        do {
+            let fresh = try await entries(in: playlist, kind: .playlist)
+            guard !Task.isCancelled, whileCurrent() else { return }
+            guard removal.isPresent(in: fresh) else {
+                updateEntries(fresh)
+                return
+            }
+            try await remove(entryID: removal.entryID, itemID: removal.entry.id, from: playlist, kind: .playlist)
+            guard !Task.isCancelled, whileCurrent() else { return }
+            updateEntries(fresh.filter { !removal.matches($0) })
+            let updated = try await entries(in: playlist, kind: .playlist)
+            guard !Task.isCancelled, whileCurrent() else { return }
+            updateEntries(updated)
+        } catch where Task.isCancelled || !whileCurrent() {
+            return
+        }
+    }
+
     func move(_ move: PlaylistEntryMove, in playlist: MediaItem) async throws {
         _ = try await server.send(request(.movePlaylistEntry(playlist: playlist.id, entryID: move.entryID,
                                                             index: move.index, after: move.after)))

@@ -413,6 +413,144 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinEditPlaylistRejectsAmbiguousAndChangedEntries() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let origin = environment["MOONFIN_PLAYLIST_REMOVAL_URL"],
+              let url = URL(string: origin), url.host() == "127.0.0.1",
+              let key = environment["MOONFIN_PLAYLIST_REMOVAL_KEY"],
+              let username = environment["MOONFIN_PLAYLIST_REMOVAL_USER"],
+              let password = environment["MOONFIN_PLAYLIST_REMOVAL_PASSWORD"],
+              let selected = environment["MOONFIN_PLAYLIST_REMOVAL_SECOND"] else {
+            throw XCTSkip("Run the owned stock Jellyfin Edit Playlist fixture.")
+        }
+        continueAfterFailure = false
+        func receipt(_ action: String = "state") async throws -> PlaylistRemovalReceipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(PlaylistRemovalReceipt.self, from: data)
+        }
+        struct StockChange: Decodable { let changed: Bool }
+
+        let app = openStockBrowseLibraries(origin: origin, username: username, password: password)
+        let playlists = app.buttons.matching(NSPredicate(
+            format: "label == %@ AND NOT (identifier BEGINSWITH %@)", "Playlists", "catalog.library."
+        )).firstMatch
+        scrollTo(playlists, in: app)
+        tap(playlists)
+        let directory = app.navigationBars["Playlists"]
+        let details = app.navigationBars["Details"]
+        let entryActions = app.buttons.matching(NSPredicate(
+            format: "label == %@ AND NOT (identifier BEGINSWITH %@)",
+            "Manage Twice Featured", "detail.playlist.entry.actions."
+        ))
+        XCTAssertTrue(directory.waitForExistence(timeout: 8))
+
+        func openEditor(_ name: String) {
+            tap(app.buttons[name].firstMatch)
+            XCTAssertTrue(details.waitForExistence(timeout: 8))
+            tap(app.buttons["detail.moreActions"].firstMatch)
+            tap(app.buttons["Edit Playlist"].firstMatch)
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 8))
+            XCTAssertTrue(entryActions.firstMatch.waitForExistence(timeout: 8))
+        }
+        func closeEditor() {
+            tap(app.buttons["Done"].firstMatch)
+            XCTAssertTrue(details.waitForExistence(timeout: 8))
+            tap(details.buttons["BackButton"])
+            XCTAssertTrue(directory.waitForExistence(timeout: 8))
+        }
+        func dismissPopover() {
+            let cancel = app.buttons["Cancel"].firstMatch
+            if cancel.exists, cancel.isHittable {
+                tap(cancel)
+            } else {
+                let dismissal = app.otherElements["PopoverDismissRegion"].firstMatch
+                XCTAssertTrue(dismissal.waitForExistence(timeout: 5))
+                dismissal.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.25)).tap()
+            }
+        }
+        func chooseRemoval(at index: Int, playlist: String) {
+            tap(entryActions.element(boundBy: index))
+            tap(app.buttons["Remove from Playlist"].firstMatch)
+            XCTAssertTrue(app.staticTexts["Remove Twice Featured from " + playlist + "?"].waitForExistence(timeout: 6))
+        }
+
+        openEditor("Repeated Media Queue")
+        XCTAssertEqual(entryActions.count, 2)
+        tap(entryActions.element(boundBy: 1))
+        XCTAssertTrue(app.buttons["Move Up"].firstMatch.waitForExistence(timeout: 5),
+                      "Move actions keep their existing presentation.")
+        let ambiguousRemoval = app.buttons["Remove from Playlist"].firstMatch
+        if ambiguousRemoval.exists, ambiguousRemoval.isEnabled {
+            tap(ambiguousRemoval)
+            tap(app.buttons["Remove"].firstMatch)
+            let deadline = ContinuousClock.now + .seconds(6)
+            var observed = try await receipt()
+            while observed.unexpectedWrites == 0, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+                observed = try await receipt()
+            }
+            XCTAssertEqual(observed.unexpectedWrites, 0, "An ambiguous stock playlist key must never reach DELETE.")
+        } else {
+            let title = app.navigationBars["Repeated Media Queue"]
+            title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(app.buttons["Move Up"].firstMatch.waitForNonExistence(timeout: 5))
+        }
+        XCTAssertEqual(entryActions.count, 2)
+        closeEditor()
+
+        openEditor("Changed Queue")
+        XCTAssertEqual(entryActions.count, 1)
+        chooseRemoval(at: 0, playlist: "Changed Queue")
+        let beforeChange = try await receipt()
+        var change = URLRequest(url: url.appending(path: "fixture/change-playlist"))
+        change.httpMethod = "POST"
+        change.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+        let (changeData, changeResponse) = try await URLSession.shared.data(for: change)
+        XCTAssertEqual((changeResponse as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertTrue(try JSONDecoder().decode(StockChange.self, from: changeData).changed)
+        tap(app.buttons["Remove"].firstMatch)
+        XCTAssertTrue(entryActions.element(boundBy: 1).waitForExistence(timeout: 10),
+                      "The changed playlist shows its two rows after the read, without a DELETE.")
+        let afterChange = try await receipt()
+        XCTAssertTrue(afterChange.changedStock)
+        XCTAssertGreaterThan(afterChange.staleReads, beforeChange.staleReads)
+        XCTAssertEqual(afterChange.unexpectedWrites, 0)
+        XCTAssertTrue(afterChange.confirmedEntries.isEmpty)
+        closeEditor()
+
+        openEditor("Evening Queue")
+        XCTAssertEqual(entryActions.count, 2)
+        chooseRemoval(at: 1, playlist: "Evening Queue")
+        dismissPopover()
+        XCTAssertTrue(app.staticTexts["Remove Twice Featured from Evening Queue?"].waitForNonExistence(timeout: 6))
+        XCTAssertEqual(entryActions.count, 2)
+        let canceled = try await receipt()
+        XCTAssertTrue(canceled.confirmedEntries.isEmpty)
+        XCTAssertEqual(canceled.unexpectedWrites, 0)
+        closeEditor()
+
+        openEditor("Evening Queue")
+        XCTAssertEqual(entryActions.count, 2)
+        chooseRemoval(at: 1, playlist: "Evening Queue")
+        tap(app.buttons["Remove"].firstMatch)
+        XCTAssertTrue(entryActions.element(boundBy: 1).waitForNonExistence(timeout: 12))
+        XCTAssertEqual(entryActions.count, 1)
+        closeEditor()
+
+        openEditor("Evening Queue")
+        XCTAssertEqual(entryActions.count, 1)
+        let final = try await receipt()
+        XCTAssertEqual(final.confirmedEntries, [selected])
+        XCTAssertEqual(final.unexpectedWrites, 0)
+        XCTAssertEqual(final.wrongViewerReads, 0)
+        XCTAssertEqual(final.playbackRequests, 0)
+    }
+
+    @MainActor
     private func verifyStockPlaylistRemoval(fromPersonalDirectory: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let origin = environment["MOONFIN_PLAYLIST_REMOVAL_URL"],
@@ -546,6 +684,8 @@ final class FederatedSearchUITests: XCTestCase {
         let unexpectedWrites: Int
         let wrongViewerReads: Int
         let playbackRequests: Int
+        let staleReads: Int
+        let changedStock: Bool
     }
 
     @MainActor
