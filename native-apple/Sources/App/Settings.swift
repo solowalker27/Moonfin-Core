@@ -272,19 +272,7 @@ struct MoonfinSettingsView: View {
                 calendarSection
                 appearanceSettings
                 #if os(tvOS)
-                if !demo {
-                    Section("Apple TV Home Screen") {
-                        Picker("Top Shelf", selection: Binding(get: { topShelfMode }, set: { mode in
-                            guard mode != topShelfMode else { return }
-                            JellyfinTVTopShelfPublisher.shared.invalidate()
-                            topShelfMode = mode
-                        })) {
-                            Text("Latest Media").tag(JellyfinTVTopShelfMode.latestMedia)
-                            Text("App Banner").tag(JellyfinTVTopShelfMode.appBanner)
-                        }
-                        .accessibilityIdentifier("settings.tv.top-shelf")
-                    }
-                }
+                if !demo { topShelfSettings }
                 #endif
                 downloadsSettings
                 playbackSettings
@@ -412,6 +400,14 @@ struct MoonfinSettingsView: View {
         case .mediaBarSources: return AnyView(mediaBarSourcesSettings)
         case .detailStyle: return AnyView(detailStyleSettings)
         case .screensaver: return AnyView(screensaverSettings)
+        case .topShelf:
+            #if os(tvOS)
+            return AnyView(focusedSettings("Apple TV Home Screen", anchor: nil) {
+                Section("Top Shelf") { topShelfPicker.pickerStyle(.inline).labelsHidden() }
+            })
+            #else
+            return AnyView(EmptyView())
+            #endif
         case .downloads: return AnyView(downloadPreferences)
         case .skipSegments: return AnyView(skipSegmentSettings)
         case .subtitles: return AnyView(CaptionSettingsView())
@@ -649,6 +645,24 @@ struct MoonfinSettingsView: View {
             }
         }
     }
+
+    #if os(tvOS)
+    private var topShelfSettings: some View {
+        Section("Apple TV Home Screen") { topShelfPicker }
+    }
+
+    private var topShelfPicker: some View {
+        Picker("Top Shelf", selection: Binding(get: { topShelfMode }, set: { mode in
+            guard mode != topShelfMode else { return }
+            JellyfinTVTopShelfPublisher.shared.invalidate()
+            topShelfMode = mode
+        })) {
+            Text("Latest Media").tag(JellyfinTVTopShelfMode.latestMedia)
+            Text("App Banner").tag(JellyfinTVTopShelfMode.appBanner)
+        }
+        .accessibilityIdentifier("settings.tv.top-shelf")
+    }
+    #endif
 
     @ViewBuilder private var downloadsSettings: some View {
         #if os(iOS)

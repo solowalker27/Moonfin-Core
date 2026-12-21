@@ -1087,6 +1087,142 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(ordinary.details, refused.details)
     }
 
+    // The pinned Flutter Settings panel pops one destination and returns focus to its opener.
+    func testAppleTVSettingsRemoteRestoresFocusThroughMediaBarLeafAndPersistsSelection() throws {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_JELLYFIN_TV_TIMELINE_URL"],
+              let address = URL(string: value), address.host == "127.0.0.1", address.port != nil else {
+            throw XCTSkip("Run with the isolated signed Apple TV Jellyfin Settings fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let account = "jellyfin|\(address.appending(path: "scope").absoluteString)|fixture"
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", account, "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            let focusHost = control.otherElements.firstMatch
+            return control.hasFocus || (focusHost.exists && focusHost.hasFocus)
+                || app.cells.containing(.button, identifier: control.identifier).allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+        func move(_ direction: XCUIRemote.Button, to control: XCUIElement, attempts: Int) {
+            for _ in 0..<attempts where !focused(control) { remote.press(direction) }
+            XCTAssertTrue(focused(control), app.debugDescription)
+        }
+
+        XCTAssertTrue(element("catalog.featured", in: app).waitForExistence(timeout: timeout))
+        let home = element("Home", in: app)
+        let settings = element("Settings", in: app)
+        move(.up, to: home, attempts: 5)
+        move(.right, to: settings, attempts: 6)
+        let mediaBar = element("settings.mediaBar", in: app)
+        if !app.navigationBars["Settings"].exists { remote.press(.select) }
+        move(.down, to: mediaBar, attempts: 22)
+        remote.press(.select)
+
+        let moonfin = element("settings.mediaBar.mode.moonfin", in: app)
+        let gallery = element("settings.mediaBar.mode.gallery", in: app)
+        XCTAssertTrue(moonfin.waitForExistence(timeout: timeout), app.debugDescription)
+        let originalMode = moonfin.isSelected ? moonfin : gallery
+        let changedMode = moonfin.isSelected ? gallery : moonfin
+        XCTAssertTrue(originalMode.isSelected, app.debugDescription)
+        move(.down, to: changedMode, attempts: 6)
+        // Directional focus alone leaves the original value selected.
+        XCTAssertFalse(changedMode.isSelected)
+        remote.press(.select)
+        XCTAssertTrue(changedMode.isSelected)
+
+        let sources = element("settings.mediaBar.sources", in: app)
+        move(.down, to: sources, attempts: 10)
+        remote.press(.select)
+        let source = element("settings.mediaBar.source", in: app)
+        XCTAssertTrue(source.waitForExistence(timeout: timeout), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(source.waitForNonExistence(timeout: timeout), app.debugDescription)
+        let returnedToSources = focused(sources)
+        remote.press(.menu)
+        XCTAssertTrue(moonfin.waitForNonExistence(timeout: timeout), app.debugDescription)
+        let returnedToMediaBar = focused(mediaBar)
+
+        XCTAssertTrue(mediaBar.exists, app.debugDescription)
+        if !returnedToMediaBar { move(.down, to: mediaBar, attempts: 22) }
+        remote.press(.select)
+        XCTAssertTrue(changedMode.waitForExistence(timeout: timeout))
+        XCTAssertTrue(changedMode.isSelected, app.debugDescription)
+        XCTAssertTrue(returnedToSources, "Back from the Sources leaf should focus its original row.")
+        XCTAssertTrue(returnedToMediaBar, "Back from the Media Bar category should focus its original Settings row.")
+    }
+
+    // The Flutter TV Settings index exposes Top Shelf and opens its Settings destination.
+    func testAppleTVRemoteCanFindAndChangeTopShelfFromSettingsSearch() throws {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_JELLYFIN_TV_TIMELINE_URL"],
+              let address = URL(string: value), address.host == "127.0.0.1", address.port != nil else {
+            throw XCTSkip("Run with the isolated signed Apple TV Jellyfin Settings fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let account = "jellyfin|\(address.appending(path: "scope").absoluteString)|fixture"
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", account, "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            return control.hasFocus || app.cells.containing(.button, identifier: control.identifier)
+                .allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+
+        XCTAssertTrue(element("catalog.featured", in: app).waitForExistence(timeout: timeout))
+        let home = element("Home", in: app)
+        for _ in 0..<5 where !home.hasFocus { remote.press(.up) }
+        XCTAssertTrue(home.hasFocus, app.debugDescription)
+        let settings = element("Settings", in: app)
+        for _ in 0..<6 where !settings.hasFocus { remote.press(.right) }
+        XCTAssertTrue(settings.hasFocus, app.debugDescription)
+        if !app.navigationBars["Settings"].exists { remote.press(.select) }
+
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: timeout), app.debugDescription)
+        remote.press(.down)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: timeout), app.debugDescription)
+        search.typeText("Top Shelf")
+        XCTAssertEqual(search.value as? String, "Top Shelf")
+        let result = element("settings.search.result.top-shelf", in: app)
+        XCTAssertTrue(result.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<6 where !focused(result) { remote.press(.down) }
+        XCTAssertTrue(focused(result), app.debugDescription)
+        remote.press(.select)
+
+        let banner = app.cells["App Banner"].firstMatch
+        let latest = app.cells["Latest Media"].firstMatch
+        XCTAssertTrue(latest.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(banner.exists, app.debugDescription)
+        let latestFirst = app.buttons["Latest Media"].firstMatch.isSelected
+        let selected = app.buttons[latestFirst ? "Latest Media" : "App Banner"].firstMatch
+        let other = latestFirst ? banner : latest
+        let changed = app.buttons[latestFirst ? "App Banner" : "Latest Media"].firstMatch
+        let direction: XCUIRemote.Button = latestFirst ? .down : .up
+        XCTAssertTrue(selected.isSelected, app.debugDescription)
+        for _ in 0..<3 where !other.hasFocus { remote.press(direction) }
+        XCTAssertTrue(other.hasFocus, app.debugDescription)
+        XCTAssertTrue(selected.isSelected)
+        remote.press(.select)
+        XCTAssertTrue(changed.isSelected, app.debugDescription)
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "Jellyfin Top Shelf setting changed from \(selected.label) to \(changed.label)"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        remote.press(.menu)
+        XCTAssertTrue(latest.waitForNonExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(search.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertFalse(result.exists)
+    }
+
     func testAppleTVRemoteCanJumpToFirstLibraryTitle() {
         let app = launchDemo()
         let remote = XCUIRemote.shared

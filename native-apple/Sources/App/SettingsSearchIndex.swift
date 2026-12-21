@@ -4,7 +4,7 @@ enum SettingsSearchIndex {
     enum Route: String {
         case account, profilePIN, quickConnect, serverPassword, serverMessages, certificate, remoteControl, moonbaseAddress
         case administration, family, calendar
-        case appearance, personalRating, appTheme, themeStore, homeRows, mediaBar, mediaBarSources, detailStyle, screensaver
+        case appearance, personalRating, appTheme, themeStore, homeRows, mediaBar, mediaBarSources, detailStyle, screensaver, topShelf
         case downloads, playback, videoTimeline, musicPlaybackTime, cinemaMode, skipSegments, subtitles, edl, nextUpTimeout, nextAirDate, watchParties, syncPlay, about
 
         var symbol: String {
@@ -21,6 +21,7 @@ enum SettingsSearchIndex {
             case .appearance, .personalRating, .appTheme, .themeStore, .detailStyle: "paintpalette"
             case .homeRows, .mediaBar, .mediaBarSources: "rectangle.grid.1x2"
             case .screensaver: "rectangle.on.rectangle"
+            case .topShelf: "tv"
             case .downloads: "arrow.down.circle"
             case .subtitles: "captions.bubble"
             case .skipSegments, .edl: "forward.end"
@@ -60,6 +61,7 @@ enum SettingsSearchIndex {
             case .family: return demo || kind != nil
             case .calendar: return kind != nil && verified.contains(.calendar)
             case .screensaver: return verified.contains(.screensaver)
+            case .topShelf: return platform == .tv && kind == .jellyfin && !demo
             case .downloads: return platform == .mobile
             case .videoTimeline, .musicPlaybackTime: return platform == .mobile && (demo || kind != nil)
             case .cinemaMode: return demo || CinemaModePlan.supports(kind)
@@ -132,6 +134,7 @@ enum SettingsSearchIndex {
         .init("home-rows", "Home Rows", .homeRows, ["Appearance"], keywords: "cover flow carousel classic modern shelves layout"),
         .init("media-bar", "Media Bar", .mediaBar, ["Appearance"], keywords: "home featured banner hero auto advance trailer preview ratings"),
         .init("media-bar-sources", "Media Bar Sources", .mediaBarSources, ["Appearance", "Media Bar"], keywords: "home featured libraries lists"),
+        .init("top-shelf", "Top Shelf", .topShelf, ["Apple TV Home Screen"], keywords: "latest media app banner launcher"),
         .init("detail-style", "Detail Style", .detailStyle, ["Appearance"], keywords: "title layout quick look"),
         .init("personal-rating", "Personal Rating Style", .personalRating, ["Appearance"], keywords: "stars thumbs", anchor: "personal-rating"),
         .init("screensaver", "Screensaver", .screensaver, ["Appearance"], keywords: "idle background reduce motion stationary accessibility"),
