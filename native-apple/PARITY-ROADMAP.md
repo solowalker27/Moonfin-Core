@@ -13,9 +13,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin recording Favorites | Tests underway | Verify signed Favorite and Unfavorite on the exact recording and current profile. Run the affected tvOS build and navigation check before broader tablet work. |
-| Jellyfin iPhone playback presentation | Next implementation slot | Translate the paused-description and reveal tests. Verify on the real Jellyfin playback path with an unchanged source clock, EDL and Close. |
-| Jellyfin Apple TV playback and navigation | Next verification slot | Audit the native queue and Siri Remote focus, prove the next missing Next Up or Still Watching behavior with stock Jellyfin and signed tvOS. |
-| Plex manual Subtitle Off into a split episode | Finishing signed verification and cleanup | Keep the already-proven exact source and session behavior, close the adjacent tests and retire the dedicated resources. New Plex work follows the Jellyfin milestones. |
+| Jellyfin iPhone playback presentation | Translating playback and Settings tests | Translate the paused-description and reveal tests. Verify on the real Jellyfin playback path with an unchanged source clock, EDL and Close. |
+| Jellyfin Apple TV playback and navigation | Starting signed focus and queue coverage | Audit the native queue and Siri Remote focus, prove the next missing Next Up or Still Watching behavior with stock Jellyfin and signed tvOS. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -24,6 +23,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 - Saved Recording Details backdrop, `9727eb0b9`. Signed Jellyfin and Emby iPhone tests and 16 hosted checks passed in the recovery run. Published with the original signed iPad and tvOS evidence. The dedicated recovery simulator, fixtures and build were retired.
 - Emby preferred subtitle download languages, `eb42adac2`. Stock library roundtrips, 202 signed hosted tests and three signed iPhone UI checks passed. The dedicated simulator, fixtures and build were retired before the new priority order.
+
+- Plex manual Subtitle Off into a split episode, `f2db09249`. Finished the previously active slice with three signed iPhone cases and 58 hosted passes. The dedicated simulator, stock fixtures and build were retired.
 
 ## Jellyfin iPhone and shared implementation
 
