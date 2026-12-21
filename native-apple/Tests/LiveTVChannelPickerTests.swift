@@ -62,6 +62,33 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVRecentJellyfinServers() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_RECENT_SERVER_FIXTURE"],
+              let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Seed only the disposable Jellyfin server recall fixture.")
+        }
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let east = ServerSession(baseURL: baseURL.appending(path: "east"), serverName: "East Jellyfin Fixture",
+                                 kind: .jellyfin, userID: String(repeating: "a", count: 32), userName: "East Saved Viewer",
+                                 token: "fixture-east-saved-token", deviceID: "fixture-server-recall")
+        let west = ServerSession(baseURL: baseURL.appending(path: "west"), serverName: "West Jellyfin Fixture",
+                                 kind: .jellyfin, userID: String(repeating: "b", count: 32), userName: "West Saved Viewer",
+                                 token: "fixture-west-saved-token", deviceID: "fixture-server-recall")
+        let duplicate = ServerSession(baseURL: west.baseURL, serverName: west.serverName, kind: .jellyfin,
+                                      userID: String(repeating: "d", count: 32), userName: "Duplicate West Viewer",
+                                      token: "fixture-west-duplicate-token", deviceID: "fixture-server-recall")
+        let emby = ServerSession(baseURL: baseURL.appending(path: "unrelated"), serverName: "Unrelated Saved Server",
+                                 kind: .emby, userID: "unused", userName: "Unrelated Saved Viewer",
+                                 token: "fixture-unrelated-token", deviceID: "fixture-server-recall")
+        for session in [west, duplicate, emby, east] { try accounts.add(session) }
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, east)
+    }
+
+    @MainActor
     func testSeedAppleTVChannelCarouselAccount() throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["MOONFIN_LIVE_TV_CAROUSEL_SEED"] == "1",

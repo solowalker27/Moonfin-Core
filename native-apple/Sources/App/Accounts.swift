@@ -696,6 +696,17 @@ struct SignInView: View {
     @State private var passwordRequest: PINRequest?
     @State private var savedSiloAccounts: [SiloSavedAccount] = []
     private var siloStore: SiloCredentialStore { accounts.siloStore }
+    #if os(tvOS)
+    private var recentJellyfinAddresses: [String] {
+        var seen = Set<URL>()
+        let addresses = accounts.saved.reversed().compactMap { account -> String? in
+            guard account.kind == .jellyfin, let url = try? ServerAddress.parse(account.baseURL.absoluteString),
+                  seen.insert(url).inserted else { return nil }
+            return url.absoluteString
+        }
+        return Array(addresses.prefix(5))
+    }
+    #endif
 
     var body: some View {
         Form {
@@ -739,6 +750,21 @@ struct SignInView: View {
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .accessibilityIdentifier("login.address")
+                #if os(tvOS)
+                if kind == .jellyfin, !recentJellyfinAddresses.isEmpty {
+                    Menu("Recent Jellyfin Servers", systemImage: "clock") {
+                        ForEach(recentJellyfinAddresses, id: \.self) { recent in
+                            Button(recent) {
+                                address = recent
+                                error = nil
+                            }
+                        }
+                    }
+                    .disabled(operation != nil)
+                    .accessibilityLabel("Recent Jellyfin Servers")
+                    .accessibilityIdentifier("login.recentJellyfinServers")
+                }
+                #endif
                 Picker("Type", selection: $kind) {
                     Text("Jellyfin").tag(ServerKind.jellyfin)
                     Text("Emby").tag(ServerKind.emby)
