@@ -28,8 +28,15 @@ final class OfflineDownloadEditionUITests: XCTestCase {
         }
         tap(app.buttons["login.signIn"], in: app)
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
-        let postponePasswordSave = app.sheets["Save Password?"].buttons["Not Now"]
-        if postponePasswordSave.waitForExistence(timeout: 3) { postponePasswordSave.tap() }
+        let passwordSave = app.sheets["Save Password?"]
+        let postponePasswordSave = passwordSave.buttons["Not Now"]
+        if postponePasswordSave.waitForExistence(timeout: 3) {
+            postponePasswordSave.tap()
+            if !passwordSave.waitForNonExistence(timeout: 2), postponePasswordSave.isHittable {
+                postponePasswordSave.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(passwordSave.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
         selectTab("Search", in: app)
         let search = app.searchFields.firstMatch
         tap(search, in: app)
@@ -54,7 +61,10 @@ final class OfflineDownloadEditionUITests: XCTestCase {
         let saved = app.buttons["downloads.item.\(item)"].firstMatch
         XCTAssertTrue(saved.waitForExistence(timeout: 30), app.debugDescription)
         tap(saved, in: app)
-        tap(app.playerCloseControl.firstMatch, in: app)
+        XCTAssertTrue(app.buttons["playback.information.open"].waitForExistence(timeout: 10), app.debugDescription)
+        let close = app.revealPlayerCloseControl()
+        if !close.waitForExistence(timeout: 2) { _ = app.revealPlayerCloseControl() }
+        tap(close, in: app)
     }
 
     @MainActor

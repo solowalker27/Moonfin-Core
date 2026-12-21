@@ -30,12 +30,15 @@ struct OfflineSubtitleSource {
     let id: String
     let tracks: [PlaybackSubtitleTrack]
 
-    init?(movie: MediaItem, sourceID: String?) {
+    init?(movie: MediaItem, sourceID: String?, includeExtractableEmbeddedText: Bool = false) {
         let sources = movie.mediaSources ?? []
         let selected = sourceID.map { id in sources.first { $0.id == id } } ?? sources.first
         guard let source = selected else { return nil }
         self.id = source.id
-        self.tracks = source.subtitleStreams?.tracks ?? []
+        let streams = source.subtitleStreams
+        let hasExactSource = sourceID != nil || sources.count == 1
+        let embedded = includeExtractableEmbeddedText && hasExactSource ? streams?.extractableEmbeddedText : nil
+        tracks = (streams?.tracks ?? []) + (embedded ?? [])
     }
 }
 
@@ -43,8 +46,9 @@ struct OfflineSubtitleClient {
     let server: MediaServer
 
     func captions(for download: DownloadedMedia, excluding stored: Set<Int>) async throws -> [OfflineSubtitleDownload] {
-        guard let id = download.itemID,
-              let source = OfflineSubtitleSource(movie: try await server.item(id), sourceID: download.mediaSourceID) else { return [] }
+        guard download.accountID == server.session.accountID, let id = download.itemID,
+              let source = OfflineSubtitleSource(movie: try await server.item(id), sourceID: download.mediaSourceID,
+                                                 includeExtractableEmbeddedText: server.session.kind == .jellyfin) else { return [] }
         let client = PlaybackSubtitleClient(baseURL: server.session.baseURL, authorization: server.session.authorization,
                                             itemID: id, mediaSourceID: source.id)
         var files: [OfflineSubtitleDownload] = []

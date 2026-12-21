@@ -43,6 +43,60 @@ final class OfflineSubtitleTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: previouslyStored.path))
     }
 
+    func testJellyfinRepairAddsOnlyKnownExtractableEmbeddedTextFromTheSavedEdition() throws {
+        let response = Data(#"""
+        {"Id":"movie","Name":"Film","Type":"Movie","MediaSources":[
+          {"Id":"primary","MediaStreams":[
+            {"Type":"Subtitle","IsExternal":false,"SupportsExternalStream":true,"Index":1,"Codec":"subrip"}]},
+          {"Id":"alternate","MediaStreams":[
+            {"Type":"Subtitle","IsExternal":true,"Index":2,"Codec":"webvtt"},
+            {"Type":"Subtitle","IsExternal":false,"Index":3,"Codec":"subrip"},
+            {"Type":"Subtitle","IsExternal":false,"SupportsExternalStream":true,"Index":4,"Codec":"mov_text"},
+            {"Type":"Subtitle","IsExternal":false,"SupportsExternalStream":true,"IsTextSubtitleStream":true,"Index":5,"Codec":"pgssub"}]}
+        ]}
+        """#.utf8)
+        let movie = try JSONDecoder().decode(MediaItem.self, from: response)
+        XCTAssertEqual(movie.mediaSources?.last?.subtitleStreams?.tracks.map(\.id), [2])
+        XCTAssertEqual(OfflineSubtitleSource(movie: movie, sourceID: "alternate")?.tracks.map(\.id), [2])
+        XCTAssertEqual(OfflineSubtitleSource(movie: movie, sourceID: "alternate",
+                                               includeExtractableEmbeddedText: true)?.tracks.map(\.id), [2, 4])
+        XCTAssertEqual(OfflineSubtitleSource(movie: movie, sourceID: nil,
+                                               includeExtractableEmbeddedText: true)?.tracks.map(\.id), [])
+        XCTAssertNil(OfflineSubtitleSource(movie: movie, sourceID: "removed", includeExtractableEmbeddedText: true))
+    }
+
+    func testFailedRepairCanRetryWithoutRewritingAPreservedSidecar() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let kept = OfflineSubtitleRecord(id: 2, title: "Existing text")
+        var movie = DownloadedMedia(id: "viewer|movie", title: "Film", fileName: "movie.mp4", accountID: "viewer",
+                                    itemID: "movie", mediaType: "Movie")
+        movie.mediaSourceID = "exact"
+        movie.offlineCaptions = [kept]
+        let keptFile = try XCTUnwrap(kept.file(in: folder, beside: movie))
+        try captions.write(to: keptFile)
+        try Data([1]).write(to: folder.appendingPathComponent(movie.fileName))
+        try JSONEncoder().encode([movie]).write(to: folder.appendingPathComponent("index.json"))
+        let library = DownloadLibrary(folder: folder)
+        await library.restoreOfflineSubtitles(accountID: "another viewer") { _, _ in
+            XCTFail("The other viewer must not check this file.")
+            return []
+        }
+        await library.restoreOfflineSubtitles(accountID: "viewer") { _, stored in
+            XCTAssertEqual(stored, [2])
+            throw URLError(.networkConnectionLost)
+        }
+        await library.restoreOfflineSubtitles(accountID: "viewer") { item, stored in
+            XCTAssertEqual(item.mediaSourceID, "exact")
+            XCTAssertEqual(stored, [2])
+            return [OfflineSubtitleDownload(id: 4, title: "Recovered text", data: self.captions)]
+        }
+        let repaired = try XCTUnwrap(library.items(for: "viewer").first)
+        XCTAssertEqual(library.offlineSubtitles(for: repaired).map(\.id), [2, 4])
+        XCTAssertEqual(try Data(contentsOf: keptFile), captions)
+    }
+
     func testSelectedMediaVersionSuppliesOnlyItsTextSidecars() throws {
         let response = Data(#"""
         {"Id":"movie","Name":"Film","Type":"Movie","MediaSources":[

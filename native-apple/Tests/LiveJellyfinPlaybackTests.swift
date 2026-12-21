@@ -394,6 +394,97 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
         await playback.seekFromNavigation(to: 10)
         XCTAssertNil(playback.subtitleText)
     }
+
+    // test/offline/download_subtitle_repair_test.dart and the embedded text extraction rules in download_service.dart.
+    @MainActor
+    func testStockJellyfinRepairsEmbeddedTextForTheDownloadedAlternate() async throws {
+        continueAfterFailure = false
+        let environment = ProcessInfo.processInfo.environment
+        guard let title = environment["MOONFIN_REPAIR_CAPTION_TITLE"] else {
+            throw XCTSkip("Run with the stock alternate edition fixture’s --repair-text option.")
+        }
+        let (server, media) = try await fixture(named: title)
+        let session = server.session
+        let savedSource = try XCTUnwrap(environment["MOONFIN_REPAIR_CAPTION_SOURCE"])
+        let existingID = try XCTUnwrap(environment["MOONFIN_REPAIR_CAPTION_EXTERNAL"].flatMap(Int.init))
+        let missingID = try XCTUnwrap(environment["MOONFIN_REPAIR_CAPTION_EMBEDDED"].flatMap(Int.init))
+        XCTAssertEqual(media.id, environment["MOONFIN_REPAIR_CAPTION_ITEM"])
+        XCTAssertNotEqual(media.id, savedSource)
+        XCTAssertNotEqual(existingID, missingID)
+        XCTAssertTrue(media.mediaSources?.contains { $0.id == savedSource } == true)
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let downloader = DownloadLibrary(folder: folder)
+        let request = try server.downloadRequest(for: media.id, mediaSourceID: savedSource, quality: .mobile360p)
+        downloader.download(itemID: media.id, title: title, accountID: session.accountID, request: request,
+                            runtimeTicks: media.runtimeTicks, mediaType: media.type,
+                            mediaSourceID: savedSource, quality: .mobile360p)
+        let deadline = ContinuousClock.now + .seconds(45)
+        while ContinuousClock.now < deadline, !downloader.transfers.isEmpty, downloader.error == nil {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let initial = try XCTUnwrap(downloader.items(for: session.accountID).first, downloader.error ?? "The alternate download did not finish.")
+        XCTAssertEqual(initial.itemID, media.id)
+        XCTAssertEqual(initial.mediaSourceID, savedSource)
+        XCTAssertEqual(initial.quality, .mobile360p)
+        let asset = AVURLAsset(url: downloader.file(for: initial))
+        let textGroup = try await asset.loadMediaSelectionGroup(for: .legible)
+        XCTAssertTrue(textGroup?.options.isEmpty ?? true, "The converted file does not carry an embedded caption.")
+        let video = try await asset.loadTracks(withMediaType: .video)
+        let firstVideo = try XCTUnwrap(video.first)
+        let dimensions = try await firstVideo.load(.naturalSize)
+        XCTAssertEqual(dimensions.width, 320, "Stock conversion plays the selected alternate's picture.")
+
+        let stock = PlaybackSubtitleClient(baseURL: session.baseURL, authorization: session.authorization,
+                                           itemID: media.id, mediaSourceID: savedSource)
+        let existingData = try await stock.loadData(trackID: existingID)
+        XCTAssertEqual(try PlaybackSubtitleCues.readable(existingData).text(at: 3), "Z Alternate caption")
+        await downloader.restoreOfflineSubtitles(accountID: session.accountID) { _, stored in
+            XCTAssertTrue(stored.isEmpty)
+            return [OfflineSubtitleDownload(id: existingID, title: "Kept alternate external text", data: existingData)]
+        }
+        let library = DownloadLibrary(folder: folder)
+        let beforeRepair = try XCTUnwrap(library.items(for: session.accountID).first)
+        XCTAssertEqual(library.offlineSubtitles(for: beforeRepair).map(\.id), [existingID])
+        XCTAssertTrue(library.items(for: "another profile").isEmpty)
+        await library.restoreOfflineSubtitles(session: session)
+        let afterRepair = try XCTUnwrap(library.items(for: session.accountID).first)
+        let tracks = library.offlineSubtitles(for: afterRepair)
+        XCTAssertEqual(Set(tracks.map(\.id)), [existingID, missingID],
+                       "The completed alternate must restore its missing server-extractable embedded text.")
+        let existingURL = try XCTUnwrap(tracks.first { $0.id == existingID }?.localFile)
+        let repairedURL = try XCTUnwrap(tracks.first { $0.id == missingID }?.localFile)
+        XCTAssertEqual(try Data(contentsOf: existingURL), existingData)
+        XCTAssertEqual(tracks.first { $0.id == existingID }?.title, "Kept alternate external text")
+
+        var local = PlaybackRequest(title: title, itemID: media.id, serverURL: nil, userID: "",
+                                    authorization: "", accessToken: "", usesJellyfinEDL: false,
+                                    runtimeTicks: media.runtimeTicks, localURL: library.file(for: afterRepair))
+        local.offlineSubtitles = tracks
+        let playback = NativePlayerSession(request: local, startsPaused: true)
+        defer { playback.stop() }
+        await playback.start()
+        playback.selectExternalSubtitle(missingID)
+        await playback.seekFromNavigation(to: 3)
+        try await waitForPlayback(playback) {
+            (2.95..<3.1).contains($0) && playback.subtitleText == "Exact alternate embedded text"
+        }
+        playback.player.play()
+        try await waitForPlayback(playback) {
+            (3.2..<6).contains($0) && playback.player.rate > 0 && playback.subtitleText == "Exact alternate embedded text"
+        }
+        playback.stop()
+
+        try FileManager.default.removeItem(at: repairedURL)
+        await library.restoreOfflineSubtitles(session: session)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: repairedURL.path), "A completed repair is only checked once per run.")
+        let nextLaunch = DownloadLibrary(folder: folder)
+        await nextLaunch.restoreOfflineSubtitles(session: session)
+        let restored = try XCTUnwrap(nextLaunch.items(for: session.accountID).first)
+        XCTAssertEqual(Set(nextLaunch.offlineSubtitles(for: restored).map(\.id)), [existingID, missingID])
+        XCTAssertEqual(try Data(contentsOf: existingURL), existingData)
+    }
     #endif
 
     @MainActor

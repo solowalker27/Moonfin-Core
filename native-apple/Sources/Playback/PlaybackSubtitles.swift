@@ -38,20 +38,24 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
 
     struct MediaStreams: Decodable, Hashable, Sendable {
         let tracks: [PlaybackSubtitleTrack]
+        let extractableEmbeddedText: [PlaybackSubtitleTrack]
 
         init(from decoder: Decoder) throws {
             let entries = (try? decoder.singleValueContainer().decode([Entry].self)) ?? []
             var seen = Set<Int>()
-            tracks = entries.compactMap(\.track).filter { seen.insert($0.id).inserted }
+            tracks = entries.filter(\.isExternal).compactMap(\.track).filter { seen.insert($0.id).inserted }
+            extractableEmbeddedText = entries.filter { !$0.isExternal }.compactMap(\.track)
+                .filter { seen.insert($0.id).inserted }
         }
     }
 
     private struct Entry: Decodable {
         let track: PlaybackSubtitleTrack?
+        let isExternal: Bool
 
         enum CodingKeys: String, CodingKey {
             case type = "Type", index = "Index", codec = "Codec", isExternal = "IsExternal"
-            case deliveryMethod = "DeliveryMethod", isText = "IsTextSubtitleStream"
+            case deliveryMethod = "DeliveryMethod", isText = "IsTextSubtitleStream", supportsExternal = "SupportsExternalStream"
             case title = "Title", displayTitle = "DisplayTitle", language = "Language", path = "Path", isForced = "IsForced"
             case isHearingImpaired = "IsHearingImpaired"
         }
@@ -66,14 +70,16 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
                   let type = try? fields.decode(String.self, forKey: .type), type.lowercased() == "subtitle",
                   let index = try? fields.decode(Int.self, forKey: .index), index >= 0 else {
                 track = nil
+                isExternal = false
                 return
             }
             let delivery = (try? fields.decode(String.self, forKey: .deliveryMethod))?.lowercased()
-            let isExternal = (try? fields.decode(Bool.self, forKey: .isExternal)) == true || delivery == "external"
+            isExternal = (try? fields.decode(Bool.self, forKey: .isExternal)) == true || delivery == "external"
             let codec = (try? fields.decode(String.self, forKey: .codec))?.lowercased()
-            let isText = (try? fields.decode(Bool.self, forKey: .isText)) == true
-                || codec.map(Self.textCodecs.contains) == true
-            guard isExternal, isText else {
+            let knownTextCodec = codec.map(Self.textCodecs.contains) == true
+            let isText = (try? fields.decode(Bool.self, forKey: .isText)) == true || knownTextCodec
+            let canExtractText = knownTextCodec && (try? fields.decode(Bool.self, forKey: .supportsExternal)) == true
+            guard (isExternal && isText) || (!isExternal && canExtractText) else {
                 track = nil
                 return
             }

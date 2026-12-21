@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 from runpy import run_path
 import secrets
 import subprocess
@@ -19,6 +20,8 @@ Jellyfin = run_path(ROOT / "Integration/run-live-jellyfin.py")["Jellyfin"]
 TITLE = "Moonfin Alternate Edition Fixture"
 STEM = f"{TITLE} (2025)"
 TEST = "MoonfinNativeUITests/OfflineDownloadEditionUITests"
+REPAIR_TEST = ("MoonfinNativeTests/LiveJellyfinPlaybackTests/"
+               "testStockJellyfinRepairsEmbeddedTextForTheDownloadedAlternate")
 
 
 def run(*command, environment=None, capture=False):
@@ -26,7 +29,7 @@ def run(*command, environment=None, capture=False):
     return result.stdout.strip() if capture else None
 
 
-def make_media(root):
+def make_media(root, *, repair_text=False):
     directory = root / "media" / "movies" / STEM
     directory.mkdir(parents=True)
     (directory / f"{STEM}.nfo").write_text(f"<movie><title>{TITLE}</title><year>2025</year></movie>\n")
@@ -39,6 +42,14 @@ def make_media(root):
         run("ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", f"color={color}:{dimensions}:12:d=18",
             "-f", "lavfi", "-i", f"sine=frequency={frequency}:duration=18", "-c:v", "libx264", "-preset", "ultrafast",
             "-c:a", "aac", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(movie))
+        if repair_text and label == "Z Alternate":
+            cue = root / "embedded-text.srt"
+            cue.write_text("1\n00:00:02,000 --> 00:00:12,000\nExact alternate embedded text\n")
+            remux = root / "embedded-text.mp4"
+            run("ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(movie), "-i", str(cue),
+                "-map", "0", "-map", "1:0", "-c", "copy", "-c:s", "mov_text", "-metadata:s:s:0", "language=eng",
+                "-disposition:s:0", "0", "-movflags", "+faststart", str(remux))
+            remux.replace(movie)
         movies[label] = movie
         language = "en" if label == "A Primary" else "fr"
         stem.with_suffix(f".{language}.srt").write_text(f"1\n00:00:01,000 --> 00:00:09,000\n{label} caption\n")
@@ -101,6 +112,63 @@ def selection(server, movie, sources, media):
     return alternate
 
 
+def repair_viewer(admin, movie, alternate):
+    username = "offline-caption-viewer"
+    password = secrets.token_urlsafe(18)
+    account = admin.request("/Users/New", "POST", {"Name": username, "Password": password})
+    policy = admin.request(f"/Users/{account['Id']}")["Policy"]
+    policy["EnableContentDownloading"] = True
+    admin.request(f"/Users/{account['Id']}/Policy", "POST", policy)
+    viewer = Jellyfin(admin.address)
+    signed_in = viewer.request("/Users/AuthenticateByName", "POST", {"Username": username, "Pw": password})
+    if signed_in["User"]["Policy"]["IsAdministrator"]:
+        raise RuntimeError("The offline caption fixture requires an ordinary non-admin viewer")
+    viewer.authorization += f', Token="{signed_in["AccessToken"]}"'
+    item = viewer.request(f"/Users/{account['Id']}/Items/{movie['Id']}?Fields=MediaSources")
+    source = next(source for source in item["MediaSources"] if source["Id"] == alternate["Id"])
+    text = [stream for stream in source["MediaStreams"] if stream["Type"] == "Subtitle"]
+    kept = next(stream for stream in text if stream["IsExternal"])
+    embedded = next(stream for stream in text if not stream["IsExternal"])
+    if not embedded.get("IsTextSubtitleStream") or not embedded.get("SupportsExternalStream"):
+        raise RuntimeError("Stock Jellyfin did not advertise extractable embedded text on the exact alternate")
+    expected_cues = [(kept, "Z Alternate caption"), (embedded, "Exact alternate embedded text")]
+    for stream, cue in expected_cues:
+        route = f"/Videos/{item['Id']}/{source['Id']}/Subtitles/{stream['Index']}/Stream.js"
+        response = viewer.request(route)
+        events = response if isinstance(response, dict) else json.loads(response)
+        if cue not in [event.get("Text") for event in events.get("TrackEvents", [])]:
+            raise RuntimeError("The authorized stock cue did not match the exact alternate")
+    version = viewer.request("/System/Info/Public")["Version"]
+    print(f"Stock Jellyfin {version} verified an ordinary viewer's exact alternate external and embedded text cues.",
+          flush=True)
+    return {
+        "MOONFIN_LIVE_JELLYFIN_URL": admin.address,
+        "MOONFIN_LIVE_JELLYFIN_USER": username,
+        "MOONFIN_LIVE_JELLYFIN_PASSWORD": password,
+        "MOONFIN_REPAIR_CAPTION_TITLE": item["Name"],
+        "MOONFIN_REPAIR_CAPTION_ITEM": item["Id"],
+        "MOONFIN_REPAIR_CAPTION_SOURCE": source["Id"],
+        "MOONFIN_REPAIR_CAPTION_EXTERNAL": str(kept["Index"]),
+        "MOONFIN_REPAIR_CAPTION_EMBEDDED": str(embedded["Index"]),
+    }
+
+
+def run_repair_test(device, xctestrun, result, environment):
+    config = plistlib.loads(xctestrun.read_bytes())
+    if "TestConfigurations" in config:
+        targets = [target for group in config["TestConfigurations"] for target in group["TestTargets"]]
+    else:
+        targets = [config["MoonfinNativeTests"]]
+    target = next(target for target in targets if target["BlueprintName"] == "MoonfinNativeTests")
+    target.setdefault("EnvironmentVariables", {}).update(environment)
+    # Keep __TESTROOT__ relative to the signed build products and protect disposable credentials.
+    with tempfile.NamedTemporaryFile(prefix="OfflineTextRepair-", suffix=".xctestrun", dir=xctestrun.parent) as plan:
+        plan.write(plistlib.dumps(config))
+        plan.flush()
+        run("xcodebuild", "test-without-building", "-xctestrun", plan.name, "-destination", f"id={device}",
+            "-parallel-testing-enabled", "NO", f"-only-testing:{REPAIR_TEST}", "-resultBundlePath", str(result))
+
+
 def verify(device, address, viewer, movie, alternate, expected):
     container = Path(run("xcrun", "simctl", "get_app_container", device, "org.moonfin.native", "data", capture=True))
     folder = container / "Library" / "Application Support" / "MoonfinDownloads"
@@ -124,10 +192,12 @@ def main():
     parser.add_argument("--device", required=True, help="Simulator ID with a signed test product")
     parser.add_argument("--xctestrun", required=True, type=Path)
     parser.add_argument("--result", required=True, type=Path)
+    parser.add_argument("--repair-text", action="store_true",
+                        help="Run the signed hosted alternate embedded text repair and local playback check")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="moonfin-download-edition-stock-") as work:
         root = Path(work)
-        media = make_media(root)
+        media = make_media(root, repair_text=options.repair_text)
         for name in ("config", "cache"):
             (root / name).mkdir()
         container = run("docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
@@ -139,6 +209,10 @@ def main():
             address = "http://" + run("docker", "port", container, "8096/tcp", capture=True)
             server, user, password, viewer, movie, sources = initialize(address)
             alternate = selection(server, movie, sources, media)
+            if options.repair_text:
+                environment = repair_viewer(server, movie, alternate)
+                run_repair_test(options.device, options.xctestrun.resolve(), options.result.resolve(), environment)
+                return
             environment = os.environ.copy()
             for key, value in {"URL": address, "USER": user, "PASSWORD": password, "TITLE": movie["Name"],
                                "ITEM": movie["Id"], "SELECTION": alternate["Name"]}.items():
