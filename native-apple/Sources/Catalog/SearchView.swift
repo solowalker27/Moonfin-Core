@@ -12,6 +12,12 @@ struct SearchView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var voiceSearch = NativeVoiceSearch.make()
     #endif
+    #if os(tvOS)
+    @Environment(\.catalogIsAtRoot) private var atCatalogRoot
+    @Environment(\.quickLookRouter) private var quickLookRouter
+    @FocusState private var focusedResult: NativeSearchSections.Match.ID?
+    @State private var jellyfinReturnFocus: JellyfinReturnFocus?
+    #endif
     @State private var query = ""
     @State private var responses: [NativeSearchSections.Phase: NativeSearchSections.Response] = [:]
     @State private var loadedQuery: SearchQuery?
@@ -95,6 +101,16 @@ struct SearchView: View {
         let channelSearchAllowed: Bool
     }
 
+    #if os(tvOS)
+    private struct JellyfinReturnFocus {
+        let result: NativeSearchSections.Match.ID
+        let query: SearchQuery
+        let session: ServerSession
+        let profileRevision: UUID
+        var leftResults = false
+    }
+    #endif
+
     private enum ResultCategory: Hashable {
         case all, catalog(NativeSearchSections.Category), requests, games
 
@@ -128,6 +144,9 @@ struct SearchView: View {
         }, set: { categorySelection = $0 })
         let selectedCategory = selection.wrappedValue
         let selectedGroups = groups.filter { selectedCategory == .all || selectedCategory == .catalog($0.category) }
+        #if os(tvOS)
+        let returningResult = jellyfinResultToRestore(in: selectedGroups)
+        #endif
         let suggested = requests == nil ? [] : NativeSeerrSearch.titles(supplemented?.seerr ?? [], excluding: Set(ordinary.map(\.id)))
         let gameRequest = gameQuery
         let games = gameRequest == gameResults?.query ? gameResults?.results ?? [] : []
@@ -231,7 +250,20 @@ struct SearchView: View {
         }
         .onChange(of: searchQuery) { previous, current in
             if requestsFirstScope == nil || previous.term != current.term { categorySelection = nil }
+            #if os(tvOS)
+            jellyfinReturnFocus = nil
+            #endif
         }
+        #if os(tvOS)
+        .onDisappear { jellyfinReturnFocus?.leftResults = true }
+        .task(id: returningResult) {
+            guard let returningResult else { return }
+            await Task.yield()
+            guard !Task.isCancelled, jellyfinResultToRestore(in: selectedGroups) == returningResult else { return }
+            focusedResult = returningResult
+            jellyfinReturnFocus = nil
+        }
+        #endif
         .task {
             if kidsModePolicy.allows(.libraries) { await catalog.loadLibraries() }
         }
@@ -414,9 +446,20 @@ struct SearchView: View {
                             if let foreignSession {
                                 foreignSelection = accounts.federatedTitleSelection(.init(session: foreignSession, item: item))
                             } else {
+                                #if os(tvOS)
+                                if let session = match.session, session.kind == .jellyfin,
+                                   session == accounts.active, session == catalog.server?.session,
+                                   quickLookRouter?.style.opensQuickLook(for: item.type) != true {
+                                    jellyfinReturnFocus = .init(result: match.id, query: searchQuery, session: session,
+                                                                profileRevision: accounts.activeProfileRevision)
+                                }
+                                #endif
                                 open(item)
                             }
                         }
+                        #if os(tvOS)
+                        .focused($focusedResult, equals: match.id)
+                        #endif
                         .accessibilityHint(match.session?.serverName ?? match.item.metadata)
                         if !searchQuery.sources.isEmpty, let session = match.session {
                             Text(session.serverName)
@@ -430,6 +473,16 @@ struct SearchView: View {
             }
         }
     }
+
+    #if os(tvOS)
+    private func jellyfinResultToRestore(in groups: [NativeSearchSections.Group]) -> NativeSearchSections.Match.ID? {
+        guard let focus = jellyfinReturnFocus, focus.leftResults, atCatalogRoot,
+              focus.query == searchQuery, focus.session == accounts.active, focus.session == catalog.server?.session,
+              focus.profileRevision == accounts.activeProfileRevision,
+              groups.contains(where: { $0.matches.contains(where: { $0.id == focus.result }) }) else { return nil }
+        return focus.result
+    }
+    #endif
 
     private func requestResults(_ titles: [SeerrTitle], client: SeerrClient, heading: LocalizedStringKey) -> some View {
         VStack(alignment: .leading, spacing: 12) {

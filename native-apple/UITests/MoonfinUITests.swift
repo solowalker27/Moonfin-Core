@@ -1137,6 +1137,85 @@ final class MoonfinUITests: XCTestCase {
         try await Task.sleep(for: .milliseconds(750))
     }
 
+    @MainActor
+    // The Flutter Search D-pad tests keep an exact result focused when its group refreshes.
+    func testAppleTVCatalogSearchBackRetainsTheExactJellyfinResult() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_CATALOG_SEARCH_FIXTURE"],
+              let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run on the dedicated Apple TV simulator with the Jellyfin catalog Search fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Search: Decodable {
+                let term: String
+                let viewer: String
+            }
+
+            let searches: [Search]
+            let details: [String]
+            let invalid: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/title-link-state"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let term = "arrival"
+        let selectedTitle = "Fixture Warm Arrival"
+        app.launch()
+        let home = element("Home", in: app)
+        let searchTab = app.tabBars.buttons["Search"].firstMatch
+        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<5 where !home.hasFocus && !searchTab.hasFocus { remote.press(.up) }
+        for _ in 0..<5 where !searchTab.hasFocus { remote.press(.right) }
+        XCTAssertTrue(searchTab.hasFocus, app.debugDescription)
+        let field = app.searchFields.firstMatch
+        if !field.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.down)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        field.typeText(term)
+        XCTAssertEqual(field.value as? String, term)
+
+        let first = app.buttons["Fixture Cold Arrival"].firstMatch
+        let selected = app.buttons[selectedTitle].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(selected.exists, app.debugDescription)
+        for _ in 0..<8 where !first.hasFocus && !selected.hasFocus { remote.press(.down) }
+        if !selected.hasFocus { remote.press(.right) }
+        XCTAssertTrue(selected.hasFocus, app.debugDescription)
+        remote.press(.select)
+
+        let detail = app.staticTexts[selectedTitle + " verified synopsis"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Fixture Cold Arrival verified synopsis"].exists)
+        remote.press(.menu)
+        XCTAssertTrue(detail.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(selected.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(field.value as? String, term)
+        XCTAssertTrue(first.exists, app.debugDescription)
+
+        let activity = try await receipt()
+        XCTAssertTrue(activity.searches.contains { $0.term == term && $0.viewer == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" })
+        XCTAssertEqual(Set(activity.details), ["22222222222222222222222222222222"])
+        XCTAssertTrue(activity.invalid.isEmpty, "\(activity.invalid)")
+
+        remote.press(.left)
+        XCTAssertTrue(first.hasFocus, app.debugDescription)
+        remote.press(.select)
+        let firstDetail = app.staticTexts["Fixture Cold Arrival verified synopsis"]
+        XCTAssertTrue(firstDetail.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(firstDetail.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(first.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(field.value as? String, term)
+        let repeated = try await receipt()
+        XCTAssertEqual(Set(repeated.details.dropFirst(activity.details.count)), ["11111111111111111111111111111111"])
+        XCTAssertTrue(repeated.invalid.isEmpty, "\(repeated.invalid)")
+    }
+
     func testAppleTVTitleLinksOpenExactDetailsColdAndWarmForTheSelectedViewer() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_TITLE_LINK_FIXTURE"],
               let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {
