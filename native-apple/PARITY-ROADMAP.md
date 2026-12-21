@@ -12,9 +12,9 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV chapterless Next File | Translating pinned manual advancement without chapters | Verify an authorized successor, accepted old Stop and unchanged Finish behavior with no successor. |
-| Jellyfin iPhone Discover requests | Auditing pinned ordinary request actions | Verify an exact authorized viewer action and preserve See All filter and Back behavior. |
-| Jellyfin Apple TV Box Set Shuffle | Translating the pinned Shuffle membership boundary | Verify authorized top-level or recursive fallback membership, one real start and Back. |
+| Jellyfin Apple TV Audiobook Controls | Auditing the existing controls and pinned ordinary actions | Verify actual remote access and one speed or saved-place workflow. |
+| Jellyfin iPhone request status and seasons | Auditing pinned captions and series matching | Verify one exact signed ordinary viewer workflow with the existing request and Back rules. |
+| Jellyfin Apple TV focused Collection member Play | Translating the pinned selected-movie and video action | Verify exact member, recursive queue start, preserved Select and Back focus. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -171,6 +171,12 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV Box Set Play and Resume, `85c453fa1`. Fourteen signed checks verified exact start or Resume, authorized nested queue, action focus on Back, chronology, Playlist and combined audiobook behavior. Dedicated resources were retired.
 
 - Jellyfin Apple TV chapterless Finish Audiobook, `8e029c262`. Nine signed cases verified exact 75-second finish, one Stop, Play Again and Back, ordinary music and accepted/refused successor regressions. Dedicated resources were retired.
+
+- Jellyfin Apple TV Box Set Shuffle, `538873301`. Fifteen signed checks verified different pinned top-level and recursive memberships, actual first media, accepted Stop, restored focus and ordinary Play/Resume and Playlist Shuffle. Dedicated resources were retired.
+
+- Jellyfin Apple TV chapterless Next File, `34843b4b9`. Nine signed stock checks verified pending lookup, exact authorized successor after accepted Stop, original file on refusal and preserved Finish, chaptered and regular Music routes. Dedicated resources were retired.
+
+- Jellyfin iPhone owned Discover request cancellation, `f8f32c61e`. Signed exact owner/quality/seasons, stale approval, Keep, readback and Back passed. Four signed UI and nineteen hosted cases plus signed Apple TV compile passed. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
