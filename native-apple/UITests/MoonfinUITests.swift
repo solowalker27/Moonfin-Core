@@ -1290,6 +1290,81 @@ final class MoonfinUITests: XCTestCase {
     }
 
     @MainActor
+    func testAppleTVCatalogSearchRecallsAndClearsNativeRecentSuggestionsForTheActiveViewer() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_RECENT_SEARCH_FIXTURE"],
+              let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Jellyfin keyboard history fixture.")
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let recent = "arrival"
+        let otherRecent = "other viewer history"
+        let historyHeading = app.staticTexts["Recent Searches"].firstMatch
+        let clear = app.buttons["Clear Recent Searches"].firstMatch
+        let clearRow = app.cells["Clear Recent Searches"].firstMatch
+
+        struct Receipt: Decodable {
+            struct Search: Decodable {
+                let term: String
+                let viewer: String
+            }
+
+            let searches: [Search]
+            let invalid: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/title-link-state"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func keyboardChoices(_ term: String) -> [XCUIElement] {
+            let bodyStart = historyHeading.exists ? historyHeading.frame.minY : app.frame.maxY
+            return app.buttons.matching(NSPredicate(format: "label ==[c] %@", term))
+                .allElementsBoundByIndex.filter { !$0.frame.isEmpty && $0.frame.midY < bodyStart }
+        }
+
+        _ = searchAppleTVCatalog("", in: app, remote: remote)
+        XCTAssertTrue(historyHeading.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons[recent].exists, app.debugDescription)
+        XCTAssertFalse(keyboardChoices(recent).isEmpty, app.debugDescription)
+        XCTAssertTrue(keyboardChoices(otherRecent).isEmpty, app.debugDescription)
+        for _ in 0..<7 where !keyboardChoices(recent).contains(where: \.hasFocus) { remote.press(.down) }
+        XCTAssertTrue(keyboardChoices(recent).contains(where: \.hasFocus), app.debugDescription)
+        remote.press(.select)
+        let movie = app.buttons["catalog.item.22222222222222222222222222222222"].firstMatch
+        XCTAssertTrue(movie.waitForExistence(timeout: 10), app.debugDescription)
+        let recalled = try await receipt()
+        XCTAssertTrue(recalled.searches.contains { $0.term == recent && $0.viewer == String(repeating: "a", count: 32) })
+
+        app.terminate()
+        _ = searchAppleTVCatalog("arr", in: app, remote: remote)
+        XCTAssertTrue(app.descendants(matching: .any)["catalog.search.empty"].firstMatch.waitForExistence(timeout: 8),
+                      app.debugDescription)
+        XCTAssertTrue(keyboardChoices(recent).isEmpty, app.debugDescription)
+
+        app.terminate()
+        _ = searchAppleTVCatalog("", in: app, remote: remote)
+        XCTAssertTrue(clear.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<8 where !clear.hasFocus && !(clearRow.exists && clearRow.hasFocus) { remote.press(.down) }
+        XCTAssertTrue(clear.hasFocus || (clearRow.exists && clearRow.hasFocus), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(app.staticTexts["Search Your Libraries"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(keyboardChoices(recent).isEmpty, app.debugDescription)
+
+        app.terminate()
+        app.launchArguments = ["-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", "jellyfin|\(baseURL.absoluteString)|" + String(repeating: "b", count: 32)]
+        _ = searchAppleTVCatalog("", in: app, remote: remote)
+        XCTAssertTrue(historyHeading.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(keyboardChoices(otherRecent).isEmpty, app.debugDescription)
+        XCTAssertTrue(keyboardChoices(recent).isEmpty, app.debugDescription)
+        let final = try await receipt()
+        XCTAssertTrue(final.invalid.isEmpty, "\(final.invalid)")
+    }
+
+    @MainActor
     private func searchAppleTVCatalog(_ term: String, in app: XCUIApplication, remote: XCUIRemote) -> XCUIElement {
         app.launch()
         let home = element("Home", in: app)
@@ -1303,8 +1378,10 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
         remote.press(.down)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
-        field.typeText(term)
-        XCTAssertEqual(field.value as? String, term)
+        if !term.isEmpty {
+            field.typeText(term)
+            XCTAssertEqual(field.value as? String, term)
+        }
         return field
     }
 

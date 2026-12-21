@@ -215,6 +215,14 @@ struct SearchView: View {
         .navigationTitle("Search")
         #if os(tvOS)
         .searchable(text: $query, prompt: "Movies, shows, artists")
+        .searchSuggestions {
+            if term.isEmpty, let session = catalog.server?.session,
+               session.kind == .jellyfin, accounts.active == session {
+                ForEach(history.prefix(5), id: \.self) { previous in
+                    Text(previous).searchCompletion(previous)
+                }
+            }
+        }
         #else
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Movies, shows, artists")
         #endif

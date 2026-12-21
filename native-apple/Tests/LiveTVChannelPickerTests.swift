@@ -53,6 +53,12 @@ final class LiveTVChannelPickerTests: XCTestCase {
         try accounts.add(viewer)
         accounts.setStartupBehavior(.useThisProfile)
         XCTAssertEqual(accounts.active, viewer)
+        if ProcessInfo.processInfo.environment["MOONFIN_TV_RECENT_SEARCH_FIXTURE"] == address {
+            var history = NativeSearchHistory()
+            history.add("arrival", accountID: viewer.accountID)
+            history.add("other viewer history", accountID: other.accountID)
+            defaults.set(history.data, forKey: NativeSearchHistory.storageKey)
+        }
     }
 
     @MainActor

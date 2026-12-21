@@ -15,6 +15,7 @@ VIEWER = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 OTHER = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 SERVER = "cccccccccccccccccccccccccccccccc"
 TOKEN = "synthetic-tvos-title-viewer-token"
+OTHER_TOKEN = "synthetic-tvos-other-viewer-token"
 LIBRARY = "10101010101010101010101010101010"
 COLD = "11111111111111111111111111111111"
 WARM = "22222222222222222222222222222222"
@@ -81,13 +82,17 @@ class Fixture(BaseHTTPRequestHandler):
         if path == "/Moonfin/Pin":
             return self.data({"enabled": False})
         authorization = self.headers.get("Authorization", "")
-        if f'Token="{TOKEN}"' not in authorization or not authorization.startswith("MediaBrowser "):
+        viewer_scope = VIEWER
+        if getattr(self.server, "recent_search", False) and f'Token="{OTHER_TOKEN}"' in authorization:
+            viewer_scope = OTHER
+        expected_token = TOKEN if viewer_scope == VIEWER else OTHER_TOKEN
+        if f'Token="{expected_token}"' not in authorization or not authorization.startswith("MediaBrowser "):
             self.track("invalid", path)
             return self.data({}, 401)
         exact = re.fullmatch(r"/Users/([^/]+)/Items/([a-f0-9]{32})", path)
         if exact:
             viewer, identifier = exact.groups()
-            if viewer != VIEWER:
+            if viewer != viewer_scope:
                 self.track("invalid", path)
                 return self.data({}, 403)
             self.track("details", identifier)
@@ -98,7 +103,7 @@ class Fixture(BaseHTTPRequestHandler):
             if getattr(self.server, "people_releases", None) and identifier == SEARCH_PERSON["Id"]:
                 return self.data(SEARCH_PERSON)
             return self.data({}, 403 if identifier == DENIED else 404)
-        if path == f"/Users/{VIEWER}/Views":
+        if path == f"/Users/{viewer_scope}/Views":
             return self.page([{"Id": LIBRARY, "Name": "Title Link Library", "Type": "CollectionFolder",
                                "CollectionType": "movies", "IsFolder": True}])
         query = parse_qs(url.query)
@@ -114,15 +119,15 @@ class Fixture(BaseHTTPRequestHandler):
                 return self.data({}, 504)
             self.track("peopleAnswers", term)
             return self.page([SEARCH_PERSON])
-        if getattr(self.server, "catalog_search", False) and path == f"/Users/{VIEWER}/Items" and "SearchTerm" in query:
+        if getattr(self.server, "catalog_search", False) and path == f"/Users/{viewer_scope}/Items" and "SearchTerm" in query:
             if term == CATALOG_TERM or term in people_releases:
-                self.track("searches", {"term": term, "viewer": VIEWER})
+                self.track("searches", {"term": term, "viewer": viewer_scope})
                 movies = [TITLES[COLD], TITLES[WARM]]
                 return self.page(movies + [SEARCH_FOLDER] if term == LATE_FOLDER_TERM else movies)
             return self.page([])
         if path.endswith("/Items/Latest"):
             return self.data([TITLES[ANCHOR]])
-        if path == f"/Users/{VIEWER}/Items" and parse_qs(url.query).get("ParentId") == [LIBRARY]:
+        if path == f"/Users/{viewer_scope}/Items" and parse_qs(url.query).get("ParentId") == [LIBRARY]:
             return self.page([TITLES[ANCHOR]])
         return self.page([])
 
@@ -154,12 +159,14 @@ def main():
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--catalog-search", action="store_true", help="Supply two scoped catalog Search results.")
     parser.add_argument("--delayed-people", action="store_true", help="Wait for explicit People release in catalog Search.")
+    parser.add_argument("--recent-search", action="store_true", help="Authorize both disposable Search history viewers.")
     args = parser.parse_args()
     if args.delayed_people and not args.catalog_search:
         parser.error("--delayed-people requires --catalog-search")
     with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
         server.device = str(args.device).upper()
         server.catalog_search = args.catalog_search
+        server.recent_search = args.recent_search
         address = f"http://127.0.0.1:{server.server_port}"
         server.links = links(address)
         server.lock = Lock()
