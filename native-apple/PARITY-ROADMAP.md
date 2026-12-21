@@ -12,9 +12,9 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV audiobook saved-place editing | Auditing pinned ordinary note edit/delete | Verify one exact selected viewer and book with correct cancellation/readback. |
-| Jellyfin iPhone download recovery | Auditing pinned interruption and completion notices | Verify an exact durable transfer or batch recovers without losing or duplicating completion. |
-| Jellyfin Apple TV saved Collection order | Auditing the authenticated Moonbase read | Verify exact viewer and collection ordering, authorized playable membership and default fallback. |
+| Jellyfin Apple TV saved-note position | Translating the pinned captured source time in the editor | Verify the saved time, scoped edit and same-session cancel/save. |
+| Jellyfin iPhone Saved Shows | Translating pinned local season selection and resume | Verify exact local season, Specials, Back and offline playback. |
+| Jellyfin Apple TV local Collection sort | Translating the pinned remote sort chooser | Verify exact authorized rail order, one Back and unchanged saved-order playback. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -199,6 +199,10 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV natural Box Set continuation, `e2c297edf`. Twelve signed checks verified held and refused terminal Audio Stop, exact following Video, Back, and manual Box Set, Playlist, Episode and audiobook regressions. Dedicated resources were retired.
 
 - Jellyfin Apple TV chapterless Pause while loading siblings, `10a7ccfc9`. Eight patched signed and four baseline checks verified same-session Pause, Play, exact source bookmark and Finish. Focus stayed on Pause when Next File appeared. Dedicated resources were retired.
+
+- Jellyfin iPhone recovered Original notice, `853e04055`. Signed stock exact bytes, held authorization, viewer isolation, one durable delivery and no duplicate passed with Notification Center, offline playback and twenty-one hosted cases. These checks exercised the background URLSession callback in the foreground. Dedicated resources were retired.
+
+- Jellyfin Apple TV saved Collection order, `c9c181a1e`. The actual pinned Moonbase API proved ordinary-viewer isolation on stock Jellyfin, and fourteen signed UI/hosted cases verified authorized saved-prefix ordering, absent/empty/denied fallback, Back, Resume and Shuffle. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
