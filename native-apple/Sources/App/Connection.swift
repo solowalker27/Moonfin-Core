@@ -126,6 +126,7 @@ struct QuickConnectClient {
                 URLQueryItem(name: "Secret", value: challenge.secret)
             ])
             let current = try JSONDecoder().decode(Status.self, from: data)
+            try Task.checkCancellation()
             if current.authenticated {
                 let body = try JSONEncoder().encode(["Secret": challenge.secret])
                 let result = try await send(["Users", "AuthenticateWithQuickConnect"], method: "POST", body: body)

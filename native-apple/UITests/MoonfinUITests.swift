@@ -1496,6 +1496,132 @@ final class MoonfinUITests: XCTestCase {
     }
 
     @MainActor
+    func testAppleTVQuickConnectBackCancelsAndOnlyRetrySignsIn() async throws {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_QUICK_CONNECT_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Quick Connect fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Redemption: Decodable, Equatable {
+                let challenge: Int
+                let status: Int
+            }
+            let polls: [Int]
+            let approvals: [Int]
+            let redemptions: [Redemption]
+            let passwordRequests: Int
+            let approvedViewerLoaded: Bool
+        }
+        func receipt() async throws -> Receipt {
+            let (data, response) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func approve(_ code: String) async throws {
+            var request = URLRequest(url: baseURL.appending(path: "fixture/approve"))
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(["code": code])
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            XCTAssertTrue(try JSONDecoder().decode(Bool.self, from: data))
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        let addAccount = app.buttons["Switch or Add Account"].firstMatch
+        let signInForm = app.navigationBars["Connect to a Server"].firstMatch
+        let address = app.textFields["login.address"].firstMatch
+        let recent = element("login.recentJellyfinServers", in: app)
+        let quickConnect = element("login.quickConnect", in: app)
+        let challenge = app.staticTexts["login.quickConnectCode"].firstMatch
+
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            if control.hasFocus { return true }
+            let row = app.cells[control.label].firstMatch
+            return row.exists && (row.hasFocus || row.descendants(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func focusDown(_ control: XCUIElement, limit: Int = 12) {
+            for _ in 0..<limit where !focused(control) { remote.press(.down) }
+            XCTAssertTrue(focused(control), app.debugDescription)
+        }
+        func shownCode() -> String {
+            XCTAssertTrue(challenge.waitForExistence(timeout: 12), app.debugDescription)
+            let code = challenge.label.filter { !$0.isWhitespace }
+            XCTAssertTrue(code.count == 6 && code.allSatisfy { $0.isASCII && $0.isNumber })
+            return code
+        }
+
+        app.launch()
+        let home = element("Home", in: app)
+        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<6 where !home.hasFocus && !settings.hasFocus { remote.press(.up) }
+        for _ in 0..<5 where !settings.hasFocus { remote.press(.right) }
+        XCTAssertTrue(settings.hasFocus, app.debugDescription)
+        if !addAccount.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(addAccount.waitForExistence(timeout: 8), app.debugDescription)
+        focusDown(addAccount)
+        remote.press(.select)
+        XCTAssertTrue(signInForm.waitForExistence(timeout: 8), app.debugDescription)
+        focusDown(recent)
+        remote.press(.select)
+        let savedURL = baseURL.absoluteString
+        let choice = app.otherElements[savedURL].firstMatch
+        let rows = app.cells.containing(.other, identifier: savedURL)
+        XCTAssertTrue(choice.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<5 where !rows.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(.down) }
+        XCTAssertTrue(rows.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(choice.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(address.value as? String, savedURL)
+        focusDown(quickConnect)
+        remote.press(.select)
+        let first = shownCode()
+        let pending = try await receipt()
+        XCTAssertEqual(pending.polls.count, 1)
+        XCTAssertTrue(pending.redemptions.isEmpty)
+
+        remote.press(.menu)
+        XCTAssertTrue(challenge.waitForNonExistence(timeout: 8), "One Back must close the Quick Connect request.")
+        XCTAssertTrue(signInForm.exists, "One Back must leave the selected server's sign-in form open.")
+        XCTAssertEqual(address.value as? String, savedURL)
+        XCTAssertTrue(focused(quickConnect), app.debugDescription)
+        let afterBack = try await receipt()
+        try await approve(first)
+        try await Task.sleep(for: .milliseconds(2400))
+        let cancelled = try await receipt()
+        XCTAssertEqual(cancelled.polls, afterBack.polls)
+        XCTAssertTrue(cancelled.redemptions.isEmpty)
+        XCTAssertFalse(cancelled.approvedViewerLoaded)
+
+        remote.press(.select)
+        let retry = shownCode()
+        XCTAssertTrue(retry != first, "Quick Connect must start a new request on retry.")
+        let waiting = try await receipt()
+        XCTAssertEqual(waiting.polls.count, 2)
+        XCTAssertTrue(waiting.redemptions.isEmpty)
+        try await approve(retry)
+        XCTAssertTrue(signInForm.waitForNonExistence(timeout: 12), app.debugDescription)
+        var approved = try await receipt()
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !approved.approvedViewerLoaded, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(120))
+            approved = try await receipt()
+        }
+        XCTAssertEqual(approved.approvals, [1, 2])
+        XCTAssertEqual(approved.redemptions, [.init(challenge: 2, status: 200)])
+        XCTAssertTrue(approved.approvedViewerLoaded)
+        XCTAssertEqual(approved.passwordRequests, 0)
+        try await Task.sleep(for: .milliseconds(2400))
+        let settled = try await receipt()
+        XCTAssertEqual(settled.polls.count, 2, "Presenting and dismissing Quick Connect must not create another request.")
+        XCTAssertEqual(settled.redemptions, approved.redemptions)
+    }
+
+    @MainActor
     func testAppleTVRecallsAnExactJellyfinServerWithoutSigningInUntilRequested() async throws {
         try await exerciseAppleTVJellyfinSignIn(recallUsername: false)
     }

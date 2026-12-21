@@ -682,7 +682,12 @@ struct SignInView: View {
     @State private var username = ""
     @State private var password = ""
     @State private var kind: ServerKind = .jellyfin
+    #if os(tvOS)
+    @State private var tvQuickConnectRequest: TVQuickConnectRequest?
+    @FocusState private var quickConnectFocused: Bool
+    #else
     @State private var challenge: QuickConnectClient.Challenge?
+    #endif
     @State private var operation: Task<Void, Never>?
     @State private var error: String?
     @State private var nearbyServers: [DiscoveredMediaServer] = []
@@ -906,6 +911,9 @@ struct SignInView: View {
                     Button("Sign In with Quick Connect", systemImage: "number", action: quickConnect)
                         .disabled(operation != nil || address.isEmpty)
                         .accessibilityIdentifier("login.quickConnect")
+                        #if os(tvOS)
+                        .focused($quickConnectFocused)
+                        #endif
                 }
             }
             Section("Online Accounts") {
@@ -922,6 +930,7 @@ struct SignInView: View {
                 }
                 .disabled(operation != nil)
             }
+            #if !os(tvOS)
             if let challenge {
                 Section("Quick Connect") {
                     Text(challenge.code)
@@ -932,8 +941,13 @@ struct SignInView: View {
                     Button("Cancel", role: .cancel) { operation?.cancel() }
                 }
             }
+            #endif
             if operation != nil {
+                #if os(tvOS)
+                ProgressView("Connecting…")
+                #else
                 ProgressView(challenge == nil ? "Connecting…" : "Waiting for approval…")
+                #endif
             }
             if let error {
                 Section {
@@ -965,6 +979,9 @@ struct SignInView: View {
         #if os(tvOS)
         .onChange(of: jellyfinSignInAddress) { _, server in
             clearJellyfinUsernameAfterAddressChange(to: server)
+        }
+        .sheet(item: $tvQuickConnectRequest, onDismiss: { quickConnectFocused = true }) { request in
+            TVQuickConnectSignInView(request: request)
         }
         #endif
         .sheet(item: $pinRequest) { request in
@@ -1090,12 +1107,43 @@ struct SignInView: View {
     }
 
     private func quickConnect() {
+        #if os(tvOS)
+        guard tvQuickConnectRequest == nil else { return }
+        do {
+            let request = TVQuickConnectRequest()
+            let client = QuickConnectClient(baseURL: try ServerAddress.parse(address), deviceID: accounts.deviceID)
+            tvQuickConnectRequest = request
+            error = nil
+            request.operation = Task {
+                defer { request.operation = nil }
+                do {
+                    let challenge = try await client.initiate()
+                    try Task.checkCancellation()
+                    request.challenge = challenge
+                    let session = try await client.wait(for: challenge)
+                    try Task.checkCancellation()
+                    guard tvQuickConnectRequest?.id == request.id else { return }
+                    try accounts.add(session)
+                    password = ""
+                    tvQuickConnectRequest = nil
+                    cancel?()
+                } catch where Task.isCancelled {
+                    return
+                } catch {
+                    request.error = error.localizedDescription
+                }
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+        #else
         run { url in
             let client = QuickConnectClient(baseURL: url, deviceID: accounts.deviceID)
             let challenge = try await client.initiate()
             self.challenge = challenge
             return try await client.wait(for: challenge)
         }
+        #endif
     }
 
     private func run(requiresSavedPIN: Bool = false, _ authenticate: @escaping (URL) async throws -> ServerSession) {
@@ -1103,7 +1151,9 @@ struct SignInView: View {
         let input = address
         operation = Task {
             defer {
+                #if !os(tvOS)
                 challenge = nil
+                #endif
                 operation = nil
             }
             do {
@@ -1136,3 +1186,43 @@ struct SignInView: View {
         }
     }
 }
+
+#if os(tvOS)
+@Observable
+private final class TVQuickConnectRequest: Identifiable {
+    let id = UUID()
+    var challenge: QuickConnectClient.Challenge?
+    var error: String?
+    @ObservationIgnored var operation: Task<Void, Never>?
+}
+
+private struct TVQuickConnectSignInView: View {
+    @Environment(\.dismiss) private var dismiss
+    let request: TVQuickConnectRequest
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if let challenge = request.challenge {
+                        Text(challenge.code)
+                            .font(.largeTitle.monospacedDigit().bold())
+                            .accessibilityIdentifier("login.quickConnectCode")
+                        Text("Authorize this code from another Jellyfin client.")
+                            .foregroundStyle(.secondary)
+                    }
+                    if let error = request.error {
+                        Label(error, systemImage: "exclamationmark.circle")
+                            .foregroundStyle(.red)
+                    } else {
+                        ProgressView(request.challenge == nil ? "Connecting…" : "Waiting for approval…")
+                    }
+                }
+                Button("Cancel", role: .cancel) { dismiss() }
+            }
+            .navigationTitle("Quick Connect")
+        }
+        .onDisappear { request.operation?.cancel() }
+    }
+}
+#endif

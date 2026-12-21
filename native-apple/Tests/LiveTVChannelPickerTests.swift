@@ -62,6 +62,32 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVQuickConnectViewer() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_QUICK_CONNECT_FIXTURE"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Seed only the disposable stock Jellyfin Quick Connect fixture.")
+        }
+        struct Viewer: Decodable {
+            let id: String
+            let name: String
+            let token: String
+        }
+        let (data, response) = try await URLSession.shared.data(from: url.appending(path: "fixture/initial"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let viewer = try JSONDecoder().decode(Viewer.self, from: data)
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let session = ServerSession(baseURL: url, serverName: "Jellyfin Quick Connect Fixture", kind: .jellyfin,
+                                    userID: viewer.id, userName: viewer.name, token: viewer.token,
+                                    deviceID: accounts.deviceID)
+        try accounts.add(session)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active?.userID, viewer.id)
+    }
+
+    @MainActor
     func testSeedAppleTVRecentJellyfinServers() throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_RECENT_SERVER_FIXTURE"],
               let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {
