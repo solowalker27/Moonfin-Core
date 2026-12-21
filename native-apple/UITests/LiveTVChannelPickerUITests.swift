@@ -3657,6 +3657,101 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(final.invalidRequests, 0)
     }
 
+    func testSiriRemoteChangesTheCurrentChannelFavoriteAndKeepsItsLiveTuner() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_PLAYER_TV_CURRENT_FAVORITE"] == "1" else {
+            throw XCTSkip("Run with the authenticated Apple TV current-channel favorite fixture.")
+        }
+        let url = try seededGuideFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let expectedTuner = ["prepare:alpha", "start:alpha"]
+        app.launch()
+        openAlpha(in: app, with: remote)
+        openProgramGuide(in: app, with: remote)
+        let preview = app.buttons["playback.guide.preview"]
+        let current = app.buttons["playback.guide.current"]
+        XCTAssertTrue(current.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(current.label.contains("Alpha Program"), app.debugDescription)
+        try await assertMovingPreview(preview, in: app, name: "Playing Alpha before favorite changes")
+        remote.press(.menu)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+
+        let guide = app.cells["Program Guide"].firstMatch
+        let channels = app.cells["Channels"].firstMatch
+        let more = app.cells["Show more options."].firstMatch
+        let audio = app.cells["Audio"].firstMatch
+        let unfavorite = app.cells["Unfavorite Channel"].firstMatch
+        let favorite = app.cells["Favorite Channel"].firstMatch
+
+        func focusTransportAction(_ target: XCUIElement) {
+            let actions = [guide, channels, more, audio, favorite, unfavorite]
+            for _ in 0..<3 where !actions.contains(where: hasFocus) { remote.press(.up) }
+            XCTAssertTrue(guide.exists, app.debugDescription)
+            XCTAssertTrue(channels.exists, app.debugDescription)
+            XCTAssertTrue(target.exists || target.waitForExistence(timeout: 5),
+                          "The live transport should expose the confirmed current channel’s favorite action.")
+            for _ in 0..<8 where !hasFocus(target) {
+                if let focused = actions.first(where: hasFocus) {
+                    remote.press(target.frame.midX < focused.frame.midX ? .left : .right)
+                } else {
+                    remote.press(.up)
+                }
+            }
+            XCTAssertTrue(hasFocus(target), app.debugDescription)
+        }
+
+        focusTransportAction(unfavorite)
+        XCTAssertTrue(unfavorite.images["heart.fill"].exists, app.debugDescription)
+        let focused = try await state(url)
+        XCTAssertEqual(focused.lifecycle, expectedTuner)
+        XCTAssertEqual(focused.favoriteChanges, [])
+        XCTAssertTrue(try XCTUnwrap(focused.playerFavoriteReceipts).contains("read:alpha:on"))
+        let initialStatus = XCTAttachment(screenshot: app.screenshot())
+        initialStatus.name = "Live Alpha with the confirmed Unfavorite Channel action"
+        initialStatus.lifetime = .keepAlways
+        add(initialStatus)
+
+        remote.press(.select)
+        focusTransportAction(favorite)
+        XCTAssertTrue(favorite.images["heart"].exists, app.debugDescription)
+        let removed = try await state(url)
+        XCTAssertEqual(removed.favoriteChanges, ["-alpha"])
+        let afterRemoval = try XCTUnwrap(removed.playerFavoriteReceipts)
+        XCTAssertEqual(afterRemoval.filter { $0.hasPrefix("write:") }, ["write:alpha:off"])
+        let removeIndex = try XCTUnwrap(afterRemoval.firstIndex(of: "write:alpha:off"))
+        XCTAssertEqual(afterRemoval[..<removeIndex].last, "read:alpha:on")
+        XCTAssertTrue(afterRemoval.dropFirst(removeIndex + 1).contains("read:alpha:off"))
+        XCTAssertEqual(removed.lifecycle, expectedTuner)
+        let removedStatus = XCTAttachment(screenshot: app.screenshot())
+        removedStatus.name = "Live Alpha exposes Favorite Channel after readback"
+        removedStatus.lifetime = .keepAlways
+        add(removedStatus)
+
+        remote.press(.select)
+        focusTransportAction(unfavorite)
+        let restored = try await state(url)
+        XCTAssertEqual(restored.favoriteChanges, ["-alpha", "+alpha"])
+        let afterRestoring = try XCTUnwrap(restored.playerFavoriteReceipts)
+        XCTAssertEqual(afterRestoring.filter { $0.hasPrefix("write:") }, ["write:alpha:off", "write:alpha:on"])
+        let restoreIndex = try XCTUnwrap(afterRestoring.firstIndex(of: "write:alpha:on"))
+        XCTAssertEqual(afterRestoring[..<restoreIndex].last, "read:alpha:off")
+        XCTAssertTrue(afterRestoring.dropFirst(restoreIndex + 1).contains("read:alpha:on"))
+        XCTAssertEqual(restored.lifecycle, expectedTuner)
+
+        focusTransportAction(guide)
+        remote.press(.select)
+        try await assertMovingPreview(preview, in: app, name: "Same moving Alpha after both favorite selections")
+        XCTAssertTrue(current.label.contains("Alpha Program"), app.debugDescription)
+        let returned = try await state(url)
+        XCTAssertEqual(returned.lifecycle, expectedTuner)
+        XCTAssertEqual(returned.favoriteChanges, ["-alpha", "+alpha"])
+        XCTAssertGreaterThan(returned.media["alpha"] ?? 0, focused.media["alpha"] ?? 0)
+        XCTAssertEqual(returned.media["beta"], 0)
+        XCTAssertEqual(returned.recordingWrites, 0)
+        XCTAssertEqual(returned.invalidRequests, 0)
+    }
+
     func testSiriRemoteGuideShowsMovingVideoAndKeepsOneTunerUntilRetune() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_PLAYER_GUIDE_TV_URL"],
               let url = URL(string: address), url.host == "127.0.0.1" else {
@@ -6504,6 +6599,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let favoriteChanges: [String]
         let media: [String: Int]
         let artwork: [String: Int]?
+        let playerFavoriteReceipts: [String]?
         let invalidRequests: Int
         let recordingWrites: Int
         let recordingReads: [String]?

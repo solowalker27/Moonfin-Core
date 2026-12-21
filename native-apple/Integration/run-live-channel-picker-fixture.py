@@ -410,6 +410,9 @@ class Fixture(DVR["Fixture"]):
                     if self.server.favorite_readback_held:
                         self.server.state["favoriteReadbackFailures"] += 1
                         return self.reply(503)
+                    if self.server.current_channel_favorite and self.server.active == "alpha":
+                        status = "on" if "alpha" in self.server.favorites else "off"
+                        self.server.state["playerFavoriteReceipts"].append(f"read:alpha:{status}")
                     rows = [
                         dict(channel, UserData={"IsFavorite": channel["Id"] in self.server.favorites},
                              CurrentProgram=self.program(channel["Id"]))
@@ -592,20 +595,27 @@ class Fixture(DVR["Fixture"]):
 
     def favorite(self, path, enabled):
         prefix = "/UserFavoriteItems/" if self.server.provider == "jellyfin" else "/Users/viewer/FavoriteItems/"
+        channel = "alpha" if self.server.current_channel_favorite else "beta"
         if not self.authenticated():
             return self.reply(401)
-        if path != prefix + "beta":
+        if path != prefix + channel:
             return self.reject()
         with self.server.lock:
+            if self.server.current_channel_favorite:
+                if self.server.active != channel or "Authorization" not in self.headers:
+                    self.server.state["invalidRequests"] += 1
+                    return self.reply(422)
+                status = "on" if enabled else "off"
+                self.server.state["playerFavoriteReceipts"].append(f"write:{channel}:{status}")
             if self.server.guide_favorite and not self.server.beta_in_lineup:
                 self.server.state["invalidRequests"] += 1
                 return self.reply(422)
             if enabled:
-                self.server.favorites.add("beta")
+                self.server.favorites.add(channel)
             else:
-                self.server.favorites.discard("beta")
+                self.server.favorites.discard(channel)
             prefix = "+" if enabled else "-"
-            self.server.state["favoriteChanges"].append(prefix + "beta")
+            self.server.state["favoriteChanges"].append(prefix + channel)
             if self.server.arm_favorite_readback_hold:
                 self.server.arm_favorite_readback_hold = False
                 self.server.favorite_readback_held = True
@@ -755,6 +765,7 @@ def main():
     parser.add_argument("--player-order", choices=["iphone", "tvos"])
     parser.add_argument("--guide-cancel", action="store_true")
     parser.add_argument("--guide-favorite", action="store_true")
+    parser.add_argument("--current-channel-favorite", action="store_true")
     parser.add_argument("--guide-filter", action="store_true")
     parser.add_argument("--guide-tv-favorites", action="store_true")
     parser.add_argument("--guide-categories", action="store_true")
@@ -786,6 +797,7 @@ def main():
             server.provider = args.provider
             server.guide_cancel = args.guide_cancel
             server.guide_favorite = args.guide_favorite or args.guide_filter
+            server.current_channel_favorite = args.current_channel_favorite
             server.guide_filter = args.guide_filter or args.guide_tv_favorites
             server.guide_categories = args.guide_categories
             server.guide_extra_categories = args.guide_extra_categories
@@ -846,6 +858,8 @@ def main():
                 server.favorites = {"guide-007", "guide-103"}
             elif args.guide_paging:
                 server.favorites = {"guide-103"}
+            elif args.guide_favorite and not args.guide_filter:
+                server.favorites = set()
             else:
                 server.favorites = {"alpha", "beta"} if args.player_order == "tvos" else {"alpha"}
             server.active = None
@@ -863,6 +877,8 @@ def main():
                 server.end = window_start + timedelta(minutes=85, seconds=19)
             server.state = dict(lifecycle=[], favoriteChanges=[], invalidRequests=0, recordingWrites=0,
                                 media={"alpha": 0, "beta": 0}, artwork={"alpha": 0, "beta": 0})
+            if server.current_channel_favorite:
+                server.state["playerFavoriteReceipts"] = []
             if server.guide_recordings:
                 server.state["recordingReads"] = []
             if server.guide_focus:

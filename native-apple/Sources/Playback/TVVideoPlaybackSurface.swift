@@ -15,11 +15,18 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var liveChannels: LiveChannels? = nil
     var onOpenLiveChannels: (() -> Void)? = nil
     var onOpenLiveGuide: (() -> Void)? = nil
+    var liveFavorite: LiveFavorite? = nil
+    var onSelectLiveFavorite: (() -> Void)? = nil
     var onSelectLiveChannel: ((LiveTVItem) -> Void)? = nil
 
     struct LiveChannels: Equatable {
         let session: ServerSession
         let channelID: String
+    }
+
+    struct LiveFavorite: Equatable {
+        let state: LiveTVGuideFavoriteState
+        let updating: Bool
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -41,6 +48,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         coordinator.onOpenChapters = onOpenChapters
         coordinator.onOpenLiveChannels = onOpenLiveChannels
         coordinator.onOpenLiveGuide = onOpenLiveGuide
+        coordinator.onSelectLiveFavorite = onSelectLiveFavorite
         coordinator.onSelectLiveChannel = onSelectLiveChannel
         coordinator.onSelectSpeed = onSelectSpeed
         configureLiveOverlay(controller, coordinator: coordinator)
@@ -49,7 +57,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                                               showsExternalSubtitles: onOpenExternalSubtitles != nil,
                                               showsChapters: onOpenChapters != nil,
                                               showsLiveChannels: onOpenLiveChannels != nil,
-                                              showsLiveGuide: onOpenLiveGuide != nil)
+                                              showsLiveGuide: onOpenLiveGuide != nil, liveFavorite: liveFavorite)
         guard coordinator.configuration != configuration else { return }
         coordinator.configuration = configuration
 
@@ -98,6 +106,20 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                 coordinator?.onOpenLiveGuide?()
             })
         }
+        if let favorite = configuration.liveFavorite {
+            let title: String
+            let symbol: String
+            switch favorite.state {
+            case .confirmed(true): (title, symbol) = (String(localized: "Unfavorite Channel"), "heart.fill")
+            case .confirmed(false): (title, symbol) = (String(localized: "Favorite Channel"), "heart")
+            case .unknown, .awaitingReadback: (title, symbol) = (String(localized: "Refresh Favorite Status"), "arrow.clockwise")
+            }
+            items.append(UIAction(title: title, image: UIImage(systemName: symbol),
+                                  identifier: UIAction.Identifier("playback.tvLiveFavorite"),
+                                  attributes: favorite.updating ? [.disabled] : []) { [weak coordinator] _ in
+                coordinator?.onSelectLiveFavorite?()
+            })
+        }
         if configuration.speeds.count > 1 {
             let choices = configuration.speeds.map { speed in
                 UIAction(title: speed.title, state: speed == configuration.selectedSpeed ? .on : .off) { [weak coordinator] _ in
@@ -142,6 +164,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let showsChapters: Bool
         let showsLiveChannels: Bool
         let showsLiveGuide: Bool
+        let liveFavorite: LiveFavorite?
     }
 
     @MainActor
@@ -154,6 +177,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var onOpenChapters: (() -> Void)?
         var onOpenLiveChannels: (() -> Void)?
         var onOpenLiveGuide: (() -> Void)?
+        var onSelectLiveFavorite: (() -> Void)?
         var onSelectLiveChannel: ((LiveTVItem) -> Void)?
         var onSelectSpeed: ((PlaybackVideoSpeed) -> Void)?
     }

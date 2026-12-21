@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import SwiftUI
 #if os(tvOS)
 import UIKit
@@ -684,37 +685,83 @@ enum LiveTVGuideFavoriteState: Equatable {
     }
 }
 
-struct LiveTVGuideFavoriteRow: View {
-    private enum Operation: Hashable {
+@MainActor @Observable
+final class LiveTVChannelFavoriteCoordinator {
+    enum Operation: Hashable {
         case load, readback, set(Bool)
     }
 
+    private(set) var favorite = LiveTVGuideFavoriteState.unknown
+    private(set) var operation: Operation? = .load
+    var error: String?
+
+    func select() {
+        guard operation == nil else { return }
+        if case .confirmed(let isFavorite) = favorite {
+            operation = .set(!isFavorite)
+        } else {
+            operation = .readback
+        }
+    }
+
+    func refresh() {
+        guard operation == nil else { return }
+        operation = .readback
+    }
+
+    func perform(_ operation: Operation, client: LiveTVClient, scope: LiveTVGuideProgramWatch) async -> Bool {
+        guard self.operation == operation else { return false }
+        defer { self.operation = nil }
+        let readLineup = { try await client.channels(cachePolicy: .reloadIgnoringLocalCacheData) }
+        do {
+            if case .set(let desired) = operation {
+                let channel = try await scope.confirmedChannel(in: readLineup)
+                try scope.requireAuthorization()
+                guard favorite.beginChange(to: desired, current: channel.isFavorite) else {
+                    if case .confirmed = favorite { return true }
+                    return false
+                }
+                try await client.setChannelFavorite(channel.id, enabled: desired)
+            }
+            let channel = try await scope.confirmedChannel(in: readLineup)
+            try scope.requireAuthorization()
+            let confirmed = favorite.acceptReadback(channel.isFavorite)
+            return operation != .load && confirmed
+        } catch where Task.isCancelled {
+            return false
+        } catch {
+            if case .awaitingReadback = favorite { return false }
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+}
+
+struct LiveTVGuideFavoriteRow: View {
     let client: LiveTVClient
     let scope: LiveTVGuideProgramWatch
     let onFavoriteChanged: (() -> Void)?
 
-    @State private var favorite = LiveTVGuideFavoriteState.unknown
-    @State private var operation: Operation? = .load
-    @State private var error: String?
+    @State private var coordinator = LiveTVChannelFavoriteCoordinator()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            switch favorite {
+            switch coordinator.favorite {
             case .unknown:
-                if operation != nil {
+                if coordinator.operation != nil {
                     ProgressView("Loading Channel Favorite")
                 } else {
                     refreshButton
                 }
             case .confirmed(let isFavorite):
-                Button { operation = .set(!isFavorite) } label: {
+                Button(action: coordinator.select) {
                     if isFavorite {
                         Label("Unfavorite Channel", systemImage: "heart.fill")
                     } else {
                         Label("Favorite Channel", systemImage: "heart")
                     }
                 }
-                .disabled(operation != nil)
+                .disabled(coordinator.operation != nil)
                 .accessibilityIdentifier("playback.guide.favoriteChannel")
                 .accessibilityValue(isFavorite ? "Favorite" : "Not a favorite")
             case .awaitingReadback:
@@ -723,49 +770,22 @@ struct LiveTVGuideFavoriteRow: View {
             }
         }
         .alert("Favorite Channel", isPresented: Binding(
-            get: { error != nil }, set: { if !$0 { error = nil } }
+            get: { coordinator.error != nil }, set: { if !$0 { coordinator.error = nil } }
         )) {
-            Button("OK", role: .cancel) { error = nil }
-        } message: { Text(error ?? "") }
-        .task(id: operation) {
-            guard let operation else { return }
-            defer { self.operation = nil }
-            do {
-                switch operation {
-                case .load: try await readFavorite(notify: false)
-                case .readback: try await readFavorite(notify: true)
-                case .set(let desired): try await setFavorite(desired)
-                }
-            } catch where Task.isCancelled {
-                return
-            } catch {
-                if case .awaitingReadback = favorite { return }
-                self.error = error.localizedDescription
+            Button("OK", role: .cancel) { coordinator.error = nil }
+        } message: { Text(coordinator.error ?? "") }
+        .task(id: coordinator.operation) {
+            if let operation = coordinator.operation,
+               await coordinator.perform(operation, client: client, scope: scope) {
+                onFavoriteChanged?()
             }
         }
     }
 
     private var refreshButton: some View {
-        Button("Refresh Favorite Status", systemImage: "arrow.clockwise") { operation = .readback }
-            .disabled(operation != nil)
+        Button("Refresh Favorite Status", systemImage: "arrow.clockwise", action: coordinator.refresh)
+            .disabled(coordinator.operation != nil)
             .accessibilityIdentifier("playback.guide.refreshFavorite")
-    }
-
-    private func readFavorite(notify: Bool) async throws {
-        let channel = try await scope.confirmedChannel(in: client.channels)
-        try scope.requireAuthorization()
-        if favorite.acceptReadback(channel.isFavorite), notify { onFavoriteChanged?() }
-    }
-
-    private func setFavorite(_ desired: Bool) async throws {
-        let channel = try await scope.confirmedChannel(in: client.channels)
-        try scope.requireAuthorization()
-        if favorite.beginChange(to: desired, current: channel.isFavorite) {
-            try await client.setChannelFavorite(channel.id, enabled: desired)
-            try await readFavorite(notify: true)
-        } else if case .confirmed = favorite {
-            onFavoriteChanged?()
-        }
     }
 }
 

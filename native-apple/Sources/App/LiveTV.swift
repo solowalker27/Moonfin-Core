@@ -422,7 +422,12 @@ struct LiveTVClient {
     }
 
     func channels() async throws -> [LiveTVItem] {
-        let request = try channelsRequest()
+        try await channels(cachePolicy: .useProtocolCachePolicy)
+    }
+
+    func channels(cachePolicy: URLRequest.CachePolicy) async throws -> [LiveTVItem] {
+        var request = try channelsRequest()
+        request.cachePolicy = cachePolicy
         return try await JSONDecoder().decode(Response<LiveTVItem>.self, from: server.send(request)).items
     }
 

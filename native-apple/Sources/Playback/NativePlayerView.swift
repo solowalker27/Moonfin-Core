@@ -44,6 +44,7 @@ struct NativePlayerView: View {
     @State private var castingSelection: GoogleCastCoordinator.Selection?
     #elseif os(tvOS)
     @State private var showsTVExternalSubtitles = false
+    @State private var liveChannelFavorite = LiveTVChannelFavoriteCoordinator()
     private var tvSecondarySubtitlePreferences = TVSecondarySubtitlePreferences()
     #endif
     @State private var cinemaSkipHidden = false
@@ -647,7 +648,7 @@ struct NativePlayerView: View {
             }
         }
         #else
-        let castPresentation = playerPresentation
+        let castPresentation = liveFavoritePresentation(playerPresentation)
         #endif
         return castPresentation.sheet(isPresented: $showsNavigation, onDismiss: session.resumeAfterNavigation) {
             #if os(tvOS)
@@ -962,6 +963,10 @@ struct NativePlayerView: View {
         let liveChannels = tvLiveChannels
         let canOpenGuide = liveChannels != nil && !session.isLoading && !session.isFinished
             && session.prompt == nil && channelSwitch == nil
+        let liveFavorite = tvFavoriteChannel.map { _ in
+            TVVideoPlaybackSurface.LiveFavorite(state: liveChannelFavorite.favorite,
+                                                updating: liveChannelFavorite.operation != nil)
+        }
         if !synchronized, !session.request.isAudio, !session.request.isLive || liveChannels != nil {
             TVVideoPlaybackSurface(player: session.player, speeds: session.request.isLive ? [] : session.videoPlaybackSpeedOptions,
                                    selectedSpeed: session.videoPlaybackSpeed, onSelectSpeed: session.setVideoPlaybackSpeed,
@@ -972,6 +977,8 @@ struct NativePlayerView: View {
                                    onOpenLiveChannels: liveChannels != nil && session.canSwitchLiveChannel && channelSwitch == nil
                                      ? { showsLiveChannels = true } : nil,
                                    onOpenLiveGuide: canOpenGuide ? { showsLiveGuide = true } : nil,
+                                   liveFavorite: liveFavorite,
+                                   onSelectLiveFavorite: { if tvFavoriteChannel != nil { liveChannelFavorite.select() } },
                                    onSelectLiveChannel: liveChannels != nil ? switchToLiveChannel : nil)
         } else {
             VideoPlayer(player: session.player)
@@ -1011,6 +1018,29 @@ struct NativePlayerView: View {
         guard session.request.isLive, !synchronized, let liveTVSession, liveTVSession.kind != .plex,
               onLiveChannelSelected != nil else { return nil }
         return .init(session: liveTVSession, channelID: session.request.itemID)
+    }
+
+    private var tvFavoriteChannel: TVVideoPlaybackSurface.LiveChannels? {
+        guard let channel = tvLiveChannels, channel.session.kind == .jellyfin, session.canSwitchLiveChannel,
+              channelSwitch == nil, authorizesLiveChannelSelection() else { return nil }
+        return channel
+    }
+
+    private func liveFavoritePresentation(_ content: some View) -> some View {
+        content.task(id: tvFavoriteChannel == nil ? nil : liveChannelFavorite.operation) {
+            guard let channel = tvFavoriteChannel, let operation = liveChannelFavorite.operation else { return }
+            let scope = LiveTVGuideProgramWatch(channelID: channel.channelID,
+                                                authorized: { tvFavoriteChannel == channel }, tune: selectLiveGuideChannel)
+            _ = await liveChannelFavorite.perform(operation, client: LiveTVClient(session: channel.session), scope: scope)
+        }
+        .onChange(of: showsLiveGuide || showsLiveChannels) { wasBrowsing, isBrowsing in
+            if wasBrowsing, !isBrowsing, tvFavoriteChannel != nil { liveChannelFavorite.refresh() }
+        }
+        .alert("Favorite Channel", isPresented: Binding(
+            get: { liveChannelFavorite.error != nil }, set: { if !$0 { liveChannelFavorite.error = nil } }
+        )) {
+            Button("OK", role: .cancel) { liveChannelFavorite.error = nil }
+        } message: { Text(liveChannelFavorite.error ?? "") }
     }
     #endif
 
