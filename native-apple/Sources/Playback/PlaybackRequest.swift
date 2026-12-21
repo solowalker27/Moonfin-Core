@@ -39,6 +39,7 @@ struct PlaybackRequest: Identifiable {
     var requiredPlexNextUpSidecar: PlaybackEpisodeTrackIdentity?
     var requiredPlexNextUpEmbedded: PlaybackEpisodeTrackIdentity?
     var pauseDescription: PlaybackPauseDescription?
+    var activeRecording: JellyfinActiveRecording?
 
     var id: String { (serverURL?.absoluteString ?? "") + "#" + itemID }
 

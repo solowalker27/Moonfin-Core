@@ -122,6 +122,12 @@ struct PlaybackServer {
                  allowsMatroska: Bool = false, sourceID: String? = nil, quality: StreamingQuality? = nil,
                  timeout: TimeInterval = 180, googleCast: Bool = false,
                  jellyfinBitmapSelection: PlaybackSubtitleChoice? = nil) async throws -> Stream {
+        if let recording = request.activeRecording {
+            guard !googleCast, sourceID == nil, quality == nil, jellyfinBitmapSelection == nil else {
+                throw PlaybackFailure("The active recording cannot change streams.")
+            }
+            return try await resolveActiveRecording(recording, timeout: timeout)
+        }
         if let plex {
             if googleCast { return try await plex.resolveForChromecast(request) }
             return try await plex.resolve(request, forceTranscoding: forceTranscoding, initialTime: initialTime)
@@ -303,6 +309,79 @@ struct PlaybackServer {
             jellyfinBitmapTracks: bitmapTracks,
             jellyfinBitmapSelection: selectedBitmap
         )
+    }
+
+    private func resolveActiveRecording(_ recording: JellyfinActiveRecording, timeout: TimeInterval) async throws -> Stream {
+        let invalid = PlaybackFailure("The server did not provide a stream for the active recording.")
+        guard recording.authorizes(request), request.serverURL == baseURL else { throw invalid }
+        let path = baseURL.appending(component: "Items").appending(component: recording.recordingID).appending(component: "PlaybackInfo")
+
+        func playbackInfo(fileSource: String?) async throws -> PlaybackInfo {
+            var fields: [String: Any] = [
+                "UserId": request.userID, "EnableDirectPlay": false, "EnableDirectStream": false,
+                "EnableTranscoding": true, "AutoOpenLiveStream": false, "DeviceProfile": Self.deviceProfile
+            ]
+            fields["MediaSourceId"] = fileSource
+            fields["MaxStreamingBitrate"] = request.maxStreamingBitrate
+            var query = [URLQueryItem(name: "userId", value: request.userID)]
+            if let fileSource { query.append(URLQueryItem(name: "mediaSourceId", value: fileSource)) }
+            let data = try await send(path.appending(queryItems: query), method: "POST", body: fields,
+                                      timeout: timeout, exactResponse: true)
+            return try JSONDecoder().decode(PlaybackInfo.self, from: data)
+        }
+
+        let pinned = try await playbackInfo(fileSource: recording.fileSourceID)
+        let selected: PlaybackInfo
+        if pinned.errorCode == "NoCompatibleStream", pinned.sources.isEmpty {
+            try Task.checkCancellation()
+            selected = try await playbackInfo(fileSource: nil)
+        } else {
+            selected = pinned
+        }
+        guard selected.errorCode == nil, selected.sources.count == 1, let source = selected.sources.first,
+              source.isInfiniteStream == true, source.requiresOpening != true, source.liveStreamID == nil,
+              source.supportsDirectPlay != true, !source.id.isEmpty,
+              let sessionID = selected.sessionID, !sessionID.isEmpty,
+              let route = source.transcodingURL, let url = try? resolveServerURL(route),
+              let activeURL = activeRecordingURL(url, recording: recording, sourceID: source.id, sessionID: sessionID) else { throw invalid }
+        if pinned.errorCode == nil, !JellyfinActiveRecording.sameID(source.id, recording.fileSourceID) { throw invalid }
+        return Stream(url: activeURL, sourceID: source.id, sessionID: sessionID, liveStreamID: nil, runtime: nil,
+                      method: "Transcode",
+                      information: PlaybackInformation(method: "Transcode", streamURL: activeURL, source: source.information,
+                                                       sourceID: source.id, playSessionID: sessionID),
+                      usesServerEncoder: true)
+    }
+
+    private func activeRecordingURL(_ url: URL, recording: JellyfinActiveRecording, sourceID: String, sessionID: String) -> URL? {
+        let path = url.pathComponents
+        let prefix = baseURL.appending(component: "Videos").deletingLastPathComponent().pathComponents
+        guard PlaybackHTTP.sameOrigin(baseURL, url), url.user == nil, url.password == nil,
+              path.count == prefix.count + 3, Array(path.dropLast(3)) == prefix,
+              path[path.count - 3].lowercased() == "videos",
+              JellyfinActiveRecording.sameID(path[path.count - 2], recording.recordingID),
+              let leaf = path.last?.lowercased(), ["master.m3u8", "main.m3u8"].contains(leaf),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false), components.fragment == nil else { return nil }
+
+        var query = components.queryItems ?? []
+        func matching(_ name: String) -> [URLQueryItem] {
+            query.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        }
+        func constrain(_ name: String, to expected: String) -> Bool {
+            let supplied = matching(name)
+            if supplied.isEmpty { query.append(URLQueryItem(name: name, value: expected)); return true }
+            return supplied.count == 1 && supplied[0].value == expected
+        }
+        let mediaSource = matching("MediaSourceId")
+        let user = matching("UserId")
+        guard matching("Params").isEmpty, matching("Static").isEmpty,
+              mediaSource.count == 1, let suppliedSource = mediaSource[0].value,
+              JellyfinActiveRecording.sameID(suppliedSource, sourceID),
+              user.isEmpty || (user.count == 1 && user[0].value == request.userID),
+              constrain("PlaySessionId", to: sessionID), constrain("api_key", to: request.accessToken),
+              let deviceID = request.deviceID, !deviceID.isEmpty, constrain("DeviceId", to: deviceID) else { return nil }
+        query.removeAll { $0.name.caseInsensitiveCompare("StartTimeTicks") == .orderedSame }
+        components.queryItems = query
+        return components.url
     }
 
     private static func jellyfinBitmapTracks(_ streams: [PlaybackInformation.Track]) -> [ServerRenderedSubtitleTrack] {
@@ -530,7 +609,8 @@ struct PlaybackServer {
         return released
     }
 
-    private func send(_ url: URL, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 15) async throws -> Data {
+    private func send(_ url: URL, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 15,
+                      exactResponse: Bool = false) async throws -> Data {
         var http = URLRequest(url: url, timeoutInterval: timeout)
         http.httpMethod = method
         http.setValue(request.authorization, forHTTPHeaderField: "Authorization")
@@ -540,6 +620,9 @@ struct PlaybackServer {
             http.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         let (data, response) = try await transport(http)
+        guard !exactResponse || response.url == url else {
+            throw PlaybackFailure("The server redirected the recording request.")
+        }
         guard (200..<300).contains(response.statusCode) else {
             throw PlaybackFailure("The server returned HTTP \(response.statusCode) while preparing playback.")
         }
@@ -585,6 +668,8 @@ struct PlaybackServer {
         let transcodingURL: String?
         let liveStreamID: String?
         let runtimeTicks: Int64?
+        let isInfiniteStream: Bool?
+        let requiresOpening: Bool?
         let mediaStreams: PlaybackSubtitleTrack.MediaStreams?
         let information: PlaybackInformation.Source
 
@@ -596,6 +681,7 @@ struct PlaybackServer {
             case transcodingURL = "TranscodingUrl"
             case liveStreamID = "LiveStreamId"
             case runtimeTicks = "RunTimeTicks"
+            case isInfiniteStream = "IsInfiniteStream", requiresOpening = "RequiresOpening"
             case mediaStreams = "MediaStreams"
         }
 
@@ -608,6 +694,8 @@ struct PlaybackServer {
             transcodingURL = try fields.decodeIfPresent(String.self, forKey: .transcodingURL)
             liveStreamID = try fields.decodeIfPresent(String.self, forKey: .liveStreamID)
             runtimeTicks = try fields.decodeIfPresent(Int64.self, forKey: .runtimeTicks)
+            isInfiniteStream = try fields.decodeIfPresent(Bool.self, forKey: .isInfiniteStream)
+            requiresOpening = try fields.decodeIfPresent(Bool.self, forKey: .requiresOpening)
             mediaStreams = try fields.decodeIfPresent(PlaybackSubtitleTrack.MediaStreams.self, forKey: .mediaStreams)
             information = try PlaybackInformation.Source(from: decoder)
         }

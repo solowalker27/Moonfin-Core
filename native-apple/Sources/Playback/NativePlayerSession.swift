@@ -170,7 +170,7 @@ final class NativePlayerSession {
 
     var offersStreamingQuality: Bool {
         guard request.serverKind == .jellyfin || request.serverKind == .emby,
-              !request.isAudio, request.localURL == nil, !request.accessToken.isEmpty, !startsPaused,
+              !request.isAudio, request.localURL == nil, request.activeRecording == nil, !request.accessToken.isEmpty, !startsPaused,
               !isLoading, !isFinished, prompt == nil, player.currentItem != nil,
               let stream, stream.sourceID?.isEmpty == false, stream.sessionID?.isEmpty == false else { return false }
         if request.isLive {
@@ -1630,7 +1630,7 @@ final class NativePlayerSession {
     }
 
     private var canTranscode: Bool {
-        !forceTranscoding && request.requiredPlexNextUpFile == nil && request.requiredPlexCappedSplitEpisode == nil
+        request.activeRecording == nil && !forceTranscoding && request.requiredPlexNextUpFile == nil && request.requiredPlexCappedSplitEpisode == nil
             && request.requiredPlexDirectSplitEpisode == nil
             && !hasExplicitMultipartPlexTracks
             && !(hasExplicitPlexTracks && request.maxStreamingBitrate != nil)

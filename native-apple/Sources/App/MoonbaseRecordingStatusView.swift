@@ -443,11 +443,14 @@ private struct LiveTVSavedRecordingDetail: View {
             let authorized = try await client.recordedItem(id: recording.item.id)
             guard !Task.isCancelled, isCurrent, playbackRequest == request else { return }
             confirmedRecording = authorized
+            var item = authorized.item
+            item.activeRecording = try await client.activeRecordingPlayback(for: authorized)
+            guard !Task.isCancelled, isCurrent, playbackRequest == request else { return }
             if request.resumes {
                 guard resumeEnabled, let bookmark = authorized.bookmark else { return }
-                play(authorized.item, bookmark)
+                play(item, bookmark)
             } else {
-                play(authorized.item, 0)
+                play(item, 0)
             }
         } catch {
             guard !Task.isCancelled, isCurrent, playbackRequest == request else { return }

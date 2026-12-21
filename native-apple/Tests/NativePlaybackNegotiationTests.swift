@@ -3,6 +3,109 @@ import XCTest
 @testable import MoonfinNative
 
 final class NativePlaybackNegotiationTests: XCTestCase {
+
+    // test/playback/in_progress_recording_resolve_test.dart
+    func testInProgressDVRUnpinsOnlyTheExactRecordingAfterNoCompatibleStream() async throws {
+        let scope = try activeDVRRequest()
+        let received = ActiveDVRCalls()
+        let server = PlaybackServer(request: scope.request, baseURL: scope.base) { call in
+            XCTAssertEqual(call.url?.path, "/jellyfin/Items/abcdabcdabcdabcdabcdabcdabcdabcd/PlaybackInfo")
+            XCTAssertEqual(call.value(forHTTPHeaderField: "Authorization"), scope.request.authorization)
+            let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(call.httpBody)) as? [String: Any])
+            XCTAssertEqual(fields["UserId"] as? String, "viewer")
+            XCTAssertEqual(fields["EnableDirectPlay"] as? Bool, false)
+            let pin = fields["MediaSourceId"] as? String
+            received.record(pin)
+            let active: [String: Any] = [
+                "Id": "active-source", "IsInfiniteStream": true, "SupportsDirectPlay": false,
+                "TranscodingUrl": "/Videos/abcdabcd-abcd-abcd-abcd-abcdabcdabcd/master.m3u8?MediaSourceId=active-source&PlaySessionId=live-session",
+            ]
+            let plan = pin == nil ? ["PlaySessionId": "live-session", "MediaSources": [active]] :
+                ["ErrorCode": "NoCompatibleStream", "MediaSources": []]
+            return (try JSONSerialization.data(withJSONObject: plan), try Self.dvrResponse(call))
+        }
+        let stream = try await server.resolve()
+        XCTAssertEqual(received.sources, [scope.request.itemID, nil])
+        XCTAssertEqual(stream.sourceID, "active-source")
+        XCTAssertEqual(stream.method, "Transcode")
+        XCTAssertTrue(stream.usesServerEncoder)
+        XCTAssertNil(stream.runtime)
+        XCTAssertNil(stream.liveStreamID)
+        XCTAssertEqual(query("api_key", from: stream.url), scope.request.accessToken)
+    }
+
+    func testInProgressDVRNeverUnpinsOnDenialOrChangesRecordingOrViewer() async throws {
+        let scope = try activeDVRRequest()
+        for badRoute in ["https://outside.example/Videos/abcdabcd-abcd-abcd-abcd-abcdabcdabcd/master.m3u8",
+                         "/Videos/another-recording/master.m3u8",
+                         "/Videos/abcdabcd-abcd-abcd-abcd-abcdabcdabcd/master.m3u8?MediaSourceId=wrong&PlaySessionId=after"] {
+            let received = ActiveDVRCalls()
+            let server = PlaybackServer(request: scope.request, baseURL: scope.base) { call in
+                let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(call.httpBody)) as? [String: Any])
+                received.record(fields["MediaSourceId"] as? String)
+                if fields["MediaSourceId"] != nil {
+                    let plan: [String: Any] = ["ErrorCode": "NoCompatibleStream", "MediaSources": []]
+                    return (try JSONSerialization.data(withJSONObject: plan), try Self.dvrResponse(call))
+                }
+                let source: [String: Any] = ["Id": "active-source", "IsInfiniteStream": true, "TranscodingUrl": badRoute]
+                let plan: [String: Any] = ["PlaySessionId": "after", "MediaSources": [source]]
+                return (try JSONSerialization.data(withJSONObject: plan), try Self.dvrResponse(call))
+            }
+            do { _ = try await server.resolve(); XCTFail("The active rendition must address the authorized recording.") }
+            catch {}
+            XCTAssertEqual(received.sources, [scope.request.itemID, nil])
+        }
+        let denied = ActiveDVRCalls()
+        let server = PlaybackServer(request: scope.request, baseURL: scope.base) { call in
+            let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(call.httpBody)) as? [String: Any])
+            denied.record(fields["MediaSourceId"] as? String)
+            return (Data(), try Self.dvrResponse(call, status: 403))
+        }
+        do { _ = try await server.resolve(); XCTFail("An authorization rejection must not fall back.") }
+        catch {}
+        XCTAssertEqual(denied.sources, [scope.request.itemID])
+
+        var changed = scope.request
+        changed.accountID = "other-viewer"
+        let stale = PlaybackServer(request: changed, baseURL: scope.base) { call in
+            XCTFail("A different profile must never use the active recording proof.")
+            return (Data(), try Self.dvrResponse(call, status: 403))
+        }
+        do { _ = try await stale.resolve(); XCTFail("The prior viewer is no longer selected.") }
+        catch {}
+    }
+
+    private func activeDVRRequest() throws -> (base: URL, request: PlaybackRequest) {
+        let base = URL(string: "https://fixture.invalid/jellyfin")!
+        let session = ServerSession(baseURL: base, serverName: "Jellyfin", kind: .jellyfin, userID: "viewer",
+                                    userName: "Viewer", token: "fixture", deviceID: "phone")
+        let itemID = "abcdabcdabcdabcdabcdabcdabcdabcd"
+        let detail = #"{"Id":"\#(itemID)","Name":"Growing DVR","Type":"Recording","Status":"InProgress","PlayAccess":"Full","TimerId":"timer","MediaSources":[{"Id":"\#(itemID)"}]}"#
+        let recording = try JSONDecoder().decode(LiveTVRecordingDetails.self, from: Data(detail.utf8))
+        let timer = try JSONDecoder().decode(LiveTVRecordingTimer.self, from: Data(#"{"Id":"timer","Status":"InProgress"}"#.utf8))
+        let proof = try XCTUnwrap(JellyfinActiveRecording(recording: recording, timer: timer, session: session))
+        let request = PlaybackRequest(title: "Growing DVR", itemID: itemID, serverURL: base, userID: session.userID,
+                                      authorization: session.authorization, accessToken: session.token, usesJellyfinEDL: false,
+                                      deviceID: session.deviceID, serverKind: .jellyfin, accountID: session.accountID,
+                                      activeRecording: proof)
+        return (base, request)
+    }
+
+    private static func dvrResponse(_ call: URLRequest, status: Int = 200) throws -> HTTPURLResponse {
+        try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(call.url), statusCode: status, httpVersion: nil, headerFields: nil))
+    }
+
+    private final class ActiveDVRCalls: @unchecked Sendable {
+        private let values = NSLock()
+        private var requestedSources: [String?] = []
+
+        var sources: [String?] { values.withLock { requestedSources } }
+
+        func record(_ source: String?) {
+            values.withLock { requestedSources.append(source) }
+        }
+    }
+
     // Ports chromecast_device_profile_test.dart and the native receiver's start-time contract.
     func testChromecastProfileCapsLegacyH264AndTheRequestedBitrate() async throws {
         for bitrate in [nil, 0, 5_000_000, 200_000_000] {

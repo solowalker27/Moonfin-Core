@@ -51,7 +51,7 @@ enum ChromecastDeviceProfile {
 extension PlaybackRequest {
     var canOfferGoogleCast: Bool {
         (serverKind == .jellyfin || serverKind == .emby || serverKind == .plex) && localURL == nil && serverURL != nil
-            && !isAudio && !isLive && !accessToken.isEmpty
+            && !isAudio && !isLive && activeRecording == nil && !accessToken.isEmpty
             && (serverKind != .plex || deviceID?.isEmpty == false)
     }
 

@@ -580,7 +580,7 @@ struct MoonfinLibraryShell: View {
                              open: open, playLiveTV: { item, origin, isLive, resumeTicks in
                                  guard kidsModePolicy.allows(.liveTV), accounts.active == origin, session == origin else { return }
                                  play(itemID: item.id, title: item.name, resumeTicks: resumeTicks,
-                                      runtimeTicks: item.runtimeTicks, isLive: isLive)
+                                      runtimeTicks: item.runtimeTicks, isLive: isLive, activeRecording: item.activeRecording)
                              })
                         .toolbar {
                             if !kidsModePolicy.enabled {
@@ -636,10 +636,11 @@ struct MoonfinLibraryShell: View {
                                                 accounts.active == session && accounts.activeProfileRevision == revision
                                                     && kidsModePolicy.allows(.liveTV)
                                             }
-                                            LiveTVView(session: session, authorizesFilteredChannelWatch: authorized) { id, title, runtime, live, resumeTicks in
+                                            LiveTVView(session: session, authorizesFilteredChannelWatch: authorized) {
+                                                id, title, runtime, live, resumeTicks, activeRecording in
                                                 guard authorized() else { return }
                                                 play(itemID: id, title: title, resumeTicks: resumeTicks,
-                                                     runtimeTicks: runtime, isLive: live)
+                                                     runtimeTicks: runtime, isLive: live, activeRecording: activeRecording)
                                             }
                                             .id(revision)
                                         } label: {
@@ -868,31 +869,33 @@ struct MoonfinLibraryShell: View {
 
     private func play(
         itemID: String, title: String, resumeTicks: Int64 = 0, runtimeTicks: Int64? = nil,
-        localURL: URL? = nil, isAudio: Bool = false, isLive: Bool = false
+        localURL: URL? = nil, isAudio: Bool = false, isLive: Bool = false, activeRecording: JellyfinActiveRecording? = nil
     ) {
         presentPlayback(makeRequest(itemID: itemID, title: title, resumeTicks: resumeTicks, runtimeTicks: runtimeTicks,
-                                    localURL: localURL, isAudio: isAudio, isLive: isLive))
+                                    localURL: localURL, isAudio: isAudio, isLive: isLive, activeRecording: activeRecording))
     }
 
     private func makeRequest(
         itemID: String, title: String, resumeTicks: Int64 = 0, runtimeTicks: Int64? = nil,
         localURL: URL? = nil, isAudio: Bool = false, isLive: Bool = false, isEpisode: Bool = false,
         mediaSourceID: String? = nil, synchronized: Bool = false, isAudiobook: Bool = false,
-        audiobookArtworkURL: URL? = nil, chapterStart: Int64? = nil
+        audiobookArtworkURL: URL? = nil, chapterStart: Int64? = nil, activeRecording: JellyfinActiveRecording? = nil
     ) -> PlaybackRequest {
         let local = localURL ?? (demo ? Bundle.main.url(forResource: "Demo", withExtension: "mp4") : nil)
         let opening: PlaybackOpening = chapterStart.map(PlaybackOpening.chapter) ?? .resume(resumeTicks)
         return PlaybackRequest(
             title: title, itemID: itemID, serverURL: local == nil ? session?.baseURL : nil,
             userID: session?.userID ?? "", authorization: session?.authorization ?? "",
-            accessToken: session?.token ?? "", usesJellyfinEDL: !synchronized && applyEDL && session?.kind == .jellyfin && local == nil,
+            accessToken: session?.token ?? "",
+            usesJellyfinEDL: activeRecording == nil && !synchronized && applyEDL && session?.kind == .jellyfin && local == nil,
             resumeTicks: opening.position(rewind: resumeRewind, resumeEnabled: resume, synchronized: synchronized),
             mediaSourceID: mediaSourceID, runtimeTicks: runtimeTicks,
             localURL: local, isAudio: isAudio, isLive: isLive, isEpisode: isEpisode, deviceID: session?.deviceID,
             maxStreamingBitrate: maximumBitrate > 0 ? maximumBitrate : nil,
-            supportsMediaSegments: local == nil && session != nil && !isLive && !isAudio,
+            supportsMediaSegments: activeRecording == nil && local == nil && session != nil && !isLive && !isAudio,
             serverKind: session?.kind, isAudiobook: isAudiobook, accountID: accountID, audiobookArtworkURL: audiobookArtworkURL,
-            unpauseRewind: PlaybackRewindPreferences(data: unpauseRewindData).interval(for: accountID)
+            unpauseRewind: PlaybackRewindPreferences(data: unpauseRewindData).interval(for: accountID),
+            activeRecording: activeRecording
         )
     }
 

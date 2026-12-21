@@ -76,11 +76,13 @@ struct LiveTVItem: Decodable, Identifiable {
     let imageTags: [String: String]?
     let backdropImageTags: LiveTVBackdropImageTags?
     var userData: MediaItem.UserData?
+    let timerID: String?
+    var activeRecording: JellyfinActiveRecording? = nil
 
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", channelNumber = "ChannelNumber", currentProgram = "CurrentProgram"
         case runtimeTicks = "RunTimeTicks", startDate = "StartDate", imageTags = "ImageTags", userData = "UserData"
-        case backdropImageTags = "BackdropImageTags"
+        case backdropImageTags = "BackdropImageTags", timerID = "TimerId"
     }
 
     var isFavorite: Bool { userData?.isFavorite == true }
@@ -110,8 +112,18 @@ struct LiveTVRecordingDetails: Decodable {
     let episodeTitle: String?
     let channelName: String?
     let endDate: String?
+    let status: String?
+    let type: String?
+    let playAccess: String?
+    let mediaSourceIDs: [String]
+
+    private struct Source: Decodable {
+        let id: String
+        enum CodingKeys: String, CodingKey { case id = "Id" }
+    }
 
     private enum CodingKeys: String, CodingKey {
+        case status = "Status", type = "Type", playAccess = "PlayAccess", mediaSources = "MediaSources"
         case overview = "Overview", episodeTitle = "EpisodeTitle", channelName = "ChannelName", endDate = "EndDate"
     }
 
@@ -122,6 +134,10 @@ struct LiveTVRecordingDetails: Decodable {
         episodeTitle = try fields.decodeIfPresent(String.self, forKey: .episodeTitle)
         channelName = try fields.decodeIfPresent(String.self, forKey: .channelName)
         endDate = try fields.decodeIfPresent(String.self, forKey: .endDate)
+        status = try fields.decodeIfPresent(String.self, forKey: .status)
+        type = try fields.decodeIfPresent(String.self, forKey: .type)
+        playAccess = try fields.decodeIfPresent(String.self, forKey: .playAccess)
+        mediaSourceIDs = (try? fields.decode([Source].self, forKey: .mediaSources).map(\.id)) ?? []
     }
 
     var start: Date? { date(item.startDate) }
@@ -143,6 +159,48 @@ struct LiveTVRecordingDetails: Decodable {
     private func date(_ value: String?) -> Date? {
         guard let value else { return nil }
         return try? Date.ISO8601FormatStyle(includingFractionalSeconds: value.contains(".")).parse(value)
+    }
+}
+
+struct JellyfinActiveRecording: Sendable {
+    let recordingID: String
+    let fileSourceID: String
+    let timerID: String
+    private let session: ServerSession
+
+    init?(recording: LiveTVRecordingDetails, timer: LiveTVRecordingTimer, session: ServerSession) {
+        guard session.kind == .jellyfin, !session.token.isEmpty,
+              let timerID = Self.activeTimerID(in: recording),
+              let confirmedTimer = timer.id, Self.sameID(confirmedTimer, timerID),
+              timer.status == "InProgress" else { return nil }
+        self.session = session
+        self.timerID = timerID
+        recordingID = recording.item.id
+        fileSourceID = recording.mediaSourceIDs[0]
+    }
+
+    static func activeTimerID(in recording: LiveTVRecordingDetails) -> String? {
+        guard recording.status == "InProgress", recording.type == "Recording", recording.playAccess == "Full",
+              let timerID = recording.item.timerID,
+              [recording.item.id, timerID].allSatisfy({ id in
+                  !id.isEmpty && id.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0)
+                      || (97...122).contains($0) || $0 == 45 || $0 == 95 }
+              }),
+              recording.mediaSourceIDs.count == 1,
+              sameID(recording.mediaSourceIDs[0], recording.item.id) else { return nil }
+        return timerID
+    }
+
+    func authorizes(_ request: PlaybackRequest) -> Bool {
+        request.matchesServerSession(session) && Self.sameID(request.itemID, recordingID)
+            && request.localURL == nil && !request.isLive && !request.isAudio
+    }
+
+    static func sameID(_ left: String, _ right: String) -> Bool {
+        func canonical(_ value: String) -> String {
+            (UUID(uuidString: value)?.uuidString.replacingOccurrences(of: "-", with: "") ?? value).lowercased()
+        }
+        return canonical(left) == canonical(right)
     }
 }
 
@@ -563,9 +621,27 @@ struct LiveTVClient {
     }
 
     func recordedItem(id: String) async throws -> LiveTVRecordingDetails {
-        var request = try server.request(path: ["LiveTv", "Recordings", id], query: [
-            URLQueryItem(name: "UserId", value: session.userID)
-        ])
+        let recording: LiveTVRecordingDetails = try await exactRecordingResponse(path: ["LiveTv", "Recordings", id])
+        guard recording.item.id.caseInsensitiveCompare(id) == .orderedSame else {
+            throw MediaServerError.invalidResponse
+        }
+        return recording
+    }
+
+    func activeRecordingPlayback(for recording: LiveTVRecordingDetails) async throws -> JellyfinActiveRecording? {
+        guard session.kind == .jellyfin, recording.status == "InProgress" else { return nil }
+        guard let timerID = JellyfinActiveRecording.activeTimerID(in: recording) else {
+            throw MediaServerError.invalidResponse
+        }
+        let timer: LiveTVRecordingTimer = try await exactRecordingResponse(path: ["LiveTv", "Timers", timerID])
+        guard let active = JellyfinActiveRecording(recording: recording, timer: timer, session: session) else {
+            throw MediaServerError.invalidResponse
+        }
+        return active
+    }
+
+    private func exactRecordingResponse<Value: Decodable>(path: [String]) async throws -> Value {
+        var request = try server.request(path: path, query: [URLQueryItem(name: "UserId", value: session.userID)])
         guard let url = request.url, PlaybackHTTP.sameOrigin(url, session.baseURL) else {
             throw MediaServerError.invalidURL
         }
@@ -581,11 +657,7 @@ struct LiveTVClient {
         } onCancel: {
             bytes.task.cancel()
         }
-        let recording = try JSONDecoder().decode(LiveTVRecordingDetails.self, from: data)
-        guard recording.item.id.caseInsensitiveCompare(id) == .orderedSame else {
-            throw MediaServerError.invalidResponse
-        }
-        return recording
+        return try JSONDecoder().decode(Value.self, from: data)
     }
 
     func updateRecordingFavorite(id: String, enabled: Bool, isCurrent: () -> Bool) async throws -> LiveTVRecordingDetails {
@@ -753,7 +825,8 @@ struct LiveTVDestinationView: View {
 struct LiveTVView: View {
     let session: ServerSession
     var authorizesFilteredChannelWatch: (() -> Bool)? = nil
-    let play: (_ id: String, _ title: String, _ runtimeTicks: Int64?, _ isLive: Bool, _ resumeTicks: Int64) -> Void
+    let play: (_ id: String, _ title: String, _ runtimeTicks: Int64?, _ isLive: Bool, _ resumeTicks: Int64,
+               _ activeRecording: JellyfinActiveRecording?) -> Void
     private var client: LiveTVClient { LiveTVClient(session: session) }
 
     var body: some View {
@@ -795,7 +868,7 @@ struct LiveTVView: View {
             LiveTVDestinationView(destination: destination, client: client,
                                   authorizesFilteredChannelWatch: authorizesFilteredChannelWatch) { item, isLive, resumeTicks in
                 if isLive { tune(item) }
-                else { play(item.id, item.name, item.runtimeTicks, false, resumeTicks) }
+                else { play(item.id, item.name, item.runtimeTicks, false, resumeTicks, item.activeRecording) }
             }
         } label: {
             Label { Text(destination.title) } icon: { Image(systemName: destination.icon) }
@@ -803,7 +876,7 @@ struct LiveTVView: View {
     }
 
     private func tune(_ channel: LiveTVItem) {
-        play(channel.id, channel.name, nil, true, 0)
+        play(channel.id, channel.name, nil, true, 0, nil)
     }
 }
 
