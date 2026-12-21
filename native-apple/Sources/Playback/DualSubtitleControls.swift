@@ -48,13 +48,6 @@ struct NativeAudioTrackMenu: View {
 }
 
 struct NativeSubtitleMenu: View {
-    private enum Primary: Hashable {
-        case off
-        case embedded(NativeMediaTrack.ID)
-        case external(Int)
-        case rendered(Int)
-    }
-
     let session: NativePlayerSession
     var download: (() -> Void)? = nil
     var adjustPrimaryDelay: (() -> Void)? = nil
@@ -63,41 +56,10 @@ struct NativeSubtitleMenu: View {
 
     var body: some View {
         Menu {
-            Picker("Subtitles", selection: Binding(get: { primary }, set: selectPrimary)) {
-                if session.canTurnSubtitlesOff || session.selectedBurnedSubtitleID != nil { Text("Off").tag(Primary.off) }
-                if session.selectedBurnedSubtitleID == nil {
-                    ForEach(session.embeddedSubtitleTracks) { track in
-                        Text(track.title).tag(Primary.embedded(track.id))
-                    }
-                }
-                if !session.burnedSubtitleTracks.isEmpty {
-                    Section("Server-Rendered Subtitles") {
-                        ForEach(session.burnedSubtitleTracks) { track in
-                            Text(track.title).tag(Primary.rendered(track.id))
-                        }
-                    }
-                }
-                if !session.externalSubtitleTracks.isEmpty {
-                    Section("External Subtitles") {
-                        ForEach(session.externalSubtitleTracks) { track in
-                            Text(track.title).tag(Primary.external(track.id))
-                        }
-                    }
-                }
-            }
-            .pickerStyle(.inline)
+            primaryPicker.pickerStyle(.inline)
             if !session.secondarySubtitleTracks.isEmpty {
                 Menu("Secondary Subtitle", systemImage: "text.line.2.alt") {
-                    Picker("Secondary Subtitle", selection: Binding(
-                        get: { session.selectedSecondaryExternalSubtitle },
-                        set: { id in
-                            onInteraction()
-                            session.selectSecondaryExternalSubtitle(id)
-                        }
-                    )) {
-                        Text("Off").tag(nil as Int?)
-                        ForEach(session.secondarySubtitleTracks) { track in Text(track.title).tag(Optional(track.id)) }
-                    }
+                    SecondarySubtitlePicker(session: session, onInteraction: onInteraction)
                     Button("Secondary Subtitle Settings", systemImage: "slider.horizontal.3") {
                         onInteraction()
                         showsSecondarySettings = true
@@ -118,12 +80,58 @@ struct NativeSubtitleMenu: View {
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.glass)
-        .accessibilityValue(Text(primaryTitle))
+        .accessibilityValue(Text(primaryPicker.selectedTitle))
         .accessibilityIdentifier("playback.externalSubtitles")
         .disabled(session.isSwitchingBurnedSubtitle)
         .sheet(isPresented: $showsSecondarySettings, onDismiss: onInteraction) {
-            SecondarySubtitleSettingsView(session: session)
+            SecondarySubtitleSettingsPresentation(session: session)
         }
+    }
+
+    private var primaryPicker: PrimarySubtitlePicker {
+        PrimarySubtitlePicker(title: "Subtitles", session: session, onInteraction: onInteraction)
+    }
+}
+
+private struct PrimarySubtitlePicker: View {
+    private enum Primary: Hashable {
+        case off
+        case embedded(NativeMediaTrack.ID)
+        case external(Int)
+        case rendered(Int)
+    }
+
+    let title: LocalizedStringKey
+    let session: NativePlayerSession
+    var onInteraction: () -> Void = {}
+
+    var body: some View {
+        Picker(title, selection: Binding(get: { primary }, set: selectPrimary)) {
+            if session.canTurnSubtitlesOff || session.selectedBurnedSubtitleID != nil {
+                Text("Off").tag(Primary.off)
+            }
+            if session.selectedBurnedSubtitleID == nil {
+                ForEach(session.embeddedSubtitleTracks) { track in
+                    Text(track.title).tag(Primary.embedded(track.id))
+                }
+            }
+            if !session.burnedSubtitleTracks.isEmpty {
+                Section("Server-Rendered Subtitles") {
+                    ForEach(session.burnedSubtitleTracks) { track in
+                        Text(track.title).tag(Primary.rendered(track.id))
+                    }
+                }
+            }
+            if !session.externalSubtitleTracks.isEmpty {
+                Section("External Subtitles") {
+                    ForEach(session.externalSubtitleTracks) { track in
+                        Text(track.title).tag(Primary.external(track.id))
+                            .accessibilityIdentifier("playback.captions.primary.external.\(track.id)")
+                    }
+                }
+            }
+        }
+        .accessibilityIdentifier("playback.captions.primary")
     }
 
     private var primary: Primary {
@@ -133,7 +141,7 @@ struct NativeSubtitleMenu: View {
         return .off
     }
 
-    private var primaryTitle: String {
+    var selectedTitle: String {
         switch primary {
         case .off: String(localized: "Off")
         case .embedded(let id): session.embeddedSubtitleTracks.first { $0.id == id }?.title ?? ""
@@ -169,6 +177,82 @@ struct NativeSubtitleMenu: View {
         }
     }
 }
+
+private struct SecondarySubtitlePicker: View {
+    private enum Choice: Hashable {
+        case off
+        case track(Int)
+    }
+
+    let session: NativePlayerSession
+    var onInteraction: () -> Void = {}
+
+    var body: some View {
+        Picker("Secondary Subtitle", selection: Binding(get: { selected }, set: select)) {
+            Text("Off").tag(Choice.off).accessibilityIdentifier("playback.captions.secondary.off")
+            ForEach(session.secondarySubtitleTracks) { track in
+                Text(track.title).tag(Choice.track(track.id))
+                    .accessibilityIdentifier("playback.captions.secondary.\(track.id)")
+            }
+        }
+    }
+
+    private var selected: Choice {
+        session.selectedSecondaryExternalSubtitle.map(Choice.track) ?? .off
+    }
+
+    private func select(_ choice: Choice) {
+        onInteraction()
+        switch choice {
+        case .off: session.selectSecondaryExternalSubtitle(nil)
+        case let .track(id): session.selectSecondaryExternalSubtitle(id)
+        }
+    }
+}
+
+#if os(tvOS)
+struct TVExternalSubtitleControls: View {
+    let session: NativePlayerSession
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                PrimarySubtitlePicker(title: "Primary Subtitle", session: session)
+                    .pickerStyle(.navigationLink)
+                if !session.secondarySubtitleTracks.isEmpty {
+                    NavigationLink {
+                        List {
+                            SecondarySubtitlePicker(session: session).pickerStyle(.inline)
+                        }
+                        .navigationTitle("Secondary Subtitle")
+                    } label: {
+                        LabeledContent("Secondary Subtitle", value: selectedSecondaryTitle)
+                    }
+                    .accessibilityIdentifier("playback.captions.secondary")
+                    NavigationLink {
+                        SecondarySubtitleSettingsView(session: session)
+                    } label: {
+                        Label("Secondary Subtitle Settings", systemImage: "slider.horizontal.3")
+                    }
+                    .accessibilityIdentifier("playback.captions.secondary.settings")
+                }
+            }
+            .navigationTitle("External Subtitles")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+        .frame(idealWidth: 920, idealHeight: 560)
+        .presentationSizing(.fitted)
+    }
+
+    private var selectedSecondaryTitle: String {
+        session.secondarySubtitleTracks.first { $0.id == session.selectedSecondaryExternalSubtitle }?.title
+            ?? String(localized: "Off")
+    }
+}
+#endif
 
 struct NativeSubtitleOverlay: View {
     let session: NativePlayerSession
@@ -210,60 +294,93 @@ struct NativeSubtitleOverlay: View {
     }
 }
 
-private struct SecondarySubtitleSettingsView: View {
+private struct SecondarySubtitleSettingsPresentation: View {
     let session: NativePlayerSession
     @Environment(\.dismiss) private var dismiss
-    @AppStorage(SecondarySubtitleAppearance.storageKey) private var stored = Data()
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Timing") {
-                    #if os(tvOS)
-                    Button("Show Earlier", systemImage: "minus") { adjustDelay(by: -100) }
-                        .disabled(delayMilliseconds <= -5_000)
-                    LabeledContent("Delay", value: delayLabel)
-                    Button("Show Later", systemImage: "plus") { adjustDelay(by: 100) }
-                        .disabled(delayMilliseconds >= 5_000)
-                    #else
-                    Stepper(onIncrement: { adjustDelay(by: 100) }, onDecrement: { adjustDelay(by: -100) }) {
-                        LabeledContent("Delay", value: delayLabel)
-                    }
-                    #endif
-                    if delayMilliseconds != 0 {
-                        Button("Reset Delay") { session.setSecondarySubtitleDelay(0) }
-                    }
+            SecondarySubtitleSettingsView(session: session)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 }
-                Section("Appearance") {
-                    Picker("Text Color", selection: setting(\.foreground)) {
-                        Text("Match Primary").tag(nil as CaptionAppearance.Foreground?)
-                        ForEach(CaptionAppearance.Foreground.allCases) { foreground in
-                            Label(foreground.rawValue.capitalized, systemImage: "circle.fill").tag(Optional(foreground))
-                        }
-                    }
-                    Picker("Text Size", selection: setting(\.textSize)) {
-                        Text("Match Primary").tag(nil as Double?)
-                        ForEach([14.0, 17, 20, 23, 26, 32, 40, 48], id: \.self) { size in
-                            Text(size.formatted()).tag(Optional(size))
-                        }
-                    }
-                    Picker("Vertical Offset", selection: setting(\.separation)) {
-                        Text("Default").tag(0.0)
-                        ForEach([0.02, 0.04, 0.06], id: \.self) { offset in
-                            Text("+" + offset.formatted(.percent)).tag(offset)
-                        }
-                    }
-                    Button("Restore Appearance Defaults") { stored = SecondarySubtitleAppearance().data }
+        }
+    }
+}
+
+private struct SecondarySubtitleSettingsView: View {
+    let session: NativePlayerSession
+    @AppStorage(SecondarySubtitleAppearance.storageKey) private var stored = Data()
+
+    var body: some View {
+        Form {
+            Section("Timing") {
+                #if os(tvOS)
+                Button("Show Earlier", systemImage: "minus") { adjustDelay(by: -100) }
+                    .disabled(delayMilliseconds <= -5_000)
+                LabeledContent("Delay", value: delayLabel)
+                Button("Show Later", systemImage: "plus") { adjustDelay(by: 100) }
+                    .disabled(delayMilliseconds >= 5_000)
+                #else
+                Stepper(onIncrement: { adjustDelay(by: 100) }, onDecrement: { adjustDelay(by: -100) }) {
+                    LabeledContent("Delay", value: delayLabel)
+                }
+                #endif
+                if delayMilliseconds != 0 {
+                    Button("Reset Delay") { session.setSecondarySubtitleDelay(0) }
                 }
             }
-            .navigationTitle("Secondary Subtitle")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            Section("Appearance") {
+                Picker("Text Color", selection: setting(\.foreground)) {
+                    Text("Match Primary").tag(nil as CaptionAppearance.Foreground?)
+                    ForEach(CaptionAppearance.Foreground.allCases) { foreground in
+                        Label(foreground.rawValue.capitalized, systemImage: "circle.fill").tag(Optional(foreground))
+                    }
+                }
+                Picker("Text Size", selection: setting(\.textSize)) {
+                    Text("Match Primary").tag(nil as Double?)
+                    ForEach([14.0, 17, 20, 23, 26, 32, 40, 48], id: \.self) { size in
+                        Text(size.formatted()).tag(Optional(size))
+                    }
+                }
+                #if os(tvOS)
+                NavigationLink {
+                    List { verticalOffsetPicker.pickerStyle(.inline) }
+                        .navigationTitle("Vertical Offset")
+                } label: {
+                    let offset = SecondarySubtitleAppearance(data: stored).renderedSeparation
+                    LabeledContent("Vertical Offset", value: offsetTitle(offset))
+                }
+                .accessibilityIdentifier("playback.captions.secondary.offset")
+                #else
+                verticalOffsetPicker
+                #endif
+                Button("Restore Appearance Defaults") { stored = SecondarySubtitleAppearance().data }
+                    #if os(tvOS)
+                    .accessibilityIdentifier("playback.captions.secondary.appearance.reset")
+                    #endif
+            }
+        }
+        .navigationTitle("Secondary Subtitle")
+    }
+
+    private var delayMilliseconds: Int { Int((session.secondarySubtitleDelay * 1_000).rounded()) }
+
+    private var verticalOffsetPicker: some View {
+        Picker("Vertical Offset", selection: setting(\.separation)) {
+            Text("Default").tag(0.0)
+                .accessibilityIdentifier("playback.captions.secondary.offset.default")
+            ForEach([2, 4, 6], id: \.self) { percent in
+                let offset = Double(percent) / 100
+                Text(offsetTitle(offset)).tag(offset)
+                    .accessibilityIdentifier("playback.captions.secondary.offset.\(percent)")
             }
         }
     }
 
-    private var delayMilliseconds: Int { Int((session.secondarySubtitleDelay * 1_000).rounded()) }
+    private func offsetTitle(_ offset: Double) -> String {
+        offset == 0 ? String(localized: "Default") : "+" + offset.formatted(.percent)
+    }
 
     private var delayLabel: String {
         let value = delayMilliseconds

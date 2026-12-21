@@ -21,6 +21,15 @@ SOURCES = {FIRST: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
            THIRD: "cccccccccccccccccccccccccccccccc"}
 ALIASES = dict(zip(SOURCES, (SHARED["CURRENT"]["Id"], SHARED["MID"]["Id"], SHARED["PICKED"]["Id"])))
 EDL = b"117 120 0\n"
+CAPTION_STREAMS = [
+    {"Index": 23, "Type": "Subtitle", "IsExternal": True, "Codec": "srt", "Language": "eng",
+     "DisplayTitle": "English Dialogue"},
+    {"Index": 71, "Type": "Subtitle", "IsExternal": True, "Codec": "srt", "Language": "fra",
+     "DisplayTitle": "French Dialogue"},
+    {"Index": 93, "Type": "Subtitle", "IsExternal": True, "Codec": "ass", "Language": "jpn",
+     "DisplayTitle": "Japanese Styling"},
+]
+CAPTIONS = {23: "Source clock English", 71: "Source clock French"}
 ROWS = {
     FIRST: SHARED["episode"](FIRST, "The First Light", 1, 1, 1_150_000_000),
     SECOND: SHARED["episode"](SECOND, "A Later Tide", 1, 2),
@@ -36,6 +45,18 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
         if path == "/episode-browser-state":
             with self.server.event_lock:
                 return self.reply({"events": list(self.server.events)})
+        subtitle = re.fullmatch(r"/scope/Videos/([a-f0-9]{32})/([a-f0-9]{32})/Subtitles/(\d+)/Stream\.js", path)
+        if subtitle and self.server.tv_secondary_captions:
+            if not self.authorized("scope"):
+                return
+            item, source, index = subtitle.groups()
+            cue = CAPTIONS.get(int(index))
+            if item != FIRST or source != SOURCES[FIRST] or cue is None:
+                return self.send_error(404)
+            self.record("subtitle", item, source=source, subtitle=int(index))
+            return self.reply({"TrackEvents": [
+                {"StartPositionTicks": 115_000_000, "EndPositionTicks": 300_000_000, "Text": cue}
+            ]})
         if path == f"/scope/Shows/{SHARED['SERIES']}/Seasons":
             if not self.authorized("scope"):
                 return
@@ -99,9 +120,10 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
                     or parse_qs(route.query).get("userId") != [SHARED["USER"]]):
                 return self.send_error(422)
             self.record("negotiate", item)
-            return self.reply({"PlaySessionId": "session-" + item, "MediaSources": [
-                {"Id": SOURCES[item], "Container": "mp4", "SupportsDirectPlay": True, "RunTimeTicks": self.server.runtime}
-            ]})
+            source = {"Id": SOURCES[item], "Container": "mp4", "SupportsDirectPlay": True, "RunTimeTicks": self.server.runtime}
+            if self.server.tv_secondary_captions and item == FIRST:
+                source["MediaStreams"] = CAPTION_STREAMS
+            return self.reply({"PlaySessionId": "session-" + item, "MediaSources": [source]})
         item = body.get("ItemId")
         if item not in SOURCES or body.get("PlaySessionId") != "session-" + item or body.get("MediaSourceId") != SOURCES[item]:
             return self.send_error(422)
@@ -148,7 +170,11 @@ def main():
                         help="Serve short complete episodes and hold the second Stop for the After 2 Episodes workflow.")
     parser.add_argument("--tv-timeline", action="store_true",
                         help="Start a Jellyfin episode early with known source-time chapters for Apple TV navigation.")
+    parser.add_argument("--tv-secondary-captions", action="store_true",
+                        help="Serve source-timed subtitles after an earlier cut, followed by an episode without captions.")
     args = parser.parse_args()
+    if args.tv_secondary_captions and (args.tv_timeline or args.preview_windows or args.still_watching):
+        parser.error("--tv-secondary-captions uses its own playback and subtitle metadata")
     if args.tv_timeline and (args.preview_windows or args.still_watching):
         parser.error("--tv-timeline uses its own starting bookmark and chapters")
     if args.still_watching and (args.preview_windows or args.hold_stop or args.reject_stop):
@@ -167,7 +193,8 @@ def main():
             server.edl = None if args.unedited or args.still_watching else EDL
             server.runtime = duration * 10_000_000
             server.preview_windows = args.preview_windows
-            server.records_progress = args.preview_windows or args.still_watching or args.tv_timeline
+            server.records_progress = args.preview_windows or args.still_watching or args.tv_timeline or args.tv_secondary_captions
+            server.tv_secondary_captions = args.tv_secondary_captions
             server.reject_stop = args.reject_stop
             server.rows = dict(ROWS)
             if args.still_watching:
@@ -183,13 +210,15 @@ def main():
                     for name, before_end in [("Before Next Up", 12_000_000), ("Inside Extended", 8_000_000),
                                              ("Inside Minimal", 3_000_000)]
                 ]
-            if args.tv_timeline:
+            if args.tv_timeline or args.tv_secondary_captions:
                 server.rows[FIRST] = SHARED["episode"](FIRST, "The First Light", 1, 1, 120_000_000)
                 server.rows[FIRST]["Chapters"] = [
                     {"Name": "Opening Light", "StartPositionTicks": 0},
                     {"Name": "Harbor Turn", "StartPositionTicks": 425_000_000},
                     {"Name": "Far Shore", "StartPositionTicks": 900_000_000},
                 ]
+            if args.tv_secondary_captions and server.edl is not None:
+                server.edl = b"2 9 0\n" + server.edl
             server.stop_release = Event()
             server.held_stop_item = SECOND if args.still_watching else FIRST if args.hold_stop else None
             suffix = "HELD" if server.held_stop_item is not None else "DISMISS"

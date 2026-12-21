@@ -10,6 +10,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     let onSelectSpeed: (PlaybackVideoSpeed) -> Void
     var onOpenEpisodes: (() -> Void)?
     var onOpenTimeline: (() -> Void)?
+    var onOpenExternalSubtitles: (() -> Void)?
     var onOpenChapters: (() -> Void)?
     var liveChannels: LiveChannels? = nil
     var onOpenLiveChannels: (() -> Void)? = nil
@@ -36,6 +37,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let coordinator = context.coordinator
         coordinator.onOpenEpisodes = onOpenEpisodes
         coordinator.onOpenTimeline = onOpenTimeline
+        coordinator.onOpenExternalSubtitles = onOpenExternalSubtitles
         coordinator.onOpenChapters = onOpenChapters
         coordinator.onOpenLiveChannels = onOpenLiveChannels
         coordinator.onOpenLiveGuide = onOpenLiveGuide
@@ -44,6 +46,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         configureLiveOverlay(controller, coordinator: coordinator)
         let configuration = MenuConfiguration(speeds: speeds, selectedSpeed: selectedSpeed,
                                               showsEpisodes: onOpenEpisodes != nil, showsTimeline: onOpenTimeline != nil,
+                                              showsExternalSubtitles: onOpenExternalSubtitles != nil,
                                               showsChapters: onOpenChapters != nil,
                                               showsLiveChannels: onOpenLiveChannels != nil,
                                               showsLiveGuide: onOpenLiveGuide != nil)
@@ -57,11 +60,25 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                 coordinator?.onOpenEpisodes?()
             })
         }
+        var playbackOptions: [UIAction] = []
         if configuration.showsTimeline {
-            items.append(UIAction(title: String(localized: "Playback Timeline"), image: UIImage(systemName: "film.stack"),
-                                  identifier: UIAction.Identifier("playback.timeline.open")) { [weak coordinator] _ in
+            playbackOptions.append(UIAction(title: String(localized: "Playback Timeline"), image: UIImage(systemName: "film.stack"),
+                                            identifier: UIAction.Identifier("playback.timeline.open")) { [weak coordinator] _ in
                 coordinator?.onOpenTimeline?()
             })
+        }
+        if configuration.showsExternalSubtitles {
+            playbackOptions.append(UIAction(title: String(localized: "External Subtitles"), image: UIImage(systemName: "text.line.2.alt"),
+                                            identifier: UIAction.Identifier("playback.captions.open")) { [weak coordinator] _ in
+                coordinator?.onOpenExternalSubtitles?()
+            })
+        }
+        if playbackOptions.count > 1 {
+            // Keep both choices reachable within AVKit's visible transport slots.
+            items.append(UIMenu(title: String(localized: "Playback Options"), image: UIImage(systemName: "slider.horizontal.3"),
+                                identifier: UIMenu.Identifier("playback.options"), children: playbackOptions))
+        } else if let action = playbackOptions.first {
+            items.append(action)
         }
         if configuration.showsChapters {
             items.append(UIAction(title: String(localized: "Chapters"), image: UIImage(systemName: "bookmark"),
@@ -121,6 +138,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let selectedSpeed: PlaybackVideoSpeed
         let showsEpisodes: Bool
         let showsTimeline: Bool
+        let showsExternalSubtitles: Bool
         let showsChapters: Bool
         let showsLiveChannels: Bool
         let showsLiveGuide: Bool
@@ -132,6 +150,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var liveChannels: LiveChannels?
         var onOpenEpisodes: (() -> Void)?
         var onOpenTimeline: (() -> Void)?
+        var onOpenExternalSubtitles: (() -> Void)?
         var onOpenChapters: (() -> Void)?
         var onOpenLiveChannels: (() -> Void)?
         var onOpenLiveGuide: (() -> Void)?

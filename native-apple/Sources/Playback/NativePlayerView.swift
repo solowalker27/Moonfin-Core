@@ -40,6 +40,8 @@ struct NativePlayerView: View {
     @Environment(Accounts.self) private var accounts: Accounts?
     @State private var googleCastSelection: GoogleCastCoordinator.Selection?
     @State private var castingSelection: GoogleCastCoordinator.Selection?
+    #elseif os(tvOS)
+    @State private var showsTVExternalSubtitles = false
     #endif
     @State private var cinemaSkipHidden = false
     @State private var cinemaSkipReveal = UUID()
@@ -224,7 +226,7 @@ struct NativePlayerView: View {
     private var playerBody: some View {
         let offersNavigation = !synchronized && session.offersNavigation
         #if os(tvOS)
-        let showsNavigationButton = offersNavigation && !usesTVTimelineAction
+        let showsNavigationButton = offersNavigation && !isStandaloneJellyfinVideo
         #else
         let showsNavigationButton = offersNavigation
         #endif
@@ -608,8 +610,15 @@ struct NativePlayerView: View {
             }
         #else
         let playerPresentation = content.onExitCommand {
-            if showsPrimarySubtitleDelay { showsPrimarySubtitleDelay = false }
+            if showsTVExternalSubtitles { showsTVExternalSubtitles = false }
+            else if showsPrimarySubtitleDelay { showsPrimarySubtitleDelay = false }
             else if onDismissPlaybackPrompt?() != true { close() }
+        }
+        .sheet(isPresented: $showsTVExternalSubtitles) {
+            TVExternalSubtitleControls(session: session)
+        }
+        .onChange(of: canOpenTVExternalSubtitles) { _, available in
+            if !available { showsTVExternalSubtitles = false }
         }
         #endif
         #if os(iOS)
@@ -936,7 +945,8 @@ struct NativePlayerView: View {
             TVVideoPlaybackSurface(player: session.player, speeds: session.request.isLive ? [] : session.videoPlaybackSpeedOptions,
                                    selectedSpeed: session.videoPlaybackSpeed, onSelectSpeed: session.setVideoPlaybackSpeed,
                                    onOpenEpisodes: canBrowseEpisodes ? openEpisodeBrowser : nil,
-                                   onOpenTimeline: usesTVTimelineAction && session.offersNavigation ? openPlaybackNavigation : nil,
+                                   onOpenTimeline: isStandaloneJellyfinVideo && session.offersNavigation ? openPlaybackNavigation : nil,
+                                   onOpenExternalSubtitles: canOpenTVExternalSubtitles ? openTVExternalSubtitles : nil,
                                    liveChannels: liveChannels,
                                    onOpenLiveChannels: liveChannels != nil && session.canSwitchLiveChannel && channelSwitch == nil
                                      ? { showsLiveChannels = true } : nil,
@@ -949,9 +959,20 @@ struct NativePlayerView: View {
     }
 
     #if os(tvOS)
-    private var usesTVTimelineAction: Bool {
+    private var isStandaloneJellyfinVideo: Bool {
         session.request.serverKind == .jellyfin && session.request.serverURL != nil && session.request.localURL == nil
             && !synchronized && !session.request.isAudio && !session.request.isLive
+    }
+
+    private var canOpenTVExternalSubtitles: Bool {
+        isStandaloneJellyfinVideo && !session.request.accessToken.isEmpty && !session.isLoading && !session.isFinished
+            && !isPresentingNextUp && session.prompt == nil && !session.isSwitchingBurnedSubtitle
+            && !session.externalSubtitleTracks.isEmpty
+    }
+
+    private func openTVExternalSubtitles() {
+        guard canOpenTVExternalSubtitles else { return }
+        showsTVExternalSubtitles = true
     }
 
     private var tvLiveChannels: TVVideoPlaybackSurface.LiveChannels? {

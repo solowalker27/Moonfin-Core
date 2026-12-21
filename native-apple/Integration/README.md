@@ -243,6 +243,12 @@ Start the fixture with `--paging` and add `TEST_RUNNER_MOONFIN_PLEX_HOME_ACTIVIT
 
 Run `run-next-up-fixture.py --tv-timeline` and pass its printed loopback address as `MOONFIN_JELLYFIN_TV_TIMELINE_URL` to both signed TV test targets. Set `MOONFIN_JELLYFIN_TV_TIMELINE_SEED=1` for the hosted `JellyfinTVNextUpFixtureTests/testSeedAppleTVJellyfinTimelineAccount` on the same simulator. Run `PlaybackEpisodeBrowserUITests/testJellyfinTimelineSiriRemoteCoversCancelAndExactChapterSeek`. The authenticated fixture resumes at 12 source seconds and advertises a chapter at 42.5. Siri Remote focus moves from Episodes into Playback Timeline. Back preserves the original paused position, and selecting the chapter reports the exact new position in the existing session before Play/Pause resumes playback.
 
+## Apple TV external subtitles
+
+Run a fresh `run-next-up-fixture.py --tv-secondary-captions` and set `MOONFIN_JELLYFIN_TV_CAPTIONS_URL` to its printed loopback address in both signed tvOS test targets. Set `MOONFIN_JELLYFIN_TV_CAPTIONS_SEED=1` for the hosted `JellyfinTVNextUpFixtureTests/testSeedAppleTVJellyfinCaptionsAccount` on the same dedicated simulator, then run `PlaybackEpisodeBrowserUITests/testJellyfinSiriRemoteSelectsSecondarySubtitleWithoutChangingPrimaryOrSourceTime`.
+
+The authenticated fixture starts from a 12-second source bookmark after an earlier EDL cut. Siri Remote opens External Subtitles from the transport, selects two exact SRT streams, changes secondary spacing, and turns the secondary caption off. The test checks that the primary cue and paused source position persist through Back. The Timeline test verifies that titles without external captions retain the direct Timeline action.
+
 ## Explicit Next Up
 
 Use `python3 native-apple/Integration/run-next-up-fixture.py --hold-stop` and a second instance without the flag. Pass the printed loopback addresses to the signed iPhone UI tests as `TEST_RUNNER_MOONFIN_NEXT_UP_HELD_FIXTURE_URL` and `TEST_RUNNER_MOONFIN_NEXT_UP_DISMISS_FIXTURE_URL`. The fixtures use actual video, a source-matched Jellyfin EDL cut, and separate playback sessions. The tests exercise the off timeout, explicit selection after the edited end, the old Stop receipt, and dismissal with autoplay off.
