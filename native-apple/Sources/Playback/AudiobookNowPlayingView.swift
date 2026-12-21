@@ -68,7 +68,8 @@ struct AudioNowPlayingView: View {
     private var usesNativeAudiobookRows: Bool {
         let request = session.request
         return request.serverKind == .jellyfin && request.isAudiobook && request.serverURL != nil
-            && request.localURL == nil && !request.isLive && !session.navigation.chapters.isEmpty
+            && request.localURL == nil && !request.isLive
+            && (!session.navigation.chapters.isEmpty || canEndCurrentFile)
     }
 
     private func audiobookList(coverSize: CGFloat) -> some View {
@@ -89,6 +90,9 @@ struct AudioNowPlayingView: View {
                             .accessibilityIdentifier("playback.audiobook.next.stop-rejected")
                     }
                 }
+            } else if session.navigation.chapters.isEmpty, canEndCurrentFile {
+                Button("Finish Audiobook", systemImage: "forward.end", action: nextAudioItem)
+                    .accessibilityIdentifier("playback.audiobook.finish")
             }
             timeline
             transport

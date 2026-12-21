@@ -1156,7 +1156,8 @@ struct NativePlayerView: View {
     #endif
 
     private var audiobookEndPosition: Double? {
-        guard canEndAudiobookFile, session.request.isAudiobook, session.offersNavigation,
+        guard canEndAudiobookFile, session.request.isAudiobook, !session.request.isLive,
+              !hasCompatibilityPlayback, !session.isLoading, !session.isFinished, session.prompt == nil,
               !session.hasNextAudioChapter else { return nil }
         return session.navigationDuration
     }

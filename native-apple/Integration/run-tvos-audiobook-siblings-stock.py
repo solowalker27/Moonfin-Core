@@ -24,6 +24,7 @@ SPEC.loader.exec_module(live)
 SELECTED = "Larkspur Part Two"
 NEXT = "Larkspur Zulu Part Three"
 LAST = "Larkspur Alpha Part Four"
+MUSIC = "Field Notes In C"
 TRACKS = [
     ("Books/Larkspur Book", "Larkspur Part One", "Larkspur Book", 1, 1),
     ("Books/Larkspur Book", SELECTED, "Larkspur Book", 1, 2),
@@ -35,7 +36,7 @@ TRACKS = [
 ]
 
 
-def make_media(root, tracks, inline_chapters=False):
+def make_media(root, tracks, inline_chapters=False, chapterless=False):
     chapter_metadata = root.parent / "chapter-metadata.txt"
     chapter_sections = ([(0, 12000, "Opening File"), (12000, 26000, "The Chosen Chapter"),
                  (26000, 75000, "The Final Chapter")] if inline_chapters else
@@ -47,13 +48,21 @@ def make_media(root, tracks, inline_chapters=False):
     for folder, title, album, disc, track in tracks:
         directory = root / folder
         directory.mkdir(parents=True, exist_ok=True)
-        duration = 75 if inline_chapters and title == SELECTED else 7.5
+        duration = 75 if (inline_chapters or chapterless) and title == SELECTED else 7.5
         audio = ["-f", "lavfi", "-i", f"sine=frequency={240 + track * 45}:duration={duration}"]
-        chapters = ["-i", str(chapter_metadata), "-map", "0:a", "-map_chapters", "1"] if title == SELECTED else []
+        chapters = (["-i", str(chapter_metadata), "-map", "0:a", "-map_chapters", "1"]
+                    if title == SELECTED and not chapterless else [])
         live.run("ffmpeg", "-hide_banner", "-loglevel", "error", *audio, *chapters,
                  "-metadata", f"title={title}", "-metadata", f"album={album}", "-metadata", "artist=Fixture Author",
                  "-metadata", f"disc={disc}", "-metadata", f"track={track}", "-c:a", "aac", "-b:a", "96k",
                  "-movflags", "+faststart", "-f", "mp4", str(directory / (title + ".m4b")))
+    if chapterless:
+        music = root / "Music/Fixture Artist/Field Notes Album" / (MUSIC + ".m4a")
+        music.parent.mkdir(parents=True, exist_ok=True)
+        live.run("ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                 "sine=frequency=440:duration=35", "-metadata", f"title={MUSIC}",
+                 "-metadata", "album=Field Notes Album", "-metadata", "album_artist=Fixture Artist",
+                 "-metadata", "artist=Fixture Artist", "-c:a", "aac", "-b:a", "96k", str(music))
     episode = root / "Shows/Fixture Series/Season 01/Fixture Series S01E01.mp4"
     episode.parent.mkdir(parents=True)
     live.run("ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
@@ -61,7 +70,7 @@ def make_media(root, tracks, inline_chapters=False):
              "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast", "-c:a", "aac", str(episode))
 
 
-def seed(upstream, tracks, inline_chapters=False, lone_file=False):
+def seed(upstream, tracks, inline_chapters=False, lone_file=False, chapterless=False):
     admin = live.Jellyfin(upstream)
     for _ in range(45):
         try:
@@ -87,22 +96,26 @@ def seed(upstream, tracks, inline_chapters=False, lone_file=False):
     admin.add_library("Fixture Books", "books", "/media/Books")
     admin.add_library("Restricted Books", "books", "/media/Private Books")
     admin.add_library("Fixture Shows", "tvshows", "/media/Shows")
+    if chapterless:
+        admin.add_library("Fixture Music", "music", "/media/Music")
     admin.request("/Library/Refresh", "POST")
     library_fields = admin.request(f"/Users/{admin_id}/Views")["Items"]
     library_ids = {library["Name"]: library["Id"] for library in library_fields}
-    query = urlencode({"Recursive": "true", "IncludeItemTypes": "AudioBook,Episode", "Fields": "ParentId,Chapters,MediaSources"})
+    types = "AudioBook,Episode,Audio" if chapterless else "AudioBook,Episode"
+    query = urlencode({"Recursive": "true", "IncludeItemTypes": types, "Fields": "ParentId,Chapters,MediaSources"})
     for _ in range(50):
         entries = admin.request(f"/Users/{admin_id}/Items?{query}")["Items"]
         by_title = {entry["Name"]: entry for entry in entries}
         episode = next((entry for entry in entries if entry["Type"] == "Episode"), None)
-        if episode and all(title in by_title for _, title, _, _, _ in tracks):
+        if episode and (not chapterless or MUSIC in by_title) and all(title in by_title for _, title, _, _, _ in tracks):
             break
         time.sleep(1)
     else:
         raise RuntimeError("The actual Jellyfin fixtures did not appear in the library")
 
     profiles = {}
-    for key, name, libraries in (("selected", "fixture-audiobook-viewer", ["Fixture Books", "Fixture Shows"]),
+    selected_libraries = ["Fixture Books", "Fixture Shows"] + (["Fixture Music"] if chapterless else [])
+    for key, name, libraries in (("selected", "fixture-audiobook-viewer", selected_libraries),
                                  ("other", "fixture-other-viewer", ["Restricted Books"])):
         password = secrets.token_urlsafe(20)
         user = admin.request("/Users/New", "POST", {"Name": name, "Password": password})
@@ -148,14 +161,23 @@ def seed(upstream, tracks, inline_chapters=False, lone_file=False):
         assert siblings["TotalRecordCount"] == 1
         assert [entry["Id"] for entry in siblings["Items"]] == [selected["Id"]]
     chapter_ticks = [chapter["StartPositionTicks"] for chapter in selected.get("Chapters", [])]
-    if inline_chapters:
+    if chapterless:
+        assert chapter_ticks == []
+        assert selected["RunTimeTicks"] == 750_000_000
+        assert by_title[MUSIC]["Type"] == "Audio" and by_title[MUSIC]["MediaType"] == "Audio"
+        assert client.request(f'/Users/{account["userID"]}/Items/{by_title[MUSIC]["Id"]}')["Id"] == by_title[MUSIC]["Id"]
+    elif inline_chapters:
         assert chapter_ticks == [0, 120_000_000, 260_000_000]
     else:
         assert 12_500_000 in chapter_ticks
     evidence = {"version": version, "parent": parent_id, "ordered": [entry["Id"] for entry in ordered],
                 "otherBook": by_title["Elsewhere Part One"]["Id"], "restricted": by_title["Restricted Part One"]["Id"],
-                "episode": episode["Id"], "viewer": profiles["selected"]["userID"], "chapterTicks": chapter_ticks[1],
+                "episode": episode["Id"], "viewer": profiles["selected"]["userID"],
                 "chapterStarts": chapter_ticks, "runtimeTicks": selected["RunTimeTicks"]}
+    if chapterless:
+        evidence["music"] = by_title[MUSIC]["Id"]
+    else:
+        evidence["chapterTicks"] = chapter_ticks[1]
     if lone_file:
         evidence["parentType"] = parent["Type"]
         evidence["parentCollectionType"] = parent.get("CollectionType")
@@ -271,31 +293,35 @@ def main():
     parser.add_argument("--inline-chapters", action="store_true")
     parser.add_argument("--hold-inline-stop", action="store_true")
     parser.add_argument("--lone-file", action="store_true")
+    parser.add_argument("--chapterless", action="store_true", help="Seed one long audiobook with no chapters and ordinary music.")
     args = parser.parse_args()
+    if args.chapterless and (args.inline_chapters or args.lone_file or args.hold_inline_stop or args.reject_stop):
+        parser.error("--chapterless uses its own lone-file fixture mode and ordinary Stop handling")
     if args.lone_file and (not args.inline_chapters or args.hold_inline_stop or args.reject_stop):
         parser.error("--lone-file requires --inline-chapters and ordinary Stop handling")
-    tracks = [track for track in TRACKS if not args.lone_file or track[0] != "Books/Larkspur Book" or track[1] == SELECTED]
-    if args.lone_file:
+    lone_file = args.lone_file or args.chapterless
+    tracks = [track for track in TRACKS if not lone_file or track[0] != "Books/Larkspur Book" or track[1] == SELECTED]
+    if lone_file:
         tracks.append(("Books/Elsewhere Book", "Elsewhere Part Two", "Elsewhere Book", 1, 2))
     if args.hold_inline_stop and (not args.inline_chapters or args.reject_stop):
         parser.error("--hold-inline-stop requires --inline-chapters without --reject-stop")
     name = f"moonfin-audiobook-siblings-{uuid4().hex[:10]}"
     with tempfile.TemporaryDirectory(prefix="moonfin-book-stock-") as directory, ExitStack() as cleanup:
         media = Path(directory) / "media"
-        make_media(media, tracks, args.inline_chapters)
+        make_media(media, tracks, args.inline_chapters, args.chapterless)
         live.run("docker", "run", "--rm", "--pull", "never", "-d", "--name", name, "-p", "127.0.0.1::8096",
                  "-v", f"{media}:/media:ro", args.image, capture=True)
         cleanup.callback(live.run, "docker", "stop", name, capture=True)
         published = live.run("docker", "port", name, "8096/tcp", capture=True).strip()
         assert published.startswith("127.0.0.1:")
         upstream = "http://" + published
-        profiles, book = seed(upstream, tracks, args.inline_chapters, args.lone_file)
+        profiles, book = seed(upstream, tracks, args.inline_chapters, lone_file, args.chapterless)
         with ThreadingHTTPServer(("127.0.0.1", args.port), Observer) as observer:
             observer.upstream = upstream
             observer.profiles = profiles
             observer.reject_stop = args.reject_stop
             observer.inline_stop_gate = Event() if args.hold_inline_stop else None
-            observer.records_progress = args.inline_chapters
+            observer.records_progress = args.inline_chapters or args.chapterless
             observer.lock = Lock()
             observer.receipt = {"book": book, "lookups": [], "transport": []}
             print(f"http://127.0.0.1:{observer.server_port}", flush=True)

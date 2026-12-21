@@ -2149,6 +2149,187 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(returned.transport.filter { $0.event == "stop" }.map(\.item), [item])
     }
 
+    private struct ChapterlessAudiobookReceipt: Decodable {
+        struct Book: Decodable {
+            let ordered: [String]
+            let parent: String
+            let viewer: String
+            let chapterStarts: [Int64]
+            let runtimeTicks: Int64
+            let music: String
+        }
+        struct Lookup: Decodable {
+            let parent: String
+            let viewer: String?
+        }
+        struct Event: Decodable {
+            let event: String
+            let item: String
+            let viewer: String?
+            let source: String?
+            let session: String?
+            let position: Int64?
+            let status: Int?
+            let paused: Bool?
+        }
+        let book: Book
+        let lookups: [Lookup]
+        let transport: [Event]
+    }
+
+    private func chapterlessAudiobookReceipt() async throws -> ChapterlessAudiobookReceipt {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_CHAPTERLESS_AUDIOBOOK_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Apple TV chapterless audiobook and music fixture.")
+        }
+        let (data, response) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/state"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return try JSONDecoder().decode(ChapterlessAudiobookReceipt.self, from: data)
+    }
+
+    private func waitForChapterlessAudiobookReceipt(
+        where predicate: (ChapterlessAudiobookReceipt) -> Bool
+    ) async throws -> ChapterlessAudiobookReceipt {
+        var current = try await chapterlessAudiobookReceipt()
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !predicate(current), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+            current = try await chapterlessAudiobookReceipt()
+        }
+        return current
+    }
+
+    @MainActor
+    private func startChapterlessFixtureAudio(
+        _ title: String, item: String, in app: XCUIApplication, remote: XCUIRemote
+    ) {
+        _ = searchAppleTVCatalog(title, in: app, remote: remote)
+        let result = element("catalog.item.\(item)", in: app)
+        XCTAssertTrue(result.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<9 where !result.hasFocus { remote.press(.down) }
+        XCTAssertTrue(result.hasFocus, app.debugDescription)
+        remote.press(.select)
+
+        let play = element("detail.play", in: app)
+        XCTAssertTrue(play.waitForExistence(timeout: 10), app.debugDescription)
+        if !play.hasFocus { remote.press(.down) }
+        for _ in 0..<4 where !play.hasFocus { remote.press(.left) }
+        XCTAssertTrue(play.hasFocus, app.debugDescription)
+        remote.press(.select)
+
+        XCTAssertTrue(element("playback-screen", in: app).waitForExistence(timeout: 10), app.debugDescription)
+        let audioTitle = app.staticTexts.matching(NSPredicate(format: "label == %@", title))
+        XCTAssertTrue(audioTitle.allElementsBoundByIndex.contains(where: \.isEnabled), app.debugDescription)
+    }
+
+    @MainActor
+    // Flutter chapter_transport_test.dart seeks a lone item without chapters to its duration.
+    func testAppleTVJellyfinChapterlessAudiobookCanFinishAtItsExactDuration() async throws {
+        continueAfterFailure = false
+        let baseline = try await chapterlessAudiobookReceipt()
+        let book = baseline.book
+        XCTAssertEqual(book.ordered.count, 1)
+        XCTAssertTrue(book.chapterStarts.isEmpty)
+        XCTAssertEqual(book.runtimeTicks, 750_000_000)
+        let item = try XCTUnwrap(book.ordered.first)
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        startChapterlessFixtureAudio("Larkspur Part Two", item: item, in: app, remote: remote)
+
+        let started = try await waitForChapterlessAudiobookReceipt {
+            $0.transport.contains { $0.event == "start" && $0.item == item } && !$0.lookups.isEmpty
+        }
+        let initial = try XCTUnwrap(started.transport.first { $0.event == "start" && $0.item == item })
+        XCTAssertEqual(initial.viewer, book.viewer)
+        XCTAssertEqual(initial.position, 0)
+        XCTAssertEqual(initial.status, 204)
+        XCTAssertNotNil(initial.source)
+        XCTAssertNotNil(initial.session)
+        XCTAssertEqual(started.lookups.map(\.parent), [book.parent])
+        XCTAssertEqual(started.lookups.map(\.viewer), [book.viewer])
+        XCTAssertFalse(started.transport.contains { $0.event == "stopRequested" && $0.item == item })
+        XCTAssertFalse(app.staticTexts["playback.audio.chapter.current"].exists)
+        XCTAssertFalse(app.buttons["playback.audio.chapter.next"].exists)
+
+        let finishID = "playback.audiobook.finish"
+        let finish = app.buttons[finishID].firstMatch
+        XCTAssertTrue(finish.wait(for: \.isEnabled, toEqual: true, timeout: 8),
+                      "A verified lone audiobook without chapters needs a native Finish action. \(app.debugDescription)")
+        XCTAssertEqual(finish.label, "Finish Audiobook")
+        let row = app.cells.containing(.button, identifier: finishID).firstMatch
+        for _ in 0..<8 where !finish.hasFocus && !row.hasFocus { remote.press(.down) }
+        XCTAssertTrue(finish.hasFocus || row.hasFocus, app.debugDescription)
+        let beforeSelect = try await chapterlessAudiobookReceipt()
+        XCTAssertFalse(beforeSelect.transport.contains { $0.event == "stopRequested" && $0.item == item })
+        remote.press(.select)
+
+        let completed = try await waitForChapterlessAudiobookReceipt {
+            $0.transport.contains { $0.event == "stop" && $0.item == item }
+        }
+        let stopped = try XCTUnwrap(completed.transport.first { $0.event == "stop" && $0.item == item })
+        XCTAssertEqual(stopped.viewer, initial.viewer)
+        XCTAssertEqual(stopped.source, initial.source)
+        XCTAssertEqual(stopped.session, initial.session)
+        XCTAssertEqual(stopped.position, book.runtimeTicks)
+        XCTAssertEqual(stopped.status, 204)
+        let bookReports = completed.transport.dropFirst(baseline.transport.count)
+        XCTAssertTrue(bookReports.allSatisfy { $0.item == item && $0.viewer == book.viewer })
+        XCTAssertEqual(bookReports.filter { $0.event == "negotiate" || $0.event == "start" }.map(\.item), [item, item])
+        XCTAssertEqual(bookReports.filter { $0.event == "stopRequested" }.map(\.position), [book.runtimeTicks])
+        XCTAssertEqual(bookReports.filter { $0.event == "stop" }.map(\.item), [item])
+
+        XCTAssertTrue(app.buttons["Play Again"].waitForExistence(timeout: 6), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(element("playback-screen", in: app).waitForNonExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(element("detail.play", in: app).wait(for: \.isEnabled, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Larkspur Part Two"].exists, app.debugDescription)
+        let returned = try await chapterlessAudiobookReceipt()
+        XCTAssertEqual(returned.transport.filter { $0.event == "stop" && $0.item == item }.count, 1)
+    }
+
+    @MainActor
+    func testAppleTVJellyfinChapterlessAudiobookFinishIsAbsentFromRegularMusic() async throws {
+        continueAfterFailure = false
+        let book = try await chapterlessAudiobookReceipt().book
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        startChapterlessFixtureAudio("Field Notes In C", item: book.music, in: app, remote: remote)
+
+        let started = try await waitForChapterlessAudiobookReceipt {
+            $0.transport.contains { $0.event == "progress" && $0.item == book.music && ($0.position ?? 0) > 0 }
+        }
+        let initial = try XCTUnwrap(started.transport.first { $0.event == "start" && $0.item == book.music })
+        XCTAssertEqual(initial.viewer, book.viewer)
+        XCTAssertEqual(initial.status, 204)
+        let artist = app.staticTexts["playback.music.artist"].firstMatch
+        XCTAssertTrue(artist.wait(for: \.label, toEqual: "Fixture Artist", timeout: 6), app.debugDescription)
+        XCTAssertFalse(app.buttons["playback.audiobook.finish"].exists)
+        XCTAssertFalse(app.buttons["playback.audio.chapter.next"].exists)
+        remote.press(.down)
+        remote.press(.playPause)
+        let paused = try await waitForChapterlessAudiobookReceipt {
+            $0.transport.contains { $0.item == book.music && $0.event == "progress" && $0.paused == true }
+        }
+        XCTAssertTrue(paused.transport.contains { $0.item == book.music && $0.event == "progress" && $0.paused == true })
+        remote.press(.playPause)
+        let resumed = try await waitForChapterlessAudiobookReceipt {
+            $0.transport.dropFirst(paused.transport.count).contains {
+                $0.item == book.music && $0.event == "progress" && $0.paused == false
+            }
+        }
+        XCTAssertTrue(resumed.transport.dropFirst(paused.transport.count).contains {
+            $0.item == book.music && $0.event == "progress" && $0.paused == false
+        })
+        remote.press(.menu)
+        XCTAssertTrue(element("playback-screen", in: app).waitForNonExistence(timeout: 6), app.debugDescription)
+        let completed = try await waitForChapterlessAudiobookReceipt {
+            $0.transport.contains { $0.event == "stop" && $0.item == book.music }
+        }
+        let stopped = try XCTUnwrap(completed.transport.first { $0.event == "stop" && $0.item == book.music })
+        XCTAssertEqual(stopped.session, initial.session)
+        XCTAssertEqual(stopped.status, 204)
+    }
+
     @MainActor
     // Flutter chapter_transport_test.dart keeps the active file when selecting a chapter.
     func testAppleTVJellyfinAudiobookChaptersOpenCancelAndSeekInTheSamePlayer() async throws {
