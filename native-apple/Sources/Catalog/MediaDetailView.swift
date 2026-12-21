@@ -896,8 +896,10 @@ struct MediaDetailView: View {
     @ViewBuilder private func chapterLinks(showsHeading: Bool = false, usesGrid: Bool = false,
                                            play: @escaping (TitleChapter) -> Void) -> some View {
         if let server = catalog.server, !titleChapters.isEmpty {
-            TitleChapterLinks(chapters: titleChapters, itemID: current.id, server: server,
-                              showsHeading: showsHeading, usesGrid: usesGrid, play: play)
+            TitleChapterLinks(chapters: titleChapters, itemID: current.id, server: server, showsHeading: showsHeading,
+                              usesGrid: usesGrid,
+                              restoresPlaybackFocus: !usesGrid && current.isAudiobook && server.session.kind == .jellyfin,
+                              play: play)
         }
     }
 

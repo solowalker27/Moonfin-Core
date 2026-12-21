@@ -6,9 +6,15 @@ struct TitleChapterLinks: View {
     let server: MediaServer
     var showsHeading = false
     var usesGrid = false
+    var restoresPlaybackFocus = false
     let play: (TitleChapter) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicType
+    #if os(tvOS)
+    @Environment(\.tvPlaybackIsPresented) private var playbackIsPresented
+    @FocusState private var focusedChapter: TitleChapter.ID?
+    @State private var playedChapter: TitleChapter?
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -41,6 +47,13 @@ struct TitleChapterLinks: View {
         }
         #if os(tvOS)
         .focusSection()
+        .task(id: playbackIsPresented) {
+            guard restoresPlaybackFocus, !playbackIsPresented, let playedChapter else { return }
+            await Task.yield()
+            guard !Task.isCancelled, self.playedChapter == playedChapter else { return }
+            self.playedChapter = nil
+            if chapters.contains(playedChapter) { focusedChapter = playedChapter.id }
+        }
         #endif
     }
 
@@ -52,10 +65,13 @@ struct TitleChapterLinks: View {
         #endif
     }
 
-    private func link(_ chapter: TitleChapter) -> some View {
+    @ViewBuilder private func link(_ chapter: TitleChapter) -> some View {
         let seconds = Double(chapter.startTicks) / 10_000_000
         let time = Duration.seconds(seconds).formatted(.time(pattern: seconds >= 3_600 ? .hourMinuteSecond : .minuteSecond))
-        return Button {
+        let card = Button {
+            #if os(tvOS)
+            if restoresPlaybackFocus { playedChapter = chapter }
+            #endif
             play(chapter)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
@@ -88,5 +104,14 @@ struct TitleChapterLinks: View {
         .accessibilityLabel(chapter.title)
         .accessibilityValue(time)
         .accessibilityHint("Play from this chapter")
+        #if os(tvOS)
+        if restoresPlaybackFocus {
+            card.focused($focusedChapter, equals: chapter.id)
+        } else {
+            card
+        }
+        #else
+        card
+        #endif
     }
 }

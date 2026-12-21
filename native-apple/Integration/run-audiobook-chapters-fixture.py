@@ -52,8 +52,14 @@ def book(include_chapters=False, kind="audiobook"):
 
 class Fixture(BaseHTTPRequestHandler):
     @property
-    def records_tv_music(self):
-        return getattr(self.server, "tv_music_transport", False)
+    def records_tv_audio(self):
+        return getattr(self.server, "tv_audio_transport", False)
+
+    def title(self, include_chapters=False):
+        item = book(include_chapters=include_chapters, kind=self.server.kind)
+        if self.records_tv_audio and self.server.kind == "audiobook":
+            item["UserData"] = {"PlaybackPositionTicks": 35_000_000, "Played": False}
+        return item
 
     def authorized(self):
         authorization = self.headers.get("Authorization", "")
@@ -90,7 +96,7 @@ class Fixture(BaseHTTPRequestHandler):
                     self.server.places[collection] = payload
             self.json(200 if available else 503, {})
         elif path in ("/Sessions/Playing", "/Sessions/Playing/Progress", "/Sessions/Playing/Stopped"):
-            if self.records_tv_music:
+            if self.records_tv_audio:
                 payload = json.loads(body)
                 event = {"event": path.rsplit("/", 1)[-1], "item": payload["ItemId"],
                          "source": payload.get("MediaSourceId"), "session": payload.get("PlaySessionId"),
@@ -113,7 +119,7 @@ class Fixture(BaseHTTPRequestHandler):
             with self.server.state_lock:
                 counts = dict(self.server.counts)
             self.json(200, counts)
-        elif path == "/_fixture/audio-transport" and self.records_tv_music:
+        elif path == "/_fixture/audio-transport" and self.records_tv_audio:
             with self.server.state_lock:
                 receipt = {"events": list(self.server.transport_events), "streams": self.server.counts.get("streams", 0)}
             self.json(200, receipt)
@@ -160,14 +166,17 @@ class Fixture(BaseHTTPRequestHandler):
         elif path == f"/Users/viewer/Items/{BOOK_ID}":
             fields = query.get("Fields", [""])[0].split(",")
             if "Chapters" not in fields:
-                self.json(200, book(kind=self.server.kind))
+                self.json(200, self.title())
             elif self.record("chapterDetails"):
-                self.json(200, book(include_chapters=True, kind=self.server.kind))
-        elif self.records_tv_music and path == "/Users/viewer/Views":
-            self.json(200, {"Items": [{"Id": "fixture-music-library", "Name": "Fixture Music",
-                                      "Type": "CollectionFolder", "CollectionType": "music"}], "TotalRecordCount": 1})
+                self.json(200, self.title(include_chapters=True))
+        elif self.records_tv_audio and path == "/Users/viewer/Views":
+            music = self.server.kind == "music"
+            library = {"Id": "fixture-music-library" if music else "fixture-audiobook-library",
+                       "Name": "Fixture Music" if music else "Fixture Audiobooks", "Type": "CollectionFolder",
+                       "CollectionType": "music" if music else "audiobooks"}
+            self.json(200, {"Items": [library], "TotalRecordCount": 1})
         elif path.endswith("/Latest"):
-            self.json(200, [book(kind=self.server.kind)])
+            self.json(200, [self.title()])
         elif path.startswith(("/Users/", "/Shows/", "/UserItems/")):
             self.json(200, {"Items": [], "TotalRecordCount": 0})
         else:
@@ -217,6 +226,7 @@ if __name__ == "__main__":
     parser.add_argument("provider", choices=("jellyfin", "emby"))
     parser.add_argument("--saved-places", action="store_true")
     parser.add_argument("--tv-music-transport", action="store_true")
+    parser.add_argument("--tv-audiobook-transport", action="store_true")
     kinds = parser.add_mutually_exclusive_group()
     kinds.add_argument("--music", action="store_const", dest="kind", const="music", default="audiobook")
     kinds.add_argument("--chaptered-music", action="store_const", dest="kind", const="chaptered-music")
@@ -224,6 +234,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.tv_music_transport and (args.provider != "jellyfin" or args.kind != "music"):
         parser.error("--tv-music-transport requires jellyfin --music")
+    if args.tv_audiobook_transport and (args.provider != "jellyfin" or args.kind != "audiobook"):
+        parser.error("--tv-audiobook-transport requires the default Jellyfin audiobook fixture")
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         server.scheme = "Emby" if args.provider == "emby" else "MediaBrowser"
         server.state_lock = Lock()
@@ -232,7 +244,7 @@ if __name__ == "__main__":
         server.has_places = args.saved_places
         server.kind = args.kind
         server.places_online = True
-        server.tv_music_transport = args.tv_music_transport
+        server.tv_audio_transport = args.tv_music_transport or args.tv_audiobook_transport
         server.transport_events = []
         server.places = {"bookmarks": [], "notes": []}
         server.audio_data = media(MUSIC_RUNTIME if args.kind in {"music", "chaptered-music"} else RUNTIME)

@@ -1496,6 +1496,82 @@ final class MoonfinUITests: XCTestCase {
     }
 
     @MainActor
+    // Translates Flutter Detail's playFromChapter(item, startPosition, mediaSourceId) path.
+    func testAppleTVStartsTheExactJellyfinAudiobookChapterFromDetails() async throws {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_AUDIOBOOK_DETAIL_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Apple TV audiobook Details fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let source: String?
+                let session: String?
+                let position: Int64
+            }
+            let events: [Event]
+            let streams: Int
+        }
+        func receipt() async throws -> Receipt {
+            let (data, response) = try await URLSession.shared.data(from: baseURL.appending(path: "_fixture/audio-transport"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func waitForReceipt(where predicate: (Receipt) -> Bool) async throws -> Receipt {
+            var current = try await receipt()
+            let deadline = ContinuousClock.now + .seconds(12)
+            while !predicate(current), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                current = try await receipt()
+            }
+            return current
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        let book = element("catalog.item.fixture-audiobook", in: app)
+        XCTAssertTrue(book.waitForExistence(timeout: 15), app.debugDescription)
+        for _ in 0..<8 where !book.hasFocus { remote.press(.down) }
+        XCTAssertTrue(book.hasFocus, app.debugDescription)
+        remote.press(.select)
+
+        let opening = app.buttons["Opening"].firstMatch
+        let journey = app.buttons["Night Journey"].firstMatch
+        XCTAssertTrue(journey.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(journey.value as? String, "0:12")
+        for _ in 0..<9 where !opening.hasFocus && !journey.hasFocus { remote.press(.down) }
+        if opening.hasFocus { remote.press(.right) }
+        XCTAssertTrue(journey.hasFocus, app.debugDescription)
+        let before = try await receipt()
+        XCTAssertTrue(before.events.isEmpty)
+        remote.press(.select)
+
+        let title = app.staticTexts["playback.audio.title"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(title.label, "The Evening Train")
+        let current = app.staticTexts["playback.audio.chapter.current"].firstMatch
+        XCTAssertTrue(current.wait(for: \.label, toEqual: "Night Journey", timeout: 8), app.debugDescription)
+        let started = try await waitForReceipt { $0.streams > 0 && $0.events.contains { $0.event == "Playing" } }
+        let starts = started.events.filter { $0.event == "Playing" }
+        XCTAssertEqual(starts.count, 1)
+        XCTAssertEqual(starts.first?.position, 120_000_000)
+        XCTAssertEqual(starts.first?.source, "narration")
+        XCTAssertEqual(starts.first?.session, "audiobook-session")
+        XCTAssertFalse(started.events.contains { $0.event == "Stopped" })
+
+        remote.press(.menu)
+        XCTAssertTrue(title.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(journey.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(journey.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let closed = try await waitForReceipt { $0.events.contains { $0.event == "Stopped" } }
+        XCTAssertEqual(closed.events.filter { $0.event == "Stopped" }.count, 1)
+        XCTAssertTrue(closed.events.allSatisfy { $0.item == "fixture-audiobook" && $0.source == "narration" && $0.session == "audiobook-session" })
+    }
+
+    @MainActor
     func testAppleTVJellyfinMusicShowsCurrentArtworkAndKeepsRemoteTransport() async throws {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_MUSIC_FIXTURE"],
               let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {

@@ -80,6 +80,15 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinAudiobookDetailViewer() async throws {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_AUDIOBOOK_DETAIL_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Seed only the selected disposable Jellyfin audio fixture.")
+        }
+        try await seedAppleTVJellyfinViewer(baseURL, resumePlayback: true)
+    }
+
+    @MainActor
     private func seedAppleTVJellyfinViewer(_ baseURL: URL, resumePlayback: Bool? = nil) async throws {
         let defaults = UserDefaults.standard
         defaults.set(true, forKey: "finishedWelcome")
