@@ -4118,6 +4118,129 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
     private let captionSource = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     private let alternateCaptionSource = "dddddddddddddddddddddddddddddddd"
 
+    private func focusSeasonTwoOuterHarbor(in app: XCUIApplication) -> XCUIElement {
+        let featured = element("catalog.featured", in: app)
+        focus(featured, in: app, direction: .down)
+        remote.press(.select)
+
+        let seriesPlay = app.buttons["detail.play-container"].firstMatch
+        XCTAssertTrue(seriesPlay.waitForExistence(timeout: 8), app.debugDescription)
+        let firstSeason = app.buttons["catalog.item.season-1"].firstMatch
+        let secondSeason = app.buttons["catalog.item.season-2"].firstMatch
+        for _ in 0..<10 where !(firstSeason.exists && firstSeason.hasFocus) && !(secondSeason.exists && secondSeason.hasFocus) {
+            remote.press(.down)
+        }
+        if !(secondSeason.exists && secondSeason.hasFocus) { remote.press(.right) }
+        XCTAssertTrue(secondSeason.exists && secondSeason.hasFocus, app.debugDescription)
+        remote.press(.select)
+
+        let firstEpisode = app.buttons["catalog.item.episode-picked"].firstMatch
+        let selectedID = "episode-next"
+        let selectedEpisode = app.buttons["catalog.item." + selectedID].firstMatch
+        for _ in 0..<10 where !(firstEpisode.exists && firstEpisode.hasFocus) && !(selectedEpisode.exists && selectedEpisode.hasFocus) {
+            remote.press(.down)
+        }
+        if !(selectedEpisode.exists && selectedEpisode.hasFocus) { remote.press(.right) }
+        XCTAssertTrue(selectedEpisode.exists && selectedEpisode.hasFocus, app.debugDescription)
+        XCTAssertEqual(selectedEpisode.label, "Outer Harbor")
+        return selectedEpisode
+    }
+
+    // Nouveau retains the selected season and exact episode when returning from playback.
+    func testJellyfinSeriesEpisodePlaybackBackRestoresExactDetailsAndSeason() async throws {
+        let address = try fixture("MOONFIN_JELLYFIN_TV_SERIES_DETAILS_URL")
+        let app = launchPlaybackAccount(at: address, fixtureName: "Jellyfin Series Details Fixture")
+        defer { app.terminate() }
+        let selectedID = "episode-next"
+        let selectedEpisode = focusSeasonTwoOuterHarbor(in: app)
+        let secondSeason = app.buttons["catalog.item.season-2"].firstMatch
+        remote.press(.select)
+
+        let synopsis = app.staticTexts["What happens in Outer Harbor."].firstMatch
+        XCTAssertTrue(synopsis.waitForExistence(timeout: 8), app.debugDescription)
+        let play = app.buttons["detail.play"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        if !play.hasFocus { remote.press(.down) }
+        focus(play, in: app, direction: .left)
+        let before = try await receipt(at: address)
+        XCTAssertTrue(before.transport.isEmpty)
+        XCTAssertEqual(Set(before.events.filter { $0.event == "details" }.map(\.item)), ["gallery-first", "season-2", selectedID])
+        XCTAssertTrue(before.events.contains { $0.event == "episodes" && $0.item == "season-2" })
+        remote.press(.select)
+
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 10), app.debugDescription)
+        let active = try await receipt(at: address) {
+            $0.transport == ["negotiate/\(selectedID)", "start/\(selectedID)"]
+        }
+        XCTAssertEqual(active.events.first { $0.event == "start" }?.ticks, 180_000_000)
+        XCTAssertTrue(active.events.contains { $0.event == "stream" && $0.item == selectedID
+            && $0.source == "source-\(selectedID)" && $0.session == "session-\(selectedID)" })
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(synopsis.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(play.wait(for: \.hasFocus, toEqual: true, timeout: 8),
+                      "Back from an ordinary episode player must restore the exact Episode Details Play focus.")
+        let stopped = try await receipt(at: address) {
+            $0.transport == ["negotiate/\(selectedID)", "start/\(selectedID)", "stop/\(selectedID)"]
+        }
+        XCTAssertEqual(stopped.events.filter { $0.event == "stop" }.map(\.item), [selectedID])
+
+        remote.press(.menu)
+        XCTAssertTrue(selectedEpisode.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(selectedEpisode.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(secondSeason.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(secondSeason.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let returned = try await receipt(at: address)
+        XCTAssertEqual(returned.transport, stopped.transport)
+        XCTAssertEqual(Set(returned.events.filter { $0.event == "details" }.map(\.item)), ["gallery-first", "season-2", selectedID])
+    }
+
+    // Nouveau's exact item-keyed episode rail supports intentional playback directly from the card.
+    func testJellyfinSeasonEpisodeCardPlayPauseStartsExactResumeAndBackRestoresCard() async throws {
+        let address = try fixture("MOONFIN_JELLYFIN_TV_SERIES_DETAILS_URL")
+        let app = launchPlaybackAccount(at: address, fixtureName: "Jellyfin Series Details Fixture")
+        defer { app.terminate() }
+        let selectedID = "episode-next"
+        let card = focusSeasonTwoOuterHarbor(in: app)
+        let focused = try await receipt(at: address)
+        XCTAssertTrue(focused.transport.isEmpty)
+        XCTAssertEqual(Set(focused.events.filter { $0.event == "details" }.map(\.item)), ["gallery-first", "season-2"])
+
+        remote.press(.playPause)
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 8), "Play/Pause on the focused Jellyfin episode card should start its playback.")
+        let started = try await receipt(at: address) {
+            $0.transport == ["negotiate/\(selectedID)", "start/\(selectedID)"]
+        }
+        XCTAssertEqual(started.events.first { $0.event == "start" }?.ticks, 180_000_000)
+        XCTAssertTrue(started.events.contains { $0.event == "stream" && $0.item == selectedID
+            && $0.source == "source-\(selectedID)" && $0.session == "session-\(selectedID)" })
+
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(card.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let play = app.buttons["detail.play"].firstMatch
+        XCTAssertFalse(play.exists)
+        let stopped = try await receipt(at: address) {
+            $0.transport == ["negotiate/\(selectedID)", "start/\(selectedID)", "stop/\(selectedID)"]
+        }
+        XCTAssertGreaterThanOrEqual(stopped.events.last { $0.event == "stop" }?.ticks ?? 0, 180_000_000)
+
+        let priorDetailsCount = stopped.events.filter { $0.event == "details" && $0.item == selectedID }.count
+        remote.press(.select)
+        XCTAssertTrue(app.staticTexts["What happens in Outer Harbor."].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(close.exists)
+        let selected = try await receipt(at: address) {
+            $0.events.filter { $0.event == "details" && $0.item == selectedID }.count > priorDetailsCount
+        }
+        XCTAssertEqual(selected.transport, stopped.transport)
+        remote.press(.menu)
+        XCTAssertTrue(card.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+    }
+
     // test/playback/appletv_prompt_controller_test.dart — a visible preview owns remote input.
     func testJellyfinNextUpBackDismissesThePreviewAndRetainsTheCurrentPlayer() async throws {
         let (app, address) = try await openNextUpPreview()

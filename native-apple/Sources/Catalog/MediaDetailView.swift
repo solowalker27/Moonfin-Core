@@ -721,7 +721,7 @@ struct MediaDetailView: View {
         } else {
             if current.type == "Series" && detailStyle == .frost { childSection }
             episodeContent { episodes in
-                shelf("Episodes", items: episodes, wide: true)
+                episodeShelf(episodes)
             }
         }
     }
@@ -1199,8 +1199,10 @@ struct MediaDetailView: View {
             } message: { removal in
                 Text("Remove \(removal.entry.name) from \(removal.playlistName)?")
             }
+        } else if current.type == "Season" {
+            episodeShelf(children.map(withSeasonContext))
         } else {
-            shelf(heading, items: children.map(withSeasonContext), wide: current.type == "Season")
+            shelf(heading, items: children)
         }
     }
 
@@ -1279,6 +1281,23 @@ struct MediaDetailView: View {
             MediaItem(id: person.id, name: person.name, type: "Person", artists: (person.role ?? person.type).map { [$0] },
                       imageTags: person.primaryImageTag.map { ["Primary": $0] })
         }
+    }
+
+    private func episodeShelf(_ episodes: [MediaItem]) -> some View {
+        MediaShelf(catalog: catalog, shelf: CatalogModel.Shelf(title: "Episodes", items: episodes, wide: true),
+                   open: open, remotePlaybackAction: episodeRemotePlaybackAction)
+    }
+
+    private var episodeRemotePlaybackAction: ((MediaItem) -> (() -> Void)?)? {
+        #if os(tvOS)
+        guard catalog.server?.session.kind == .jellyfin, kidsModePolicy.allows(.play) else { return nil }
+        return { episode in
+            guard EpisodeQueuePlanner.isEligible(episode), kidsModePolicy.allows(episode) else { return nil }
+            return { play(catalog.resolved(episode)) }
+        }
+        #else
+        return nil
+        #endif
     }
 
     private func shelf(_ title: String, items: [MediaItem], wide: Bool = false) -> some View {

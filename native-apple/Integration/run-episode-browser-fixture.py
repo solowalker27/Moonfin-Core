@@ -5,6 +5,7 @@ import argparse
 import json
 import re
 import runpy
+import signal
 import subprocess
 import tempfile
 import time
@@ -37,6 +38,7 @@ MID = episode("episode-mid", "A Later Tide", 1, 2)
 DENIED = episode("episode-denied", "Unlisted Crossing", 2, 1)
 PICKED = episode("episode-picked", "Deep Water", 2, 2, 70_000_000)
 NEXT = episode("episode-next", "Outer Harbor", 2, 3)
+SERIES_DETAILS_NEXT = episode("episode-next", "Outer Harbor", 2, 3, 180_000_000)
 PLAN_DENIED = episode("episode-plan-denied", "Storm Warning", 2, 4)
 MISSING = episode("episode-missing", "Missing Episode", 2, 5, LocationType="Virtual")
 UNAIRED = episode("episode-unaired", "Unreleased Episode", 2, 6, PremiereDate="2999-01-01T00:00:00Z")
@@ -107,6 +109,14 @@ class EpisodesFixture(CatalogFixture):
             with self.server.event_lock:
                 self.reply({"events": list(self.server.events)})
             return
+        if getattr(self.server, "series_details", False):
+            details = re.fullmatch(r"/scope/Users/fixture/Items/(gallery-first|season-[12])", path)
+            if details:
+                if not self.authorized("scope"):
+                    return
+                identifier = details[1]
+                self.record("details", identifier)
+                return self.reply(self.gallery_film("first") if identifier == SERIES else season(int(identifier[-1])))
         if path == f"/scope/Shows/{SERIES}/Seasons":
             if not self.authorized("scope"):
                 return
@@ -125,7 +135,9 @@ class EpisodesFixture(CatalogFixture):
                 return self.send_error(422)
             selected = query.get("SeasonId", [None])[0]
             self.record("episodes", selected or "all")
-            if selected == "season-1":
+            if getattr(self.server, "series_details", False) and selected == "season-2":
+                self.page([PICKED, SERIES_DETAILS_NEXT])
+            elif selected == "season-1":
                 self.page([MID, CURRENT])
             elif selected == "season-2":
                 self.page([NEXT, DENIED, FOREIGN, MISSING, PICKED, UNAIRED, PLAN_DENIED])
@@ -140,6 +152,8 @@ class EpisodesFixture(CatalogFixture):
                 return
             item = details[1]
             self.record("details", item)
+            if getattr(self.server, "series_details", False) and item == SERIES_DETAILS_NEXT["Id"]:
+                return self.reply(SERIES_DETAILS_NEXT)
             if item == DENIED["Id"]:
                 return self.send_error(403)
             if item in ROWS:
@@ -232,6 +246,8 @@ class EpisodesFixture(CatalogFixture):
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()
         if not headers_only:
+            if getattr(self.server, "series_details", False):
+                self.record("stream", item, source=query["MediaSourceId"][0], session=query["PlaySessionId"][0])
             try:
                 self.wfile.write(media[start:end + 1])
             except (BrokenPipeError, ConnectionResetError):
@@ -239,9 +255,14 @@ class EpisodesFixture(CatalogFixture):
 
 
 def main():
+    def stop(signum, _):
+        raise SystemExit(signum)
+
+    signal.signal(signal.SIGTERM, stop)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--deny-seasons", action="store_true")
+    parser.add_argument("--series-details", action="store_true")
     tracks = parser.add_mutually_exclusive_group()
     tracks.add_argument("--track-carry", action="store_true")
     tracks.add_argument("--track-defaults", action="store_true")
@@ -260,6 +281,7 @@ def main():
             server.different_default_video = different_default
             server.track_carry = multitrack
             server.deny_seasons = args.deny_seasons
+            server.series_details = args.series_details
             server.events = []
             server.event_lock = Lock()
             setting = "MOONFIN_EPISODE_BROWSER_FIXTURE_URL"

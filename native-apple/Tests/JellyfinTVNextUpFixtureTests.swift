@@ -52,6 +52,16 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinSeriesDetailsAccount() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_JELLYFIN_TV_SERIES_DETAILS_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let port = address.port else {
+            throw XCTSkip("Seed only the disposable Apple TV Jellyfin Series Details fixture.")
+        }
+        try seedAccount(address, name: "Jellyfin Series Details Fixture \(port)")
+    }
+
+    @MainActor
     func testSeedAppleTVJellyfinNextUpAccount() throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["MOONFIN_JELLYFIN_TV_NEXT_UP_SEED"] == "1",

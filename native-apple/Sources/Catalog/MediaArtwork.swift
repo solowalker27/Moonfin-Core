@@ -117,6 +117,7 @@ struct MediaShelf: View {
     let open: (MediaItem) -> Void
     var openDetails: ((MediaItem) -> Void)? = nil
     var playFromMenu: ((MediaItem) -> Void)? = nil
+    var remotePlaybackAction: ((MediaItem) -> (() -> Void)?)? = nil
     var hideFromContinueWatching: ((MediaItem) -> Void)? = nil
     var canHideFromContinueWatching: (MediaItem) -> Bool = { _ in true }
     var seeAll: (() -> Void)? = nil
@@ -128,6 +129,11 @@ struct MediaShelf: View {
     var loadMoreIdentifier = "home.activity.loadMore"
     var hideActionTitle: LocalizedStringKey = "Hide from Continue Watching"
     @Environment(\.kidsModePolicy) private var kidsModePolicy
+    #if os(tvOS)
+    @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
+    @FocusState private var remotePlaybackFocus: String?
+    @State private var remotePlaybackReturnID: String?
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -160,7 +166,7 @@ struct MediaShelf: View {
             NativeHomeMediaRow(items: shelf.items, style: rowStyle, prefersWide: shelf.wide,
                 identifier: shelf.id.replacingOccurrences(of: "builtin:", with: ""), media: catalog.resolved,
                 imageType: imageType) { item, wide, artwork in
-                MediaTile(catalog: catalog, item: item, wide: wide, homeImageType: artwork, open: open)
+                tile(item, wide: wide, artwork: artwork)
                     .contextMenu {
                         if let openDetails {
                             Button("Go to Details", systemImage: "info.circle") { openDetails(item) }
@@ -182,9 +188,36 @@ struct MediaShelf: View {
         }
         #if os(tvOS)
         .focusSection()
+        .task(id: tvPlaybackIsPresented) {
+            guard let remotePlaybackReturnID else { return }
+            remotePlaybackFocus = nil
+            guard !tvPlaybackIsPresented else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            remotePlaybackFocus = remotePlaybackReturnID
+            self.remotePlaybackReturnID = nil
+        }
         #endif
     }
 
+    @ViewBuilder
+    private func tile(_ item: MediaItem, wide: Bool, artwork: NativeHomeRowImageType?) -> some View {
+        let tile = MediaTile(catalog: catalog, item: item, wide: wide, homeImageType: artwork, open: open)
+        #if os(tvOS)
+        if let play = remotePlaybackAction?(item) {
+            tile
+                .focused($remotePlaybackFocus, equals: item.id)
+                .featuredPlaybackAction {
+                    remotePlaybackReturnID = item.id
+                    play()
+                }
+        } else {
+            tile
+        }
+        #else
+        tile
+        #endif
+    }
 }
 
 enum CatalogLayout {
