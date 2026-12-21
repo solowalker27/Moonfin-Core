@@ -1166,8 +1166,8 @@ final class MoonfinUITests: XCTestCase {
         let selectedTitle = "Fixture Warm Arrival"
         let field = searchAppleTVCatalog(term, in: app, remote: remote)
 
-        let first = app.buttons["Fixture Cold Arrival"].firstMatch
-        let selected = app.buttons[selectedTitle].firstMatch
+        let first = app.buttons["catalog.item.11111111111111111111111111111111"].firstMatch
+        let selected = app.buttons["catalog.item.22222222222222222222222222222222"].firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(selected.exists, app.debugDescription)
         for _ in 0..<8 where !first.hasFocus && !selected.hasFocus { remote.press(.down) }
@@ -1365,8 +1365,140 @@ final class MoonfinUITests: XCTestCase {
     }
 
     @MainActor
-    private func searchAppleTVCatalog(_ term: String, in app: XCUIApplication, remote: XCUIRemote) -> XCUIElement {
-        app.launch()
+    func testAppleTVCatalogSearchCompletesOnlyCurrentAuthorizedJellyfinSuggestions() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_TYPED_SEARCH_FIXTURE"],
+              let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Jellyfin autocomplete fixture.")
+        }
+
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let term: String
+                let viewer: String
+                let parent: String?
+            }
+
+            let searches: [Event]
+            let suggestionRequests: [Event]
+            let suggestionAnswers: [Event]
+            let invalid: [String]
+        }
+
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/title-link-state"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func until(_ condition: (Receipt) -> Bool) async throws -> Receipt {
+            var state = try await receipt()
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !condition(state), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(120))
+                state = try await receipt()
+            }
+            XCTAssertTrue(condition(state), "Unexpected Jellyfin autocomplete receipt: \(state)")
+            return state
+        }
+
+        func release(_ term: String, for viewer: String) async throws {
+            let url = baseURL.appending(path: "fixture/catalog-suggestions/release").appending(queryItems: [
+                URLQueryItem(name: "viewer", value: viewer), URLQueryItem(name: "term", value: term)
+            ])
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let viewer = String(repeating: "a", count: 32)
+        let otherViewer = String(repeating: "b", count: 32)
+        let completion = app.buttons["Orbital Adventure"].firstMatch
+        let completionCell = app.cells["Orbital Adventure, Suggestion"].firstMatch
+        let enteredTermCell = app.cells["orb, Suggestion"].firstMatch
+        let performerCell = app.cells["Orbital Performer, Suggestion"].firstMatch
+        let delayed = app.buttons["Arrival Stale Completion"].firstMatch
+        let ordinary = app.buttons["Fixture Ordinary Titles"].firstMatch
+        let field = searchAppleTVCatalog("orb", in: app, remote: remote)
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(completion.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label ==[c] %@", "Orbital Adventure")).count, 1)
+        XCTAssertFalse(app.buttons["Orbital Song"].exists, app.debugDescription)
+
+        let deletePrefix = String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3)
+        field.typeText(deletePrefix + "arr")
+        let pending = try await until { $0.suggestionRequests.contains { $0.term == "arr" && $0.viewer == viewer } }
+        XCTAssertFalse(pending.suggestionAnswers.contains { $0.term == "arr" })
+        XCTAssertFalse(completion.exists, app.debugDescription)
+        field.typeText(deletePrefix + "orb")
+        XCTAssertTrue(completion.waitForExistence(timeout: 8), app.debugDescription)
+        try await release("arr", for: viewer)
+        _ = try await until { $0.suggestionAnswers.contains { $0.term == "arr" && $0.viewer == viewer } }
+        XCTAssertTrue(completion.exists, app.debugDescription)
+        XCTAssertFalse(delayed.exists, app.debugDescription)
+        func focused(_ cell: XCUIElement) -> Bool {
+            cell.exists && (cell.hasFocus || cell.buttons.allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        for _ in 0..<5 where ![enteredTermCell, completionCell, performerCell].contains(where: focused) {
+            remote.press(ordinary.hasFocus ? .up : .down)
+        }
+        if focused(enteredTermCell) { remote.press(.right) }
+        if focused(performerCell) { remote.press(.left) }
+        XCTAssertTrue(focused(completionCell), app.debugDescription)
+        remote.press(.select)
+        let completedTitle = app.buttons["catalog.item." + String(repeating: "9", count: 31) + "1"].firstMatch
+        XCTAssertTrue(completedTitle.waitForExistence(timeout: 10), app.debugDescription)
+        _ = try await until { $0.searches.contains { $0.term == "Orbital Adventure" && $0.viewer == viewer } }
+
+        app.terminate()
+        _ = searchAppleTVCatalog("mon", in: app, remote: remote)
+        let oldViewer = try await until { $0.suggestionRequests.contains { $0.term == "mon" && $0.viewer == viewer } }
+        XCTAssertFalse(oldViewer.suggestionAnswers.contains { $0.term == "mon" && $0.viewer == viewer })
+        switchAppleTVCatalogViewer(to: "Other Viewer", in: app, remote: remote)
+        _ = searchAppleTVCatalog("mon", in: app, remote: remote, launch: false)
+        let otherCompletion = app.buttons["Other Viewer Monitor"].firstMatch
+        XCTAssertTrue(otherCompletion.waitForExistence(timeout: 8), app.debugDescription)
+        try await release("mon", for: viewer)
+        let final = try await until { $0.suggestionAnswers.contains { $0.term == "mon" && $0.viewer == viewer } }
+        XCTAssertFalse(app.buttons["Primary Viewer Monitor"].exists, app.debugDescription)
+        XCTAssertTrue(otherCompletion.exists, app.debugDescription)
+        XCTAssertTrue(final.suggestionRequests.contains { $0.term == "mon" && $0.viewer == otherViewer })
+        XCTAssertTrue(final.suggestionRequests.allSatisfy { $0.parent == nil })
+        XCTAssertTrue(final.invalid.isEmpty, "\(final.invalid)")
+    }
+
+    @MainActor
+    private func switchAppleTVCatalogViewer(to name: String, in app: XCUIApplication, remote: XCUIRemote) {
+        let search = app.tabBars.buttons["Search"].firstMatch
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        for _ in 0..<8 where !search.hasFocus && !settings.hasFocus { remote.press(.up) }
+        if !settings.hasFocus { remote.press(.left) }
+        XCTAssertTrue(settings.hasFocus, app.debugDescription)
+        let switchAccount = app.buttons["Switch or Add Account"].firstMatch
+        if !switchAccount.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(switchAccount.waitForExistence(timeout: 8), app.debugDescription)
+        let accountRow = app.cells["Switch or Add Account"].firstMatch
+        for _ in 0..<8 where !switchAccount.hasFocus && !(accountRow.exists && accountRow.hasFocus) {
+            remote.press(.down)
+        }
+        XCTAssertTrue(switchAccount.hasFocus || (accountRow.exists && accountRow.hasFocus), app.debugDescription)
+        remote.press(.select)
+        let profilePredicate = NSPredicate(format: "label CONTAINS %@", name)
+        let profile = app.buttons.matching(profilePredicate).firstMatch
+        let profileRow = app.cells.matching(profilePredicate).firstMatch
+        XCTAssertTrue(profile.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<6 where !profile.hasFocus && !(profileRow.exists && profileRow.hasFocus) { remote.press(.down) }
+        XCTAssertTrue(profile.hasFocus || (profileRow.exists && profileRow.hasFocus), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(profile.waitForNonExistence(timeout: 8), app.debugDescription)
+    }
+
+    @MainActor
+    private func searchAppleTVCatalog(_ term: String, in app: XCUIApplication, remote: XCUIRemote,
+                                      launch: Bool = true) -> XCUIElement {
+        if launch { app.launch() }
         let home = element("Home", in: app)
         let searchTab = app.tabBars.buttons["Search"].firstMatch
         XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)

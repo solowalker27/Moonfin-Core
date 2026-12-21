@@ -138,6 +138,7 @@ struct MediaServer: Sendable {
                    browseFilters: LibraryBrowseFilters? = nil)
         case search(String)
         case jellyfinSearch(CatalogSearchTerm, page: JellyfinGlobalSearch.Page)
+        case jellyfinSearchSuggestions(String, parentID: String?)
         case librarySearch(String, scope: CatalogSearchLibrary, itemTypes: [String])
         case peopleSearch(String)
         case detail(String)
@@ -169,6 +170,8 @@ struct MediaServer: Sendable {
     static let pageSize = 60
     static let searchItemTypes = ["Movie", "Series", "Season", "Episode", "Video", "MusicAlbum", "MusicArtist", "MusicVideo",
                                   "Audio", "AudioBook", "Book", "BoxSet", "Trailer", "Program", "Playlist", "Photo", "PhotoAlbum", "Folder"]
+    static let jellyfinSuggestionTypes = ["Movie", "Series", "Person"]
+    static let jellyfinSuggestionLimit = 5
     let session: ServerSession
 
     private static let ordinaryTransport = ServerHTTPTransport(session: makeTransport(delegate: ServerRedirects()))
@@ -323,6 +326,14 @@ struct MediaServer: Sendable {
             return try get(items, term.parameter(title: "SearchTerm", studio: "Studios"),
                            ("Recursive", "true"), ("Limit", String(page.limit)), ("Fields", cardFields),
                            ("IncludeItemTypes", page.includedTypes), ("ExcludeItemTypes", page.excludedTypes))
+        case .jellyfinSearchSuggestions(let raw, let parentID):
+            guard session.kind == .jellyfin, !session.userID.isEmpty, !session.token.isEmpty,
+                  case .title(let term)? = CatalogSearchTerm(raw) else {
+                throw MediaServerError.invalidURL
+            }
+            return try get(items, ("SearchTerm", term), ("ParentId", parentID), ("Recursive", "true"),
+                           ("Limit", String(Self.jellyfinSuggestionLimit)), ("Fields", "Type,OfficialRating"),
+                           ("IncludeItemTypes", Self.jellyfinSuggestionTypes.joined(separator: ",")))
         case .librarySearch(let raw, let scope, let itemTypes):
             guard let term = CatalogSearchTerm(raw) else { throw MediaServerError.invalidURL }
             return try get(items, term.parameter(title: "SearchTerm", studio: "Studios"), ("ParentId", scope.id), ("Recursive", "true"),

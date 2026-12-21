@@ -37,6 +37,21 @@ def item(identifier, name):
 
 TITLES = {COLD: item(COLD, "Fixture Cold Arrival"), WARM: item(WARM, "Fixture Warm Arrival"),
           ANCHOR: item(ANCHOR, "Fixture Browse Anchor")}
+TYPED_ORDINARY = item("9" * 31 + "0", "Fixture Ordinary Titles")
+ORBITAL = item("9" * 31 + "1", "Orbital Adventure")
+ORBITAL_SUGGESTIONS = [
+    ORBITAL,
+    item("9" * 31 + "2", "orbital adventure"),
+    item("9" * 31 + "3", "orb"),
+    {**item("9" * 31 + "4", "Orbital Song"), "Type": "Audio"},
+    {**item("9" * 31 + "5", "Orbital Performer"), "Type": "Person"},
+]
+TYPED_TERMS = {
+    "arr": [item("9" * 31 + "6", "Arrival Stale Completion")],
+    "orb": ORBITAL_SUGGESTIONS,
+    ORBITAL["Name"]: [ORBITAL],
+}
+
 
 
 def link(identifier, **scope):
@@ -83,7 +98,7 @@ class Fixture(BaseHTTPRequestHandler):
             return self.data({"enabled": False})
         authorization = self.headers.get("Authorization", "")
         viewer_scope = VIEWER
-        if getattr(self.server, "recent_search", False) and f'Token="{OTHER_TOKEN}"' in authorization:
+        if (getattr(self.server, "recent_search", False) or getattr(self.server, "typed_suggestions", False)) and f'Token="{OTHER_TOKEN}"' in authorization:
             viewer_scope = OTHER
         expected_token = TOKEN if viewer_scope == VIEWER else OTHER_TOKEN
         if f'Token="{expected_token}"' not in authorization or not authorization.startswith("MediaBrowser "):
@@ -110,6 +125,31 @@ class Fixture(BaseHTTPRequestHandler):
         people_releases = getattr(self.server, "people_releases", {})
         term_values = query.get("SearchTerm", [])
         term = term_values[0] if len(term_values) == 1 else ""
+        if getattr(self.server, "typed_suggestions", False) and re.fullmatch(r"/Users/[^/]+/Items", path) and term:
+            suggestion_types = ["Movie,Series,Person"]
+            if query.get("IncludeItemTypes") == suggestion_types or query.get("Limit") == ["5"]:
+                if (path != f"/Users/{viewer_scope}/Items" or query.get("IncludeItemTypes") != suggestion_types
+                        or query.get("Limit") != ["5"] or query.get("Recursive") != ["true"]
+                        or query.get("Fields") != ["Type,OfficialRating"] or query.get("ParentId", [LIBRARY]) != [LIBRARY]):
+                    self.track("invalid", "typed suggestion request")
+                    return self.data({}, 400)
+                event = {"term": term, "viewer": viewer_scope, "parent": query.get("ParentId", [None])[0]}
+                self.track("suggestionRequests", event)
+                gate = self.server.suggestion_releases.get((viewer_scope, term))
+                if gate is not None and not gate.wait(timeout=60):
+                    return self.data({}, 504)
+                self.track("suggestionAnswers", event)
+                values = TYPED_TERMS.get(term, [])
+                if term == "mon":
+                    values = [item("9" * 31 + ("7" if viewer_scope == VIEWER else "8"),
+                                   "Primary Viewer Monitor" if viewer_scope == VIEWER else "Other Viewer Monitor")]
+                try:
+                    return self.page(values)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+            if term in TYPED_TERMS or term == "mon":
+                self.track("searches", {"term": term, "viewer": viewer_scope})
+                return self.page([ORBITAL if term == ORBITAL["Name"] else TYPED_ORDINARY])
         if path == "/Persons" and term in people_releases:
             if query.get("UserId") != [VIEWER]:
                 self.track("invalid", path)
@@ -133,6 +173,14 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlsplit(self.path)
+        if url.path == "/fixture/catalog-suggestions/release" and getattr(self.server, "typed_suggestions", False):
+            query = parse_qs(url.query)
+            key = (query.get("viewer", [""])[0], query.get("term", [""])[0])
+            gate = self.server.suggestion_releases.get(key)
+            if gate is None:
+                return self.data({}, 404)
+            gate.set()
+            return self.data({"released": key[1]})
         if url.path == "/fixture/catalog-people/release":
             people_releases = getattr(self.server, "people_releases", {})
             term_values = parse_qs(url.query).get("term", [])
@@ -160,6 +208,7 @@ def main():
     parser.add_argument("--catalog-search", action="store_true", help="Supply two scoped catalog Search results.")
     parser.add_argument("--delayed-people", action="store_true", help="Wait for explicit People release in catalog Search.")
     parser.add_argument("--recent-search", action="store_true", help="Authorize both disposable Search history viewers.")
+    parser.add_argument("--typed-suggestions", action="store_true", help="Exercise stock catalog query shape and delayed suggestion delivery.")
     args = parser.parse_args()
     if args.delayed_people and not args.catalog_search:
         parser.error("--delayed-people requires --catalog-search")
@@ -167,12 +216,16 @@ def main():
         server.device = str(args.device).upper()
         server.catalog_search = args.catalog_search
         server.recent_search = args.recent_search
+        server.typed_suggestions = args.typed_suggestions
         address = f"http://127.0.0.1:{server.server_port}"
         server.links = links(address)
         server.lock = Lock()
         server.receipt = {key: [] for key in ("links", "details", "invalid", "writes")}
-        if args.catalog_search:
+        if args.catalog_search or args.typed_suggestions:
             server.receipt["searches"] = []
+        if args.typed_suggestions:
+            server.suggestion_releases = {(VIEWER, "arr"): Event(), (VIEWER, "mon"): Event()}
+            server.receipt.update(suggestionRequests=[], suggestionAnswers=[])
         if args.delayed_people:
             server.people_releases = {term: Event() for term in (CATALOG_TERM, LATE_FOLDER_TERM)}
             server.receipt.update(peopleRequests=[], peopleAnswers=[])

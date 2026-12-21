@@ -17,6 +17,7 @@ struct SearchView: View {
     @Environment(\.quickLookRouter) private var quickLookRouter
     @FocusState private var focusedResult: NativeSearchSections.Match.ID?
     @State private var jellyfinReturnFocus: JellyfinReturnFocus?
+    @State private var typedSuggestions: (request: JellyfinSuggestionRequest, names: [String])?
     #endif
     @State private var query = ""
     @State private var responses: [NativeSearchSections.Phase: NativeSearchSections.Response] = [:]
@@ -102,6 +103,33 @@ struct SearchView: View {
     }
 
     #if os(tvOS)
+    private struct JellyfinSuggestionRequest: Equatable {
+        let term: String
+        let session: ServerSession
+        let profileRevision: UUID
+        let parentID: String?
+        let visibility: KidsModePolicy
+    }
+
+    private var activeJellyfinSession: ServerSession? {
+        guard let session = catalog.server?.session, session.kind == .jellyfin, accounts.active == session else { return nil }
+        return session
+    }
+
+    private var jellyfinSuggestionRequest: JellyfinSuggestionRequest? {
+        guard atCatalogRoot, let session = activeJellyfinSession, case .title(let prefix)? = CatalogSearchTerm(term) else {
+            return nil
+        }
+        return .init(term: prefix, session: session, profileRevision: accounts.activeProfileRevision,
+                     parentID: scopedLibrary?.id, visibility: kidsModePolicy)
+    }
+
+    private var keyboardSuggestions: [String] {
+        if term.isEmpty, activeJellyfinSession != nil { return Array(history.prefix(MediaServer.jellyfinSuggestionLimit)) }
+        guard let typedSuggestions, typedSuggestions.request == jellyfinSuggestionRequest else { return [] }
+        return typedSuggestions.names
+    }
+
     private struct JellyfinReturnFocus {
         let result: NativeSearchSections.Match.ID
         let query: SearchQuery
@@ -216,13 +244,11 @@ struct SearchView: View {
         #if os(tvOS)
         .searchable(text: $query, prompt: "Movies, shows, artists")
         .searchSuggestions {
-            if term.isEmpty, let session = catalog.server?.session,
-               session.kind == .jellyfin, accounts.active == session {
-                ForEach(history.prefix(5), id: \.self) { previous in
-                    Text(previous).searchCompletion(previous)
-                }
+            ForEach(keyboardSuggestions, id: \.self) { suggestion in
+                Text(suggestion).searchCompletion(suggestion)
             }
         }
+        .task(id: jellyfinSuggestionRequest) { await loadJellyfinSuggestions(jellyfinSuggestionRequest) }
         #else
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Movies, shows, artists")
         #endif
@@ -511,6 +537,26 @@ struct SearchView: View {
     }
 
     #if os(tvOS)
+    private func loadJellyfinSuggestions(_ request: JellyfinSuggestionRequest?) async {
+        guard !Task.isCancelled, request == jellyfinSuggestionRequest else { return }
+        typedSuggestions = nil
+        guard let request else { return }
+        do {
+            try await Task.sleep(for: .milliseconds(280))
+            guard !Task.isCancelled, request == jellyfinSuggestionRequest else { return }
+            let page = try await MediaServer(session: request.session)
+                .page(.jellyfinSearchSuggestions(request.term, parentID: request.parentID))
+            guard !Task.isCancelled, request == jellyfinSuggestionRequest else { return }
+            var seen = Set([request.term.lowercased()])
+            let names = page.items.filter { MediaServer.jellyfinSuggestionTypes.contains($0.type) && request.visibility.allows($0) }
+                .map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+            typedSuggestions = (request, Array(names.prefix(MediaServer.jellyfinSuggestionLimit)))
+        } catch {
+            // Catalog results load independently of keyboard suggestions.
+        }
+    }
+
     private func jellyfinResultToRestore(in groups: [NativeSearchSections.Group]) -> NativeSearchSections.Match.ID? {
         guard let focus = jellyfinReturnFocus, focus.leftResults, atCatalogRoot,
               focus.query == searchQuery, focus.session == accounts.active, focus.session == catalog.server?.session,
