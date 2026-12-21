@@ -206,6 +206,11 @@ class Observer(BaseHTTPRequestHandler):
             status, reply_headers, payload = error.code, error.headers, error.read()
         except OSError:
             return self.respond(502, b"{}")
+        path = route.split("/")
+        if (self.command == "GET" and getattr(self.server, "records_lyrics", False)
+                and len(path) == 4 and path[1] == "Audio" and path[3] == "Lyrics"):
+            with self.server.lock:
+                self.server.receipt["lyricLookups"].append({"item": path[2], "viewer": viewer, "status": status})
         if event:
             if event == "stop":
                 time.sleep(0.45)

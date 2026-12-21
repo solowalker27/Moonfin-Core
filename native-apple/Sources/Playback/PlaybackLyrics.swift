@@ -139,29 +139,43 @@ struct PlaybackLyricsClient: Sendable {
 struct PlaybackLyricsButton: View {
     let client: PlaybackLyricsClient
     let session: NativePlayerSession
+    var usesNavigationLink = false
     @State private var showing = false
 
     var body: some View {
-        Button("Lyrics", systemImage: "quote.bubble") { showing = true }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.glass)
-            .accessibilityIdentifier("playback.lyrics")
-            .sheet(isPresented: $showing) {
-                PlaybackLyricsView(client: client, session: session)
+        let label = Label("Lyrics", systemImage: "quote.bubble")
+        Group {
+            if usesNavigationLink {
+                NavigationLink {
+                    PlaybackLyricsView(client: client, session: session, insideNavigationStack: true)
+                } label: { label }
+            } else {
+                Button { showing = true } label: { label }
+                    .sheet(isPresented: $showing) {
+                        PlaybackLyricsView(client: client, session: session)
+                    }
             }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.glass)
+        .accessibilityIdentifier("playback.lyrics")
     }
 }
 
 private struct PlaybackLyricsView: View {
     let client: PlaybackLyricsClient
     let session: NativePlayerSession
+    var insideNavigationStack = false
     @Environment(\.dismiss) private var dismiss
+    #if os(tvOS)
+    @FocusState private var focusedLyric: Int?
+    #endif
     @State private var lyrics: PlaybackLyrics?
     @State private var error: String?
     @State private var retry = 0
 
     var body: some View {
-        NavigationStack {
+        let lyricsContent = Group {
             Group {
                 if let lyrics {
                     if lyrics.lines.isEmpty {
@@ -190,6 +204,16 @@ private struct PlaybackLyricsView: View {
                 }
             }
         }
+        Group {
+            if insideNavigationStack {
+                lyricsContent
+                #if os(tvOS)
+                    .onExitCommand { dismiss() }
+                #endif
+            } else {
+                NavigationStack { lyricsContent }
+            }
+        }
         .task(id: retry) {
             error = nil
             do {
@@ -204,27 +228,58 @@ private struct PlaybackLyricsView: View {
 
     private func lyricList(_ lyrics: PlaybackLyrics, active: Int?) -> some View {
         ScrollViewReader { scroll in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { index, line in
-                        if lyrics.isSynced, let start = line.start, !line.text.isEmpty {
-                            Button {
-                                Task { await session.seekFromNavigation(to: start) }
-                            } label: {
-                                lyricLine(line, active: index == active)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(index == active ? .isSelected : [])
-                            .id(index)
-                        } else {
-                            lyricLine(line, active: index == active).id(index)
+            Group {
+                #if os(tvOS)
+                if insideNavigationStack {
+                    let firstTimedLine = lyrics.lines.firstIndex { $0.start != nil && !$0.text.isEmpty }
+                    List { lyricRows(lyrics, active: active) }
+                        .focusSection()
+                        .defaultFocus($focusedLyric, firstTimedLine)
+                        .task(id: firstTimedLine) {
+                            guard lyrics.isSynced, let firstTimedLine else { return }
+                            await Task.yield()
+                            guard !Task.isCancelled else { return }
+                            focusedLyric = firstTimedLine
                         }
-                    }
+                        .onExitCommand { dismiss() }
+                } else {
+                    lyricScroll(lyrics, active: active)
                 }
-                .padding()
+                #else
+                lyricScroll(lyrics, active: active)
+                #endif
             }
             .onChange(of: active, initial: true) {
                 if let active { withAnimation { scroll.scrollTo(active, anchor: .center) } }
+            }
+        }
+    }
+
+    private func lyricScroll(_ lyrics: PlaybackLyrics, active: Int?) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                lyricRows(lyrics, active: active)
+            }
+            .padding()
+        }
+    }
+
+    private func lyricRows(_ lyrics: PlaybackLyrics, active: Int?) -> some View {
+        ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { index, line in
+            if lyrics.isSynced, let start = line.start, !line.text.isEmpty {
+                Button {
+                    Task { await session.seekFromNavigation(to: start) }
+                } label: {
+                    lyricLine(line, active: index == active)
+                }
+                .buttonStyle(.plain)
+                #if os(tvOS)
+                .focused($focusedLyric, equals: index)
+                #endif
+                .accessibilityAddTraits(index == active ? .isSelected : [])
+                .id(index)
+            } else {
+                lyricLine(line, active: index == active).id(index)
             }
         }
     }

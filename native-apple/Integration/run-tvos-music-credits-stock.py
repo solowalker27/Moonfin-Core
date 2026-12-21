@@ -22,9 +22,14 @@ MUSIC = (
     ("Music", "Bright Harbor", "Harbor Quartet", "Harbor Sessions"),
     ("Restricted", "Private Melody", "Private Ensemble", "Private Record"),
 )
+LYRICS = {
+    "Aster Signal": ["River wakes in blue", "Lamplight follows the tide"],
+    "Bright Harbor": ["Harbor lanterns glow", "Salt wind carries us home"],
+    "Private Melody": ["Private recording remains offstage", "No borrowed words"],
+}
 
 
-def make_media(root):
+def make_media(root, with_lyrics):
     for index, (library, title, artist, album) in enumerate(MUSIC):
         album_path = root / library / artist / album
         album_path.mkdir(parents=True)
@@ -33,6 +38,11 @@ def make_media(root):
                  "-metadata", f"artist={artist}", "-metadata", f"album_artist={artist}",
                  "-metadata", f"album={album}", "-metadata", "track=1", "-c:a", "aac", "-b:a", "96k",
                  "-movflags", "+faststart", str(album_path / f"01 - {title}.m4a"))
+        if with_lyrics:
+            lines = LYRICS[title]
+            (album_path / f"01 - {title}.lrc").write_text(
+                f"[00:00.00]{lines[0]}\n[00:26.00]{lines[1]}\n", encoding="utf-8"
+            )
 
 
 def sign_in(client, username, password):
@@ -41,7 +51,7 @@ def sign_in(client, username, password):
     return result
 
 
-def seed(upstream):
+def seed(upstream, with_lyrics):
     admin = live.Jellyfin(upstream)
     for _ in range(45):
         try:
@@ -105,32 +115,40 @@ def seed(upstream):
         detail = viewer.request(f"/Users/{viewer_id}/Items/{item_id}?Fields=MediaSources")
         assert detail["Name"] == title and detail["Type"] == "Audio" and detail["MediaType"] == "Audio"
         assert detail["Artists"] == [artist] and detail["Album"] == album
-        credit_tracks.append({"id": item_id, "title": title, "artist": artist, "album": album})
+        track = {"id": item_id, "title": title, "artist": artist, "album": album}
+        if with_lyrics:
+            response = viewer.request(f"/Audio/{item_id}/Lyrics")
+            assert [line["Text"] for line in response["Lyrics"]] == LYRICS[title]
+            assert [line["Start"] for line in response["Lyrics"]] == [0, 260_000_000]
+            track["lines"] = LYRICS[title]
+        credit_tracks.append(track)
     return {"selected": profile}, {"version": version, "viewer": viewer_id, "tracks": credit_tracks}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", default="ghcr.io/jellyfin/jellyfin:12.4")
+    parser.add_argument("--lyrics", action="store_true")
     args = parser.parse_args()
     name = f"moonfin-music-credits-{uuid4().hex[:10]}"
     with tempfile.TemporaryDirectory(prefix="moonfin-music-stock-") as directory, ExitStack() as cleanup:
         media = Path(directory) / "media"
-        make_media(media)
+        make_media(media, args.lyrics)
         live.run("docker", "run", "--rm", "--pull", "never", "-d", "--name", name, "-p", "127.0.0.1::8096",
                  "-v", f"{media}:/media:ro", args.image, capture=True)
         cleanup.callback(live.run, "docker", "stop", name, capture=True)
         published = live.run("docker", "port", name, "8096/tcp", capture=True).strip()
         assert published.startswith("127.0.0.1:")
         upstream = "http://" + published
-        profiles, music = seed(upstream)
+        profiles, music = seed(upstream, args.lyrics)
         with ThreadingHTTPServer(("127.0.0.1", 0), Observer) as observer:
             observer.upstream = upstream
             observer.profiles = profiles
             observer.reject_stop = False
             observer.records_progress = True
+            observer.records_lyrics = args.lyrics
             observer.lock = Lock()
-            observer.receipt = {"music": music, "lookups": [], "transport": []}
+            observer.receipt = {"music": music, "lookups": [], "transport": [], "lyricLookups": []}
             print(f"http://127.0.0.1:{observer.server_port}", flush=True)
             print(f"Disposable stock Jellyfin {music['version']} in {name}", flush=True)
             observer.serve_forever()

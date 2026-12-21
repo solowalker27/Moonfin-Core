@@ -78,6 +78,16 @@ struct NativePlayerView: View {
         #endif
     }
 
+    private var usesNativeMusicLyrics: Bool {
+        #if os(tvOS)
+        let request = session.request
+        return request.isAudio && !request.isAudiobook && request.serverKind == .jellyfin
+            && request.serverURL != nil && request.localURL == nil && !request.isLive && !synchronized
+        #else
+        false
+        #endif
+    }
+
     #if os(tvOS)
     private var showsJellyfinMusicNowPlaying: Bool {
         let request = session.request
@@ -458,7 +468,7 @@ struct NativePlayerView: View {
                 #endif
                 if session.request.isAudio {
                     if let client = PlaybackLyricsClient(playback: session.request) {
-                        PlaybackLyricsButton(client: client, session: session)
+                        PlaybackLyricsButton(client: client, session: session, usesNavigationLink: usesNativeMusicLyrics)
                     }
                     if !showsNowPlaying {
                         Text(session.request.title)
@@ -694,7 +704,7 @@ struct NativePlayerView: View {
             }
         #else
         let playerPresentation = Group {
-            if usesNativeAudiobookChapterList {
+            if usesNativeAudiobookChapterList || usesNativeMusicLyrics {
                 NavigationStack { content }
             } else {
                 content
