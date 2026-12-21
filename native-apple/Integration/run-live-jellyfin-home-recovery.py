@@ -31,6 +31,8 @@ NEXT_UP_TEST = ("MoonfinNativeUITests/HomeVisibilityUITests/"
                 "testStockJellyfinHomeRetainsNextUpThroughAnIsolatedTemporaryFailure")
 NEXT_UP_HOSTED_TEST = ("MoonfinNativeTests/HomeNextUpShelfLiveTests/"
                        "testStockJellyfinRetainedNextUpKeepsItsCutoffAndDoesNotCrossWindowChanges")
+ACTIVITY_ACTION_TEST = ("MoonfinNativeUITests/HomeVisibilityUITests/"
+                        "testStockJellyfinHomeContextResumesAndPlaysThroughExactDetails")
 USERNAME = "home-viewer"
 SERIES = "Home Next Up Series"
 TITLES = ("Home Original Bookmark", "Home Replacement Bookmark", "Home Unaffected Movie")
@@ -109,6 +111,7 @@ class Fixture:
         self.key = secrets.token_urlsafe(24)
         self.lock = Lock()
         self.app_tokens = set()
+        self.playing = None
         self.mode = "live"
         self.transport_down = False
         self.ping_status = None
@@ -215,12 +218,14 @@ class Relay(BaseHTTPRequestHandler):
         route = urlsplit(self.path)
         if route.path.startswith("/fixture/"):
             action = route.path.removeprefix("/fixture/")
-            method = "GET" if action in {"state", "transport-check"} else "POST"
+            method = "GET" if action in {"state", "transport-check", "playing"} else "POST"
             actions = {"state", "fail", "recover", "deny", "restore", "empty",
                        "transport-down", "transport-check", "probe-503", "probe-403", "probe-healthy",
                        "hold-resume", "release-resume"}
             if self.fixture.episodes:
                 actions.update({"next-fail", "next-deny", "next-restore", "next-recover", "next-empty"})
+            if self.fixture.playing is not None:
+                actions.add("playing")
             if (self.headers.get("X-Moonfin-Fixture-Key") != self.fixture.key or self.command != method
                     or action not in actions):
                 return self.reply(404)
@@ -230,7 +235,7 @@ class Relay(BaseHTTPRequestHandler):
                         self.fixture.counts["fixtureDrops"] += 1
                         return self.drop_transport()
                 return self.reply(200)
-            receipt = self.fixture.control(action)
+            receipt = self.fixture.playing() if action == "playing" else self.fixture.control(action)
             return self.reply(200, json.dumps(receipt).encode())
 
         query = {key.lower(): value for key, value in parse_qs(route.query).items()}
@@ -305,6 +310,20 @@ class Relay(BaseHTTPRequestHandler):
     do_HEAD = exchange
 
 
+def current_viewer_playback(administrator, viewer_id):
+    playing = []
+    for session in administrator.request("/Sessions"):
+        item = session.get("NowPlayingItem")
+        state = session.get("PlayState")
+        if session.get("UserId") == viewer_id and session.get("Client") == "Moonfin" and item and state:
+            playing.append({
+                "item": item["Id"],
+                "source": state.get("MediaSourceId"),
+                "positionTicks": state.get("PositionTicks"),
+            })
+    return playing
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="The dedicated booted iPhone simulator identifier.")
@@ -319,10 +338,13 @@ def main():
                            help="Run the stock episodic Next Up Home regression.")
     selection.add_argument("--next-up-hosted", dest="case", action="store_const", const=NEXT_UP_HOSTED_TEST,
                            help="Verify retained Next Up cutoffs on the signed stock model.")
+    selection.add_argument("--activity-actions", dest="case", action="store_const", const=ACTIVITY_ACTION_TEST,
+                           help="Verify the signed Home Resume and Play context actions against stock media.")
     parser.set_defaults(case=TEST)
     options = parser.parse_args()
     result = options.result_bundle.resolve()
-    next_up = options.case in {NEXT_UP_TEST, NEXT_UP_HOSTED_TEST}
+    activity_actions = options.case == ACTIVITY_ACTION_TEST
+    next_up = options.case in {NEXT_UP_TEST, NEXT_UP_HOSTED_TEST, ACTIVITY_ACTION_TEST}
     if result.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
 
@@ -360,14 +382,17 @@ def main():
             movies = arrange_movies(root, administrator, viewer, viewer_id, separate_library=next_up)
             episodes = arrange_episodes(root, administrator, viewer, viewer_id) if next_up else None
             fixture = Fixture(urlsplit(address), viewer, viewer_id, movies, episodes)
+            if activity_actions:
+                fixture.playing = lambda: current_viewer_playback(administrator, viewer_id)
 
             with ThreadingHTTPServer(("127.0.0.1", 0), Relay) as relay:
                 relay.fixture = fixture
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
+                control_url = f"http://127.0.0.1:{relay.server_port}"
                 environment = dict(os.environ, **{
-                    "TEST_RUNNER_MOONFIN_HOME_RECOVERY_URL": f"http://127.0.0.1:{relay.server_port}",
+                    "TEST_RUNNER_MOONFIN_HOME_RECOVERY_URL": address if activity_actions else control_url,
                     "TEST_RUNNER_MOONFIN_HOME_RECOVERY_USER": USERNAME,
                     "TEST_RUNNER_MOONFIN_HOME_RECOVERY_PASSWORD": password,
                     "TEST_RUNNER_MOONFIN_HOME_RECOVERY_KEY": fixture.key,
@@ -380,6 +405,13 @@ def main():
                     environment.update({
                         "TEST_RUNNER_MOONFIN_HOME_NEXT_UP_SECOND": episodes[1]["Id"],
                         "TEST_RUNNER_MOONFIN_HOME_NEXT_UP_THIRD": episodes[2]["Id"],
+                    })
+                if activity_actions:
+                    episode = viewer.request(f"/Users/{viewer_id}/Items/{episodes[1]['Id']}?Fields=MediaSources")
+                    environment.update({
+                        "TEST_RUNNER_MOONFIN_HOME_PLAY_CONTROL_URL": control_url,
+                        "TEST_RUNNER_MOONFIN_HOME_PLAY_RESUME_SOURCE": fixture.old["MediaSources"][0]["Id"],
+                        "TEST_RUNNER_MOONFIN_HOME_PLAY_EPISODE_SOURCE": episode["MediaSources"][0]["Id"],
                     })
                 try:
                     subprocess.run([

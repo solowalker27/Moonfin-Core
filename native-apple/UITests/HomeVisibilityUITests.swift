@@ -186,6 +186,104 @@ final class HomeVisibilityUITests: XCTestCase {
         expectHealthyRows()
     }
 
+    // test/ui/widgets/focus/context_action_play_test.dart
+    @MainActor
+    func testStockJellyfinHomeContextResumesAndPlaysThroughExactDetails() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let stock = StockHomeFixture.configured(),
+              let movieSource = environment["MOONFIN_HOME_PLAY_RESUME_SOURCE"],
+              let episodeSource = environment["MOONFIN_HOME_PLAY_EPISODE_SOURCE"],
+              let second = environment["MOONFIN_HOME_NEXT_UP_SECOND"],
+              let third = environment["MOONFIN_HOME_NEXT_UP_THIRD"] else {
+            throw XCTSkip("Run the disposable stock Jellyfin Home activity playback integration.")
+        }
+        continueAfterFailure = false
+        let app = openHome(stock, extraArguments: ["-resumePlayback", "YES", "-applyEDL", "NO"])
+        let movie = app.buttons["catalog.item." + stock.oldTitle].firstMatch
+        let episode = app.buttons["catalog.item." + second].firstMatch
+        let action = app.buttons["home.activity.play"]
+        let detailBack = app.navigationBars["Details"].buttons["BackButton"].firstMatch
+
+        func waitForSession(item: String?, source: String? = nil, near ticks: Int64 = 0) async throws {
+            let deadline = ContinuousClock.now + .seconds(10)
+            var sessions = try await stock.playback()
+            while ContinuousClock.now < deadline {
+                if let item {
+                    if let session = sessions.first(where: { $0.item == item && $0.source == source }),
+                       let position = session.positionTicks, abs(position - ticks) <= 25_000_000 {
+                        XCTAssertEqual(sessions.count, 1)
+                        return
+                    }
+                } else if sessions.isEmpty {
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(200))
+                sessions = try await stock.playback()
+            }
+            let actual = sessions.map { "\($0.item) / \($0.source ?? "unknown source") at \($0.positionTicks ?? -1)" }
+            XCTFail("Stock Jellyfin did not report the expected exact playback session. Last receipt: \(actual)")
+        }
+
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.76))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.57))
+        func reveal(_ card: XCUIElement) {
+            for _ in 0..<3 where !card.isHittable {
+                if card.frame.midY < app.frame.minY + 140 { app.swipeDown() }
+                else { start.press(forDuration: 0.08, thenDragTo: end) }
+            }
+            XCTAssertTrue(card.isHittable, card.debugDescription)
+        }
+
+        XCTAssertTrue(movie.waitForExistence(timeout: 10))
+        start.press(forDuration: 0.08, thenDragTo: end)
+        reveal(movie)
+        movie.tap()
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8), app.debugDescription)
+        let initial = try await stock.playback()
+        XCTAssertTrue(initial.isEmpty, "The default single tap still opens Details without starting playback.")
+        XCTAssertTrue(detailBack.waitForExistence(timeout: 6))
+        detailBack.tap()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 8))
+
+        reveal(movie)
+        movie.press(forDuration: 0.85)
+        XCTAssertTrue(app.buttons["Hide from Continue Watching"].waitForExistence(timeout: 5))
+        XCTAssertTrue(action.waitForExistence(timeout: 5), "A bookmarked Home activity card must offer Resume in its native menu.")
+        XCTAssertEqual(action.label, "Resume")
+        action.tap()
+        try await waitForSession(item: stock.oldTitle, source: movieSource, near: 180_000_000)
+        app.revealPlayerCloseControl().tap()
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Home Original Bookmark"].exists)
+        try await waitForSession(item: nil)
+        detailBack.tap()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 8))
+
+        reveal(episode)
+        episode.press(forDuration: 0.85)
+        XCTAssertTrue(action.waitForExistence(timeout: 5), "An unopened Next Up episode must offer Play.")
+        XCTAssertEqual(action.label, "Play")
+        action.tap()
+        try await waitForSession(item: second, source: episodeSource)
+
+        let queue = app.buttons["playback.queue"]
+        if !queue.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.41)).tap()
+        }
+        XCTAssertTrue(queue.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(queue.value as? String, "Journey 2")
+        queue.tap()
+        XCTAssertTrue(app.navigationBars["Playback Queue"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["playback.queue.item." + third].exists, "The normal queue contains the exact next authorized episode.")
+        app.buttons["Done"].tap()
+        app.revealPlayerCloseControl().tap()
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Journey 2"].exists)
+        try await waitForSession(item: nil)
+        detailBack.tap()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 8))
+    }
+
     // test/ui/screens/home/home_reachability_reload_test.dart
     @MainActor
     func testStockJellyfinHomeAutomaticallyReloadsOnRealTransportRecovery() async throws {
@@ -293,10 +391,10 @@ final class HomeVisibilityUITests: XCTestCase {
     }
 
     @MainActor
-    private func openHome(_ stock: StockHomeFixture) -> XCUIApplication {
+    private func openHome(_ stock: StockHomeFixture, extraArguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
-                               "-startupAccountBehavior", "chooseEveryTime", "-mergeOpenServerLibraries", "NO"]
+                               "-startupAccountBehavior", "chooseEveryTime", "-mergeOpenServerLibraries", "NO"] + extraArguments
         app.launch()
         for (field, value) in [(app.textFields["login.address"], stock.url.absoluteString), (app.textFields["login.username"], stock.username),
                                (app.secureTextFields["login.password"], stock.password)] {
@@ -317,6 +415,7 @@ final class HomeVisibilityUITests: XCTestCase {
 
     private struct StockHomeFixture {
         let url: URL
+        let controlURL: URL
         let username: String
         let password: String
         let key: String
@@ -334,12 +433,14 @@ final class HomeVisibilityUITests: XCTestCase {
                   let oldTitle = environment["MOONFIN_HOME_RECOVERY_OLD_ITEM"],
                   let newTitle = environment["MOONFIN_HOME_RECOVERY_NEW_ITEM"],
                   let healthyTitle = environment["MOONFIN_HOME_RECOVERY_HEALTHY_ITEM"] else { return nil }
-            return .init(url: url, username: username, password: password, key: key,
+            let control = environment["MOONFIN_HOME_PLAY_CONTROL_URL"].flatMap { URL(string: $0) } ?? url
+            guard control.host == "127.0.0.1" else { return nil }
+            return .init(url: url, controlURL: control, username: username, password: password, key: key,
                          oldTitle: oldTitle, newTitle: newTitle, healthyTitle: healthyTitle)
         }
 
         func request(_ action: String, method: String) -> URLRequest {
-            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            var request = URLRequest(url: controlURL.appending(path: "fixture/" + action))
             request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
             request.httpMethod = method
             return request
@@ -351,6 +452,12 @@ final class HomeVisibilityUITests: XCTestCase {
             return try JSONDecoder().decode(HomeRecoveryReceipt.self, from: data)
         }
 
+        func playback() async throws -> [HomeActivityPlayback] {
+            let (data, response) = try await URLSession.shared.data(for: request("playing", method: "GET"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode([HomeActivityPlayback].self, from: data)
+        }
+
         func wait(_ timeout: Duration, until changed: (HomeRecoveryReceipt) -> Bool) async throws -> HomeRecoveryReceipt {
             let deadline = ContinuousClock.now + timeout
             var receipt = try await fixture()
@@ -360,6 +467,12 @@ final class HomeVisibilityUITests: XCTestCase {
             }
             return receipt
         }
+    }
+
+    private struct HomeActivityPlayback: Decodable {
+        let item: String
+        let source: String?
+        let positionTicks: Int64?
     }
 
     private struct HomeRecoveryReceipt: Decodable {

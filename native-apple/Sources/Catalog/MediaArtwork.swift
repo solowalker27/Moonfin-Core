@@ -116,6 +116,7 @@ struct MediaShelf: View {
     let shelf: CatalogModel.Shelf
     let open: (MediaItem) -> Void
     var openDetails: ((MediaItem) -> Void)? = nil
+    var playFromMenu: ((MediaItem) -> Void)? = nil
     var hideFromContinueWatching: ((MediaItem) -> Void)? = nil
     var canHideFromContinueWatching: (MediaItem) -> Bool = { _ in true }
     var seeAll: (() -> Void)? = nil
@@ -126,6 +127,7 @@ struct MediaShelf: View {
     var retryingMore = false
     var loadMoreIdentifier = "home.activity.loadMore"
     var hideActionTitle: LocalizedStringKey = "Hide from Continue Watching"
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -163,6 +165,12 @@ struct MediaShelf: View {
                         if let openDetails {
                             Button("Go to Details", systemImage: "info.circle") { openDetails(item) }
                                 .accessibilityIdentifier("home.activity.open-details")
+                        } else if let playFromMenu,
+                                  let playable = NativeMediaBarActivation.activityPlayableItem(catalog.resolved(item), policy: kidsModePolicy) {
+                            let hasBookmark = (playable.userData?.positionTicks ?? 0) > 0 && playable.userData?.played != true
+                            let title: LocalizedStringKey = hasBookmark ? "Resume" : "Play"
+                            Button(title, systemImage: "play.fill") { playFromMenu(playable) }
+                                .accessibilityIdentifier("home.activity.play")
                         }
                         if let hideFromContinueWatching, canHideFromContinueWatching(item) {
                             Button(hideActionTitle, systemImage: "eye.slash") {
