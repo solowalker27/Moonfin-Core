@@ -1667,6 +1667,17 @@ final class NativePlayerSession {
         protectedHLS = item?.hls
         player.allowsExternalPlayback = certificatePlayback == nil && protectedHLS == nil
         restoreAutomaticPlexMediaSelection()
+        #if os(tvOS)
+        if let playerItem = item?.playerItem, request.serverKind == .jellyfin, request.serverURL != nil,
+           request.localURL == nil, !request.isAudio, !request.isLive, !startsPaused, !request.title.isEmpty {
+            // AVKit publishes the item's metadata and owns the transport and Now Playing session.
+            let title = AVMutableMetadataItem()
+            title.identifier = .commonIdentifierTitle
+            title.value = request.title as NSString
+            title.extendedLanguageTag = "und"
+            playerItem.externalMetadata.append(title)
+        }
+        #endif
         player.replaceCurrentItem(with: item?.playerItem)
         previous?.cancelRequests()
         previousHLS?.close()

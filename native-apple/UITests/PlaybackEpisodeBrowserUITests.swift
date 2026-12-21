@@ -4170,6 +4170,52 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(final.transport, ["negotiate/\(firstID)", "start/\(firstID)"])
     }
 
+    // The pinned Aether wrapper supplies the exact title and reports current media time.
+    func testJellyfinAVKitShowsExactTitleAndPreservesSiriRemoteTransport() async throws {
+        let address = try fixture("MOONFIN_JELLYFIN_TV_TIMELINE_URL")
+        let app = launchEpisode(at: address, fixtureName: "Jellyfin Timeline Fixture")
+        defer { app.terminate() }
+        let activeTransport = ["negotiate/\(firstID)", "start/\(firstID)"]
+        let started = try await receipt(at: address) { $0.transport == activeTransport }
+        XCTAssertEqual(started.events.last(where: { $0.event == "start" })?.ticks, 120_000_000)
+
+        remote.press(.playPause)
+        let paused = try await receipt(at: address) {
+            $0.events.last(where: { $0.event == "progress" })?.paused == true
+        }
+        let pausedTime = try XCTUnwrap(paused.events.last(where: { $0.event == "progress" })?.ticks)
+        XCTAssertGreaterThanOrEqual(pausedTime, 120_000_000)
+        XCTAssertLessThan(pausedTime, 320_000_000)
+        remote.press(.up)
+
+        let player = app.otherElements["playback-screen"].firstMatch
+        let elapsed = player.staticTexts["Elapsed Time Scrubbing Marker"]
+        XCTAssertTrue(elapsed.waitForExistence(timeout: 5), player.debugDescription)
+        let seconds = Int(pausedTime / 10_000_000)
+        XCTAssertEqual(elapsed.label, String(format: "%02d:%02d", seconds / 60, seconds % 60))
+        let hasExactTitle = player.staticTexts["The First Light"].exists
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "Paused Jellyfin episode in the native AVKit transport"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+
+        remote.press(.playPause)
+        let resumed = try await receipt(at: address) {
+            $0.events.last(where: { $0.event == "progress" })?.paused == false
+        }
+        let resumedTime = try XCTUnwrap(resumed.events.last(where: { $0.event == "progress" })?.ticks)
+        XCTAssertEqual(resumed.transport, activeTransport)
+        XCTAssertGreaterThanOrEqual(resumedTime, pausedTime)
+        XCTAssertLessThan(resumedTime, pausedTime + 10_000_000)
+
+        for _ in 0..<3 where player.exists { remote.press(.menu) }
+        XCTAssertTrue(player.waitForNonExistence(timeout: 5), app.debugDescription)
+        let closed = try await receipt(at: address) { $0.transport.last == "stop/\(self.firstID)" }
+        XCTAssertEqual(closed.transport, activeTransport + ["stop/\(firstID)"])
+        XCTAssertTrue(element("detail.play-container", in: app).isEnabled, app.debugDescription)
+        XCTAssertTrue(hasExactTitle, "AVKit must display the exact authorized Jellyfin episode title.")
+    }
+
     // The pinned Flutter TV chapter picker opens from the directionally focused transport.
     func testJellyfinTimelineSiriRemoteCoversCancelAndExactChapterSeek() async throws {
         let address = try fixture("MOONFIN_JELLYFIN_TV_TIMELINE_URL")
