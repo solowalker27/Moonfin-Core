@@ -14,7 +14,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Top Shelf | Translating the Latest Media and account-switch tests | Verify exact tile targets, immediate cache clearing, App Banner, and the signed app and extension sharing a container. |
 | Jellyfin iPhone Controls Lock | Translating the mobile playback tests | Verify the opt-in lock with ordinary video, trailing placement, intentional unlock, pause description and the Jellyfin EDL playback clock. |
-| Jellyfin Apple TV Still Watching | Verifying two-episode baseline with launch-scoped settings | Verify threshold, focus, Continue, Stop and Back through an authorized Jellyfin playback flow. |
+| Jellyfin Apple TV Timeline focus | Auditing and translating Siri Remote tests | Verify directional access from native transport, source-time seek, one-level Back, and Speed and Episodes regressions. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -33,6 +33,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin iPhone Show Description on Pause, `740bdacd8`. Signed stock Jellyfin verified one-tap transport restoration, Close and the unchanged EDL source clock. Ordinary pause and rotating timeline regressions passed. The Apple TV target compiled. The dedicated simulator, fixtures and builds were retired.
 
 - Jellyfin Apple TV title links, `6c04697bc`. Signed cold and warm URL opens, exact viewer scope, Play focus and Back passed. The ordinary browsing and featured playback checks passed. The dedicated simulator, fixtures and build were retired.
+
+- Jellyfin Apple TV Still Watching, `28bd0c689`. Signed Continue, Stop, Back, and both Next Up regressions passed. The next episode stayed unopened until Continue after the second accepted Stop. The dedicated simulator, fixtures and build were retired.
 
 ## Jellyfin iPhone and shared implementation
 
