@@ -4,6 +4,7 @@ struct ReleaseCalendarView: View {
     let client: ReleaseCalendarClient
     let libraries: [MediaItem]
     let availability: ReleaseCalendarAvailability
+    var opensFullMonth = false
     @Environment(\.calendar) private var userCalendar
     @Environment(\.horizontalSizeClass) private var sizeClass
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var preferenceData = Data()
@@ -13,7 +14,8 @@ struct ReleaseCalendarView: View {
     @State private var entries: [ReleaseCalendarEntry] = []
     @State private var filter = ReleaseCalendarFilter()
     @State private var selectedDay: Date?
-    @AppStorage("calendarDisplay") private var display = ReleaseCalendarDisplay.agenda
+    @State private var localDisplay: ReleaseCalendarDisplay?
+    @AppStorage("calendarDisplay") private var savedDisplay = ReleaseCalendarDisplay.agenda
     @State private var loading = false
     @State private var error: String?
     @State private var retry = 0
@@ -32,7 +34,16 @@ struct ReleaseCalendarView: View {
     private var calendar: Calendar { preferences.weekStart.calendar(basedOn: userCalendar) }
 
     private var window: ReleaseCalendarWindow { ReleaseCalendarWindow(monthContaining: month, calendar: calendar) }
+    private var display: ReleaseCalendarDisplay { opensFullMonth ? (localDisplay ?? .month) : savedDisplay }
     private var showingMonth: Bool { display == .month }
+
+    private var displayedDay: Date? {
+        if let selectedDay { return selectedDay }
+        guard opensFullMonth else { return nil }
+        let today = calendar.startOfDay(for: .now)
+        return window.includes(today) ? today : nil
+    }
+
     private var effectiveFilter: ReleaseCalendarFilter {
         var current = filter
         current.scope = scope
@@ -77,7 +88,11 @@ struct ReleaseCalendarView: View {
                 Menu("Calendar Layout") {
                     ForEach(ReleaseCalendarDisplay.allCases) { choice in
                         Button {
-                            display = choice
+                            if opensFullMonth {
+                                localDisplay = choice
+                            } else {
+                                savedDisplay = choice
+                            }
                             if choice == .month, selectedDay == nil {
                                 let today = calendar.startOfDay(for: .now)
                                 selectedDay = window.includes(today) ? today : window.interval.start
@@ -184,7 +199,7 @@ struct ReleaseCalendarView: View {
 
     @ViewBuilder
     private func agendaSections(byDay: [Date: [ReleaseCalendarEntry]], now: Date) -> some View {
-        let days = showingMonth ? selectedDay.map { [$0] } ?? [] : byDay.keys.sorted()
+        let days = showingMonth ? displayedDay.map { [$0] } ?? [] : byDay.keys.sorted()
         if days.isEmpty || days.allSatisfy({ byDay[$0]?.isEmpty ?? true }) {
             ContentUnavailableView("No Releases", systemImage: "calendar",
                                    description: Text("Choose another day or adjust the filters."))
@@ -335,6 +350,7 @@ struct ReleaseCalendarView: View {
     private func monthGrid(byDay: [Date: [ReleaseCalendarEntry]], now: Date) -> some View {
         let calendar = calendar
         let window = window
+        let selected = displayedDay
         let preferences = preferences
         let start = window.interval.start
         let leading = ReleaseCalendarWeekStart.leadingDays(before: start, in: calendar)
@@ -373,10 +389,10 @@ struct ReleaseCalendarView: View {
                     .frame(maxWidth: .infinity, minHeight: 36)
                 }
                 .buttonStyle(.bordered)
-                .tint(date == selectedDay ? .accentColor : count > 0 ? .secondary : nil)
+                .tint(date == selected ? .accentColor : count > 0 ? .secondary : nil)
                 .accessibilityLabel(Text(date, format: .dateTime.weekday().month().day()))
                 .accessibilityValue(hasPremiere ? Text("\(count) releases, new premiere") : Text("\(count) releases"))
-                .accessibilityAddTraits(date == selectedDay ? .isSelected : [])
+                .accessibilityAddTraits(date == selected ? .isSelected : [])
             }
         }
     }

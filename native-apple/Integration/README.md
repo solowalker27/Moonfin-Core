@@ -631,7 +631,7 @@ Run `python3 native-apple/Integration/run-seerr-sign-out-fixture.py` and set `TE
 
 Run `python3 native-apple/Integration/run-release-calendar-fixture.py` and set `TEST_RUNNER_MOONFIN_RELEASE_CALENDAR_FIXTURE_URL` to the printed URL when running `MoonfinNativeUITests/ReleaseCalendarProgressUITests`. The signed-in fixture opens Calendar with Seerr Discover disabled, exercises My Shows and verifies that Spoiler Safe hides title and plot in both the agenda and episode details.
 
-Run `python3 native-apple/Integration/run-calendar-countdown-fixture.py` and set `TEST_RUNNER_MOONFIN_CALENDAR_COUNTDOWN_FIXTURE_URL` for `MoonfinNativeUITests/ReleaseCalendarCountdownUITests`. The fixture verifies the cross-month release window, Countdown navigation, and the featured event’s details. Use the same fixture for `MoonfinNativeUITests/HomeReleaseCalendarUITests` to enable Upcoming TV Shows on Home and open an episode.
+Run `python3 native-apple/Integration/run-calendar-countdown-fixture.py` and set `TEST_RUNNER_MOONFIN_CALENDAR_COUNTDOWN_FIXTURE_URL` for `MoonfinNativeUITests/ReleaseCalendarCountdownUITests`. The fixture verifies the cross-month release window, Countdown navigation, and the featured event’s details. Use the same fixture for `MoonfinNativeUITests/HomeReleaseCalendarUITests` to enable Upcoming TV Shows on Home and open an episode. The iPhone See All case opens the current month with today selected, drills into an exact release, returns to the original Home shelf, and checks that the general Calendar shortcut kept its Countdown layout.
 
 ## Administrator Media Overview fixture
 

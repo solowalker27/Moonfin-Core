@@ -9,6 +9,14 @@ struct HomeReleaseCalendarShelf: View {
     let libraries: [MediaItem]
     let progress: [String: ReleaseCalendarSeriesProgress]
 
+    private var opensFullMonth: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone && client.server.session.kind == .jellyfin
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -19,7 +27,8 @@ struct HomeReleaseCalendarShelf: View {
                 }
                 Spacer()
                 NavigationLink {
-                    ReleaseCalendarView(client: client, libraries: libraries, availability: availability)
+                    ReleaseCalendarView(client: client, libraries: libraries, availability: availability,
+                                        opensFullMonth: opensFullMonth)
                 } label: {
                     Label("See All", systemImage: "chevron.forward")
                         .labelStyle(.titleAndIcon)
