@@ -13,7 +13,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV skip interval | Translating the Siri Remote skip-time test | Verify the configured interval against the source clock and public AVKit support. |
-| Jellyfin iPhone embedded PGS | Verifying stock burn-in and translating the in-player tests | Verify exact selected-source caption pixels and Off, accepted Stop, and the EDL clock before replacing an AVPlayer item. |
+| Jellyfin iPhone in-progress DVR playback | Auditing the authorized recording route and translating the tests | Verify the recording’s active source, deliberate playback and completed-recording regression. |
 | Jellyfin Apple TV subtitle preferences | Auditing enablement and preferred-language ordering | Verify the exact default and gating, source ordering, explicit Off and access to primary subtitles. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -50,13 +50,15 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 - Jellyfin Apple TV Skip Back Length Search, `e96333b07`. Signed tests focused the saved value, changed it explicitly, read it after relaunch, and returned one level. Top Shelf Search passed again. The dedicated simulator, fixture and build were retired.
 
+- Jellyfin iPhone embedded PGS, `01b5ba435`. Signed stock Jellyfin verified rendered bitmap pixels, explicit Off, the unchanged paused EDL clock, and Close. All 28 signed hosted cases passed and Apple TV compiled. The dedicated simulator, server, fixtures and build were retired.
+
 ## Jellyfin iPhone and shared implementation
 
 ### 1. Playback, downloads and DVR
 
 **Weeks 1–3.** Start Jellyfin playback and recording work on iPhone. Open the Jellyfin Apple TV playback lane as soon as its shared contracts are stable.
 
-- [ ] Finish the DVR Details experience. Own artwork and profile-specific interactions come first. Audit remaining Flutter record actions, source options, and status handling against confirmed DVR contracts. Cover actual recording playback, tuner buffering and time shifting, stream recovery, and advanced one-time, series and tuner settings. Verify guide preview and recording playback on device where available.
+- [ ] Finish the DVR Details experience. Own artwork and profile-specific interactions come first. Audit remaining Flutter record actions, source options, and status handling against confirmed DVR contracts. Cover completed and in-progress recording playback, tuner buffering and time shifting, stream recovery, and advanced one-time, series and tuner settings. Verify guide preview and recording playback on device where available.
 - [ ] Complete eligible Jellyfin pre-play choices, embedded and external captions, and audio and primary subtitle carry across episode picks and menu paths. Include accepted Stop, one logical clock, original-file identity, explicit Off, forced and ambiguous tracks, and a fresh reopen. Add picture subtitle downloads and the remaining supported subtitle appearance and timing controls.
 - [ ] Finish shared queue and timeline paths. Cover the remaining eligible Jellyfin Next Up preview timing, supported Video Timeline player paths, native menu parity, Still Watching and reminder behavior. Check the progress clock through edits and quality changes, physical VoiceOver use of iPhone Controls Lock, and system Picture in Picture, Live TV preview and casting continuity on applicable Apple platforms. The Flutter in-app minimized video bar belongs to desktop layout. Audit native playback entry from search and text input. The Flutter takeover tests cover image-cache and keyboard handoff on startup. Match the provider’s playback diagnostics where the information is exposed. Add direct TMDB or other automation transports where Flutter has a verified integration, and cover supported automation sync and hardware delivery.
 - [ ] Expand Jellyfin playback transport and device routes. Check protected, encrypted and low-latency HLS against actual sources, client certificate compatibility, Aether codec and HDR support, external players, supported casting, and on-device AirPlay, Picture in Picture and rotation. Keep HEVC and audio stream-copy, Playback Info classification and EDL source-time assertions in stock Jellyfin regression.
