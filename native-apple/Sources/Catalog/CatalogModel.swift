@@ -401,25 +401,27 @@ final class CatalogModel {
         return try JSONDecoder().decode(MediaPage.self, from: await server.send(request))
     }
 
-    private func jellyfinCollectionPlayback(_ item: MediaItem, server: MediaServer,
-                                            policy: KidsModePolicy) async throws -> [MediaItem] {
+    typealias JellyfinCollectionPlaylistIndex = (defaultItems: [MediaItem], serverItems: [MediaItem])
+
+    func jellyfinCollectionPlaylistIndex(for item: MediaItem, policy: KidsModePolicy) async throws -> JellyfinCollectionPlaylistIndex {
+        guard let server, ContainerPlaybackPlan.Kind(item, serverKind: server.session.kind) == .collection else { return ([], []) }
+        return try await jellyfinCollectionPlaybackOrders(item, server: server, policy: policy,
+                                                         readsSavedOrder: true, includesServerOrder: true)
+    }
+
+    private func jellyfinCollectionPlaybackOrders(_ item: MediaItem, server: MediaServer, policy: KidsModePolicy,
+                                                  readsSavedOrder: Bool, includesServerOrder: Bool = false) async throws
+        -> JellyfinCollectionPlaylistIndex {
         let collection = try await details(for: item)
-        guard collection.type == "BoxSet", policy.allows(collection) else { return [] }
+        guard collection.type == "BoxSet", policy.allows(collection) else { return ([], []) }
         async let topLevel = jellyfinCollectionItems(collection.id, server: server)
-        async let savedOrder = jellyfinSavedCollectionOrder(collection.id, server: server)
+        async let savedOrder = readsSavedOrder ? jellyfinSavedCollectionOrder(collection.id, server: server) : []
         let playable = try await jellyfinCollectionPlayable(collection.id, server: server, policy: policy)
-        guard !playable.isEmpty else { return [] }
+        guard !playable.isEmpty else { return ([], []) }
         let savedIDs = await savedOrder
         try Task.checkCancellation()
-        if !savedIDs.isEmpty {
-            // The saved list supplies ranks. Only the current viewer's authorized collection supplies members.
-            var unranked = Dictionary(playable.map { ($0.id.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
-            let ranked = savedIDs.compactMap { unranked.removeValue(forKey: $0.lowercased()) }
-            if !ranked.isEmpty {
-                let remaining = playable.compactMap { unranked.removeValue(forKey: $0.id.lowercased()) }
-                return ranked + Self.collectionReleaseOrder(remaining)
-            }
-        }
+        let preferred = Self.applyingSavedCollectionOrder(savedIDs, to: playable)
+        if let preferred, !includesServerOrder { return (preferred, []) }
         let members = policy.visibleItems((try? await topLevel) ?? [])
         var rankedIDs: [String: Int] = [:]
         for member in members {
@@ -440,7 +442,32 @@ final class CatalogModel {
             }
         }
         try Task.checkCancellation()
-        return playable.sorted { rankedIDs[$0.id.lowercased(), default: Int.max] < rankedIDs[$1.id.lowercased(), default: Int.max] }
+        let ordered = playable.sorted {
+            rankedIDs[$0.id.lowercased(), default: Int.max] < rankedIDs[$1.id.lowercased(), default: Int.max]
+        }
+        return (preferred ?? ordered, ordered)
+    }
+
+    private static func applyingSavedCollectionOrder(_ savedIDs: [String], to playable: [MediaItem]) -> [MediaItem]? {
+        guard !savedIDs.isEmpty else { return nil }
+        // The saved list supplies ranks. Only the current viewer's authorized collection supplies members.
+        var unranked = Dictionary(playable.map { ($0.id.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
+        let ranked = savedIDs.compactMap { unranked.removeValue(forKey: $0.lowercased()) }
+        guard !ranked.isEmpty else { return nil }
+        let remaining = playable.compactMap { unranked.removeValue(forKey: $0.id.lowercased()) }
+        return ranked + collectionReleaseOrder(remaining)
+    }
+
+    static func jellyfinCollectionPlaylistItems(_ index: JellyfinCollectionPlaylistIndex,
+                                                sortedBy sort: JellyfinCollectionPlaylistSort) -> [MediaItem] {
+        switch sort {
+        case .automatic: index.defaultItems
+        case .server: index.serverItems
+        case .title:
+            index.serverItems.sorted { $0.name.lowercased().utf16.lexicographicallyPrecedes($1.name.lowercased().utf16) }
+        case .releaseAscending: collectionReleaseOrder(index.serverItems)
+        case .releaseDescending: collectionReleaseOrder(index.serverItems, descending: true)
+        }
     }
 
     private func jellyfinSavedCollectionOrder(_ id: String, server: MediaServer) async -> [String] {
@@ -470,10 +497,11 @@ final class CatalogModel {
         }
     }
 
-    private static func collectionReleaseOrder(_ members: [MediaItem]) -> [MediaItem] {
+    private static func collectionReleaseOrder(_ members: [MediaItem], descending: Bool = false) -> [MediaItem] {
         // Moonfin compares release dates, with January 1 as the year-only fallback.
         let keyedMembers = members.map { (item: $0, release: collectionReleaseDate($0), name: $0.name.lowercased()) }
-        return keyedMembers.sorted { lhs, rhs in
+        return keyedMembers.sorted {
+            let (lhs, rhs) = descending ? ($1, $0) : ($0, $1)
             switch (lhs.release, rhs.release) {
             case let (left?, right?) where left != right: return left < right
             case (_?, nil): return true
@@ -503,7 +531,8 @@ final class CatalogModel {
 
     func containerPlayback(
         for container: MediaItem, resume: Bool, loadedChildren: [MediaItem], startsAtFirstEntry: Bool = false,
-        policy: KidsModePolicy = .init(enabled: false), startingAtCollectionMember selected: MediaItem? = nil
+        policy: KidsModePolicy = .init(enabled: false), startingAtCollectionMember selected: MediaItem? = nil,
+        collectionSort: JellyfinCollectionPlaylistSort = .automatic
     ) async throws -> ContainerPlaybackPlan? {
         #if os(tvOS)
         if let server, ContainerPlaybackPlan.Kind(container, serverKind: server.session.kind) == .collection {
@@ -511,7 +540,11 @@ final class CatalogModel {
             let entries = if startsAtFirstEntry {
                 try await jellyfinCollectionShuffle(container, displayedMembers: loadedChildren, server: server, policy: policy)
             } else {
-                try await jellyfinCollectionPlayback(container, server: server, policy: policy)
+                Self.jellyfinCollectionPlaylistItems(
+                    try await jellyfinCollectionPlaybackOrders(container, server: server, policy: policy,
+                                                              readsSavedOrder: collectionSort == .automatic),
+                    sortedBy: collectionSort
+                )
             }
             let firstID: String?
             if let selected {

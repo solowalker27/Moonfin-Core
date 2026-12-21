@@ -43,10 +43,12 @@ struct MediaDetailView: View {
     #if os(tvOS)
     @Environment(\.opensJellyfinTVTitleLink) private var opensJellyfinTVTitleLink
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
-    private enum TVPlaybackAction: Hashable { case primary, shuffle }
+    private enum TVPlaybackAction: Hashable { case primary, shuffle, playlistOrder }
     @FocusState private var tvPlaybackActionFocus: TVPlaybackAction?
     @State private var lastTVContainerPlaybackAction: TVPlaybackAction? = .primary
     @State private var collectionOffersResume = false
+    @State private var showsCollectionPlaylist = false
+    @State private var collectionPlaylistSort: JellyfinCollectionPlaylistSort = .automatic
     #endif
     @AppStorage("resumePlayback") private var resumePlayback = true
     @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
@@ -191,6 +193,14 @@ struct MediaDetailView: View {
                 if !Task.isCancelled { collectionOffersResume = offersResume }
             }
         }
+        .sheet(isPresented: $showsCollectionPlaylist, onDismiss: {
+            tvPlaybackActionFocus = .playlistOrder
+        }) {
+            JellyfinCollectionPlaylistOrderView(catalog: catalog, collection: current, policy: kidsModePolicy,
+                                               sort: $collectionPlaylistSort)
+        }
+        .onChange(of: item.id) { clearCollectionPlaylistOrder() }
+        .onChange(of: accounts?.activeProfileRevision) { clearCollectionPlaylistOrder() }
         #endif
         .task(id: item.id) { await load() }
         .onChange(of: item.id) { resetTrackSelection() }
@@ -1033,6 +1043,11 @@ struct MediaDetailView: View {
     private var restoresTVContainerPlaybackFocus: Bool {
         isJellyfinTVPlaylist || containerPlaybackKind == .collection
     }
+
+    private func clearCollectionPlaylistOrder() {
+        showsCollectionPlaylist = false
+        collectionPlaylistSort = .automatic
+    }
     #endif
 
     private var offersJellyfinTVPlaylistShuffle: Bool {
@@ -1062,6 +1077,14 @@ struct MediaDetailView: View {
                 .focused($tvPlaybackActionFocus, equals: .shuffle)
                 #endif
         }
+        #if os(tvOS)
+        if containerPlaybackKind == .collection {
+            Button("Playlist Order", systemImage: "list.number") { showsCollectionPlaylist = true }
+                .buttonStyle(.bordered)
+                .focused($tvPlaybackActionFocus, equals: .playlistOrder)
+                .accessibilityIdentifier("detail.collection-playlist")
+        }
+        #endif
         let favorite = current.userData?.isFavorite == true
         Button {
             mutate { try await catalog.updateFavorite(for: current) }
@@ -1260,6 +1283,9 @@ struct MediaDetailView: View {
         guard playbackPreparation == nil else { return false }
         #if os(tvOS)
         if restoresTVContainerPlaybackFocus { lastTVContainerPlaybackAction = shuffle ? .shuffle : .primary }
+        let collectionSort = member == nil && !shuffle ? collectionPlaylistSort : .automatic
+        #else
+        let collectionSort: JellyfinCollectionPlaylistSort = .automatic
         #endif
         let startsAtFirstEntry = shuffle && (offersJellyfinTVPlaylistShuffle || containerPlaybackKind == .collection)
         let container = current
@@ -1270,7 +1296,8 @@ struct MediaDetailView: View {
             do {
                 let plan = try await catalog.containerPlayback(
                     for: container, resume: resumePlayback && !shuffle, loadedChildren: loadedChildren,
-                    startsAtFirstEntry: startsAtFirstEntry, policy: kidsModePolicy, startingAtCollectionMember: member
+                    startsAtFirstEntry: startsAtFirstEntry, policy: kidsModePolicy, startingAtCollectionMember: member,
+                    collectionSort: collectionSort
                 )
                 try Task.checkCancellation()
                 if let plan {
@@ -1547,6 +1574,85 @@ private struct NativeTitleEpisodes<Content: View>: View {
         }
     }
 }
+
+#if os(tvOS)
+private struct JellyfinCollectionPlaylistOrderView: View {
+    let catalog: CatalogModel
+    let collection: MediaItem
+    let policy: KidsModePolicy
+    @Binding var sort: JellyfinCollectionPlaylistSort
+    @State private var index: CatalogModel.JellyfinCollectionPlaylistIndex?
+    @State private var failed = false
+    @FocusState private var focusedSort: JellyfinCollectionPlaylistSort?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Playlist Sort Options") {
+                    ForEach(JellyfinCollectionPlaylistSort.allCases, id: \.self) { choice in
+                        Button {
+                            sort = choice
+                        } label: {
+                            HStack {
+                                Text(choice.title)
+                                Spacer()
+                                if sort == choice { Image(systemName: "checkmark").accessibilityHidden(true) }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .focused($focusedSort, equals: choice)
+                        .accessibilityAddTraits(sort == choice ? .isSelected : [])
+                        .accessibilityIdentifier("detail.collection-sort." + choice.rawValue)
+                    }
+                }
+                if let index {
+                    let items = CatalogModel.jellyfinCollectionPlaylistItems(index, sortedBy: sort)
+                    Section("Titles") {
+                        if items.isEmpty {
+                            Text("No playable titles found.")
+                        }
+                        ForEach(items) { item in
+                            Text(item.name)
+                                .accessibilityIdentifier("detail.collection-playlist.item." + item.id)
+                                .focusable()
+                        }
+                    }
+                } else if failed {
+                    ContentUnavailableView("Playlist Unavailable", systemImage: "exclamationmark.circle")
+                } else {
+                    ProgressView()
+                }
+            }
+            .navigationTitle("Playlist Order")
+            .defaultFocus($focusedSort, sort)
+        }
+        .task {
+            do {
+                let loaded = try await catalog.jellyfinCollectionPlaylistIndex(for: collection, policy: policy)
+                try Task.checkCancellation()
+                index = loaded
+            } catch where Task.isCancelled {
+                return
+            } catch {
+                failed = true
+            }
+        }
+    }
+}
+
+private extension JellyfinCollectionPlaylistSort {
+    var title: LocalizedStringResource {
+        switch self {
+        case .automatic: LocalizedStringResource("Automatic")
+        case .server: LocalizedStringResource("Server Order")
+        case .title: LocalizedStringResource("Alphabetical")
+        case .releaseAscending: LocalizedStringResource("Release Order (Ascending)")
+        case .releaseDescending: LocalizedStringResource("Release Order (Descending)")
+        }
+    }
+}
+#endif
 
 private enum CatalogListActions {
     static func canManage(_ item: MediaItem) -> Bool {

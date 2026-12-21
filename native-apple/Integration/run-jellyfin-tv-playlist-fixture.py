@@ -174,6 +174,15 @@ class PlaylistFixture(NEXT_UP["NextUpFixture"]):
             return self.stream(SECOND, parse_qs(route.query), headers_only=True)
         return super().do_HEAD()
 
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        if self.server.collection_sort_index and path.startswith("/scope/Moonfin/Collections/"):
+            if self.authorized("scope"):
+                self.record("collection-order-write", path)
+                return self.send_error(405)
+            return
+        return super().do_POST()
+
     def stream(self, item, query, headers_only):
         allowed = (item in NEXT_UP["SOURCES"] and query.get("api_key") == ["scope-fixture-token"]
                    and query.get("Static") == ["true"] and query.get("MediaSourceId") == [NEXT_UP["SOURCES"][item]]
@@ -199,10 +208,13 @@ def main():
                                  "mixed-queue-audio-first", "mixed-queue-completion"))
     parser.add_argument("--collection-shuffle", choices=("top-level", "recursive-fallback"))
     parser.add_argument("--collection-order", choices=("saved", "empty", "denied", "absent"))
+    parser.add_argument("--collection-sort-index", action="store_true")
     parser.add_argument("--queue-stop", choices=("hold", "reject"))
     args = parser.parse_args()
     if args.collection_order and args.collection_playback != "fresh":
         parser.error("--collection-order requires --collection-playback fresh")
+    if args.collection_sort_index and args.collection_order != "saved":
+        parser.error("--collection-sort-index requires --collection-order saved")
     natural_completion = args.collection_playback == "mixed-queue-completion"
     audio_first = args.collection_playback == "mixed-queue-audio-first" or natural_completion
     mixed_queue = args.collection_playback == "mixed-queue" or audio_first
@@ -222,6 +234,7 @@ def main():
             }
             server.collection_playback = args.collection_playback or args.collection_shuffle
             server.collection_order = args.collection_order
+            server.collection_sort_index = args.collection_sort_index
             server.mixed_queue = mixed_queue
             server.collection_details = args.collection_details or args.collection_chronology or server.collection_playback
             server.collection_chronology = args.collection_chronology
@@ -254,6 +267,15 @@ def main():
                 server.collection_episodes = (SECOND,)
             if args.collection_order:
                 server.rows[SECOND]["PremiereDate"] = "1998-04-01T00:00:00Z"
+            if args.collection_sort_index:
+                additional = []
+                for number in range(200, 261):
+                    item = f"{number:032x}"
+                    title = "Zeta Latest Filing" if number == 260 else f"Middle Release {number - 200:02}"
+                    server.rows[item] = {**film(item, title), "ProductionYear": 2025 if number == 260 else 2024}
+                    additional.append(item)
+                server.collection_members["cinema-duology"] += tuple(additional)
+                server.collection_playable += tuple(additional)
             if args.collection_playback in ("selected-member", "selected-member-movie"):
                 server.rows[SECOND]["UserData"]["PlaybackPositionTicks"] = 80_000_000
                 server.rows[THIRD]["UserData"]["PlaybackPositionTicks"] = 110_000_000

@@ -3756,6 +3756,126 @@ final class MoonfinUITests: XCTestCase {
         }
     }
 
+    // The pinned Box Set Playlist Sort dialog reorders the full playable index and restores focus.
+    @MainActor
+    func testAppleTVJellyfinCollectionPlaylistSortUsesTheWholeIndexAndThenPlaysThatOrder() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_TV_JELLYFIN_COLLECTION_SORT"] == "1",
+              let value = environment["MOONFIN_TV_JELLYFIN_PLAYLIST_FIXTURE"], let baseURL = URL(string: value),
+              baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the authorized Apple TV Collection playlist sort fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let collection = openTVSavedTitleList("Collections", named: "Cinema Duology", in: app, remote: remote)
+        let showOrder = app.buttons["detail.collection-playlist"]
+        XCTAssertTrue(showOrder.waitForExistence(timeout: 8), "Collection Details needs a Siri Remote Playlist Order action.")
+        let play = app.buttons["detail.play-container"].firstMatch
+        func move(to target: XCUIElement, using direction: XCUIRemote.Button, count: Int = 6) {
+            for _ in 0..<count where !hasTVPlaylistFocus(target) { remote.press(direction) }
+            XCTAssertTrue(hasTVPlaylistFocus(target), app.debugDescription)
+        }
+        func row(_ id: String) -> XCUIElement {
+            app.staticTexts["detail.collection-playlist.item." + id].firstMatch
+        }
+        func choose(_ sort: String, using direction: XCUIRemote.Button = .down) {
+            let matches = app.buttons.matching(identifier: "detail.collection-sort." + sort)
+            let option = matches.firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<6 where !matches.allElementsBoundByIndex.contains(where: hasTVPlaylistFocus) {
+                remote.press(direction)
+            }
+            XCTAssertTrue(matches.allElementsBoundByIndex.contains(where: hasTVPlaylistFocus), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(option.wait(for: \.isSelected, toEqual: true, timeout: 8), app.debugDescription)
+        }
+        func waitForStart() async throws -> [TVPlaylistEvent] {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var events = try await tvPlaylistReceipt(baseURL)
+            while !events.contains(where: { $0.event == "progress" && ($0.ticks ?? 0) > 0 }),
+                  ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(250))
+                events = try await tvPlaylistReceipt(baseURL)
+            }
+            return events
+        }
+
+        let opening = "11111111111111111111111111111111"
+        let episode = "22222222222222222222222222222222"
+        let closing = "33333333333333333333333333333333"
+        let latest = String(format: "%032llx", 260 as Int64)
+        for _ in 0..<4 where !hasTVPlaylistFocus(play) { remote.press(.down) }
+        for _ in 0..<4 where !hasTVPlaylistFocus(play) { remote.press(.left) }
+        XCTAssertTrue(hasTVPlaylistFocus(play), app.debugDescription)
+        move(to: showOrder, using: .right)
+        remote.press(.select)
+        let server = app.buttons["detail.collection-sort.server"].firstMatch
+        XCTAssertTrue(server.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(row(closing).waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(server.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(showOrder.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(row(closing).waitForExistence(timeout: 8), app.debugDescription)
+
+        choose("server")
+        XCTAssertTrue(row(opening).waitForExistence(timeout: 8))
+        XCTAssertLessThan(row(opening).frame.midY, row(episode).frame.midY)
+        choose("title")
+        XCTAssertTrue(row(closing).waitForExistence(timeout: 8))
+        XCTAssertLessThan(row(closing).frame.midY, row("55555555555555555555555555555555").frame.midY)
+        choose("releaseDescending")
+        XCTAssertTrue(row(latest).waitForExistence(timeout: 8), "A release from the second page must move to the front.")
+        XCTAssertGreaterThan(row(latest).frame.width, 0)
+        XCTAssertLessThan(row(latest).frame.midY, app.frame.maxY)
+        XCTAssertEqual(row(latest).label, "Zeta Latest Filing")
+        choose("releaseAscending", using: .up)
+        XCTAssertTrue(row(episode).waitForExistence(timeout: 8))
+        XCTAssertLessThan(row(episode).frame.midY, row(closing).frame.midY)
+
+        let sorted = try await tvPlaylistReceipt(baseURL)
+        let pages = sorted.filter { $0.event == "collection-playable" }
+        XCTAssertEqual(Set(pages.map(\.item)), ["cinema-duology"])
+        XCTAssertEqual(Set(pages.compactMap(\.offset)), [0, 60])
+        XCTAssertTrue(pages.contains { $0.offset == 60 && $0.members?.contains(latest) == true })
+        XCTAssertFalse(sorted.contains { ["collection-order-write", "negotiate", "stream", "start", "stop"].contains($0.event) })
+        remote.press(.menu)
+        XCTAssertTrue(server.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(showOrder.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+
+        move(to: play, using: .left)
+        remote.press(.select)
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await waitForStart()
+        let started = try XCTUnwrap(playing.first { $0.event == "start" })
+        XCTAssertEqual(started.item, episode)
+        XCTAssertEqual(started.ticks, 0)
+        XCTAssertTrue(playing.contains { $0.event == "stream" && $0.item == episode
+            && $0.source == String(repeating: "b", count: 32) && $0.session == "session-" + episode })
+        let queue = openTVPlaylistPlaybackQueue(app, remote: remote)
+        let next = app.buttons["playback.queue.item." + closing].firstMatch
+        let afterNext = app.buttons["playback.queue.item." + opening].firstMatch
+        XCTAssertTrue(next.exists && afterNext.exists, app.debugDescription)
+        XCTAssertLessThan(next.frame.midY, afterNext.frame.midY)
+        remote.press(.menu)
+        XCTAssertTrue(queue.waitForNonExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<3 {
+            if close.waitForNonExistence(timeout: 2) { break }
+            remote.press(.menu)
+        }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(play.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(app.navigationBars["Collections"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(hasTVPlaylistFocus(collection), app.debugDescription)
+        let ended = try await tvPlaylistReceipt(baseURL)
+        XCTAssertEqual(ended.filter { $0.event == "negotiate" }.map(\.item), [episode])
+        XCTAssertEqual(ended.filter { $0.event == "stop" }.map(\.item), [episode])
+        XCTAssertFalse(ended.contains { $0.event == "collection-order-write" })
+    }
+
     // Translate pinned BoxSet Shuffle's top-level and single-loaded-row recursive membership rules.
     @MainActor
     func testAppleTVJellyfinCollectionShufflesOnlyItsAuthorizedPlayableCandidates() async throws {

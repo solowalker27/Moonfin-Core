@@ -1,5 +1,9 @@
 import Foundation
 
+enum JellyfinCollectionPlaylistSort: String, CaseIterable {
+    case automatic, server, title, releaseAscending, releaseDescending
+}
+
 struct ContainerPlaybackPlan {
     enum Kind: Equatable {
         case episodic, album, playlist, collection
