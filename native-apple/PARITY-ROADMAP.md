@@ -13,8 +13,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Search and late People results | Translating the pinned directional remote tests | Verify that delayed People results preserve focus and remain reachable through deliberate remote navigation. |
-| Jellyfin iPhone double-tap seek | Auditing the reference gesture and AVKit touch behavior | Verify configured intervals, single-tap reveal, Controls Lock and the same source clock. |
-| Jellyfin Apple TV Recordings focus layout | Translating the observed title clipping into a signed check | Verify a fully readable focused title, exact selection and Back. |
+| Jellyfin iPhone Home recovery | Auditing Flutter Home reachability and failed-shelf behavior | Verify that a failed shelf can recover without losing existing rows, order or viewer scope. |
+| Jellyfin Apple TV in-player Guide positioning | Translating the current-channel jump behavior | Verify that a tuned channel outside the first screen is reached, with miniature and tuner continuity. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -71,6 +71,10 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV Home Banner remote navigation, `8e115d917`. Signed directional selection, exact Details, Back and playback of the selected original media passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV catalog Search Back, `35f2fd5df`. Signed one-level Back restored both tested result cards and the query. Cold and warm title-link regressions passed. Dedicated resources were retired.
+
+- Jellyfin Apple TV Recordings focus layout, `9971d7398`. Signed 1080p and 4K stock DVR and artwork checks preserved readable title, badge and duration, exact playback and same-row Back. Dedicated resources were retired.
+
+- Jellyfin iPhone double-tap seek, `937c3c01b`. Signed stock source-clock playback verified both saved intervals, hidden controls, one-tap reveal, Controls Lock and Close. Nineteen signed iPhone cases and the signed Apple TV build passed. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
