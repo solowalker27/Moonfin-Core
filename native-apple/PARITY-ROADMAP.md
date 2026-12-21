@@ -12,8 +12,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV typed Search suggestions | Auditing the Flutter provider-backed completions | Verify the authorized active-viewer query, deliberate completion and rejection of stale replies. |
-| Jellyfin iPhone Home reachability recovery | Auditing the existing availability events | Verify automatic recovery of stale current-profile shelves, coalescing and stale viewer rejection. |
+| Jellyfin Apple TV sign-in suggestions | Auditing Flutter remembered users and recent server entry | Verify exact saved server or viewer scope, native keyboard selection and normal sign-in. |
+| Jellyfin iPhone Next Up shelf recovery | Auditing stock episodic Home behavior | Verify temporary failure, retry, exact viewer and healthy shelf continuity. |
 | Jellyfin Apple TV standalone Guide date jump | Translating the pinned date button tests | Verify deliberate date choice, previous state on cancellation, preserved filters and no automatic tune. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -85,6 +85,10 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV recent Search, `f874040a6`. Signed native keyboard recall, prefix behavior, Clear and viewer isolation passed along with late People and Featured playback. Dedicated resources were retired.
 
 - Jellyfin Apple TV standalone Guide return, `a87d80c11`. Signed retune from first-row Alpha to second-row Beta restored Beta focus after one Back while keeping Favorites and the same time window. Adjacent Guide checks passed. Dedicated resources were retired.
+
+- Jellyfin iPhone automatic Home recovery, `bb5653500`. Signed stock reconnect, held profile-change response, manual refresh and twenty-two focused Home checks passed. Apple TV built signed. Dedicated resources were retired.
+
+- Jellyfin Apple TV typed Search suggestions, `330f764f4`. Stock Jellyfin confirmed viewer and library scope. Signed typed recall, stale text and viewer rejection, blank recents and ordinary Search passed. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
