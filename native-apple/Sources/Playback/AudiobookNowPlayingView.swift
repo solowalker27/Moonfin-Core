@@ -16,26 +16,15 @@ struct AudioNowPlayingView: View {
     var body: some View {
         GeometryReader { geometry in
             let size = max(100, min(360, geometry.size.width - 48, geometry.size.height * 0.46))
-            ScrollView {
-                VStack(spacing: 20) {
-                    AudioPlaybackCover(request: session.request, size: size, usesBookPlaceholder: session.offersAudiobookControls)
-                    Text(session.request.title)
-                        .font(.title2.weight(.bold))
-                        .multilineTextAlignment(.center)
-                        .accessibilityAddTraits(.isHeader)
-                        .accessibilityIdentifier("playback.audio.title")
-                    if let chapter = session.currentAudioChapter {
-                        chapterControls(chapter)
-                    }
-                    timeline
-                    transport
-                    if session.offersAudiobookControls { additionalControls }
-                }
-                .frame(maxWidth: 540)
-                .padding(.horizontal, 24)
-                .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+            #if os(tvOS)
+            if usesNativeAudiobookRows {
+                audiobookList(coverSize: size)
+            } else {
+                scrollingPlayer(coverSize: size, height: geometry.size.height)
             }
-            .scrollBounceBehavior(.basedOnSize)
+            #else
+            scrollingPlayer(coverSize: size, height: geometry.size.height)
+            #endif
         }
         .padding(.top, 58)
         .padding(.bottom, 24)
@@ -44,33 +33,99 @@ struct AudioNowPlayingView: View {
         #endif
     }
 
-    private func chapterControls(_ chapter: PlaybackChapter) -> some View {
-        HStack(spacing: 14) {
-            Button("Previous chapter", systemImage: "backward.end") {
-                Task { await session.skipAudioChapter(forward: false) }
+    private func scrollingPlayer(coverSize: CGFloat, height: CGFloat) -> some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                heading(coverSize: coverSize)
+                if let chapter = session.currentAudioChapter {
+                    chapterControls(chapter)
+                }
+                timeline
+                transport
+                if session.offersAudiobookControls { additionalControls }
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.glass)
-            .accessibilityIdentifier("playback.audio.chapter.previous")
+            .frame(maxWidth: 540)
+            .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity, minHeight: height)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
 
-            Text(chapter.title)
-                .font(.subheadline.weight(.semibold))
+    private func heading(coverSize: CGFloat) -> some View {
+        VStack(spacing: 20) {
+            AudioPlaybackCover(request: session.request, size: coverSize, usesBookPlaceholder: session.offersAudiobookControls)
+            Text(session.request.title)
+                .font(.title2.weight(.bold))
                 .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .accessibilityIdentifier("playback.audio.chapter.current")
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("playback.audio.title")
+        }
+    }
 
-            Button("Next chapter", systemImage: "forward.end") {
-                if session.hasNextAudioChapter {
-                    Task { await session.skipAudioChapter(forward: true) }
-                } else {
-                    nextAudioItem()
+    #if os(tvOS)
+    private var usesNativeAudiobookRows: Bool {
+        let request = session.request
+        return request.serverKind == .jellyfin && request.isAudiobook && request.serverURL != nil
+            && request.localURL == nil && !request.isLive && !session.navigation.chapters.isEmpty
+    }
+
+    private func audiobookList(coverSize: CGFloat) -> some View {
+        List {
+            heading(coverSize: coverSize)
+                .frame(maxWidth: .infinity)
+                .listRowBackground(Color.clear)
+            if let chapter = session.currentAudioChapter {
+                Section {
+                    previousChapterButton
+                    nextChapterButton
+                } header: {
+                    chapterLabel(chapter)
                 }
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.glass)
-            .disabled(!session.hasNextAudioChapter && !hasNextAudioItem)
-            .accessibilityIdentifier("playback.audio.chapter.next")
+            timeline
+            transport
+            additionalControls
         }
+        .listStyle(.plain)
+        .focusSection()
+    }
+    #endif
+
+    private func chapterControls(_ chapter: PlaybackChapter) -> some View {
+        HStack(spacing: 14) {
+            previousChapterButton
+            chapterLabel(chapter)
+            nextChapterButton
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.glass)
+    }
+
+    private var previousChapterButton: some View {
+        Button("Previous chapter", systemImage: "backward.end") {
+            Task { await session.skipAudioChapter(forward: false) }
+        }
+        .accessibilityIdentifier("playback.audio.chapter.previous")
+    }
+
+    private var nextChapterButton: some View {
+        Button("Next chapter", systemImage: "forward.end") {
+            if session.hasNextAudioChapter {
+                Task { await session.skipAudioChapter(forward: true) }
+            } else {
+                nextAudioItem()
+            }
+        }
+        .disabled(!session.hasNextAudioChapter && !hasNextAudioItem)
+        .accessibilityIdentifier("playback.audio.chapter.next")
+    }
+
+    private func chapterLabel(_ chapter: PlaybackChapter) -> some View {
+        Text(chapter.title)
+            .font(.subheadline.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+            .accessibilityIdentifier("playback.audio.chapter.current")
     }
 
     private var position: Double { scrubbedPosition ?? session.audiobookPlaybackState.position }

@@ -1728,6 +1728,142 @@ final class MoonfinUITests: XCTestCase {
     }
 
     @MainActor
+    // Flutter chapter_transport_test.dart and the audiobook D-pad chapter handlers preserve the current file.
+    func testAppleTVJellyfinAudiobookInlineChapterActionsSeekTheExactPlayingFile() async throws {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_AUDIOBOOK_SIBLINGS_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the stock Jellyfin Book fixture and --inline-chapters.")
+        }
+        struct Receipt: Decodable {
+            struct Book: Decodable {
+                let ordered: [String]
+                let chapterStarts: [Int64]
+                let viewer: String
+            }
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let source: String?
+                let session: String?
+                let viewer: String?
+                let position: Int64?
+                let status: Int?
+            }
+            let book: Book
+            let transport: [Event]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, response) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func waitForReceipt(seconds: Int64 = 8, where predicate: (Receipt) -> Bool) async throws -> Receipt {
+            var current = try await receipt()
+            let deadline = ContinuousClock.now + .seconds(seconds)
+            while !predicate(current), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+                current = try await receipt()
+            }
+            return current
+        }
+
+        continueAfterFailure = false
+        let book = try await receipt().book
+        XCTAssertEqual(book.chapterStarts, [0, 120_000_000, 260_000_000])
+        let item = try XCTUnwrap(book.ordered.first)
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        _ = searchAppleTVCatalog("Larkspur Part Two", in: app, remote: remote)
+        let result = element("catalog.item.\(item)", in: app)
+        XCTAssertTrue(result.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<9 where !result.hasFocus { remote.press(.down) }
+        XCTAssertTrue(result.hasFocus, app.debugDescription)
+        remote.press(.select)
+        let firstChapter = app.buttons["Opening File"].firstMatch
+        let chosen = app.buttons["The Chosen Chapter"].firstMatch
+        XCTAssertTrue(chosen.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<9 where !firstChapter.hasFocus && !chosen.hasFocus { remote.press(.down) }
+        if firstChapter.hasFocus { remote.press(.right) }
+        XCTAssertTrue(chosen.hasFocus, app.debugDescription)
+        remote.press(.select)
+
+        let title = app.staticTexts["playback.audio.title"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(title.label, "Larkspur Part Two")
+        let current = app.staticTexts["playback.audio.chapter.current"].firstMatch
+        XCTAssertTrue(current.wait(for: \.label, toEqual: "The Chosen Chapter", timeout: 6), app.debugDescription)
+        let started = try await waitForReceipt { $0.transport.contains { $0.event == "start" } }
+        let initial = try XCTUnwrap(started.transport.first { $0.event == "start" })
+        XCTAssertEqual(initial.item, item)
+        XCTAssertEqual(initial.viewer, book.viewer)
+        XCTAssertEqual(initial.position, book.chapterStarts[1])
+        XCTAssertEqual(initial.status, 204)
+
+        let previous = "playback.audio.chapter.previous"
+        let next = "playback.audio.chapter.next"
+        func focused(_ id: String) -> Bool {
+            let button = app.buttons[id].firstMatch
+            let row = app.cells.containing(.button, identifier: id).firstMatch
+            return button.hasFocus || row.hasFocus
+        }
+        for _ in 0..<5 where !focused(previous) && !focused(next) { remote.press(.down) }
+        for _ in 0..<4 where !focused(previous) && !focused(next) { remote.press(.right) }
+        for _ in 0..<5 where !focused(previous) && !focused(next) { remote.press(.down) }
+        if focused(previous) {
+            remote.press(.right)
+            if focused(previous) { remote.press(.down) }
+        }
+        XCTAssertTrue(focused(next), "Focus the inline Next Chapter button with the Siri Remote. \(app.debugDescription)")
+
+        func selectChapter(at ticks: Int64, after events: Int) async throws -> Receipt {
+            remote.press(.select)
+            let changed = try await waitForReceipt { value in
+                value.transport.dropFirst(events).contains { $0.event == "progress" && $0.position == ticks }
+            }
+            let target = try XCTUnwrap(changed.transport.dropFirst(events).first {
+                $0.event == "progress" && $0.position == ticks
+            }, "Select must seek the focused chapter action to \(ticks) exact source ticks.")
+            XCTAssertEqual(target.item, item)
+            XCTAssertEqual(target.viewer, book.viewer)
+            XCTAssertEqual(target.session, initial.session)
+            XCTAssertEqual(target.source, initial.source)
+            XCTAssertEqual(target.status, 204)
+            XCTAssertFalse(changed.transport.contains { $0.event == "stop" })
+            return changed
+        }
+
+        let nextChapter = try await selectChapter(at: book.chapterStarts[2], after: started.transport.count)
+        XCTAssertTrue(current.wait(for: \.label, toEqual: "The Final Chapter", timeout: 6), app.debugDescription)
+        let advanced = try await waitForReceipt(seconds: 18) { value in
+            value.transport.dropFirst(nextChapter.transport.count).contains {
+                $0.event == "progress" && ($0.position ?? 0) > book.chapterStarts[2] + 30_000_000
+            }
+        }
+        XCTAssertTrue(advanced.transport.dropFirst(nextChapter.transport.count).contains {
+            $0.event == "progress" && ($0.position ?? 0) > book.chapterStarts[2] + 30_000_000
+        })
+
+        for _ in 0..<4 where !focused(previous) { remote.press(.up) }
+        for _ in 0..<4 where !focused(previous) { remote.press(.left) }
+        for _ in 0..<4 where !focused(previous) { remote.press(.down) }
+        XCTAssertTrue(focused(previous), app.debugDescription)
+        let restarted = try await selectChapter(at: book.chapterStarts[2], after: advanced.transport.count)
+        _ = try await selectChapter(at: book.chapterStarts[1], after: restarted.transport.count)
+        XCTAssertTrue(current.wait(for: \.label, toEqual: "The Chosen Chapter", timeout: 6), app.debugDescription)
+
+        remote.press(.menu)
+        XCTAssertTrue(title.waitForNonExistence(timeout: 8), app.debugDescription)
+        let closed = try await waitForReceipt { $0.transport.contains { $0.event == "stop" } }
+        XCTAssertEqual(closed.transport.filter { $0.event == "start" }.map(\.item), [item])
+        let stops = closed.transport.filter { $0.event == "stop" }
+        XCTAssertEqual(stops.map(\.item), [item])
+        XCTAssertEqual(stops.first?.source, initial.source)
+        XCTAssertEqual(stops.first?.session, initial.session)
+        XCTAssertEqual(stops.first?.status, 204)
+        XCTAssertTrue(closed.transport.allSatisfy { $0.item == item && $0.viewer == book.viewer })
+    }
+
+    @MainActor
     // Flutter chapter_transport_test.dart keeps the active file when selecting a chapter.
     func testAppleTVJellyfinAudiobookChaptersOpenCancelAndSeekInTheSamePlayer() async throws {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_AUDIOBOOK_DETAIL_FIXTURE"],

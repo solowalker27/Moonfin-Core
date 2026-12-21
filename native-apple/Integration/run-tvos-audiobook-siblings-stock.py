@@ -35,14 +35,20 @@ TRACKS = [
 ]
 
 
-def make_media(root):
+def make_media(root, inline_chapters=False):
     chapter_metadata = root.parent / "chapter-metadata.txt"
-    chapter_metadata.write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1250\ntitle=Opening File\n"
-                                "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1250\nEND=7500\ntitle=The Chosen Chapter\n")
+    chapter_sections = ([(0, 12000, "Opening File"), (12000, 26000, "The Chosen Chapter"),
+                 (26000, 75000, "The Final Chapter")] if inline_chapters else
+                [(0, 1250, "Opening File"), (1250, 7500, "The Chosen Chapter")])
+    chapter_metadata.write_text(";FFMETADATA1\n" + "".join(
+        f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={start}\nEND={end}\ntitle={title}\n"
+        for start, end, title in chapter_sections
+    ))
     for folder, title, album, disc, track in TRACKS:
         directory = root / folder
         directory.mkdir(parents=True, exist_ok=True)
-        audio = ["-f", "lavfi", "-i", f"sine=frequency={240 + track * 45}:duration=7.5"]
+        duration = 75 if inline_chapters and title == SELECTED else 7.5
+        audio = ["-f", "lavfi", "-i", f"sine=frequency={240 + track * 45}:duration={duration}"]
         chapters = ["-i", str(chapter_metadata), "-map", "0:a", "-map_chapters", "1"] if title == SELECTED else []
         live.run("ffmpeg", "-hide_banner", "-loglevel", "error", *audio, *chapters,
                  "-metadata", f"title={title}", "-metadata", f"album={album}", "-metadata", "artist=Fixture Author",
@@ -55,7 +61,7 @@ def make_media(root):
              "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast", "-c:a", "aac", str(episode))
 
 
-def seed(upstream):
+def seed(upstream, inline_chapters=False):
     admin = live.Jellyfin(upstream)
     for _ in range(45):
         try:
@@ -130,11 +136,16 @@ def seed(upstream):
                for entry in (selected, following, last))
     assert selected["ParentId"] == following["ParentId"] == last["ParentId"]
     assert by_title["Elsewhere Part One"]["ParentId"] != selected["ParentId"]
-    assert any(chapter.get("StartPositionTicks") == 12_500_000 for chapter in selected.get("Chapters", []))
+    chapter_ticks = [chapter["StartPositionTicks"] for chapter in selected.get("Chapters", [])]
+    if inline_chapters:
+        assert chapter_ticks == [0, 120_000_000, 260_000_000]
+    else:
+        assert 12_500_000 in chapter_ticks
     evidence = {"version": version, "parent": selected["ParentId"], "ordered": [entry["Id"] for entry in (selected, following, last)],
                 "prior": by_title["Larkspur Part One"]["Id"], "otherAlbum": by_title["Different Album Decoy"]["Id"],
                 "otherBook": by_title["Elsewhere Part One"]["Id"], "restricted": by_title["Restricted Part One"]["Id"],
-                "episode": episode["Id"], "viewer": profiles["selected"]["userID"], "chapterTicks": 12_500_000}
+                "episode": episode["Id"], "viewer": profiles["selected"]["userID"], "chapterTicks": chapter_ticks[1],
+                "chapterStarts": chapter_ticks}
     return profiles, evidence
 
 
@@ -232,22 +243,24 @@ def main():
     parser.add_argument("--image", default="ghcr.io/jellyfin/jellyfin:12.4")
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--reject-stop", action="store_true")
+    parser.add_argument("--inline-chapters", action="store_true")
     args = parser.parse_args()
     name = f"moonfin-audiobook-siblings-{uuid4().hex[:10]}"
     with tempfile.TemporaryDirectory(prefix="moonfin-book-stock-") as directory, ExitStack() as cleanup:
         media = Path(directory) / "media"
-        make_media(media)
+        make_media(media, args.inline_chapters)
         live.run("docker", "run", "--rm", "--pull", "never", "-d", "--name", name, "-p", "127.0.0.1::8096",
                  "-v", f"{media}:/media:ro", args.image, capture=True)
         cleanup.callback(live.run, "docker", "stop", name, capture=True)
         published = live.run("docker", "port", name, "8096/tcp", capture=True).strip()
         assert published.startswith("127.0.0.1:")
         upstream = "http://" + published
-        profiles, book = seed(upstream)
+        profiles, book = seed(upstream, args.inline_chapters)
         with ThreadingHTTPServer(("127.0.0.1", args.port), Observer) as observer:
             observer.upstream = upstream
             observer.profiles = profiles
             observer.reject_stop = args.reject_stop
+            observer.records_progress = args.inline_chapters
             observer.lock = Lock()
             observer.receipt = {"book": book, "lookups": [], "transport": []}
             print(f"http://127.0.0.1:{observer.server_port}", flush=True)
