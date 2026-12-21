@@ -45,6 +45,7 @@ struct NativePlayerView: View {
     let isPresentingNextUp: Bool
     let onReplay: (() -> Void)?
     let onClose: (() -> Void)?
+    let onDismissPlaybackPrompt: (() -> Bool)?
     let syncPlay: SyncPlayPlayback?
     let watchParty: MoonbaseWatchPartyPlayer?
     private var synchronized: Bool { syncPlay != nil || watchParty != nil }
@@ -118,6 +119,7 @@ struct NativePlayerView: View {
         onReplay: (() -> Void)? = nil,
         onActivity: (() -> Void)? = nil,
         onClose: (() -> Void)? = nil,
+        onDismissPlaybackPrompt: (() -> Bool)? = nil,
         syncPlay: SyncPlayPlayback? = nil,
         watchParty: MoonbaseWatchPartyPlayer? = nil,
         remoteSignal: RemotePlaybackSignal? = nil,
@@ -142,6 +144,7 @@ struct NativePlayerView: View {
         self.isPresentingNextUp = isPresentingNextUp
         self.onReplay = onReplay
         self.onClose = onClose
+        self.onDismissPlaybackPrompt = onDismissPlaybackPrompt
         self.syncPlay = syncPlay
         self.watchParty = watchParty
         self.remoteSignal = remoteSignal
@@ -541,7 +544,7 @@ struct NativePlayerView: View {
         #else
         let playerPresentation = content.onExitCommand {
             if showsPrimarySubtitleDelay { showsPrimarySubtitleDelay = false }
-            else { close() }
+            else if onDismissPlaybackPrompt?() != true { close() }
         }
         #endif
         #if os(iOS)

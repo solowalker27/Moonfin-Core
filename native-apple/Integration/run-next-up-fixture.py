@@ -141,8 +141,12 @@ def main():
     parser.add_argument("--hold-stop", action="store_true")
     parser.add_argument("--reject-stop", action="store_true")
     parser.add_argument("--preview-windows", action="store_true")
+    parser.add_argument("--remote-preview-start", action="store_true",
+                        help="Start shortly before the preview so remote transport tests can park and set speed.")
     parser.add_argument("--unedited", action="store_true")
     args = parser.parse_args()
+    if args.remote_preview_start and not args.preview_windows:
+        parser.error("--remote-preview-start requires --preview-windows")
     with tempfile.TemporaryDirectory(prefix="moonfin-next-up-") as scratch:
         movie = SHARED["generate_movie"](Path(scratch) / "episode.mp4")
         with ThreadingHTTPServer(("127.0.0.1", args.port), NextUpFixture) as server:
@@ -157,7 +161,8 @@ def main():
             server.rows = dict(ROWS)
             if args.preview_windows:
                 end = 120 if args.unedited else 117
-                server.rows[FIRST] = SHARED["episode"](FIRST, "The First Light", 1, 1, 950_000_000)
+                bookmark = end * 10_000_000 - 50_000_000 if args.remote_preview_start else 950_000_000
+                server.rows[FIRST] = SHARED["episode"](FIRST, "The First Light", 1, 1, bookmark)
                 server.rows[FIRST]["Chapters"] = [
                     {"Name": name, "StartPositionTicks": end * 10_000_000 - before_end}
                     for name, before_end in [("Before Next Up", 12_000_000), ("Inside Extended", 8_000_000),

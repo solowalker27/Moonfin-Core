@@ -4088,4 +4088,169 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         return result
     }
 }
+#elseif os(tvOS)
+import XCTest
+
+@MainActor
+final class PlaybackEpisodeBrowserUITests: XCTestCase {
+    private struct Receipt: Decodable {
+        struct Event: Decodable {
+            let event: String
+            let item: String
+            let ticks: Int64?
+            let paused: Bool?
+        }
+
+        let events: [Event]
+
+        var transport: [String] {
+            events.filter { ["negotiate", "start", "stop"].contains($0.event) }.map { "\($0.event)/\($0.item)" }
+        }
+    }
+
+    private let firstID = "11111111111111111111111111111111"
+    private let nextID = "22222222222222222222222222222222"
+    private let remote = XCUIRemote.shared
+
+    // test/playback/appletv_prompt_controller_test.dart — a visible preview owns remote input.
+    func testJellyfinNextUpBackDismissesThePreviewAndRetainsTheCurrentPlayer() async throws {
+        let (app, address) = try await openNextUpPreview()
+        defer { app.terminate() }
+        let play = element("playback.next-up.play", in: app)
+        XCTAssertTrue(play.hasFocus, app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(play.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(element("playback-close", in: app).exists, "Back must dismiss Next Up before leaving playback.")
+        let dismissed = try await receipt(at: address)
+        XCTAssertEqual(dismissed.transport, ["negotiate/\(firstID)", "start/\(firstID)"])
+        XCTAssertFalse(dismissed.events.contains { $0.event == "stopping" })
+        XCTAssertEqual(dismissed.events.last(where: { $0.event == "progress" })?.paused, false)
+    }
+
+    func testJellyfinNextUpSiriRemoteSelectWaitsForTheExactOldStop() async throws {
+        let (app, address) = try await openNextUpPreview()
+        defer { app.terminate() }
+        let play = element("playback.next-up.play", in: app)
+        XCTAssertTrue(play.hasFocus, app.debugDescription)
+        XCTAssertTrue(play.label.contains("A Later Tide"))
+        let beforeSelection = try await receipt(at: address)
+        XCTAssertFalse(beforeSelection.events.contains { $0.event == "stopping" })
+        remote.press(.select)
+        let waiting = try await receipt(at: address) { $0.events.contains { $0.event == "stopping" } }
+        XCTAssertEqual(waiting.events.filter { $0.event == "stopping" }.count, 1)
+        XCTAssertEqual(waiting.events.first { $0.event == "stopping" }?.item, firstID)
+        XCTAssertEqual(waiting.events.first { $0.event == "stopping" }?.ticks, 1_200_000_000)
+        XCTAssertEqual(waiting.transport, ["negotiate/\(firstID)", "start/\(firstID)"])
+        var release = URLRequest(url: address.appending(path: "next-up-fixture/release"))
+        release.httpMethod = "POST"
+        release.setValue("release-next-up", forHTTPHeaderField: "X-Moonfin-Fixture")
+        let (_, response) = try await URLSession.shared.data(for: release)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let changed = try await receipt(at: address) { $0.transport.last == "start/\(self.nextID)" }
+        XCTAssertEqual(changed.transport, waiting.transport + ["stop/\(firstID)", "negotiate/\(nextID)", "start/\(nextID)"])
+        XCTAssertTrue(element("playback-close", in: app).exists)
+        remote.press(.menu)
+        XCTAssertTrue(element("playback-close", in: app).waitForNonExistence(timeout: 8), app.debugDescription)
+    }
+
+    func testJellyfinNextUpRefusedStopLeavesTheSuccessorUnopened() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_JELLYFIN_TV_NEXT_UP_REJECT_STOP"] == "1" else {
+            throw XCTSkip("Use the fixture with --reject-stop for the refusal control.")
+        }
+        let (app, address) = try await openNextUpPreview()
+        defer { app.terminate() }
+        XCTAssertTrue(element("playback.next-up.play", in: app).hasFocus, app.debugDescription)
+        remote.press(.select)
+        let rejected = try await receipt(at: address) { $0.events.contains { $0.event == "stop-rejected" } }
+        XCTAssertEqual(rejected.events.filter { $0.event == "stopping" }.map(\.item), [firstID])
+        let error = app.alerts["Playback Unavailable"]
+        XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(error.staticTexts["Jellyfin couldn’t confirm that the previous episode stopped."].exists)
+        let final = try await receipt(at: address)
+        XCTAssertEqual(final.transport, ["negotiate/\(firstID)", "start/\(firstID)"])
+    }
+
+    private func openNextUpPreview() async throws -> (XCUIApplication, URL) {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_JELLYFIN_TV_NEXT_UP_URL"],
+              let address = URL(string: value), address.host == "127.0.0.1", let port = address.port else {
+            throw XCTSkip("Run the authorized Jellyfin Next Up playback fixture and seed the Apple TV profile.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", "jellyfin|\(address.appending(path: "scope").absoluteString)|fixture",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "YES", "-autoplayNextEpisode", "NO",
+                               "-playback.nextUpTimeout", "0", "-playback.nextUpDisplay", "extended", "-applyEDL", "YES"]
+        app.launch()
+        let featured = element("catalog.featured", in: app)
+        if !featured.waitForExistence(timeout: 4) {
+            let account = app.cells["Viewer, Jellyfin Next Up Fixture \(port)"].firstMatch
+            XCTAssertTrue(account.waitForExistence(timeout: 8), app.debugDescription)
+            focus(account, in: app, direction: .down)
+            remote.press(.select)
+        }
+        XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
+        focus(featured, in: app, direction: .down)
+        remote.press(.select)
+        let detailPlay = element("detail.play-container", in: app)
+        XCTAssertTrue(detailPlay.waitForExistence(timeout: 8), app.debugDescription)
+        if !detailPlay.hasFocus { remote.press(.down) }
+        focus(detailPlay, in: app, direction: .left)
+        remote.press(.select)
+        let started = try await receipt(at: address) { $0.transport.last == "start/\(self.firstID)" }
+        remote.press(.playPause)
+        XCTAssertEqual(started.events.last(where: { $0.event == "start" })?.ticks, 1_120_000_000)
+        _ = try await receipt(at: address) { result in
+            result.events.last(where: { $0.event == "progress" })?.paused == true
+        }
+        setSlowPlaybackSpeed(in: app)
+        remote.press(.playPause)
+        let play = element("playback.next-up.play", in: app)
+        let deadline = ContinuousClock.now + .seconds(14)
+        while !play.exists, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(60)) }
+        XCTAssertTrue(play.exists, app.debugDescription)
+        return (app, address)
+    }
+
+    private func setSlowPlaybackSpeed(in app: XCUIApplication) {
+        let speed = app.cells["Playback Speed"].firstMatch
+        if !speed.exists { remote.press(.up) }
+        XCTAssertTrue(speed.waitForExistence(timeout: 6), app.debugDescription)
+        if !speed.hasFocus { remote.press(.up) }
+        focus(speed, in: app, direction: .right)
+        remote.press(.select)
+        let slower = app.cells["0.5×"].firstMatch
+        XCTAssertTrue(slower.waitForExistence(timeout: 6), app.debugDescription)
+        for _ in 0..<3 where !slower.hasFocus { remote.press(.up) }
+        focus(slower, in: app, direction: .down)
+        remote.press(.select)
+        if !slower.waitForNonExistence(timeout: 2) {
+            remote.press(.menu)
+            XCTAssertTrue(slower.waitForNonExistence(timeout: 6), app.debugDescription)
+        }
+    }
+
+    private func element(_ identifier: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)[identifier].firstMatch
+    }
+
+    private func focus(_ target: XCUIElement, in app: XCUIApplication, direction: XCUIRemote.Button) {
+        for _ in 0..<8 where !target.hasFocus { remote.press(direction) }
+        XCTAssertTrue(target.hasFocus, app.debugDescription)
+    }
+
+    private func receipt(at address: URL, until condition: (Receipt) -> Bool = { _ in true }) async throws -> Receipt {
+        let deadline = ContinuousClock.now + .seconds(10)
+        var latest: Receipt
+        repeat {
+            let (data, response) = try await URLSession.shared.data(from: address.appending(path: "episode-browser-state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            latest = try JSONDecoder().decode(Receipt.self, from: data)
+            if condition(latest) { return latest }
+            try await Task.sleep(for: .milliseconds(100))
+        } while ContinuousClock.now < deadline
+        XCTFail("Jellyfin did not report the expected playback state. \(latest.events)")
+        return latest
+    }
+}
 #endif

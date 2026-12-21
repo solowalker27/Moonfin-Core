@@ -59,7 +59,7 @@ extension PlaybackRequest {
         serverURL != nil && localURL == nil && !isAudio && !isLive && cinemaPreroll == nil
             && (serverKind == .jellyfin || serverKind == .emby)
         #else
-        false
+        serverURL != nil && localURL == nil && !isAudio && !isLive && cinemaPreroll == nil && serverKind == .jellyfin
         #endif
     }
 

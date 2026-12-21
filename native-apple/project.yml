@@ -139,6 +139,7 @@ targets:
     sources:
       - Tests/LiveTVChannelPickerTests.swift
       - Tests/LiveTVPlayerGuideTests.swift
+      - Tests/JellyfinTVNextUpFixtureTests.swift
       - Tests/SiloTVChapterFixtureTests.swift
       - Tests/NativeGameControllerStartTests.swift
       - Tests/NativeGameControllerPresetTests.swift

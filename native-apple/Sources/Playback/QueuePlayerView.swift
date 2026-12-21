@@ -25,6 +25,9 @@ struct QueuePlayerView: View {
     @AppStorage(ScreensaverContext.audioPreferenceKey) private var showsScreensaverDuringAudio = false
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var calendarPreferenceData = Data()
     @State private var queue: PlaybackQueue
+    #if os(tvOS)
+    @FocusState private var nextUpPlayFocused: Bool
+    #endif
     @State private var stillWatching = StillWatchingState()
     @State private var showsQueue = false
     @State private var showsEpisodes = false
@@ -182,7 +185,8 @@ struct QueuePlayerView: View {
             }
         }, onActivity: {
             if queue.playbackID == playbackID { stillWatching.noteActivity() }
-        }, onClose: close, remoteSignal: transportPlayerID == playbackID ? transportSignal : nil,
+        }, onClose: close, onDismissPlaybackPrompt: dismissAppleTVNextUp,
+           remoteSignal: transportPlayerID == playbackID ? transportSignal : nil,
            liveTVSession: request.isLive && authorizesLiveChannelSelection() ? liveTVSession : nil,
            authorizesLiveChannelSelection: authorizesLiveChannelSelection,
            onLiveChannelSelected: { next in
@@ -239,14 +243,20 @@ struct QueuePlayerView: View {
         .alert("Playback Unavailable", isPresented: $episodeStopUnconfirmed) {
             Button("Close Player", role: .cancel, action: close)
         } message: {
-            Text("Plex couldn’t confirm that the previous episode stopped.")
+            if managesAppleTVJellyfinNextUp {
+                Text("Jellyfin couldn’t confirm that the previous episode stopped.")
+            } else {
+                Text("Plex couldn’t confirm that the previous episode stopped.")
+            }
         }
         .alert("Still Watching?", isPresented: Binding(get: { stillWatching.pending != nil }, set: { _ in })) {
             Button("Continue") { resolveStillWatching(continueWatching: true) }
             Button("Stop", role: .cancel) { resolveStillWatching(continueWatching: false) }
         }
         #if os(tvOS)
-        .onExitCommand(perform: close)
+        .onExitCommand {
+            if !dismissAppleTVNextUp() { close() }
+        }
         #endif
         .preferredColorScheme(.dark)
         .task {
@@ -592,10 +602,7 @@ struct QueuePlayerView: View {
                         .accessibilityAddTraits(.isHeader)
                 }
                 Spacer(minLength: 4)
-                Button("Dismiss Next Up", systemImage: "xmark") {
-                    if queue.nextUp == prompt { queue.dismissNextUp() }
-                    else { dismissedPreview = true }
-                }
+                Button("Dismiss Next Up", systemImage: "xmark") { dismissNextUp(prompt) }
                 .labelStyle(.iconOnly)
                 .accessibilityIdentifier("playback.next-up.dismiss")
             }
@@ -615,11 +622,43 @@ struct QueuePlayerView: View {
                           || !hasRequiredPlexNextUpSource)
                 .accessibilityLabel(Text("Play Next, \(candidate.title)"))
                 .accessibilityIdentifier("playback.next-up.play")
+                #if os(tvOS)
+                .focused($nextUpPlayFocused)
+                #endif
         }
+        #if os(tvOS)
+        .focusSection()
+        .defaultFocus($nextUpPlayFocused, true)
+        .task(id: prompt) {
+            guard managesAppleTVJellyfinNextUp else { return }
+            await Task.yield()
+            guard !Task.isCancelled, displayedNextUp == prompt else { return }
+            nextUpPlayFocused = true
+        }
+        #endif
         .padding(compact ? 12 : 20)
         .frame(maxWidth: compact ? 240 : 310, alignment: .leading)
         .background(.regularMaterial, in: .rect(cornerRadius: compact ? 18 : 24))
         .accessibilityElement(children: .contain)
+    }
+
+    private var managesAppleTVJellyfinNextUp: Bool {
+        #if os(tvOS)
+        queue.current.supportsTimedNextUpPreview
+        #else
+        false
+        #endif
+    }
+
+    private func dismissAppleTVNextUp() -> Bool {
+        guard managesAppleTVJellyfinNextUp, let prompt = displayedNextUp else { return false }
+        dismissNextUp(prompt)
+        return true
+    }
+
+    private func dismissNextUp(_ prompt: PlaybackQueue.NextUp) {
+        if queue.nextUp == prompt { queue.dismissNextUp() }
+        else { dismissedPreview = true }
     }
 
     private func resolveNextUp(_ completion: NextUpCompletion) {
@@ -685,19 +724,25 @@ struct QueuePlayerView: View {
         if afterPreviewCountdown || plexFile != nil || queue.requiresSplitNextUpProof || mixed != nil {
             attemptedTimedNextUp = prompt
         }
-        let requiresSuccessfulStop = attemptedTimedNextUp == prompt
+        let requiresJellyfinStop = managesAppleTVJellyfinNextUp
+        let requiresSuccessfulStop = attemptedTimedNextUp == prompt || requiresJellyfinStop
         guard let stopReport = finishedStopReport, stopReport.playbackID == prompt.playbackID else {
-            if !requiresSuccessfulStop { queue.advance(prompt) }
+            if requiresJellyfinStop { episodeStopUnconfirmed = true }
+            else if !requiresSuccessfulStop { queue.advance(prompt) }
             return
         }
         nextUpTransition = (prompt, Task {
             defer {
                 if nextUpTransition?.offer == prompt { nextUpTransition = nil }
             }
-            guard await PlaybackAutomationSelection.permitsTransition(
+            let confirmed = await PlaybackAutomationSelection.permitsTransition(
                 after: stopReport.report.stop, requiresSuccessfulStop: requiresSuccessfulStop, ifCurrent: authorizesAutomation
-            ),
-                  queue.nextUp == prompt else { return }
+            )
+            guard !Task.isCancelled, authorizesAutomation(), queue.nextUp == prompt else { return }
+            guard confirmed else {
+                if requiresJellyfinStop { episodeStopUnconfirmed = true }
+                return
+            }
             if afterPreviewCountdown, holdsNextUpForStillWatching(prompt) { return }
             if let mixed {
                 queue.advance(prompt, requiringMixedPlexTarget: mixed)
