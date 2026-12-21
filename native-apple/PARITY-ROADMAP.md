@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV multi-file audiobooks | Auditing pinned sibling ordering and native queue | Verify exact book and file scope, playback order and session handoff. |
+| Jellyfin Apple TV in-player audiobook chapters | Reproducing the opening and Select failure in the native player | Verify real chapter selection and the original source clock without changing normal transport. |
 | Jellyfin iPhone playlist editing | Auditing ordinary pinned Add or Remove actions | Verify the exact viewer, playlist and entry and one deliberate readback-confirmed change. |
 | Jellyfin Apple TV playlist Shuffle | Translating the pinned Playlist action and queue behavior | Verify exact authorized entries, deliberate shuffle and Back. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -125,6 +125,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin iPhone Clear Filters, `066e5af0a`. Signed stock reset restored results in the saved sort order and persisted the clear state. Library Search, 27 hosted cases and Apple TV build passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Playlist Details and Play All, `8267b084a`. Signed exact playlist navigation, first source, one Stop, restored Play All focus and Back to the exact row passed. Featured playback passed. Dedicated resources were retired.
+
+- Jellyfin Apple TV multi-file audiobook continuation, `6fc285ddf`. Signed stock Jellyfin verified exact chapter start, later files in disc/track order, accepted Stop before each new file and no advance after refusal. Episode Next Up passed. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
