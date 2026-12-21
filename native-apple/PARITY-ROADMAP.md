@@ -12,9 +12,9 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Settings navigation | Auditing the Siri Remote category and leaf sequence | Verify directional navigation, the selected value, one-level Back and originating-row focus. |
+| Jellyfin Apple TV playback Settings Search | Translating the Skip Back Length search path | Verify the exact actionable leaf, deliberate change, persisted value and one-level Back. |
 | Jellyfin iPhone embedded PGS | Verifying stock burn-in and translating the in-player tests | Verify exact selected-source caption pixels and Off, accepted Stop, and the EDL clock before replacing an AVPlayer item. |
-| Jellyfin Apple TV secondary subtitle controls | Translating Siri Remote tests | Verify directional transport entry, exact primary and secondary selection, spacing, Off, Back and the Jellyfin source clock. |
+| Jellyfin Apple TV subtitle preferences | Auditing enablement and preferred-language ordering | Verify the exact default and gating, source ordering, explicit Off and access to primary subtitles. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -43,6 +43,10 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin iPhone Controls Lock, `f6547c159`. Signed stock EDL and ordinary pause, Close and rotation passed. The ten hosted checks covered the persistent VoiceOver unlock affordance. Signed Apple TV compilation passed. The dedicated simulator, fixtures and builds were retired.
 
 - Jellyfin Apple TV AVKit title metadata, `8aad5862e`. Signed title, 12-second elapsed time, Pause, Play, Close, EDL Timeline and ordinary playback passed. The simulator Control Center showed no Now Playing tab. External commands remain a physical verification item. The dedicated simulator, fixtures and build were retired.
+
+- Jellyfin Apple TV Top Shelf Settings Search, `cb9349125`. Signed search selection, persisted value and one-level Back passed. The signed Media Bar focus regression passed at both settings levels. The dedicated simulator, fixture and build were retired.
+
+- Jellyfin Apple TV secondary subtitle controls, `c85ef417a`. Signed 4K cue identity, spacing, secondary Off and Back passed with the original EDL clock. Timeline, Speed, Next Up Back and six signed iPhone hosted regressions passed. Both dedicated simulators, fixtures and builds were retired.
 
 ## Jellyfin iPhone and shared implementation
 
