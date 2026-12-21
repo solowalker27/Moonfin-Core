@@ -42,7 +42,7 @@ struct MediaDetailView: View {
     #if os(tvOS)
     @Environment(\.opensJellyfinTVTitleLink) private var opensJellyfinTVTitleLink
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
-    @FocusState private var linkedTitlePlaybackFocused: Bool
+    @FocusState private var tvPlaybackActionFocused: Bool
     #endif
     @AppStorage("resumePlayback") private var resumePlayback = true
     @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
@@ -165,12 +165,13 @@ struct MediaDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #elseif os(tvOS)
         .task(id: tvPlaybackIsPresented) {
-            guard opensJellyfinTVTitleLink else { return }
-            linkedTitlePlaybackFocused = false
+            let isJellyfinPlaylist = item.type == "Playlist" && catalog.server?.session.kind == .jellyfin
+            guard opensJellyfinTVTitleLink || isJellyfinPlaylist else { return }
+            tvPlaybackActionFocused = false
             guard !tvPlaybackIsPresented else { return }
             await Task.yield()
             guard !Task.isCancelled else { return }
-            linkedTitlePlaybackFocused = true
+            tvPlaybackActionFocused = true
         }
         #endif
         .task(id: item.id) { await load() }
@@ -943,7 +944,7 @@ struct MediaDetailView: View {
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier("detail.play")
             #if os(tvOS)
-            .focused($linkedTitlePlaybackFocused)
+            .focused($tvPlaybackActionFocused)
             #endif
         } else if playContainer != nil, let kind = ContainerPlaybackPlan.Kind(current) {
             Button(action: startPrimaryPlayback) {
@@ -957,7 +958,7 @@ struct MediaDetailView: View {
             .disabled(playbackPreparation != nil)
             .accessibilityIdentifier("detail.play-container")
             #if os(tvOS)
-            .focused($linkedTitlePlaybackFocused)
+            .focused($tvPlaybackActionFocused)
             #endif
         }
     }

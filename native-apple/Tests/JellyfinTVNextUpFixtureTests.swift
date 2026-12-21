@@ -5,6 +5,20 @@ import XCTest
 
 final class JellyfinTVNextUpFixtureTests: XCTestCase {
     @MainActor
+    func testSeedAppleTVJellyfinPlaylistViewer() async throws {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_PLAYLIST_FIXTURE"],
+              let address = URL(string: value), address.host == "127.0.0.1" else {
+            throw XCTSkip("Seed only the disposable Apple TV Jellyfin playlist fixture.")
+        }
+        let defaults = UserDefaults.standard
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let viewer = try await MediaServer.signIn(baseURL: address.appending(path: "scope"), kind: .jellyfin,
+                                                  username: "fixture-viewer", password: "", deviceID: accounts.deviceID)
+        XCTAssertEqual(viewer.userID, "fixture")
+        try seedAccount(viewer)
+    }
+
+    @MainActor
     func testSeedAppleTVJellyfinNextUpAccount() throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["MOONFIN_JELLYFIN_TV_NEXT_UP_SEED"] == "1",

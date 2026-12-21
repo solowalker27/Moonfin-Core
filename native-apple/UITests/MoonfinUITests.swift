@@ -1572,6 +1572,100 @@ final class MoonfinUITests: XCTestCase {
     }
 
     @MainActor
+    // Pinned item_detail_screen.dart _AlbumActions and playlist_sort_filter_test.dart.
+    func testAppleTVJellyfinPlaylistKeepsDetailsAndPlaysItsFirstTitle() async throws {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_PLAYLIST_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Apple TV Jellyfin playlist fixture.")
+        }
+        struct Event: Decodable {
+            let event: String
+            let item: String
+            let ticks: Int64?
+        }
+        struct Receipt: Decodable { let events: [Event] }
+        func receipt() async throws -> [Event] {
+            let (data, response) = try await URLSession.shared.data(from: baseURL.appending(path: "episode-browser-state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data).events
+        }
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        func focused(_ control: XCUIElement) -> Bool {
+            control.exists && (control.hasFocus || control.otherElements.firstMatch.exists && control.otherElements.firstMatch.hasFocus)
+        }
+        continueAfterFailure = false
+        app.launch()
+        let libraries = element("Libraries", in: app)
+        XCTAssertTrue(libraries.waitForExistence(timeout: 15), app.debugDescription)
+        for _ in 0..<6 where !focused(libraries) && !focused(element("Home", in: app)) { remote.press(.up) }
+        if !focused(libraries) { remote.press(.right) }
+        XCTAssertTrue(focused(libraries), app.debugDescription)
+        remote.press(.select)
+        let playlists = element("Playlists", in: app)
+        XCTAssertTrue(playlists.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<18 where !focused(playlists) { remote.press(.down) }
+        XCTAssertTrue(focused(playlists), app.debugDescription)
+        remote.press(.select)
+        let selected = element("Road Trip Playlist", in: app)
+        XCTAssertTrue(selected.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<6 where !focused(selected) { remote.press(.down) }
+        XCTAssertTrue(focused(selected), app.debugDescription)
+        remote.press(.select)
+
+        let details = app.navigationBars["Details"]
+        XCTAssertTrue(details.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(details.exists, "Opening an exact saved playlist must keep its Details screen.")
+        let playlistTitle = app.staticTexts["Road Trip Playlist"].firstMatch
+        XCTAssertTrue(playlistTitle.waitForExistence(timeout: 8), app.debugDescription)
+        let play = app.buttons["detail.play-container"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<5 where !focused(play) { remote.press(.down) }
+        for _ in 0..<5 where !focused(play) { remote.press(.left) }
+        XCTAssertTrue(focused(play), app.debugDescription)
+        let before = try await receipt()
+        XCTAssertEqual(Set(before.filter { $0.event == "playlist" }.map(\.item)), ["road-trip"])
+        XCTAssertFalse(before.contains { ["negotiate", "stream", "start", "progress", "stop"].contains($0.event) })
+        XCTAssertTrue(details.exists, "Loading playlist entries must preserve the selected Details route.")
+
+        remote.press(.select)
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        let expected = "11111111111111111111111111111111"
+        let playingDeadline = ContinuousClock.now + .seconds(12)
+        var events = try await receipt()
+        while !events.contains(where: { $0.event == "progress" && ($0.ticks ?? 0) > 0 }) && ContinuousClock.now < playingDeadline {
+            try await Task.sleep(for: .milliseconds(250))
+            events = try await receipt()
+        }
+        XCTAssertTrue(events.contains { $0.event == "progress" && $0.item == expected && ($0.ticks ?? 0) > 0 })
+        XCTAssertEqual(events.filter { $0.event == "start" }.map(\.item), [expected])
+        XCTAssertEqual(events.first { $0.event == "start" }?.ticks, 0)
+
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(playlistTitle.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(details.exists)
+        XCTAssertTrue(play.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let stopDeadline = ContinuousClock.now + .seconds(8)
+        events = try await receipt()
+        while !events.contains(where: { $0.event == "stop" && $0.item == expected }) && ContinuousClock.now < stopDeadline {
+            try await Task.sleep(for: .milliseconds(200))
+            events = try await receipt()
+        }
+        XCTAssertEqual(Set(events.filter { $0.event == "stream" }.map(\.item)), [expected])
+        XCTAssertEqual(events.filter { $0.event == "negotiate" }.map(\.item), [expected])
+        XCTAssertEqual(events.filter { $0.event == "stop" }.map(\.item), [expected])
+        XCTAssertEqual(Set(events.filter { $0.event == "playlist" }.map(\.item)), ["road-trip"])
+
+        remote.press(.menu)
+        XCTAssertTrue(app.navigationBars["Playlists"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(details.exists)
+        XCTAssertTrue(focused(selected), app.debugDescription)
+        let returned = try await receipt()
+        XCTAssertEqual(returned.filter { $0.event == "negotiate" }.map(\.item), [expected])
+    }
+
     func testAppleTVJellyfinMusicShowsCurrentArtworkAndKeepsRemoteTransport() async throws {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_MUSIC_FIXTURE"],
               let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {

@@ -136,11 +136,7 @@ struct LibrariesView: View {
                         }
                         if let server = catalog.server {
                             ForEach(LibraryListKind.allCases) { kind in
-                                NavigationLink {
-                                    LibraryListsView(client: LibraryListsClient(server: server), kind: kind)
-                                } label: {
-                                    Label(kind.title, systemImage: kind.icon)
-                                }
+                                savedListLink(kind, server: server)
                             }
                         }
                     }
@@ -208,6 +204,38 @@ struct LibrariesView: View {
             }
         }
         .navigationDestination(for: LibriVoxRoute.self) { LibriVoxDestinationView(route: $0) }
+        #if os(tvOS)
+        .navigationDestination(for: LibraryListKind.self) { kind in
+            if kind == .playlist, let server = catalog.server, server.session.kind == .jellyfin,
+               accounts.active == server.session, kidsModePolicy.allows(.libraries) {
+                LibraryListsView(client: LibraryListsClient(server: server), kind: kind)
+            }
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private func savedListLink(_ kind: LibraryListKind, server: MediaServer) -> some View {
+        #if os(tvOS)
+        if kind == .playlist, server.session.kind == .jellyfin {
+            // Keep the list and the playlist Details on the same value-based navigation path.
+            NavigationLink(value: kind) {
+                Label(kind.title, systemImage: kind.icon)
+            }
+        } else {
+            savedListDestinationLink(kind, server: server)
+        }
+        #else
+        savedListDestinationLink(kind, server: server)
+        #endif
+    }
+
+    private func savedListDestinationLink(_ kind: LibraryListKind, server: MediaServer) -> some View {
+        NavigationLink {
+            LibraryListsView(client: LibraryListsClient(server: server), kind: kind)
+        } label: {
+            Label(kind.title, systemImage: kind.icon)
+        }
     }
 
     private func navigationSettings(_ client: LibraryNavigationSettingsClient) -> some View {
