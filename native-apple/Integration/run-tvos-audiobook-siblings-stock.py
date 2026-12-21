@@ -48,7 +48,7 @@ def make_media(root, tracks, inline_chapters=False, chapterless=False):
     for folder, title, album, disc, track in tracks:
         directory = root / folder
         directory.mkdir(parents=True, exist_ok=True)
-        duration = 75 if (inline_chapters or chapterless) and title == SELECTED else 7.5
+        duration = 75 if (inline_chapters and title == SELECTED) or (chapterless and title in (SELECTED, NEXT)) else 7.5
         audio = ["-f", "lavfi", "-i", f"sine=frequency={240 + track * 45}:duration={duration}"]
         chapters = (["-i", str(chapter_metadata), "-map", "0:a", "-map_chapters", "1"]
                     if title == SELECTED and not chapterless else [])
@@ -151,15 +151,20 @@ def seed(upstream, tracks, inline_chapters=False, lone_file=False, chapterless=F
     assert all(entry["Type"] == "AudioBook" and entry["MediaType"] == "Audio" and not entry["IsFolder"]
                and entry["ParentId"] == parent_id for entry in ordered)
     assert by_title["Elsewhere Part One"]["ParentId"] != parent_id
-    if lone_file:
+    if lone_file or chapterless:
         account = profiles["selected"]
         client = live.Jellyfin(upstream)
         client.authorization += f', Token="{account["token"]}"'
         parent = client.request(f'/Users/{account["userID"]}/Items/{parent_id}')
-        direct_children = urlencode({"ParentId": parent_id, "Recursive": "false", "IncludeItemTypes": "Audio,AudioBook"})
+        direct_children = urlencode({
+            "ParentId": parent_id, "Recursive": "false", "IncludeItemTypes": "Audio,AudioBook",
+            "SortBy": "ParentIndexNumber,IndexNumber,SortName", "SortOrder": "Ascending",
+        })
         siblings = client.request(f'/Users/{account["userID"]}/Items?{direct_children}')
-        assert siblings["TotalRecordCount"] == 1
-        assert [entry["Id"] for entry in siblings["Items"]] == [selected["Id"]]
+        expected_titles = ([SELECTED] if lone_file else
+                           ["Larkspur Part One", SELECTED, NEXT, "Different Album Decoy", LAST])
+        assert siblings["TotalRecordCount"] == len(expected_titles)
+        assert [entry["Id"] for entry in siblings["Items"]] == [by_title[title]["Id"] for title in expected_titles]
     chapter_ticks = [chapter["StartPositionTicks"] for chapter in selected.get("Chapters", [])]
     if chapterless:
         assert chapter_ticks == []
@@ -176,6 +181,7 @@ def seed(upstream, tracks, inline_chapters=False, lone_file=False, chapterless=F
                 "chapterStarts": chapter_ticks, "runtimeTicks": selected["RunTimeTicks"]}
     if chapterless:
         evidence["music"] = by_title[MUSIC]["Id"]
+        evidence["authorizedSiblingCount"] = siblings["TotalRecordCount"]
     else:
         evidence["chapterTicks"] = chapter_ticks[1]
     if lone_file:
@@ -216,6 +222,11 @@ class Observer(BaseHTTPRequestHandler):
                 and stop_gate is not None and self.headers.get("X-Moonfin-Fixture") == "release-inline-stop"):
             stop_gate.set()
             return self.respond(200, b"{}")
+        sibling_gate = getattr(self.server, "sibling_gate", None)
+        if (self.command == "POST" and route == "/fixture/release-siblings"
+                and sibling_gate is not None and self.headers.get("X-Moonfin-Fixture") == "release-siblings"):
+            sibling_gate.set()
+            return self.respond(200, b"{}")
         if self.command == "GET" and route in ("/fixture/profiles", "/fixture/state"):
             with self.server.lock:
                 value = self.server.profiles if route.endswith("profiles") else self.server.receipt
@@ -229,10 +240,16 @@ class Observer(BaseHTTPRequestHandler):
         header = self.headers.get("Authorization", "")
         viewer = next((profile["userID"] for profile in scopes.values()
                        if f'Token="{profile["token"]}"' in header or query.get("api_key") == [profile["token"]]), None)
+        lookup = None
         if route.endswith("/Items") and "ParentId" in query and query.get("SortBy") == ["ParentIndexNumber,IndexNumber,SortName"]:
+            lookup = {"viewer": viewer, "parent": query["ParentId"][0],
+                      "types": query.get("IncludeItemTypes", [""])[0]}
             with self.server.lock:
-                self.server.receipt["lookups"].append({"viewer": viewer, "parent": query["ParentId"][0],
-                                                       "types": query.get("IncludeItemTypes", [""])[0]})
+                self.server.receipt["lookups"].append(lookup)
+            book = self.server.receipt["book"]
+            if sibling_gate is not None and lookup["parent"] == book["parent"] and viewer == book["viewer"]:
+                if not sibling_gate.wait(timeout=20):
+                    return self.respond(504, b"{}")
         event = {"/Sessions/Playing": "start", "/Sessions/Playing/Stopped": "stop"}.get(route)
         if route == "/Sessions/Playing/Progress" and getattr(self.server, "records_progress", False):
             event = "progress"
@@ -264,6 +281,9 @@ class Observer(BaseHTTPRequestHandler):
             status, reply_headers, payload = error.code, error.headers, error.read()
         except OSError:
             return self.respond(502, b"{}")
+        if lookup is not None and status == 200:
+            with self.server.lock:
+                lookup["authorizedSiblingCount"] = json.loads(payload).get("TotalRecordCount")
         path = route.split("/")
         if (self.command == "GET" and getattr(self.server, "records_lyrics", False)
                 and len(path) == 4 and path[1] == "Audio" and path[3] == "Lyrics"):
@@ -294,7 +314,10 @@ def main():
     parser.add_argument("--hold-inline-stop", action="store_true")
     parser.add_argument("--lone-file", action="store_true")
     parser.add_argument("--chapterless", action="store_true", help="Seed one long audiobook with no chapters and ordinary music.")
+    parser.add_argument("--chapterless-siblings", action="store_true", help="Seed chapterless files with authorized siblings.")
     args = parser.parse_args()
+    if args.chapterless_siblings and (args.chapterless or args.inline_chapters or args.lone_file):
+        parser.error("--chapterless-siblings uses its own multi-file fixture mode")
     if args.chapterless and (args.inline_chapters or args.lone_file or args.hold_inline_stop or args.reject_stop):
         parser.error("--chapterless uses its own lone-file fixture mode and ordinary Stop handling")
     if args.lone_file and (not args.inline_chapters or args.hold_inline_stop or args.reject_stop):
@@ -303,25 +326,27 @@ def main():
     tracks = [track for track in TRACKS if not lone_file or track[0] != "Books/Larkspur Book" or track[1] == SELECTED]
     if lone_file:
         tracks.append(("Books/Elsewhere Book", "Elsewhere Part Two", "Elsewhere Book", 1, 2))
-    if args.hold_inline_stop and (not args.inline_chapters or args.reject_stop):
-        parser.error("--hold-inline-stop requires --inline-chapters without --reject-stop")
+    if args.hold_inline_stop and (not (args.inline_chapters or args.chapterless_siblings) or args.reject_stop):
+        parser.error("--hold-inline-stop requires a multi-file fixture without --reject-stop")
+    chapterless = args.chapterless or args.chapterless_siblings
     name = f"moonfin-audiobook-siblings-{uuid4().hex[:10]}"
     with tempfile.TemporaryDirectory(prefix="moonfin-book-stock-") as directory, ExitStack() as cleanup:
         media = Path(directory) / "media"
-        make_media(media, tracks, args.inline_chapters, args.chapterless)
+        make_media(media, tracks, args.inline_chapters, chapterless)
         live.run("docker", "run", "--rm", "--pull", "never", "-d", "--name", name, "-p", "127.0.0.1::8096",
                  "-v", f"{media}:/media:ro", args.image, capture=True)
         cleanup.callback(live.run, "docker", "stop", name, capture=True)
         published = live.run("docker", "port", name, "8096/tcp", capture=True).strip()
         assert published.startswith("127.0.0.1:")
         upstream = "http://" + published
-        profiles, book = seed(upstream, tracks, args.inline_chapters, lone_file, args.chapterless)
+        profiles, book = seed(upstream, tracks, args.inline_chapters, lone_file, chapterless)
         with ThreadingHTTPServer(("127.0.0.1", args.port), Observer) as observer:
             observer.upstream = upstream
             observer.profiles = profiles
             observer.reject_stop = args.reject_stop
             observer.inline_stop_gate = Event() if args.hold_inline_stop else None
-            observer.records_progress = args.inline_chapters or args.chapterless
+            observer.sibling_gate = Event() if args.chapterless_siblings else None
+            observer.records_progress = args.inline_chapters or chapterless
             observer.lock = Lock()
             observer.receipt = {"book": book, "lookups": [], "transport": []}
             print(f"http://127.0.0.1:{observer.server_port}", flush=True)

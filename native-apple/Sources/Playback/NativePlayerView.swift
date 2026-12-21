@@ -172,6 +172,7 @@ struct NativePlayerView: View {
     @Environment(RemotePlaybackVolumeControl.self) private var remoteVolume: RemotePlaybackVolumeControl?
     let allowsKeyboardInput: Bool
     let hasNextAudioItem: Bool
+    let canAdvanceAudiobookFile: Bool
     let canEndAudiobookFile: Bool
     let isPlaylistQueue: Bool
     let audiobookFileStopRejected: Bool
@@ -200,6 +201,7 @@ struct NativePlayerView: View {
         onLiveChannelSelected: ((PlaybackRequest) -> Void)? = nil,
         allowsKeyboardInput: Bool = true,
         hasNextAudioItem: Bool = false,
+        canAdvanceAudiobookFile: Bool = false,
         canEndAudiobookFile: Bool = false,
         isPlaylistQueue: Bool = false,
         audiobookFileStopRejected: Bool = false,
@@ -234,6 +236,7 @@ struct NativePlayerView: View {
         self.onLiveChannelSelected = onLiveChannelSelected
         self.allowsKeyboardInput = allowsKeyboardInput
         self.hasNextAudioItem = hasNextAudioItem
+        self.canAdvanceAudiobookFile = canAdvanceAudiobookFile
         self.canEndAudiobookFile = canEndAudiobookFile
         self.isPlaylistQueue = isPlaylistQueue
         self.audiobookFileStopRejected = audiobookFileStopRejected
@@ -368,6 +371,8 @@ struct NativePlayerView: View {
                 AudioNowPlayingView(session: session, hasNextAudioItem: hasNextAudioItem,
                                     nextAudioItem: advanceAudioItem,
                                     showControls: { showsAudiobookControls = true },
+                                    canAdvanceCurrentFile: canAdvanceAudiobookFile && !session.isLoading
+                                        && !hasCompatibilityPlayback,
                                     canEndCurrentFile: audiobookEndPosition != nil,
                                     audiobookFileStopRejected: audiobookFileStopRejected)
                     .accessibilityElement(children: .contain)

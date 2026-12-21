@@ -209,6 +209,8 @@ struct QueuePlayerView: View {
            },
            allowsKeyboardInput: !showsQueue && !showsEpisodes && episodeTransition == nil && stillWatching.pending == nil,
            hasNextAudioItem: requiresAudiobookStop ? nextAudiobookFile != nil : !queue.upcoming.isEmpty,
+           canAdvanceAudiobookFile: audiobookListingIsComplete && nextAudiobookFile != nil
+               && !isClosing && authorizesAutomation(),
            canEndAudiobookFile: canEndAudiobookFile,
            isPlaylistQueue: allowRepeats || offersNativeQueue,
            audiobookFileStopRejected: audiobookFileStopRejectedFor == playbackID,

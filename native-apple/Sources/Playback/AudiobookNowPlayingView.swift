@@ -5,6 +5,7 @@ struct AudioNowPlayingView: View {
     let hasNextAudioItem: Bool
     let nextAudioItem: () -> Void
     let showControls: () -> Void
+    var canAdvanceCurrentFile = false
     var canEndCurrentFile = false
     var audiobookFileStopRejected = false
 
@@ -69,7 +70,7 @@ struct AudioNowPlayingView: View {
         let request = session.request
         return request.serverKind == .jellyfin && request.isAudiobook && request.serverURL != nil
             && request.localURL == nil && !request.isLive
-            && (!session.navigation.chapters.isEmpty || canEndCurrentFile)
+            && (!session.navigation.chapters.isEmpty || canAdvanceCurrentFile || canEndCurrentFile)
     }
 
     private func audiobookList(coverSize: CGFloat) -> some View {
@@ -84,11 +85,14 @@ struct AudioNowPlayingView: View {
                 } header: {
                     chapterLabel(chapter)
                 } footer: {
-                    if audiobookFileStopRejected {
-                        Text("Jellyfin couldn’t confirm that the previous audiobook file stopped.")
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("playback.audiobook.next.stop-rejected")
-                    }
+                    audiobookStopRejection
+                }
+            } else if session.navigation.chapters.isEmpty, canAdvanceCurrentFile {
+                Section {
+                    Button("Next File", systemImage: "forward.end", action: nextAudioItem)
+                        .accessibilityIdentifier("playback.audiobook.file.next")
+                } footer: {
+                    audiobookStopRejection
                 }
             } else if session.navigation.chapters.isEmpty, canEndCurrentFile {
                 Button("Finish Audiobook", systemImage: "forward.end", action: nextAudioItem)
@@ -100,6 +104,15 @@ struct AudioNowPlayingView: View {
         }
         .listStyle(.plain)
         .focusSection()
+    }
+
+    @ViewBuilder
+    private var audiobookStopRejection: some View {
+        if audiobookFileStopRejected {
+            Text("Jellyfin couldn’t confirm that the previous audiobook file stopped.")
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("playback.audiobook.next.stop-rejected")
+        }
     }
     #endif
 
