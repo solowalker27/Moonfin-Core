@@ -376,6 +376,7 @@ The inventory compares the checked-in Flutter app, the native implementation, tr
 
 ## Where to inspect the evidence
 
+- [Remaining parity milestones and active work](PARITY-ROADMAP.md)
 - [Parity coverage and original-to-native tests](PARITY.md)
 - [Disposable stock servers, fixtures and test commands](Integration/README.md)
 - [SwiftUI history on the fork](https://github.com/solowalker27/Moonfin-Core/commits/feat/moonfin-swiftui/)
