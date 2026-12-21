@@ -385,6 +385,13 @@ struct MoonfinSettingsView: View {
             #endif
         case .playback, .musicPlaybackTime, .cinemaMode, .edl, .nextUpTimeout, .nextAirDate:
             return AnyView(focusedSettings("Playback", anchor: anchor) { playbackSettings })
+        case .skipBack:
+            #if os(tvOS)
+            if accounts.active?.kind == .jellyfin {
+                return AnyView(TVSkipBackLengthSettings(selection: playbackSkips.$backward))
+            }
+            #endif
+            return AnyView(focusedSettings("Playback", anchor: anchor) { playbackSettings })
         case .family: return AnyView(focusedSettings("Family", anchor: anchor) { familySettings })
         case .about: return AnyView(focusedSettings("About", anchor: anchor) { aboutSettings })
         case .profilePIN: return AnyView(profilePINSettings)
@@ -1045,6 +1052,37 @@ struct MoonfinSettingsView: View {
         .navigationTitle("Skip Segments")
     }
 }
+
+#if os(tvOS)
+private struct TVSkipBackLengthSettings: View {
+    @Binding var selection: PlaybackSkipInterval
+    @FocusState private var focusedInterval: PlaybackSkipInterval?
+
+    var body: some View {
+        Form {
+            ForEach(PlaybackSkipInterval.allCases) { interval in
+                Button {
+                    selection = interval
+                } label: {
+                    HStack {
+                        Text(interval.title)
+                        Spacer()
+                        if interval == selection {
+                            Image(systemName: "checkmark")
+                                .accessibilityHidden(true)
+                        }
+                    }
+                }
+                .accessibilityAddTraits(interval == selection ? .isSelected : [])
+                .accessibilityIdentifier("settings.playback.skipBack.\(interval.id)")
+                .focused($focusedInterval, equals: interval)
+            }
+        }
+        .defaultFocus($focusedInterval, selection)
+        .navigationTitle("Skip Back Length")
+    }
+}
+#endif
 
 private struct SettingsSearchResults: View {
     let terms: String

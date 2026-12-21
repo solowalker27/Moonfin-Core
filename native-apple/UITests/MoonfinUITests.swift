@@ -1223,6 +1223,74 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertFalse(result.exists)
     }
 
+    // The Flutter playback Settings index opens Skip Back Length from its exact result.
+    func testAppleTVSettingsSearchFocusesAndChangesSkipBackLength() throws {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_JELLYFIN_TV_TIMELINE_URL"],
+              let address = URL(string: value), address.host == "127.0.0.1", address.port != nil else {
+            throw XCTSkip("Run with the isolated signed Apple TV Jellyfin Settings fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let account = "jellyfin|\(address.appending(path: "scope").absoluteString)|fixture"
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", account, "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            return control.hasFocus || app.cells.containing(.button, identifier: control.identifier)
+                .allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+
+        XCTAssertTrue(element("catalog.featured", in: app).waitForExistence(timeout: timeout))
+        let home = element("Home", in: app)
+        for _ in 0..<5 where !home.hasFocus { remote.press(.up) }
+        XCTAssertTrue(home.hasFocus, app.debugDescription)
+        let settings = element("Settings", in: app)
+        for _ in 0..<6 where !settings.hasFocus { remote.press(.right) }
+        XCTAssertTrue(settings.hasFocus, app.debugDescription)
+        if !app.navigationBars["Settings"].exists { remote.press(.select) }
+
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: timeout), app.debugDescription)
+        remote.press(.down)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: timeout), app.debugDescription)
+        search.typeText("Skip Back Length")
+        XCTAssertEqual(search.value as? String, "Skip Back Length")
+        let result = element("settings.search.result.skip-back", in: app)
+        XCTAssertTrue(result.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<6 where !focused(result) { remote.press(.down) }
+        XCTAssertTrue(focused(result), app.debugDescription)
+        remote.press(.select)
+
+        let tenSeconds = app.buttons["settings.playback.skipBack.10"].firstMatch
+        let fifteenSeconds = app.buttons["settings.playback.skipBack.15"].firstMatch
+        XCTAssertTrue(tenSeconds.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(fifteenSeconds.exists, app.debugDescription)
+        let tenWasSelected = tenSeconds.isSelected
+        let selected = tenWasSelected ? tenSeconds : fifteenSeconds
+        let other = tenWasSelected ? fifteenSeconds : tenSeconds
+        XCTAssertTrue(selected.isSelected, app.debugDescription)
+        XCTAssertTrue(focused(selected), "The result should initially focus the saved Skip Back Length. \(app.debugDescription)")
+
+        remote.press(tenWasSelected ? .down : .up)
+        XCTAssertTrue(focused(other), app.debugDescription)
+        XCTAssertTrue(selected.isSelected)
+        remote.press(.select)
+        XCTAssertTrue(other.isSelected, app.debugDescription)
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "Siri Remote changed Skip Back Length from \(selected.label) to \(other.label)"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+
+        remote.press(.menu)
+        XCTAssertTrue(tenSeconds.waitForNonExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(search.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertFalse(result.exists)
+    }
+
     func testAppleTVRemoteCanJumpToFirstLibraryTitle() {
         let app = launchDemo()
         let remote = XCUIRemote.shared
