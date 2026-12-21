@@ -13,7 +13,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV audiobook navigation | Auditing pinned chapters and queue behavior | Verify exact current chapter or queue navigation, Back and playback lifecycle. |
-| Jellyfin iPhone library sorting and filters | Auditing pinned folder sort and persistence | Verify the exact library, selected folder and viewer and retain in-library Search. |
+| Jellyfin iPhone Folder View preference | Translating pinned library defaults and persistence | Verify folder and flat routes, per-viewer library scope and unchanged in-library Search. |
 | Jellyfin Apple TV direct live recording | Auditing the pinned current-program action | Verify deliberate recording, exact authorized program, readback and uninterrupted tuner. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -111,6 +111,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV current-channel Favorite, `4b3adfaeb`. Signed exact mutations, visible status, original tuner, Channels and Guide passed. Six signed TV and one signed iPhone cases passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV music cover art, `c81bea687`. Signed exact artwork, native AVKit elapsed time, same-session Pause and Play and one Stop on Back passed. Ordinary video passed. Dedicated resources were retired. System Control Center remains a physical check.
+
+- Jellyfin iPhone folder browsing, `ea8b63e80`. Signed stock direct children, nested folder, media paging and parent search/sort passed. Twenty-two focused hosted checks and the signed Apple TV build passed. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
