@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 
 #if os(iOS)
@@ -57,28 +58,7 @@ final class DownloadsOverviewUITests: XCTestCase {
         let episodes = try JSONDecoder().decode([String: String].self, from: Data(payload.utf8))
         let group = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_GROUP"])
         let single = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_SOLO"])
-        let app = XCUIApplication()
-        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
-        app.launch()
-        let user = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_USER"])
-        let password = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_PASSWORD"])
-        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], user),
-                               (app.secureTextFields["login.password"], password)] {
-            for _ in 0..<12 where !field.isHittable { app.swipeUp(velocity: .fast) }
-            tap(field, in: app)
-            field.typeText(value)
-        }
-        tap(app.buttons["login.signIn"], in: app)
-        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
-        let passwordSave = app.sheets["Save Password?"]
-        let postpone = passwordSave.buttons["Not Now"]
-        if postpone.waitForExistence(timeout: 4) {
-            postpone.tap()
-            if !passwordSave.waitForNonExistence(timeout: 2), postpone.isHittable {
-                postpone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            }
-            XCTAssertTrue(passwordSave.waitForNonExistence(timeout: 5))
-        }
+        let app = try openStockSavedShows(at: address)
 
         func row(_ key: String) throws -> XCUIElement {
             let id = try XCTUnwrap(episodes[key])
@@ -147,6 +127,147 @@ final class DownloadsOverviewUITests: XCTestCase {
         XCTAssertTrue(solo.waitForExistence(timeout: 8))
         XCTAssertFalse(picker.exists, "A show with one saved season needs no season picker.")
         XCTAssertEqual(count.label, "1 episode")
+    }
+
+    // SavedShowScreen._openEpisodeMenu opens the exact item with autoPlay false.
+    @MainActor
+    func testStockSavedEpisodeDetailsAndResumeStayLocal() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_SAVED_SHOW_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let fixtureKey = environment["MOONFIN_SAVED_SHOW_DETAILS_KEY"] else {
+            throw XCTSkip("Run the signed stock Saved Shows fixture with --details.")
+        }
+        continueAfterFailure = false
+        let payload = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_EPISODES"])
+        let episodes = try JSONDecoder().decode([String: String].self, from: Data(payload.utf8))
+        let group = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_GROUP"])
+        let episode = try XCTUnwrap(episodes["secondResume"])
+        let neighbor = try XCTUnwrap(episodes["secondStart"])
+        let foreign = try XCTUnwrap(episodes["foreign"])
+        let first = try XCTUnwrap(episodes["first"])
+        let app = try openStockSavedShows(at: address)
+        selectTab("Downloads", in: app)
+        tap(app.buttons["downloads.series.\(group)"], in: app)
+        let show = app.navigationBars["Offline Atlas"]
+        XCTAssertTrue(show.waitForExistence(timeout: 8))
+        let picker = app.descendants(matching: .any)["downloads.series.season"].firstMatch
+        tap(picker, in: app)
+        tap(app.buttons["Season 2"].firstMatch, in: app)
+        let row = app.buttons["downloads.item.\(episode)"].firstMatch
+        let nearbyRow = app.buttons["downloads.item.\(neighbor)"].firstMatch
+        let foreignRow = app.buttons["downloads.item.\(foreign)"].firstMatch
+        let firstRow = app.buttons["downloads.item.\(first)"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertTrue(nearbyRow.exists)
+        XCTAssertFalse(foreignRow.exists)
+        XCTAssertFalse(firstRow.exists)
+
+        struct Receipt: Decodable {
+            let offline: Bool
+            let episodeReads: Int
+            let videoReads: Int
+            let artworkReads: Int
+        }
+        func receipt(_ route: String, method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + route))
+            request.httpMethod = method
+            request.setValue(fixtureKey, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        let blocked = try await receipt("details-offline", method: "POST")
+        XCTAssertTrue(blocked.offline)
+
+        let details = app.navigationBars["Return Point"]
+        let timeline = app.buttons["playback.timeline.open"]
+        func openDetails() {
+            row.press(forDuration: 1)
+            let action = app.buttons["Go to details"].firstMatch
+            XCTAssertTrue(action.waitForExistence(timeout: 5), "The saved episode menu offers its own offline Details action.")
+            tap(action, in: app)
+            XCTAssertTrue(details.waitForExistence(timeout: 8))
+            XCTAssertFalse(timeline.exists, "The details action opens the episode without autoplay.")
+        }
+
+        openDetails()
+        XCTAssertTrue(app.staticTexts["Offline Atlas"].exists)
+        XCTAssertTrue(app.staticTexts["S2 E2"].exists)
+        let overview = app.staticTexts["A saved route home from the second survey."]
+        XCTAssertTrue(overview.waitForExistence(timeout: 8))
+        let preview = app.images["downloads.episode-details.artwork"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 8))
+        let image = try XCTUnwrap(preview.screenshot().image.cgImage)
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let center = try XCTUnwrap(image.cropping(to: bounds.insetBy(dx: bounds.width / 4, dy: bounds.height / 4).integral))
+        var pixel = [UInt8](repeating: 0, count: 4)
+        pixel.withUnsafeMutableBytes { data in
+            let order = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            let context = CGContext(data: data.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                    bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: order)
+            context?.draw(center, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        let (red, green, blue) = (Int(pixel[0]), Int(pixel[1]), Int(pixel[2]))
+        XCTAssertGreaterThan(red, max(green, blue) + 60, "The exact saved episode’s center frame is red. RGB: \(red), \(green), \(blue).")
+        print("Saved episode preview center RGB: \(red), \(green), \(blue)")
+
+        tap(details.buttons["BackButton"].firstMatch, in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertTrue(nearbyRow.exists)
+        XCTAssertFalse(firstRow.exists)
+        XCTAssertFalse(foreignRow.exists)
+
+        openDetails()
+        let resume = app.buttons["downloads.episode-details.play"]
+        XCTAssertEqual(resume.label, "Resume")
+        tap(resume, in: app)
+        if !timeline.waitForExistence(timeout: 3) { _ = app.revealPlayerCloseControl() }
+        tap(timeline, in: app)
+        let elapsed = app.staticTexts["playback.timeline.elapsed"]
+        XCTAssertTrue(elapsed.waitForExistence(timeout: 10))
+        let seconds = elapsed.label.split(separator: ":").compactMap { Int($0) }.reduce(0) { $0 * 60 + $1 }
+        XCTAssertTrue((23...40).contains(seconds), "The saved episode should resume near 24 seconds, got \(elapsed.label).")
+        let local = try await receipt("details-receipt")
+        XCTAssertTrue(local.offline)
+        XCTAssertEqual(local.episodeReads, 0)
+        XCTAssertEqual(local.videoReads, 0)
+        XCTAssertEqual(local.artworkReads, 0)
+        print("Offline Details and Resume provider reads: episode \(local.episodeReads), video \(local.videoReads), artwork \(local.artworkReads)")
+
+        tap(app.buttons["Done"].firstMatch, in: app)
+        let close = app.revealPlayerCloseControl()
+        if !close.waitForExistence(timeout: 2) { _ = app.revealPlayerCloseControl() }
+        tap(close, in: app)
+        XCTAssertTrue(details.waitForExistence(timeout: 8))
+    }
+
+    @MainActor
+    private func openStockSavedShows(at address: String) throws -> XCUIApplication {
+        let environment = ProcessInfo.processInfo.environment
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        let user = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_USER"])
+        let password = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_PASSWORD"])
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], user),
+                               (app.secureTextFields["login.password"], password)] {
+            for _ in 0..<12 where !field.isHittable { app.swipeUp(velocity: .fast) }
+            tap(field, in: app)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"], in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        let passwordSave = app.sheets["Save Password?"]
+        let postpone = passwordSave.buttons["Not Now"]
+        if postpone.waitForExistence(timeout: 4) {
+            postpone.tap()
+            if !passwordSave.waitForNonExistence(timeout: 2), postpone.isHittable {
+                postpone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(passwordSave.waitForNonExistence(timeout: 5))
+        }
+        return app
     }
 
     @MainActor

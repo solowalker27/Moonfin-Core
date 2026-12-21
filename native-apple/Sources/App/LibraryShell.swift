@@ -1273,7 +1273,10 @@ struct MoonfinLibraryShell: View {
             mediaType: chapters.isEmpty ? item.type : "AudioBook", seriesID: item.seriesID,
             episodeMetadata: DownloadEpisodeMetadata(item), mediaSourceID: item.preferredMediaSourceID,
             quality: quality, useBackgroundTransfer: useBackgroundTransfer, chapters: chapters, coverArtwork: coverArtwork,
-            presentationMetadata: DownloadPresentationMetadata(productionYear: item.productionYear, officialRating: item.officialRating),
+            presentationMetadata: DownloadPresentationMetadata(
+                productionYear: item.productionYear, officialRating: item.officialRating,
+                overview: session?.kind == .jellyfin && item.type == "Episode" ? item.overview : nil
+            ),
             estimatedBytes: estimate, downloadFileItemID: downloadFileItemID
         )
     }

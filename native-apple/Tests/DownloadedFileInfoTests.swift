@@ -5,6 +5,19 @@ import XCTest
 
 @MainActor
 final class DownloadedFileInfoTests: XCTestCase {
+    func testSavedEpisodeOverviewRoundTripsAndLegacyMetadataStillDecodes() throws {
+        let previous = Data(#"{"productionYear":2025,"officialRating":"TV-PG"}"#.utf8)
+        let legacy = try JSONDecoder().decode(DownloadPresentationMetadata.self, from: previous)
+        XCTAssertEqual(legacy.productionYear, 2025)
+        XCTAssertEqual(legacy.officialRating, "TV-PG")
+        XCTAssertNil(legacy.overview)
+
+        let metadata = try XCTUnwrap(DownloadPresentationMetadata(productionYear: nil, officialRating: nil,
+                                                                  overview: "  The saved episode’s own overview.  "))
+        let decoded = try JSONDecoder().decode(DownloadPresentationMetadata.self, from: JSONEncoder().encode(metadata))
+        XCTAssertEqual(decoded.overview, "The saved episode’s own overview.")
+    }
+
     // test/ui/screens/downloads/downloads_home_test.dart
     func testCompletedRowsShowSavedYearRatingTypeAndYearOnGroupedShows() throws {
         let media = try JSONDecoder().decode(MediaItem.self, from: Data(#"""

@@ -46,7 +46,10 @@ final class LiveSmartDownloadsTests: XCTestCase {
             let request = try server.downloadRequest(for: id, mediaSourceID: source)
             library.download(itemID: id, title: media.name, accountID: profile.accountID, request: request,
                              runtimeTicks: media.runtimeTicks, mediaType: media.type, seriesID: media.seriesID,
-                             episodeMetadata: DownloadEpisodeMetadata(media), mediaSourceID: source, useBackgroundTransfer: false)
+                             episodeMetadata: DownloadEpisodeMetadata(media), mediaSourceID: source, useBackgroundTransfer: false,
+                             presentationMetadata: DownloadPresentationMetadata(productionYear: media.productionYear,
+                                                                                officialRating: media.officialRating,
+                                                                                overview: media.overview))
             let deadline = ContinuousClock.now + .seconds(15)
             while library.items(for: profile.accountID).first(where: { $0.itemID == id }) == nil,
                   library.error == nil, ContinuousClock.now < deadline {

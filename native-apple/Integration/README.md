@@ -577,6 +577,8 @@ Add `--repair-text` for the signed hosted check on a completed alternate Mobile 
 
 Run `python3 native-apple/Integration/run-saved-show-seasons-fixture.py --device SIMULATOR_ID --xctestrun TEST_PRODUCT --seed-result SEED.xcresult --result RESULT.xcresult` with the signed iPhone test product, Docker, and FFmpeg. The hosted seed downloads playable Originals under two ordinary stock viewers. The signed UI verifies Specials, single-season presentation, the whole-show episode count, an exact saved Resume, and returning to the chosen season.
 
+Add `--details` for the signed saved-episode Details check. The relay gates the provider after opening the saved season. The check reads the exact saved synopsis, renders a preview from the local Original, returns to the selected season with Back, and resumes from the saved bookmark while the provider records zero episode, artwork and video requests for that route.
+
 ## Plex original-file contract fixture
 
 Run `python3 native-apple/Integration/run-plex-download-fixture.py` to serve a permission-granted Plex response and a bundled MP4 on loopback. Set `TEST_RUNNER_MOONFIN_PLEX_DOWNLOAD_FIXTURE_URL` to the printed address for `LivePlexPlaybackTests/testPermittedLoopbackPlexProfileDownloadsAndPlaysTheSelectedVersion`. The fixture serves the selected edition only when the authenticated request includes Plex’s download flag.

@@ -30,12 +30,15 @@ struct DownloadEpisodeMetadata: Codable {
 struct DownloadPresentationMetadata: Codable, Equatable {
     let productionYear: Int?
     let officialRating: String?
+    let overview: String?
 
-    init?(productionYear: Int?, officialRating: String?) {
+    init?(productionYear: Int?, officialRating: String?, overview: String? = nil) {
         let rating = officialRating?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let summary = overview?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.productionYear = productionYear
         self.officialRating = rating.flatMap { $0.isEmpty ? nil : $0 }
-        if productionYear == nil && self.officialRating == nil { return nil }
+        self.overview = summary.flatMap { $0.isEmpty ? nil : $0 }
+        if productionYear == nil && self.officialRating == nil && self.overview == nil { return nil }
     }
 }
 

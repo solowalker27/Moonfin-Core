@@ -1,4 +1,5 @@
 #if os(iOS)
+import AVFoundation
 import Foundation
 import Network
 import SwiftUI
@@ -1996,7 +1997,9 @@ struct DownloadsView: View {
             switch row {
             case .series(let series):
                 NavigationLink {
-                    DownloadSeriesView(library: library, accountID: accountID, series: series, play: play)
+                    DownloadSeriesView(library: library, accountID: accountID, series: series,
+                                       showsEpisodeDetails: session?.kind == .jellyfin && UIDevice.current.userInterfaceIdiom == .phone,
+                                       play: play)
                 } label: {
                     LabeledContent {
                         DownloadFileSize(bytes: row.totalBytes(sizesByID: sizesByID))
@@ -2048,8 +2051,10 @@ private struct DownloadSeriesView: View {
     let library: DownloadLibrary
     let accountID: String
     let series: DownloadCatalog.Series
+    let showsEpisodeDetails: Bool
     let play: (DownloadedMedia) -> Void
     @State private var selectedSeason: Season?
+    @State private var detailsEpisodeID: String?
 
     private enum Season: Hashable {
         case numbered(Int)
@@ -2092,8 +2097,15 @@ private struct DownloadSeriesView: View {
                 }
                 Section {
                     ForEach(episodesBySeason[season] ?? []) { episode in
-                        DownloadMediaRow(library: library, item: episode, showSeriesName: false,
-                                         bytes: episode.localFileSize(in: library.folder)) { play(episode) }
+                        let row = DownloadMediaRow(library: library, item: episode, showSeriesName: false,
+                                                   bytes: episode.localFileSize(in: library.folder)) { play(episode) }
+                        if showsEpisodeDetails {
+                            row.contextMenu {
+                                Button("Go to details", systemImage: "info.circle") { detailsEpisodeID = episode.id }
+                            }
+                        } else {
+                            row
+                        }
                     }
                 }
             }
@@ -2102,6 +2114,9 @@ private struct DownloadSeriesView: View {
             if current == nil { ContentUnavailableView("No Downloaded Episodes", systemImage: "tv") }
         }
         .navigationTitle(series.title)
+        .navigationDestination(item: $detailsEpisodeID) { id in
+            DownloadEpisodeDetailsView(library: library, accountID: accountID, episodeID: id, play: play)
+        }
     }
 
     @ViewBuilder
@@ -2111,6 +2126,80 @@ private struct DownloadSeriesView: View {
         case .numbered(let number): Text("Season \(number.formatted())")
         case .unnumbered: Text("Episodes")
         }
+    }
+}
+
+private struct DownloadEpisodeDetailsView: View {
+    let library: DownloadLibrary
+    let accountID: String
+    let episodeID: String
+    let play: (DownloadedMedia) -> Void
+    @State private var artwork: CGImage?
+
+    private var episode: DownloadedMedia? {
+        library.items(for: accountID).first { $0.id == episodeID && $0.mediaType == "Episode" }
+    }
+
+    var body: some View {
+        Group {
+            if let item = episode, let bytes = item.localFileSize(in: library.folder) {
+                List {
+                    Section {
+                        if let artwork {
+                            Image(artwork, scale: 1, label: Text("Preview"))
+                                .resizable()
+                                .scaledToFit()
+                                .accessibilityIdentifier("downloads.episode-details.artwork")
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            if let series = item.episodeMetadata?.seriesName { Text(series).font(.headline) }
+                            if let numbering = item.episodeMetadata?.numbering {
+                                Text(numbering).foregroundStyle(.secondary)
+                            }
+                            if let overview = item.presentationMetadata?.overview { Text(overview) }
+                        }
+                        let action: LocalizedStringKey = item.resumeTicks > 0 ? "Resume" : "Play"
+                        Button(action, systemImage: "play.fill", action: playSavedEpisode)
+                            .accessibilityIdentifier("downloads.episode-details.play")
+                    }
+                    Section {
+                        LabeledContent("Quality", value: (item.quality ?? .original).title)
+                        LabeledContent("File Size") { DownloadFileSize(bytes: bytes) }
+                        if let ticks = item.runtimeTicks, ticks > 0 {
+                            LabeledContent("Runtime", value: Duration.seconds(Double(ticks) / 10_000_000)
+                                .formatted(.time(pattern: .hourMinuteSecond)))
+                        }
+                        if let year = item.presentationMetadata?.productionYear {
+                            LabeledContent("Year", value: year.formatted(.number.grouping(.never)))
+                        }
+                        if let rating = item.presentationMetadata?.officialRating {
+                            LabeledContent("Rating", value: rating)
+                        }
+                    }
+                }
+                .task(id: item.fileName) { await loadPreview(for: item) }
+            } else {
+                ContentUnavailableView("No Downloaded Episodes", systemImage: "tv")
+            }
+        }
+        .navigationTitle(episode?.title ?? String(localized: "Details"))
+    }
+
+    private func playSavedEpisode() {
+        guard let item = episode, item.localFileSize(in: library.folder) != nil else { return }
+        play(item)
+    }
+
+    private func loadPreview(for item: DownloadedMedia) async {
+        artwork = nil
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: library.file(for: item)))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 640, height: 360)
+        let duration = Double(item.runtimeTicks ?? 0) / 10_000_000
+        let position = duration > 0 ? min(5, duration / 4) : 0
+        let image = await PlaybackNavigationImages.local(generator, position: position)
+        guard !Task.isCancelled, episode?.fileName == item.fileName else { return }
+        artwork = image
     }
 }
 
