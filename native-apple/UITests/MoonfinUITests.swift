@@ -2069,6 +2069,12 @@ final class MoonfinUITests: XCTestCase {
     @MainActor
     @discardableResult
     private func openTVRoadTripPlaylist(_ app: XCUIApplication, remote: XCUIRemote) -> XCUIElement {
+        openTVSavedTitleList("Playlists", named: "Road Trip Playlist", in: app, remote: remote)
+    }
+
+    @MainActor
+    private func openTVSavedTitleList(_ name: String, named selectedName: String, in app: XCUIApplication,
+                                      remote: XCUIRemote) -> XCUIElement {
         app.launch()
         let libraries = element("Libraries", in: app)
         XCTAssertTrue(libraries.waitForExistence(timeout: 15), app.debugDescription)
@@ -2076,18 +2082,66 @@ final class MoonfinUITests: XCTestCase {
         if !hasTVPlaylistFocus(libraries) { remote.press(.right) }
         XCTAssertTrue(hasTVPlaylistFocus(libraries), app.debugDescription)
         remote.press(.select)
-        let playlists = element("Playlists", in: app)
-        XCTAssertTrue(playlists.waitForExistence(timeout: 10), app.debugDescription)
-        for _ in 0..<18 where !hasTVPlaylistFocus(playlists) { remote.press(.down) }
-        XCTAssertTrue(hasTVPlaylistFocus(playlists), app.debugDescription)
+        let savedList = element(name, in: app)
+        XCTAssertTrue(savedList.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<18 where !hasTVPlaylistFocus(savedList) { remote.press(.down) }
+        XCTAssertTrue(hasTVPlaylistFocus(savedList), app.debugDescription)
         remote.press(.select)
-        let selected = element("Road Trip Playlist", in: app)
+        let selected = element(selectedName, in: app)
         XCTAssertTrue(selected.waitForExistence(timeout: 10), app.debugDescription)
         for _ in 0..<6 where !hasTVPlaylistFocus(selected) { remote.press(.down) }
         XCTAssertTrue(hasTVPlaylistFocus(selected), app.debugDescription)
         remote.press(.select)
 
         return selected
+    }
+
+    // Pinned BoxSet Details opens a release-ordered member on its authorized server.
+    @MainActor
+    func testAppleTVJellyfinCollectionOpensExactOrderedMemberAndRestoresFocus() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_COLLECTION_DETAILS_FIXTURE"],
+              let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Apple TV Jellyfin Collection Details fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let collection = openTVSavedTitleList("Collections", named: "Cinema Duology", in: app, remote: remote)
+        let details = app.navigationBars["Details"]
+        XCTAssertTrue(details.waitForExistence(timeout: 8), "Opening the selected collection must keep its Details on the stack.")
+        XCTAssertTrue(app.staticTexts["The verified Cinema Duology synopsis."].waitForExistence(timeout: 8), app.debugDescription)
+        let first = app.buttons["catalog.item.11111111111111111111111111111111"].firstMatch
+        let selectedID = "22222222222222222222222222222222"
+        let second = app.buttons["catalog.item." + selectedID].firstMatch
+        for _ in 0..<12 where !hasTVPlaylistFocus(first) && !hasTVPlaylistFocus(second) { remote.press(.down) }
+        if !hasTVPlaylistFocus(first) && hasTVPlaylistFocus(second) { remote.press(.left) }
+        XCTAssertTrue(hasTVPlaylistFocus(first), app.debugDescription)
+        XCTAssertEqual(first.label, "First Voyage")
+        remote.press(.right)
+        XCTAssertTrue(hasTVPlaylistFocus(second), app.debugDescription)
+        XCTAssertEqual(second.label, "Second Voyage")
+
+        let before = try await tvPlaylistReceipt(baseURL)
+        XCTAssertEqual(Set(before.filter { $0.event == "collection-members" }.map(\.item)), ["cinema-duology"])
+        XCTAssertTrue(before.filter { $0.event == "member-details" }.isEmpty)
+        remote.press(.select)
+        let memberSynopsis = app.staticTexts["The verified Second Voyage synopsis."].firstMatch
+        XCTAssertTrue(memberSynopsis.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["The verified First Voyage synopsis."].exists)
+
+        remote.press(.menu)
+        XCTAssertTrue(memberSynopsis.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(second.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(details.exists)
+        remote.press(.menu)
+        XCTAssertTrue(app.navigationBars["Collections"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(collection.exists && hasTVPlaylistFocus(collection), app.debugDescription)
+        XCTAssertFalse(details.exists)
+        let events = try await tvPlaylistReceipt(baseURL)
+        XCTAssertEqual(Set(events.filter { $0.event == "collection-details" }.map(\.item)), ["cinema-duology"])
+        XCTAssertEqual(Set(events.filter { $0.event == "collection-members" }.map(\.item)), ["cinema-duology"])
+        XCTAssertEqual(Set(events.filter { $0.event == "member-details" }.map(\.item)), [selectedID])
+        XCTAssertFalse(events.contains { ["negotiate", "stream", "start", "stop"].contains($0.event) })
     }
 
     // Pinned item_detail_screen.dart _AlbumActions and playlist_sort_filter_test.dart.

@@ -23,6 +23,13 @@ PLAYLISTS = {
 }
 
 
+COLLECTIONS = {
+    "archive-collection": {"Id": "archive-collection", "Name": "Archive Collection", "Type": "BoxSet", "ChildCount": 1},
+    "cinema-duology": {"Id": "cinema-duology", "Name": "Cinema Duology", "Type": "BoxSet", "ChildCount": 2,
+                       "Overview": "The verified Cinema Duology synopsis."},
+}
+
+
 def film(item, name, *, played=False):
     return {
         "Id": item, "Name": name, "Type": "Movie", "MediaType": "Video",
@@ -38,6 +45,25 @@ class PlaylistFixture(NEXT_UP["NextUpFixture"]):
         path = route.path
         query = parse_qs(route.query)
         viewer_items = f"/scope/Users/{USER}/Items"
+        if self.server.collection_details:
+            if path == viewer_items and query.get("IncludeItemTypes") == ["BoxSet"]:
+                if self.authorized("scope"):
+                    self.page(list(COLLECTIONS.values()))
+                return
+            if path.startswith(viewer_items + "/") and path.rsplit("/", 1)[-1] in COLLECTIONS:
+                if self.authorized("scope"):
+                    selected = path.rsplit("/", 1)[-1]
+                    self.record("collection-details", selected)
+                    self.reply(COLLECTIONS[selected])
+                return
+            if path == viewer_items and query.get("ParentId", [None])[0] in COLLECTIONS:
+                if not self.authorized("scope"):
+                    return
+                selected = query["ParentId"][0]
+                event = "collection-members" if "StartIndex" in query else "collection-preview"
+                self.record(event, selected)
+                ids = (FIRST, SECOND) if selected == "cinema-duology" else (THIRD,)
+                return self.page([self.server.rows[item] for item in ids])
         if path == viewer_items and query.get("IncludeItemTypes") == ["Playlist"]:
             if self.authorized("scope"):
                 self.page(list(PLAYLISTS.values()))
@@ -56,6 +82,13 @@ class PlaylistFixture(NEXT_UP["NextUpFixture"]):
             self.record("playlist", selected)
             ids = self.server.road_trip_order if selected == "road-trip" else (THIRD,)
             return self.page([self.server.rows[item] for item in ids])
+        if self.server.collection_details and path.startswith(viewer_items + "/"):
+            identifier = path.rsplit("/", 1)[-1]
+            if identifier in self.server.rows:
+                if self.authorized("scope"):
+                    self.record("member-details", identifier)
+                    self.reply(self.server.rows[identifier])
+                return
         return super().do_GET()
 
     def stream(self, item, query, headers_only):
@@ -75,6 +108,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--watched-prefix", action="store_true")
+    parser.add_argument("--collection-details", action="store_true")
     parser.add_argument("--queue-stop", choices=("hold", "reject"))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="moonfin-tv-playlist-media-") as scratch:
@@ -88,6 +122,12 @@ def main():
                 SECOND: film(SECOND, "Coast Film", played=True),
                 THIRD: film(THIRD, "Unrelated Film"),
             }
+            server.collection_details = args.collection_details
+            if args.collection_details:
+                server.rows[FIRST] = {**film(FIRST, "First Voyage"), "PremiereDate": "2019-03-15T00:00:00Z",
+                                      "Overview": "The verified First Voyage synopsis."}
+                server.rows[SECOND] = {**film(SECOND, "Second Voyage"), "PremiereDate": "2022-07-21T00:00:00Z",
+                                       "Overview": "The verified Second Voyage synopsis."}
             server.events, server.event_lock = [], Lock()
             server.edl = None
             server.preview_windows = server.tv_secondary_captions = False

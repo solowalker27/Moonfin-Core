@@ -215,7 +215,7 @@ struct LibrariesView: View {
     @ViewBuilder
     private func savedListLink(_ kind: LibraryListKind, server: MediaServer) -> some View {
         if usesTypedSavedList(kind, server: server) {
-            // Keep the list and the playlist Details on the same value-based navigation path.
+            // Keep the list and its Details on the same value-based navigation path.
             NavigationLink(value: kind) {
                 Label(kind.title, systemImage: kind.icon)
             }
@@ -225,9 +225,9 @@ struct LibrariesView: View {
     }
 
     private func usesTypedSavedList(_ kind: LibraryListKind, server: MediaServer) -> Bool {
-        guard kind == .playlist, server.session.kind == .jellyfin else { return false }
+        guard server.session.kind == .jellyfin else { return false }
         #if os(iOS)
-        return UIDevice.current.userInterfaceIdiom == .phone
+        return kind == .playlist && UIDevice.current.userInterfaceIdiom == .phone
         #elseif os(tvOS)
         return true
         #else
