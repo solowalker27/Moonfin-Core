@@ -39,6 +39,7 @@ struct MoonfinLibraryShell: View {
     @Environment(\.scenePhase) private var scenePhase
     #if os(tvOS)
     @Environment(\.jellyfinTVTitleDelivery) private var jellyfinTVTitleDelivery
+    @AppStorage(JellyfinTVTopShelfMode.storageKey) private var topShelfMode = JellyfinTVTopShelfMode.latestMedia
     #endif
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
@@ -73,6 +74,19 @@ struct MoonfinLibraryShell: View {
     @AppStorage(NativeDetailStylePreferences.storageKey) private var detailStyleData = Data()
 
     private var kidsModePolicy: KidsModePolicy { KidsModePolicy(enabled: accounts.kidsMode.isEnabled) }
+    #if os(tvOS)
+    private struct TopShelfLoad: Equatable {
+        let context: JellyfinTVTopShelfPublisher.Context
+        let homeRevision: Int
+    }
+
+    private var topShelfLoad: TopShelfLoad {
+        let viewer = demo || accounts.active != session ? nil : session
+        return .init(context: .init(session: viewer, profileRevision: accounts.activeProfileRevision,
+                                    mode: topShelfMode, kidsMode: kidsModePolicy.enabled),
+                     homeRevision: catalog.homeRevision)
+    }
+    #endif
     private var accountID: String { session?.accountID ?? "demo" }
     private var preferredDetailStyle: NativeDetailStyle {
         NativeDetailStylePreferences(data: detailStyleData).style(for: accountID)
@@ -273,6 +287,16 @@ struct MoonfinLibraryShell: View {
             .task(id: jellyfinSessionSocket) { await listenForJellyfinSessionEvents(jellyfinSessionSocket) }
             #if os(tvOS)
             .task(id: jellyfinTVTitleDelivery.wrappedValue?.id) { await openDeliveredJellyfinTitle() }
+            .task(id: topShelfLoad) {
+                let load = topShelfLoad
+                let publisher = JellyfinTVTopShelfPublisher.shared
+                guard !Task.isCancelled, session == accounts.active else { return }
+                publisher.select(load.context)
+                guard load.homeRevision > 0, let server = catalog.server else { return }
+                await publisher.publish(catalog.shelves, in: load.context, stillCurrent: { load == topShelfLoad }) {
+                    await server.jellyfinTVTopShelfArtwork(for: $0)
+                }
+            }
             #endif
             .onChange(of: selectedTab) { _, tab in
                 if tab != .search { remoteSearchInput = nil }

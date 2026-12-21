@@ -1,0 +1,174 @@
+#if os(tvOS)
+import Foundation
+import XCTest
+@testable import MoonfinNative
+
+@MainActor
+final class JellyfinTVTopShelfTests: XCTestCase {
+    func testSeedSignedTopShelfFixtureViewer() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_TOP_SHELF_FIXTURE"],
+              let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Seed only the disposable Jellyfin Top Shelf fixture.")
+        }
+        let shared = try XCTUnwrap(JellyfinTVTopShelfStore.shared, "The signed host needs its real shared App Group.")
+        shared.invalidate()
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(JellyfinTVTopShelfMode.latestMedia.rawValue, forKey: JellyfinTVTopShelfMode.storageKey)
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let viewer = ServerSession(baseURL: baseURL, serverName: "Top Shelf Fixture", kind: .jellyfin,
+                                   userID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", userName: "Selected Viewer",
+                                   token: "synthetic-tvos-title-viewer-token", deviceID: "fixture-top-shelf")
+        try accounts.add(viewer)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, viewer)
+    }
+
+    func testTopShelfSelectsOnlyTrueLatestRowsAndCapsDistinctTitleIdentifiers() throws {
+        let unrelated = item(99)
+        let valid = (1...20).map(item)
+        let duplicate = MediaItem(id: valid[0].id.uppercased(), name: "Duplicate", type: "Movie")
+        let rows = [row("Favorite", "builtin:favorites", [unrelated]),
+                    row("Latest decoy", "custom:Latest", [unrelated]),
+                    row("Unstable title Latest", nil, [unrelated]),
+                    row("Recently Added", HomeLayout.latest, Array(valid.prefix(3))),
+                    row("Latest in Movies", HomeLayout.latestInLibrary("movies"), [duplicate] + valid),
+                    row("Next Up", HomeLayout.nextUp, [unrelated]),
+                    row("Recently Released", HomeLayout.recentlyReleased, [unrelated])]
+        XCTAssertEqual(JellyfinTVTopShelfSelection.items(rows).map(\.id), valid.prefix(15).map(\.id))
+    }
+
+    func testTopShelfStoresOnlyAnExactViewerDisplayLinkAndLocalArtwork() async throws {
+        let (store, root) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let publisher = JellyfinTVTopShelfPublisher(store: store, changed: {})
+        let scope = context(session: try session(viewer: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+        publisher.select(scope)
+        let title = item(1)
+        await publisher.publish([row("Recently Added", HomeLayout.latest, [title])], in: scope, artwork: { _ in Data([1, 2, 3]) })
+        let published = try XCTUnwrap(store.read())
+        let tile = try XCTUnwrap(published.items.first)
+        let components = try XCTUnwrap(URLComponents(url: tile.displayURL, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(components.scheme, "moonfin")
+        XCTAssertEqual(components.host, "item")
+        let fields = try XCTUnwrap(components.queryItems)
+        XCTAssertEqual(fields.map(\.name), ["id", "serverId", "userId"])
+        XCTAssertEqual(fields.map(\.value), [title.id, scope.session?.baseURL.absoluteString, scope.session?.userID])
+        XCTAssertTrue(try XCTUnwrap(JellyfinTVTitleLink(tile.displayURL)).permits(try XCTUnwrap(scope.session)))
+        let art = try XCTUnwrap(store.imageURL(for: tile))
+        XCTAssertTrue(art.isFileURL)
+        XCTAssertEqual(art.deletingLastPathComponent().standardizedFileURL.path, root.standardizedFileURL.path)
+        XCTAssertEqual(try Data(contentsOf: art), Data([1, 2, 3]))
+        let encoded = try String(contentsOf: root.appendingPathComponent("latest.json"), encoding: .utf8)
+        XCTAssertFalse(encoded.contains("fixture-private-token"))
+        XCTAssertFalse(encoded.contains("api_key"))
+        XCTAssertFalse(encoded.contains("\"playURL\""))
+    }
+
+    func testTopShelfClearsImmediatelyAndRejectsACompletedOldRequestAfterAuthorizationChanges() async throws {
+        let (store, root) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var updates = 0
+        let publisher = JellyfinTVTopShelfPublisher(store: store, changed: { updates += 1 })
+        let previous = try session(viewer: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        let next = try session(viewer: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        for destination in [context(session: next), context(session: nil),
+                            context(session: previous, kidsMode: true), context(session: previous, mode: .appBanner)] {
+            let source = context(session: previous)
+            publisher.select(source)
+            await publisher.publish(latest(item(1)), in: source, artwork: { _ in Data([1]) })
+            XCTAssertEqual(store.read()?.items.first?.title, item(1).name)
+            let pendingImage = ShelfArtworkGate()
+            let old = Task {
+                await publisher.publish(latest(item(2)), in: source, artwork: { _ in await pendingImage.waitForRelease() })
+            }
+            await pendingImage.waitUntilRequested()
+            let before = updates
+            publisher.select(destination)
+            XCTAssertNil(store.read(), "The previous viewer's manifest must disappear before the old artwork returns.")
+            XCTAssertEqual(updates, before + 1)
+            if destination.session == next {
+                await publisher.publish(latest(item(3)), in: destination, artwork: { _ in Data([3]) })
+            } else {
+                await publisher.publish(latest(item(3)), in: destination, artwork: { _ in
+                    XCTFail("Signed out, Kids Mode, and App Banner must not load title imagery.")
+                    return nil
+                })
+            }
+            await pendingImage.release(Data([2]))
+            await old.value
+            XCTAssertEqual(store.read()?.items.first?.title, destination.session == next ? item(3).name : nil)
+        }
+    }
+
+    func testTopShelfOutOfOrderPublicationsCannotReplaceTheNewestSnapshot() async throws {
+        let (store, root) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let publisher = JellyfinTVTopShelfPublisher(store: store, changed: {})
+        let active = context(session: try session(viewer: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+        publisher.select(active)
+        let pendingImage = ShelfArtworkGate()
+        let old = Task {
+            await publisher.publish(latest(item(1)), in: active, artwork: { _ in await pendingImage.waitForRelease() })
+        }
+        await pendingImage.waitUntilRequested()
+        await publisher.publish(latest(item(2)), in: active, artwork: { _ in Data([2]) })
+        await pendingImage.release(Data([1]))
+        await old.value
+        XCTAssertEqual(store.read()?.items.map(\.title), [item(2).name])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path).count, 2)
+    }
+
+    private func session(viewer: String) throws -> ServerSession {
+        ServerSession(baseURL: try XCTUnwrap(URL(string: "https://media.example/jellyfin")), serverName: "Fixture",
+                      kind: .jellyfin, userID: viewer, userName: "Fixture", token: "fixture-private-token", deviceID: "top-shelf")
+    }
+
+    private func context(session: ServerSession?, kidsMode: Bool = false,
+                         mode: JellyfinTVTopShelfMode = .latestMedia) -> JellyfinTVTopShelfPublisher.Context {
+        .init(session: session, profileRevision: UUID(), mode: mode, kidsMode: kidsMode)
+    }
+
+    private func makeStore() throws -> (JellyfinTVTopShelfStore, URL) {
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return (JellyfinTVTopShelfStore(directory: url), url)
+    }
+
+    private func item(_ number: Int) -> MediaItem {
+        MediaItem(id: String(format: "%032x", number + 10), name: "Fixture \(number)", type: "Movie")
+    }
+
+    private func row(_ title: String, _ id: String?, _ items: [MediaItem]) -> CatalogModel.Shelf {
+        .init(title: title, items: items, stableID: id)
+    }
+
+    private func latest(_ item: MediaItem) -> [CatalogModel.Shelf] {
+        [row("Recently Added", HomeLayout.latest, [item])]
+    }
+}
+
+private actor ShelfArtworkGate {
+    private var response: CheckedContinuation<Data?, Never>?
+    private var request: CheckedContinuation<Void, Never>?
+
+    func waitForRelease() async -> Data? {
+        await withCheckedContinuation { continuation in
+            response = continuation
+            request?.resume()
+            request = nil
+        }
+    }
+
+    func waitUntilRequested() async {
+        if response != nil { return }
+        await withCheckedContinuation { request = $0 }
+    }
+
+    func release(_ data: Data) {
+        response?.resume(returning: data)
+        response = nil
+    }
+}
+#endif

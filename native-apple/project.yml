@@ -61,7 +61,7 @@ targets:
         NSMicrophoneUsageDescription: Use the microphone to search your libraries by voice.
     sources:
       - path: Sources
-        excludes: [Games/LibretroHost, Reader/CLibArchive]
+        excludes: [Games/LibretroHost, Reader/CLibArchive, App/JellyfinTVTopShelf.swift]
       - Resources
       - path: PrivacyInfo.xcprivacy
         buildPhase: resources
@@ -83,6 +83,12 @@ targets:
   MoonfinNativeTV:
     templates: [NativeApp]
     platform: tvOS
+    info:
+      properties:
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Viewer
+            CFBundleURLName: org.moonfin.native.tv
+            CFBundleURLSchemes: [moonfin]
     sources:
       - path: Sources
         excludes: [Games/LibretroHost, Reader/CLibArchive]
@@ -95,16 +101,42 @@ targets:
       - path: ../ios/game_host/Classes/GameAudioOutput.swift
       - path: ../ios/game_host/Classes/GameInputController.swift
       - path: ../ios/game_host/Classes/GameControllerPreset.swift
+      - TopShelfShared
+    dependencies:
+      - target: MoonfinNativeTVTopShelf
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.moonfin.native.tv
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_ENTITLEMENTS: TopShelfExtension/TopShelf.entitlements
+  MoonfinNativeTVTopShelf:
+    type: app-extension
+    platform: tvOS
+    sources:
+      - TopShelfExtension/ServiceProvider.swift
+      - TopShelfShared
+    info:
+      path: MoonfinNativeTVTopShelf-Info.plist
+      properties:
+        CFBundleDisplayName: Moonfin Top Shelf
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.tv-top-shelf
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ServiceProvider
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.moonfin.native.tv.topshelf
+        CODE_SIGN_ENTITLEMENTS: TopShelfExtension/TopShelf.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
   MoonfinNativeTests:
     type: bundle.unit-test
     platform: iOS
     sources:
       - path: Tests
-        excludes: [AetherCompatibilityTests.swift]
+        excludes: [AetherCompatibilityTests.swift, JellyfinTVTopShelfTests.swift]
     dependencies:
       - target: MoonfinNative
     settings:
@@ -140,6 +172,7 @@ targets:
       - Tests/LiveTVChannelPickerTests.swift
       - Tests/LiveTVPlayerGuideTests.swift
       - Tests/JellyfinTVNextUpFixtureTests.swift
+      - Tests/JellyfinTVTopShelfTests.swift
       - Tests/SiloTVChapterFixtureTests.swift
       - Tests/NativeGameControllerStartTests.swift
       - Tests/NativeGameControllerPresetTests.swift

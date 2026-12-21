@@ -15,6 +15,9 @@ LITERALS = re.compile(
     r'\(\s*(?:title:\s*)?("(?:[^"\\\r\n]|\\.)*")'
 )
 TRANSLATION_KEYS = {
+    "App Banner": "topShelfAppBanner",
+    "Apple TV Home Screen": "appleTvHomeScreen",
+    "Latest Media": "topShelfLatestMedia",
     "Add Server Folder": "adminAddPath",
     "Add Folder": "add",
     "Refresh Folders": "refresh",

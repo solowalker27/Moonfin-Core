@@ -10,6 +10,9 @@ struct MoonfinSettingsView: View {
     @Environment(\.locale) private var locale
     @AppStorage("appearance") private var appearance = Appearance.system
     @AppStorage(NativeHomeRowsStyle.storageKey) private var homeRowsStyle = NativeHomeRowsStyle.classic
+    #if os(tvOS)
+    @AppStorage(JellyfinTVTopShelfMode.storageKey) private var topShelfMode = JellyfinTVTopShelfMode.latestMedia
+    #endif
     @AppStorage(NativeMediaBarPreferences.storageKey) private var mediaBarData = Data()
     @AppStorage(NativeDetailStylePreferences.storageKey) private var detailStyleData = Data()
     @AppStorage(NativeBuiltInTheme.storageKey) private var builtInTheme = NativeBuiltInTheme.moonfin
@@ -265,6 +268,21 @@ struct MoonfinSettingsView: View {
                 familySettings
                 calendarSection
                 appearanceSettings
+                #if os(tvOS)
+                if !demo {
+                    Section("Apple TV Home Screen") {
+                        Picker("Top Shelf", selection: Binding(get: { topShelfMode }, set: { mode in
+                            guard mode != topShelfMode else { return }
+                            JellyfinTVTopShelfPublisher.shared.invalidate()
+                            topShelfMode = mode
+                        })) {
+                            Text("Latest Media").tag(JellyfinTVTopShelfMode.latestMedia)
+                            Text("App Banner").tag(JellyfinTVTopShelfMode.appBanner)
+                        }
+                        .accessibilityIdentifier("settings.tv.top-shelf")
+                    }
+                }
+                #endif
                 downloadsSettings
                 playbackSettings
                 aboutSettings

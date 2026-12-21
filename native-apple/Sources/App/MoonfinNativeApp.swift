@@ -36,7 +36,7 @@ struct JellyfinTVTitleLink: Equatable {
         }
     }
 
-    private static func identifier(_ raw: String) -> String? {
+    static func identifier(_ raw: String) -> String? {
         if raw.utf8.count == 32, raw.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) {
             return raw.lowercased()
         }
@@ -109,6 +109,9 @@ struct MoonfinNativeApp: App {
         demo = arguments.contains("--demo")
         fresh = arguments.contains("--fresh")
         _accounts = State(initialValue: Accounts(demo: demo))
+        #if os(tvOS)
+        JellyfinTVTopShelfPublisher.shared.invalidate()
+        #endif
         #if os(iOS)
         _downloads = State(initialValue: demo ? DownloadLibrary(demo: true) : .production)
         #endif

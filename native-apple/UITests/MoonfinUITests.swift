@@ -929,6 +929,68 @@ final class MoonfinUITests: XCTestCase {
     }
     #elseif os(tvOS)
     @MainActor
+    func testAppleTVTopShelfDisplaysThePublishedJellyfinTitleAndOpensIt() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_TOP_SHELF_FIXTURE"],
+              let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the dedicated simulator and signed Jellyfin Top Shelf fixture.")
+        }
+        struct Receipt: Decodable {
+            let topShelfArtwork: [String]
+            let details: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/title-link-state"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        let identifier = "11111111111111111111111111111111"
+        let remote = XCUIRemote.shared
+        let app = XCUIApplication()
+        let system = XCUIApplication(bundleIdentifier: "com.apple.PineBoard")
+        let homeScreen = XCUIApplication(bundleIdentifier: "com.apple.HeadBoard")
+        app.launch()
+        XCTAssertTrue(element("Home", in: app).waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<24 {
+            if try await receipt().topShelfArtwork.contains(identifier) { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        let published = try await receipt()
+        XCTAssertEqual(Set(published.topShelfArtwork), [identifier])
+        XCTAssertTrue(published.details.isEmpty)
+        remote.press(.menu)
+
+        let appIcon = homeScreen.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ OR label == %@", "org.moonfin.native.tv", "Moonfin"
+        )).firstMatch
+        XCTAssertTrue(appIcon.waitForExistence(timeout: 8), homeScreen.debugDescription)
+        for _ in 0..<5 where !appIcon.hasFocus { remote.press(.right) }
+        XCTAssertTrue(appIcon.hasFocus, homeScreen.debugDescription)
+        let point = CGPoint(x: homeScreen.frame.midX, y: homeScreen.frame.height * 0.3)
+        func hasFixtureArtwork() throws -> Bool {
+            let color = try screenshotColor(in: homeScreen, at: point)
+            return Int(color[1]) > Int(color[0]) + 60 && Int(color[1]) > Int(color[2]) + 15
+        }
+        for _ in 0..<20 where try !hasFixtureArtwork() { try await Task.sleep(for: .milliseconds(250)) }
+        XCTAssertTrue(try hasFixtureArtwork(), "The Apple TV Home Screen should render the published green fixture artwork.")
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "Jellyfin title rendered by the system Top Shelf"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        remote.press(.up)
+        try await Task.sleep(for: .milliseconds(750))
+        remote.press(.select)
+        let openPrompt = system.buttons["Open"].firstMatch
+        if openPrompt.waitForExistence(timeout: 3) {
+            if !openPrompt.hasFocus { remote.press(.left) }
+            XCTAssertTrue(openPrompt.hasFocus, system.debugDescription)
+            remote.press(.select)
+        }
+        XCTAssertTrue(app.staticTexts["Fixture Top Shelf Movie verified synopsis"].waitForExistence(timeout: 12),
+                      app.debugDescription)
+        let selected = try await receipt()
+        XCTAssertEqual(Set(selected.details), [identifier])
+    }
+
+    @MainActor
     func testAppleTVTitleLinksOpenExactDetailsColdAndWarmForTheSelectedViewer() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_TITLE_LINK_FIXTURE"],
               let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {

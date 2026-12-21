@@ -1073,7 +1073,15 @@ For signed player ordering, start a fresh Jellyfin fixture with `--player-order 
 
 Run `python3 native-apple/Integration/run-tvos-title-links-fixture.py <dedicated-simulator-id>` and set `TEST_RUNNER_MOONFIN_TV_TITLE_LINK_FIXTURE` to its printed address. On the same signed Apple TV simulator, run `LiveTVChannelPickerTests/testSeedAppleTVTitleLinkViewers`, `LiveTVChannelPickerTests/testAppleTVTitleLinkDecodesOnlyExactJellyfinDisplayRoutes`, and `MoonfinUITests/testAppleTVTitleLinksOpenExactDetailsColdAndWarmForTheSelectedViewer` with parallel testing disabled. The fixture delivers fixed synthetic URLs through `simctl openurl`. The test checks real cold and warm launch, Siri Remote return and focus, invalid or mismatched scope, denied and mismatched details, and ordinary launch without a title link.
 
-The `moonfin://item?id=<id>` Display route can carry a `serverId` matching the current Jellyfin base URL and a `userId` matching the selected viewer. Only the existing profile startup policy may restore a viewer on cold launch. This route opens title details for display. Top Shelf publishing and its separate playback action are future work.
+The `moonfin://item?id=<id>` Display route can carry a `serverId` matching the current Jellyfin base URL and a `userId` matching the selected viewer. Only the existing profile startup policy may restore a viewer on cold launch. This route opens title details for display. Latest Media tiles use this Display route. Their separate playback action remains open.
+
+## Jellyfin Latest Media Top Shelf on Apple TV
+
+Run `python3 native-apple/Integration/run-tvos-top-shelf-fixture.py` and set `TEST_RUNNER_MOONFIN_TV_TOP_SHELF_FIXTURE` to its printed address. Run the signed `JellyfinTVTopShelfTests` and `MoonfinUITests/testAppleTVTopShelfDisplaysThePublishedJellyfinTitleAndOpensIt` on the same dedicated Apple TV simulator with parallel testing disabled. The fixture verifies authorized artwork delivered through a header-authenticated request. The system test leaves Moonfin, verifies the rendered artwork on the Apple TV Home Screen, and enters the tile with Siri Remote. The manifest and its artwork are local to the shared container.
+
+Settings → Apple TV Home Screen → Top Shelf offers device-wide Latest Media and App Banner. The publisher uses the current Jellyfin viewer for the title link and clears the shared cache before an obsolete publication can replace it. The hosted tests exercise the bounded Latest selection and invalidation for viewer changes, sign-out, Kids Mode, and App Banner with artwork still in flight.
+
+The host `org.moonfin.native.tv` and embedded extension `org.moonfin.native.tv.topshelf` use `group.org.moonfin.native.tv`. The simulator can verify the embedded runtime entitlements and real extension execution. On a physical Apple TV, both App IDs need provisioning that includes the same registered App Group under the signing team. [Apple’s App Groups documentation](https://developer.apple.com/documentation/xcode/configuring-app-groups)
 
 ## Apple TV channel carousel
 

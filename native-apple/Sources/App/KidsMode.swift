@@ -100,6 +100,9 @@ final class KidsMode {
         guard !isEnabled else { throw KidsModeError.alreadyEnabled }
         try keychain.setKidsLock(ownerAccountID: accountID, pin: pin)
         lock = .profile(accountID)
+        #if os(tvOS)
+        JellyfinTVTopShelfPublisher.shared.invalidate()
+        #endif
     }
 
     func exit(pin: String, now: Date = .now) throws -> AccountPINOutcome {

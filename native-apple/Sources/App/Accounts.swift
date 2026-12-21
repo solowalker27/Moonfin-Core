@@ -35,7 +35,12 @@ final class Accounts {
     private(set) var saved: [ServerSession] = []
     private(set) var active: ServerSession? {
         didSet {
-            if oldValue != active { activeProfileRevision = UUID() }
+            if oldValue != active {
+                activeProfileRevision = UUID()
+                #if os(tvOS)
+                JellyfinTVTopShelfPublisher.shared.invalidate()
+                #endif
+            }
         }
     }
     private(set) var activeProfileRevision = UUID()
