@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Home Media Bar | Auditing exact title/action focus and Back | Reproduce a signed gap before changing the ordinary Jellyfin Home path. |
+| Jellyfin Apple TV Search and late People results | Translating the pinned directional remote tests | Verify that delayed People results preserve focus and remain reachable through deliberate remote navigation. |
 | Jellyfin iPhone double-tap seek | Auditing the reference gesture and AVKit touch behavior | Verify configured intervals, single-tap reveal, Controls Lock and the same source clock. |
 | Jellyfin Apple TV Recordings focus layout | Translating the observed title clipping into a signed check | Verify a fully readable focused title, exact selection and Back. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -65,6 +65,12 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV Top Shelf Play, `ff057c1f1`. Signed system cold Play, warm playback and independent More Info verified exact title scope and Back. Existing playback survived a second Play link. Dedicated resources were retired. Physical App Group verification remains open.
 
 - Jellyfin Apple TV in-progress DVR playback, `a78b8aec8`. Signed stock Jellyfin verified moving video, exact active source, one Back restoring Play focus, an unchanged tuner count and a continuing timer. Dedicated resources were retired.
+
+- Jellyfin stock SyncPlay reconnect, `a7813283e`. Eight signed hosted cases passed on five fresh stock servers with zero skips. The join-only guest kept the same occurrence, native player item and paused clock and followed the next owner seek. No playback implementation change was required.
+
+- Jellyfin Apple TV Home Banner remote navigation, `8e115d917`. Signed directional selection, exact Details, Back and playback of the selected original media passed. Dedicated resources were retired.
+
+- Jellyfin Apple TV catalog Search Back, `35f2fd5df`. Signed one-level Back restored both tested result cards and the query. Cold and warm title-link regressions passed. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
