@@ -29,28 +29,7 @@ final class FederatedSearchUITests: XCTestCase {
             return try JSONDecoder().decode(BrowseSearchReceipt.self, from: data)
         }
 
-        let app = XCUIApplication()
-        app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
-                               "-startupAccountBehavior", "chooseEveryTime", "-mergeOpenServerLibraries", "NO"]
-        app.launch()
-        for (field, value) in [(app.textFields["login.address"], origin), (app.textFields["login.username"], username),
-                               (app.secureTextFields["login.password"], password)] {
-            for _ in 0..<8 where !field.isHittable { app.swipeUp() }
-            XCTAssertTrue(field.waitForExistence(timeout: 10))
-            field.tap()
-            field.typeText(value)
-        }
-        let signIn = app.buttons["login.signIn"]
-        for _ in 0..<8 where !signIn.isHittable { app.swipeUp() }
-        tap(signIn)
-        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
-        let skipPasswordSave = app.buttons["Not Now"]
-        if skipPasswordSave.waitForExistence(timeout: 2) { skipPasswordSave.tap() }
-
-        let libraries = app.tabBars.buttons["Libraries"].firstMatch
-        XCTAssertTrue(libraries.waitForExistence(timeout: 8))
-        libraries.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(app.navigationBars["Libraries"].waitForExistence(timeout: 8), app.debugDescription)
+        let app = openStockBrowseLibraries(origin: origin, username: username, password: password)
         let ownedLibrary = app.buttons["catalog.library." + library].firstMatch
         tap(ownedLibrary)
         XCTAssertTrue(app.navigationBars["Owned Archive"].waitForExistence(timeout: 8))
@@ -106,6 +85,142 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertEqual(final.serverSearches, 0)
         XCTAssertEqual(final.outsidePages, 0)
         XCTAssertEqual(final.wrongViewer, 0)
+    }
+
+    // test/data/viewmodels/library_browse_folder_sort_test.dart
+    @MainActor
+    func testStockJellyfinFolderShowsDirectoriesBeforePagedMediaAndPreservesParentSearch() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let origin = environment["MOONFIN_BROWSE_SEARCH_URL"],
+              let url = URL(string: origin), url.host() == "127.0.0.1",
+              let key = environment["MOONFIN_BROWSE_SEARCH_KEY"],
+              let username = environment["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = environment["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let library = environment["MOONFIN_BROWSE_SEARCH_FOLDER_LIBRARY"],
+              let folder = environment["MOONFIN_BROWSE_SEARCH_FOLDER_TARGET"],
+              let nested = environment["MOONFIN_BROWSE_SEARCH_FOLDER_NESTED"],
+              let other = environment["MOONFIN_BROWSE_SEARCH_FOLDER_OTHER"],
+              let first = environment["MOONFIN_BROWSE_SEARCH_FOLDER_FIRST"],
+              let last = environment["MOONFIN_BROWSE_SEARCH_FOLDER_LAST"],
+              let inside = environment["MOONFIN_BROWSE_SEARCH_FOLDER_INSIDE"] else {
+            throw XCTSkip("Run the owned stock Jellyfin folder browse fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> FolderBrowseReceipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(FolderBrowseReceipt.self, from: data)
+        }
+
+        let app = openStockBrowseLibraries(origin: origin, username: username, password: password)
+        tap(app.buttons["catalog.library." + library].firstMatch)
+        let libraryBar = app.navigationBars["Field Library"]
+        XCTAssertTrue(libraryBar.waitForExistence(timeout: 8))
+        tap(app.buttons["catalog.view-options"])
+        let date = app.buttons["Date Added"]
+        if !date.exists { tap(app.buttons["Sort By"]) }
+        tap(date)
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText("Field Notes")
+        let target = app.buttons["catalog.item." + folder].firstMatch
+        tap(target)
+        let folderBar = app.navigationBars["Field Notes"]
+        XCTAssertTrue(folderBar.waitForExistence(timeout: 8), "A plain folder opens its own browse page.")
+        let directory = app.buttons["catalog.item." + nested].firstMatch
+        let firstMedia = app.buttons["catalog.item." + first].firstMatch
+        XCTAssertTrue(directory.waitForExistence(timeout: 10))
+        XCTAssertTrue(firstMedia.waitForExistence(timeout: 8))
+        XCTAssertLessThan(directory.frame.midY, firstMedia.frame.midY)
+
+        tap(directory)
+        let nestedBar = app.navigationBars["Zulu Workbook"]
+        XCTAssertTrue(nestedBar.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["catalog.item." + inside].waitForExistence(timeout: 8))
+        tap(nestedBar.buttons["BackButton"])
+        XCTAssertTrue(directory.waitForExistence(timeout: 8))
+
+        let loadMore = app.buttons["Load More"].firstMatch
+        scrollTo(loadMore, in: app)
+        tap(loadMore)
+        let lastMedia = app.buttons["catalog.item." + last].firstMatch
+        scrollTo(lastMedia, in: app)
+        XCTAssertTrue(lastMedia.waitForExistence(timeout: 8), "The second page adds the 61st direct media item.")
+        tap(folderBar.buttons["BackButton"])
+        XCTAssertTrue(libraryBar.waitForExistence(timeout: 8))
+        XCTAssertEqual(search.value as? String, "Field Notes")
+        XCTAssertTrue(target.exists)
+        XCTAssertFalse(app.buttons["catalog.item." + other].exists)
+
+        let final = try await receipt()
+        XCTAssertEqual(final.wrongViewer, 0)
+        XCTAssertEqual(final.serverSearches, 0)
+        XCTAssertTrue(final.pages.contains { $0.parent == "library" && $0.sortby == "DateCreated" && $0.sortorder == "Descending" })
+        XCTAssertFalse(final.pages.contains { $0.parent == "other" })
+        let folderPages = final.pages.filter { ["target", "nested"].contains($0.parent) }
+        let directoryTypes = Set(["Folder", "CollectionFolder", "UserView", "PhotoAlbum"])
+        XCTAssertTrue(folderPages.allSatisfy { $0.recursive == "false" && $0.sortby == "SortName" && $0.sortorder == "Ascending" })
+        let targetMedia = folderPages.filter { $0.parent == "target" && !$0.excludeitemtypes.isEmpty }
+        XCTAssertEqual(targetMedia.map(\.startindex), ["0", "60"])
+        XCTAssertTrue(targetMedia.allSatisfy { $0.limit == "60" && Set($0.excludeitemtypes.components(separatedBy: ",")) == directoryTypes })
+        let targetDirectories = folderPages.filter { $0.parent == "target" && !$0.includeitemtypes.isEmpty }
+        XCTAssertEqual(targetDirectories.count, 1)
+        XCTAssertEqual(Set(targetDirectories.first?.includeitemtypes.components(separatedBy: ",") ?? []), directoryTypes)
+        let nestedMedia = folderPages.filter { $0.parent == "nested" && !$0.excludeitemtypes.isEmpty }
+        XCTAssertEqual(nestedMedia.map(\.startindex), ["0"])
+        XCTAssertEqual(folderPages.filter { $0.parent == "nested" && !$0.includeitemtypes.isEmpty }.count, 1)
+    }
+
+    @MainActor
+    private func openStockBrowseLibraries(origin: String, username: String, password: String) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-startupAccountBehavior", "chooseEveryTime", "-mergeOpenServerLibraries", "NO"]
+        app.launch()
+        for (field, value) in [(app.textFields["login.address"], origin), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            for _ in 0..<8 where !field.isHittable { app.swipeUp() }
+            XCTAssertTrue(field.waitForExistence(timeout: 10))
+            field.tap()
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        for _ in 0..<8 where !signIn.isHittable { app.swipeUp() }
+        tap(signIn)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
+        let skipPasswordSave = app.buttons["Not Now"]
+        if skipPasswordSave.waitForExistence(timeout: 2) {
+            skipPasswordSave.tap()
+            XCTAssertTrue(skipPasswordSave.waitForNonExistence(timeout: 5))
+        }
+        let libraries = app.tabBars.buttons["Libraries"].firstMatch
+        XCTAssertTrue(libraries.waitForExistence(timeout: 8))
+        let libraryBar = app.navigationBars["Libraries"]
+        for _ in 0..<3 where !libraryBar.exists {
+            libraries.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            if libraryBar.waitForExistence(timeout: 2) { break }
+        }
+        XCTAssertTrue(libraryBar.exists, app.debugDescription)
+        return app
+    }
+
+    private struct FolderBrowseReceipt: Decodable {
+        struct Page: Decodable {
+            let parent: String
+            let recursive: String
+            let startindex: String
+            let limit: String
+            let sortby: String
+            let sortorder: String
+            let includeitemtypes: String
+            let excludeitemtypes: String
+        }
+
+        let pages: [Page]
+        let wrongViewer: Int
+        let serverSearches: Int
     }
 
     private struct BrowseSearchReceipt: Decodable {

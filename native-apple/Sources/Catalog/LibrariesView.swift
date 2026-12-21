@@ -255,6 +255,182 @@ struct LibrariesView: View {
     }
 }
 
+struct JellyfinFolderBrowse {
+    let server: MediaServer
+
+    enum Group {
+        case directories
+        case media(offset: Int)
+    }
+
+    struct Scope {
+        let session: ServerSession
+        let profileRevision: UUID
+
+        func permits(active: ServerSession?, revision: UUID, restricted: Bool) -> Bool {
+            !restricted && active == session && profileRevision == revision
+        }
+    }
+
+    struct Contents {
+        var items: [MediaItem] = []
+        var nextOffset = 0
+        var hasMore = false
+
+        func applying(directories: [MediaItem], media: MediaPage, offset: Int) -> Self {
+            let existing = offset == 0 ? [] : items
+            var seen = Set(existing.map(\.id))
+            let merged = existing + (directories + media.items).filter { seen.insert($0.id).inserted }
+            let nextOffset = offset + media.items.count
+            let hasMore = !media.items.isEmpty &&
+                (media.total.map { nextOffset < $0 } ?? (media.items.count >= MediaServer.pageSize))
+            return Self(items: merged, nextOffset: nextOffset, hasMore: hasMore)
+        }
+    }
+
+    func request(folderID: String, group: Group) throws -> URLRequest {
+        guard server.session.kind == .jellyfin, !folderID.isEmpty else { throw MediaServerError.invalidURL }
+        guard !server.session.userID.isEmpty, !server.session.token.isEmpty else { throw MediaServerError.http(401) }
+        let directoryTypes = "Folder,CollectionFolder,UserView,PhotoAlbum"
+        var parameters = [
+            ("ParentId", folderID), ("Recursive", "false"), ("SortBy", "SortName"), ("SortOrder", "Ascending"),
+            ("Fields", "Overview,Genres,SortName"),
+        ]
+        switch group {
+        case .directories:
+            parameters += [("IncludeItemTypes", directoryTypes), ("EnableTotalRecordCount", "false")]
+        case .media(let offset):
+            parameters += [("ExcludeItemTypes", directoryTypes), ("EnableTotalRecordCount", "true"),
+                           ("StartIndex", String(offset)), ("Limit", String(MediaServer.pageSize))]
+        }
+        return try server.request(path: ["Users", server.session.userID, "Items"],
+                                  query: parameters.map { URLQueryItem(name: $0.0, value: $0.1) })
+    }
+
+    func page(folderID: String, offset: Int) async throws -> (directories: [MediaItem], media: MediaPage) {
+        if offset > 0 { return try await ([], fetch(folderID: folderID, group: .media(offset: offset))) }
+        async let directories = fetch(folderID: folderID, group: .directories)
+        async let media = fetch(folderID: folderID, group: .media(offset: 0))
+        return try await (directories.items, media)
+    }
+
+    private func fetch(folderID: String, group: Group) async throws -> MediaPage {
+        let data = try await server.send(request(folderID: folderID, group: group))
+        return try JSONDecoder().decode(MediaPage.self, from: data)
+    }
+}
+
+#if os(iOS)
+struct JellyfinFolderView: View {
+    let catalog: CatalogModel
+    let folder: MediaItem
+    let scope: JellyfinFolderBrowse.Scope
+    let open: (MediaItem) -> Void
+    @Environment(Accounts.self) private var accounts
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @State private var contents: JellyfinFolderBrowse.Contents?
+    @State private var work: Task<Void, Never>?
+    @State private var loading = false
+    @State private var error: String?
+
+    private var authorized: Bool {
+        catalog.server?.session == scope.session &&
+            scope.permits(active: accounts.active, revision: accounts.activeProfileRevision, restricted: kidsModePolicy.enabled)
+    }
+
+    var body: some View {
+        Group {
+            if !authorized {
+                ContentUnavailableView("Library Unavailable", systemImage: "lock")
+            } else if let contents, !contents.items.isEmpty {
+                contentsList(contents)
+            } else if let error {
+                ContentUnavailableView {
+                    Label("Library Unavailable", systemImage: "wifi.exclamationmark")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Try Again") { load(offset: 0) }
+                }
+            } else if contents != nil, !loading {
+                ContentUnavailableView("This folder is empty", systemImage: "folder")
+            } else {
+                ProgressView("Loading \(folder.name)")
+            }
+        }
+        .navigationTitle(folder.name)
+        .task {
+            if contents == nil { load(offset: 0) }
+            await work?.value
+        }
+        .onDisappear { cancelLoad() }
+        .onChange(of: authorized) { _, allowed in
+            if !allowed {
+                cancelLoad()
+                contents = nil
+                error = nil
+            }
+        }
+    }
+
+    private func contentsList(_ contents: JellyfinFolderBrowse.Contents) -> some View {
+        List {
+            ForEach(contents.items) { item in
+                Button {
+                    if authorized { open(catalog.resolved(item)) }
+                } label: {
+                    HStack {
+                        Label(item.name, systemImage: item.artworkSymbol)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("catalog.item.\(item.id)")
+            }
+            if let error { Text(error).font(.footnote).foregroundStyle(.secondary) }
+            if contents.hasMore {
+                Button("Load More") { load(offset: contents.nextOffset) }
+                    .disabled(loading)
+            }
+        }
+        .refreshable {
+            cancelLoad()
+            load(offset: 0)
+            await work?.value
+        }
+    }
+
+    private func cancelLoad() {
+        work?.cancel()
+        work = nil
+        loading = false
+    }
+
+    private func load(offset: Int) {
+        guard authorized, !loading, let server = catalog.server else { return }
+        loading = true
+        error = nil
+        work = Task {
+            defer { if !Task.isCancelled { loading = false } }
+            do {
+                let page = try await JellyfinFolderBrowse(server: server).page(folderID: folder.id, offset: offset)
+                guard !Task.isCancelled, authorized else { return }
+                contents = (contents ?? .init()).applying(directories: page.directories, media: page.media, offset: offset)
+            } catch where !Task.isCancelled && authorized {
+                self.error = error.localizedDescription
+            } catch {
+                return
+            }
+        }
+    }
+}
+#endif
+
 struct LibraryItemsView: View {
     let catalog: CatalogModel
     let library: MediaItem?

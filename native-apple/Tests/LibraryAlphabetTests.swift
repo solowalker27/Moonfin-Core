@@ -172,6 +172,66 @@ final class LibraryAlphabetTests: XCTestCase {
         XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("profile-token") ?? false)
     }
 
+    func testJellyfinFolderRequestsDirectDirectoriesAndMediaForTheExactViewer() throws {
+        let browser = JellyfinFolderBrowse(server: .init(session: session("folder-owner")))
+        let groups: [JellyfinFolderBrowse.Group] = [.directories, .media(offset: 60)]
+        for group in groups {
+            let request = try browser.request(folderID: "selected-folder", group: group)
+            let url = try XCTUnwrap(request.url)
+            let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            let parameters = Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") })
+            XCTAssertEqual(url.path, "/media/Users/owner/Items")
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("folder-owner") == true)
+            XCTAssertEqual(parameters["ParentId"], "selected-folder")
+            XCTAssertEqual(parameters["Recursive"], "false")
+            XCTAssertEqual(parameters["SortBy"], "SortName")
+            XCTAssertEqual(parameters["SortOrder"], "Ascending")
+            XCTAssertNil(parameters["SearchTerm"])
+            XCTAssertNil(parameters["Filters"])
+            let types = "Folder,CollectionFolder,UserView,PhotoAlbum"
+            switch group {
+            case .directories:
+                XCTAssertEqual(parameters["IncludeItemTypes"], types)
+                XCTAssertNil(parameters["ExcludeItemTypes"])
+                XCTAssertNil(parameters["Limit"])
+            case .media:
+                XCTAssertEqual(parameters["ExcludeItemTypes"], types)
+                XCTAssertNil(parameters["IncludeItemTypes"])
+                XCTAssertEqual(parameters["Limit"], "60")
+                XCTAssertEqual(parameters["StartIndex"], "60")
+            }
+        }
+        XCTAssertThrowsError(try browser.request(folderID: "", group: .directories))
+        XCTAssertThrowsError(try JellyfinFolderBrowse(server: .init(session: session("token", kind: .emby)))
+            .request(folderID: "folder", group: .directories))
+    }
+
+    func testJellyfinFolderKeepsDirectoriesFirstAndAdvancesByRawMediaCount() throws {
+        let directories = try items(#"[{"Id":"directory","Name":"Zulu","Type":"Folder"}]"#)
+        let firstMedia = try items(#"[{"Id":"show","Name":"Alfa","Type":"Series","IsFolder":true},{"Id":"movie","Name":"Bravo","Type":"Movie"}]"#)
+        let next = try items(#"[{"Id":"movie","Name":"Bravo","Type":"Movie"},{"Id":"new","Name":"Charlie","Type":"Movie"}]"#)
+        let first = JellyfinFolderBrowse.Contents().applying(directories: directories,
+            media: MediaPage(items: firstMedia, total: 4), offset: 0)
+        XCTAssertEqual(first.items.map(\.id), ["directory", "show", "movie"])
+        XCTAssertEqual(first.nextOffset, 2)
+        XCTAssertTrue(first.hasMore)
+        let result = first.applying(directories: [], media: MediaPage(items: next, total: 4), offset: 2)
+        XCTAssertEqual(result.items.map(\.id), ["directory", "show", "movie", "new"])
+        XCTAssertEqual(result.nextOffset, 4)
+        XCTAssertFalse(result.hasMore)
+    }
+
+    func testJellyfinFolderRefusesResultsFromRetiredOrRestrictedProfiles() {
+        let owner = session("current")
+        let revision = UUID()
+        let scope = JellyfinFolderBrowse.Scope(session: owner, profileRevision: revision)
+        XCTAssertTrue(scope.permits(active: owner, revision: revision, restricted: false))
+        XCTAssertFalse(scope.permits(active: owner, revision: UUID(), restricted: false))
+        XCTAssertFalse(scope.permits(active: session("retired"), revision: revision, restricted: false))
+        XCTAssertFalse(scope.permits(active: nil, revision: revision, restricted: false))
+        XCTAssertFalse(scope.permits(active: owner, revision: revision, restricted: true))
+    }
+
     private func query(sort: LibrarySort = .title, filters: LibraryBrowseFilters = .init(legacy: .all),
                        session: ServerSession, libraryID: String = "movies") -> LibraryItemsView.Query {
         .init(sort: sort, filters: filters, session: session, libraryID: libraryID)

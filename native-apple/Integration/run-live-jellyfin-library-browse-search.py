@@ -22,6 +22,8 @@ NATIVE = Path(__file__).resolve().parents[1]
 DVR = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-dvr.py"))
 TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
         "testStockJellyfinBrowseSearchKeepsTheExactLibraryPagesAndQueryOnBack")
+FOLDER_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
+               "testStockJellyfinFolderShowsDirectoriesBeforePagedMediaAndPreservesParentSearch")
 USERNAME = "library-viewer"
 OWNED = "Owned Archive"
 OUTSIDE = "Other Archive"
@@ -29,15 +31,25 @@ EARLY = "Cançó of the Archive"
 LATE = "Late Archive Feature"
 ALIAS = "Zulu Álias Archive"
 DECOY = "Álias Outside the Library"
+FOLDER_LIBRARY = "Field Library"
+FOLDER = "Field Notes"
+NESTED = "Zulu Workbook"
+OUTSIDE_FOLDER = "Other Folder"
+DIRECTORIES = "Folder,CollectionFolder,UserView,PhotoAlbum"
 
 
-def arrange_catalog(root, administrator, viewer, viewer_id):
+def create_template(root):
     template = root / "template.mp4"
     subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
         "color=c=navy:s=320x180:r=24:d=6", "-c:v", "libx264", "-preset", "ultrafast",
         "-pix_fmt", "yuv420p", str(template),
     ], check=True)
+    return template
+
+
+def arrange_catalog(root, administrator, viewer, viewer_id):
+    template = create_template(root)
     for folder, library, titles in (
         ("owned", OWNED, [(f"A Archive Entry {index:03d}", None) for index in range(59)] + [(EARLY, None), (LATE, ALIAS)]),
         ("other", OUTSIDE, [(DECOY, None)]),
@@ -79,6 +91,54 @@ def arrange_catalog(root, administrator, viewer, viewer_id):
     raise RuntimeError(f"Stock Jellyfin did not expose the expected first, later and other-library pages: {status}")
 
 
+def arrange_folders(root, administrator, viewer, viewer_id):
+    template = create_template(root)
+    library = root / "media" / "field"
+    for relative, names in (
+        (FOLDER, [f"A Field Reel {index:03d}" for index in range(61)]),
+        (f"{FOLDER}/{NESTED}", ["Inside Clip One", "Inside Clip Two"]),
+        (OUTSIDE_FOLDER, ["Other Clip One", "Other Clip Two"]),
+    ):
+        directory = library / relative
+        directory.mkdir(parents=True)
+        for name in names:
+            os.link(template, directory / (name + ".mp4"))
+    administrator.add_library(FOLDER_LIBRARY, "", "/media/field")
+    administrator.request("/Library/Refresh", "POST")
+    item_path = f"/Users/{viewer_id}/Items?"
+
+    def items(parent, **options):
+        params = urlencode({"ParentId": parent, "SortBy": "SortName", "SortOrder": "Ascending",
+                            "Recursive": "false", **options})
+        return viewer.request(item_path + params)["Items"]
+
+    status = {}
+    for _ in range(55):
+        views = viewer.request(f"/Users/{viewer_id}/Views")["Items"]
+        view = next((item for item in views if item["Name"] == FOLDER_LIBRARY), None)
+        if view:
+            children = items(view["Id"])
+            parents = {item["Name"]: item["Id"] for item in children if item["Type"] == "Folder"}
+            status = {"root": [(item["Name"], item["Type"]) for item in children]}
+            if {FOLDER, OUTSIDE_FOLDER}.issubset(parents):
+                target = parents[FOLDER]
+                directories = items(target, IncludeItemTypes=DIRECTORIES)
+                first = items(target, ExcludeItemTypes=DIRECTORIES, StartIndex=0, Limit=60)
+                later = items(target, ExcludeItemTypes=DIRECTORIES, StartIndex=60, Limit=60)
+                plain_first = items(target, StartIndex=0, Limit=60)
+                status.update(directories=[item["Name"] for item in directories], first=len(first),
+                              later=[item["Name"] for item in later])
+                if (len(directories) == 1 and directories[0]["Name"] == NESTED
+                        and len(first) == 60 and len(later) == 1 and plain_first[0]["Id"] == first[0]["Id"]):
+                    nested = directories[0]["Id"]
+                    inside = items(nested, ExcludeItemTypes=DIRECTORIES)
+                    if len(inside) == 2:
+                        return dict(LIBRARY=view["Id"], TARGET=target, NESTED=nested, OTHER=parents[OUTSIDE_FOLDER],
+                                    FIRST=first[0]["Id"], LAST=later[0]["Id"], INSIDE=inside[0]["Id"])
+        time.sleep(1)
+    raise RuntimeError(f"Stock Jellyfin did not expose the expected direct folder pages: {status}")
+
+
 class LibraryRelay(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -107,29 +167,9 @@ class LibraryRelay(BaseHTTPRequestHandler):
             return self.reply(200, body)
 
         query = {key.lower(): values[0] for key, values in parse_qs(route.query).items()}
-        app_token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
-        browse = route.path.endswith("/Items") and query.get("parentid") in {server.owned, server.other}
-        global_search = "searchterm" in query and not browse
-        if browse or global_search:
-            with server.lock:
-                if route.path != f"/Users/{server.viewer_id}/Items" or not app_token or app_token[1] not in server.tokens:
-                    server.receipt["wrongViewer"] += 1
-                    return self.reply(403)
-                if "searchterm" in query:
-                    server.receipt["serverSearches"] += 1
-                if query.get("parentid") == server.other:
-                    server.receipt["outsidePages"] += 1
-                else:
-                    page = dict(offset=int(query.get("startindex", "0")), limit=int(query.get("limit", "0")),
-                                sort=query.get("sortby", ""), direction=query.get("sortorder", ""))
-                    server.receipt["pages"].append(page)
-                    if page["offset"] == 60 and not server.released.is_set():
-                        server.receipt["heldPages"] += 1
-                        wait = True
-                    else:
-                        wait = False
-            if query.get("parentid") == server.owned and wait and not server.released.wait(timeout=24):
-                return self.reply(504)
+        rejection = self.catalog_rejection(route.path, query)
+        if rejection is not None:
+            return self.reply(rejection)
 
         headers = {name: value for name, value in self.headers.items()
                    if name.lower() not in {"connection", "host", "accept-encoding", "x-moonfin-fixture-key"}}
@@ -151,9 +191,58 @@ class LibraryRelay(BaseHTTPRequestHandler):
         finally:
             connection.close()
 
+    def is_viewer(self, path):
+        token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+        return path == f"/Users/{self.server.viewer_id}/Items" and token and token[1] in self.server.tokens
+
+    def catalog_rejection(self, path, query):
+        server = self.server
+        browse = path.endswith("/Items") and query.get("parentid") in {server.owned, server.other}
+        global_search = "searchterm" in query and not browse
+        if browse or global_search:
+            with server.lock:
+                if not self.is_viewer(path):
+                    server.receipt["wrongViewer"] += 1
+                    return 403
+                if "searchterm" in query:
+                    server.receipt["serverSearches"] += 1
+                if query.get("parentid") == server.other:
+                    server.receipt["outsidePages"] += 1
+                else:
+                    page = dict(offset=int(query.get("startindex", "0")), limit=int(query.get("limit", "0")),
+                                sort=query.get("sortby", ""), direction=query.get("sortorder", ""))
+                    server.receipt["pages"].append(page)
+                    if page["offset"] == 60 and not server.released.is_set():
+                        server.receipt["heldPages"] += 1
+                        wait = True
+                    else:
+                        wait = False
+            if query.get("parentid") == server.owned and wait and not server.released.wait(timeout=24):
+                return 504
+        return None
+
     do_GET = exchange
     do_POST = exchange
     do_HEAD = exchange
+
+
+class FolderRelay(LibraryRelay):
+    def catalog_rejection(self, path, query):
+        server = self.server
+        parent = server.known_parents.get(query.get("parentid"))
+        if not path.endswith("/Items") or not (parent or "searchterm" in query):
+            return None
+        with server.lock:
+            if not self.is_viewer(path):
+                server.receipt["wrongViewer"] += 1
+                return 403
+            if "searchterm" in query:
+                server.receipt["serverSearches"] += 1
+            if parent:
+                keys = ("recursive", "startindex", "limit", "sortby", "sortorder", "includeitemtypes", "excludeitemtypes")
+                values = {key: query.get(key, "") for key in keys}
+                server.receipt["pages"].append(dict(parent=parent, **values))
+        return None
 
 
 def main():
@@ -161,12 +250,14 @@ def main():
     parser.add_argument("device", help="A dedicated booted iPhone simulator identifier.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
+    parser.add_argument("--folders", action="store_true", help="Exercise direct stock folder browsing.")
     options = parser.parse_args()
     result = options.result_bundle.resolve()
     if result.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
 
-    with tempfile.TemporaryDirectory(prefix="moonfin-live-library-browse-search-") as temporary:
+    fixture = "folder-browse" if options.folders else "library-browse-search"
+    with tempfile.TemporaryDirectory(prefix=f"moonfin-live-{fixture}-") as temporary:
         root = Path(temporary)
         for folder in ("media", "config", "cache"):
             (root / folder).mkdir()
@@ -190,44 +281,52 @@ def main():
                 raise RuntimeError("This fixture requires an ordinary Jellyfin viewer.")
             viewer.authorization += ', Token="' + login["AccessToken"] + '"'
             viewer_id = login["User"]["Id"]
-            owned, other, first, early, late, decoy = arrange_catalog(root, administrator, viewer, viewer_id)
+            if options.folders:
+                folder_ids = arrange_folders(root, administrator, viewer, viewer_id)
+                fixture_values = {"FOLDER_" + key: value for key, value in folder_ids.items()}
+            else:
+                owned, other, first, early, late, decoy = arrange_catalog(root, administrator, viewer, viewer_id)
+                fixture_values = dict(OWNED=owned, OTHER=other, FIRST=first, EARLY=early, LATE=late, DECOY=decoy)
 
-            with ThreadingHTTPServer(("127.0.0.1", 0), LibraryRelay) as relay:
+            handler = FolderRelay if options.folders else LibraryRelay
+            with ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay:
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.viewer_id = viewer_id
-                relay.owned, relay.other = owned, other
                 relay.lock = Lock()
                 relay.released = Event()
                 relay.tokens = set()
                 relay.receipt = dict(pages=[], heldPages=0, outsidePages=0, serverSearches=0, wrongViewer=0)
+                if options.folders:
+                    relay.known_parents = {folder_ids[key]: key.lower() for key in ("LIBRARY", "TARGET", "NESTED", "OTHER")}
+                else:
+                    relay.owned, relay.other = owned, other
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
-                print("Stock ordinary-viewer browse proved the first 60 records and the exact SortName match at offset 60.", flush=True)
+                if options.folders:
+                    print("Stock ordinary-viewer browse proved the exact folder, real directory, and 60+1 direct media.", flush=True)
+                else:
+                    print("Stock ordinary-viewer browse proved the first 60 records and the exact SortName match at offset 60.", flush=True)
                 environment = dict(os.environ, **{
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": USERNAME,
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
-                    "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED": owned,
-                    "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_FIRST": first,
-                    "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_EARLY": early,
-                    "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_LATE": late,
-                    "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_DECOY": decoy,
+                    **{"TEST_RUNNER_MOONFIN_BROWSE_SEARCH_" + key: value for key, value in fixture_values.items()},
                 })
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
                         "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                        "-only-testing:" + TEST, "-resultBundlePath", str(result),
+                        "-only-testing:" + (FOLDER_TEST if options.folders else TEST), "-resultBundlePath", str(result),
                     ], env=environment, check=True)
                     summary = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result),
                     ]))
                     if (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) != (1, 0, 0):
-                        raise RuntimeError("The signed stock library browse search did not execute and pass.")
+                        raise RuntimeError("The signed stock browse test did not execute and pass.")
                 finally:
                     relay.released.set()
                     relay.shutdown()

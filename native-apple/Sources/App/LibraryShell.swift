@@ -779,9 +779,15 @@ struct MoonfinLibraryShell: View {
             let trailerContext = kidsModePolicy.allows(.externalLinks) && accounts.active == catalog.server?.session
                 ? accounts.featureMoonbaseContext(for: catalog.server?.session) : nil
             #if os(iOS)
-            MediaDetailView(catalog: catalog, item: item, play: play, open: open,
-                            download: canStartDownloads ? download : nil, playContainer: play, syncPlay: syncPlay,
-                            trailerContext: trailerContext, playFromChapter: playFromChapter)
+            if UIDevice.current.userInterfaceIdiom == .phone, item.type == "Folder",
+               let owner = catalog.server?.session, owner.kind == .jellyfin, !kidsModePolicy.enabled {
+                JellyfinFolderView(catalog: catalog, folder: item,
+                                   scope: .init(session: owner, profileRevision: accounts.activeProfileRevision), open: open)
+            } else {
+                MediaDetailView(catalog: catalog, item: item, play: play, open: open,
+                                download: canStartDownloads ? download : nil, playContainer: play, syncPlay: syncPlay,
+                                trailerContext: trailerContext, playFromChapter: playFromChapter)
+            }
             #else
             MediaDetailView(catalog: catalog, item: item, play: play, open: open, playContainer: play, syncPlay: syncPlay,
                             trailerContext: trailerContext, playFromChapter: playFromChapter)

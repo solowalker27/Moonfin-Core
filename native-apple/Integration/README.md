@@ -1023,6 +1023,8 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-library-b
 
 The signed test uses an ordinary Jellyfin viewer and two stock libraries. It checks case- and accent-insensitive title matching, a title found only by its server sort name on a later page, and the same query after returning from Details. A held second page exercises editing during pagination. The relay verifies the selected viewer, library, page size, and ordering on every browse request.
 
+Pass `--folders` with a new result bundle to test the plain-folder browser on iPhone. The ordinary viewer finds a real mixed-library folder through the existing library search, opens its nested directory, and loads a second page of direct media. Stock Jellyfin supplies separate name-sorted directories and media for the exact parent. The test verifies that the library’s Date Added sort and search text are preserved when returning.
+
 ## iPhone video double-tap
 
 Run against a booted, dedicated iPhone simulator with no saved Moonfin account. Docker and FFmpeg must be available.
