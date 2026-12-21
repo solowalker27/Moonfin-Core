@@ -131,6 +131,7 @@ struct NativePlayerView: View {
     @Environment(RemotePlaybackVolumeControl.self) private var remoteVolume: RemotePlaybackVolumeControl?
     let allowsKeyboardInput: Bool
     let hasNextAudioItem: Bool
+    let isPlaylistQueue: Bool
     let onShowQueue: (() -> Void)?
     let onShowEpisodes: ((PlaybackEpisodeStop) -> Void)?
     let onQueueStep: ((PlaybackKeyboardAction) -> Bool)?
@@ -154,6 +155,7 @@ struct NativePlayerView: View {
         onLiveChannelSelected: ((PlaybackRequest) -> Void)? = nil,
         allowsKeyboardInput: Bool = true,
         hasNextAudioItem: Bool = false,
+        isPlaylistQueue: Bool = false,
         onShowQueue: (() -> Void)? = nil,
         onShowEpisodes: ((PlaybackEpisodeStop) -> Void)? = nil,
         onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil,
@@ -184,6 +186,7 @@ struct NativePlayerView: View {
         self.onLiveChannelSelected = onLiveChannelSelected
         self.allowsKeyboardInput = allowsKeyboardInput
         self.hasNextAudioItem = hasNextAudioItem
+        self.isPlaylistQueue = isPlaylistQueue
         self.onShowQueue = onShowQueue
         self.onShowEpisodes = onShowEpisodes
         self.onQueueStep = onQueueStep
@@ -432,7 +435,7 @@ struct NativePlayerView: View {
             #endif
 
             let trailingActions = HStack {
-                if let onShowQueue {
+                if let onShowQueue, !usesTVPlaylistQueue {
                     Button("Playback Queue", systemImage: "list.bullet.rectangle", action: onShowQueue)
                         .labelStyle(.iconOnly)
                         .buttonStyle(.glass)
@@ -994,6 +997,7 @@ struct NativePlayerView: View {
                                    onOpenEpisodes: canBrowseEpisodes ? openEpisodeBrowser : nil,
                                    onOpenTimeline: offersTVJellyfinTimeline ? openPlaybackNavigation : nil,
                                    onOpenExternalSubtitles: canOpenTVExternalSubtitles ? openTVExternalSubtitles : nil,
+                                   onOpenQueue: tvPlaylistQueueAction,
                                    liveChannels: liveChannels,
                                    onOpenLiveChannels: liveChannels != nil && session.canSwitchLiveChannel && channelSwitch == nil
                                      ? { showsLiveChannels = true } : nil,
@@ -1007,7 +1011,21 @@ struct NativePlayerView: View {
         #endif
     }
 
+    private var usesTVPlaylistQueue: Bool {
+        #if os(tvOS)
+        isPlaylistQueue && isStandaloneJellyfinVideo
+        #else
+        false
+        #endif
+    }
+
     #if os(tvOS)
+    private var tvPlaylistQueueAction: (() -> Void)? {
+        guard usesTVPlaylistQueue, !session.isLoading, !session.isFinished,
+              !isPresentingNextUp, session.prompt == nil else { return nil }
+        return onShowQueue
+    }
+
     private var isStandaloneJellyfinVideo: Bool {
         session.request.serverKind == .jellyfin && session.request.serverURL != nil && session.request.localURL == nil
             && !synchronized && !session.request.isAudio && !session.request.isLive

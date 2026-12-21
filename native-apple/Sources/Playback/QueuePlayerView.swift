@@ -202,8 +202,12 @@ struct QueuePlayerView: View {
            },
            allowsKeyboardInput: !showsQueue && !showsEpisodes && episodeTransition == nil && stillWatching.pending == nil,
            hasNextAudioItem: !requiresAudiobookStop && !queue.upcoming.isEmpty,
+           isPlaylistQueue: allowRepeats,
            onShowQueue: !requiresAudiobookStop && episodeTransition == nil && (queue.previous != nil || !queue.upcoming.isEmpty)
-               ? { showsQueue = true } : nil,
+               ? {
+                   guard queue.playbackID == playbackID, authorizesAutomation() else { return }
+                   showsQueue = true
+               } : nil,
            onShowEpisodes: browseRequest == nil || episodeTransition != nil || !episodeBrowserAccess() ? nil : { transport in
                if let browseRequest, queue.playbackID == playbackID { openEpisodes(browseRequest, stop: transport) }
            },

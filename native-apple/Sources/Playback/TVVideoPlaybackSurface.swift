@@ -11,6 +11,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var onOpenEpisodes: (() -> Void)?
     var onOpenTimeline: (() -> Void)?
     var onOpenExternalSubtitles: (() -> Void)?
+    var onOpenQueue: (() -> Void)?
     var onOpenChapters: (() -> Void)?
     var liveChannels: LiveChannels? = nil
     var onOpenLiveChannels: (() -> Void)? = nil
@@ -45,6 +46,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         coordinator.onOpenEpisodes = onOpenEpisodes
         coordinator.onOpenTimeline = onOpenTimeline
         coordinator.onOpenExternalSubtitles = onOpenExternalSubtitles
+        coordinator.onOpenQueue = onOpenQueue
         coordinator.onOpenChapters = onOpenChapters
         coordinator.onOpenLiveChannels = onOpenLiveChannels
         coordinator.onOpenLiveGuide = onOpenLiveGuide
@@ -55,6 +57,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let configuration = MenuConfiguration(speeds: speeds, selectedSpeed: selectedSpeed,
                                               showsEpisodes: onOpenEpisodes != nil, showsTimeline: onOpenTimeline != nil,
                                               showsExternalSubtitles: onOpenExternalSubtitles != nil,
+                                              showsQueue: onOpenQueue != nil,
                                               showsChapters: onOpenChapters != nil,
                                               showsLiveChannels: onOpenLiveChannels != nil,
                                               showsLiveGuide: onOpenLiveGuide != nil, liveFavorite: liveFavorite)
@@ -79,6 +82,12 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
             playbackOptions.append(UIAction(title: String(localized: "External Subtitles"), image: UIImage(systemName: "text.line.2.alt"),
                                             identifier: UIAction.Identifier("playback.captions.open")) { [weak coordinator] _ in
                 coordinator?.onOpenExternalSubtitles?()
+            })
+        }
+        if configuration.showsQueue {
+            playbackOptions.append(UIAction(title: String(localized: "Playback Queue"), image: UIImage(systemName: "list.bullet.rectangle"),
+                                            identifier: UIAction.Identifier("playback.queue.open")) { [weak coordinator] _ in
+                coordinator?.onOpenQueue?()
             })
         }
         if playbackOptions.count > 1 {
@@ -161,6 +170,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let showsEpisodes: Bool
         let showsTimeline: Bool
         let showsExternalSubtitles: Bool
+        let showsQueue: Bool
         let showsChapters: Bool
         let showsLiveChannels: Bool
         let showsLiveGuide: Bool
@@ -174,6 +184,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var onOpenEpisodes: (() -> Void)?
         var onOpenTimeline: (() -> Void)?
         var onOpenExternalSubtitles: (() -> Void)?
+        var onOpenQueue: (() -> Void)?
         var onOpenChapters: (() -> Void)?
         var onOpenLiveChannels: (() -> Void)?
         var onOpenLiveGuide: (() -> Void)?

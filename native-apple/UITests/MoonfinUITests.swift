@@ -1832,10 +1832,7 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(starts.count, 1)
         XCTAssertEqual(nowPlaying.ticks, 0)
         XCTAssertTrue(events.contains { $0.event == "progress" && $0.item == nowPlaying.item && ($0.ticks ?? 0) > 0 })
-        let currentTitle = try XCTUnwrap(expectedTitles[nowPlaying.item])
-        let queue = app.buttons["playback.queue"].firstMatch
-        XCTAssertTrue(queue.waitForExistence(timeout: 5), "The shuffled queue must retain the other playlist entry.")
-        XCTAssertEqual(queue.value as? String, currentTitle)
+        XCTAssertNotNil(expectedTitles[nowPlaying.item])
 
         remote.press(.menu)
         XCTAssertTrue(close.waitForNonExistence(timeout: 10), app.debugDescription)
@@ -1851,6 +1848,101 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(Set(events.filter { $0.event == "stream" }.map(\.item)), [nowPlaying.item])
         XCTAssertEqual(events.filter { $0.event == "negotiate" }.map(\.item), [nowPlaying.item])
         XCTAssertEqual(events.filter { $0.event == "stop" }.map(\.item), [nowPlaying.item])
+        XCTAssertEqual(Set(events.filter { $0.event == "playlist" }.map(\.item)), ["road-trip"])
+    }
+
+    @MainActor
+    func testAppleTVJellyfinPlaylistQueueOpensFromTransportAndBackKeepsPlayback() async throws {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_PLAYLIST_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Apple TV Jellyfin playlist fixture in watched-prefix mode.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        openTVRoadTripPlaylist(app, remote: remote)
+        let play = app.buttons["detail.play-container"].firstMatch
+        let shuffle = app.buttons["Shuffle"].firstMatch
+        XCTAssertTrue(shuffle.waitForExistence(timeout: 8), app.debugDescription)
+        if !hasTVPlaylistFocus(play) && !hasTVPlaylistFocus(shuffle) { remote.press(.down) }
+        for _ in 0..<4 where !hasTVPlaylistFocus(shuffle) { remote.press(.right) }
+        XCTAssertTrue(hasTVPlaylistFocus(shuffle), app.debugDescription)
+        remote.press(.select)
+
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        let playingDeadline = ContinuousClock.now + .seconds(15)
+        var events = try await tvPlaylistReceipt(baseURL)
+        while !events.contains(where: { $0.event == "progress" && ($0.ticks ?? 0) > 0 }) && ContinuousClock.now < playingDeadline {
+            try await Task.sleep(for: .milliseconds(250))
+            events = try await tvPlaylistReceipt(baseURL)
+        }
+        let nowPlaying = try XCTUnwrap(events.first { $0.event == "start" }?.item)
+        let titles = ["11111111111111111111111111111111": "Opening Film", "22222222222222222222222222222222": "Coast Film"]
+        let currentTitle = try XCTUnwrap(titles[nowPlaying])
+        let next = try XCTUnwrap(titles.keys.first { $0 != nowPlaying })
+        let playingAt = try XCTUnwrap(events.last { $0.event == "progress" && ($0.ticks ?? 0) > 0 }?.ticks)
+
+        let options = app.cells["Playback Options"].firstMatch
+        let speed = app.cells["Playback Speed"].firstMatch
+        if !speed.exists { remote.press(.up) }
+        XCTAssertTrue(speed.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(options.waitForExistence(timeout: 6), "The playlist Queue must be reachable through the native playback options.")
+        XCTAssertFalse(app.buttons["playback.queue"].exists, "The unavailable floating Queue button should not be duplicated.")
+        let transport = [options, speed, app.cells["AVAudibleSettings"].firstMatch, app.cells["AVLegibleSettings"].firstMatch]
+        if !transport.contains(where: { $0.exists && $0.hasFocus }) { remote.press(.up) }
+        if !transport.contains(where: { $0.exists && $0.hasFocus }) { remote.press(.down) }
+        for _ in 0..<6 where !options.hasFocus { remote.press(.left) }
+        XCTAssertTrue(options.hasFocus, app.debugDescription)
+        remote.press(.select)
+
+        let queueChoices = app.cells.containing(.staticText, identifier: "Playback Queue")
+        XCTAssertTrue(queueChoices.firstMatch.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(app.cells["Playback Timeline"].exists, app.debugDescription)
+        for _ in 0..<6 where !queueChoices.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(.down) }
+        XCTAssertTrue(queueChoices.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+        remote.press(.select)
+
+        let queue = app.navigationBars["Playback Queue"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts[currentTitle].exists, app.debugDescription)
+        XCTAssertTrue(app.buttons["playback.queue.item." + next].exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["playback.queue.item." + nowPlaying].exists)
+        XCTAssertFalse(app.buttons["playback.queue.item.33333333333333333333333333333333"].exists)
+        let inspected = try await tvPlaylistReceipt(baseURL)
+        XCTAssertEqual(inspected.filter { $0.event == "negotiate" }.map(\.item), [nowPlaying])
+        XCTAssertEqual(inspected.filter { $0.event == "start" }.map(\.item), [nowPlaying])
+        XCTAssertFalse(inspected.contains { ["stopping", "stop"].contains($0.event) })
+
+        remote.press(.menu)
+        XCTAssertTrue(queue.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(close.exists, app.debugDescription)
+        let resumedDeadline = ContinuousClock.now + .seconds(15)
+        events = try await tvPlaylistReceipt(baseURL)
+        while !events.contains(where: { $0.event == "progress" && $0.item == nowPlaying && ($0.ticks ?? 0) > playingAt })
+            && ContinuousClock.now < resumedDeadline {
+            try await Task.sleep(for: .milliseconds(250))
+            events = try await tvPlaylistReceipt(baseURL)
+        }
+        XCTAssertTrue(events.contains { $0.event == "progress" && $0.item == nowPlaying && ($0.ticks ?? 0) > playingAt })
+        XCTAssertEqual(events.filter { $0.event == "negotiate" }.map(\.item), [nowPlaying])
+        XCTAssertEqual(events.filter { $0.event == "start" }.map(\.item), [nowPlaying])
+        XCTAssertFalse(events.contains { ["stopping", "stop"].contains($0.event) })
+
+        for _ in 0..<3 {
+            if close.waitForNonExistence(timeout: 2) { break }
+            remote.press(.menu)
+        }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(shuffle.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let stopDeadline = ContinuousClock.now + .seconds(8)
+        events = try await tvPlaylistReceipt(baseURL)
+        while !events.contains(where: { $0.event == "stop" }) && ContinuousClock.now < stopDeadline {
+            try await Task.sleep(for: .milliseconds(200))
+            events = try await tvPlaylistReceipt(baseURL)
+        }
+        XCTAssertEqual(events.filter { $0.event == "stop" }.map(\.item), [nowPlaying])
+        XCTAssertEqual(Set(events.filter { $0.event == "stream" }.map(\.item)), [nowPlaying])
         XCTAssertEqual(Set(events.filter { $0.event == "playlist" }.map(\.item)), ["road-trip"])
     }
 
