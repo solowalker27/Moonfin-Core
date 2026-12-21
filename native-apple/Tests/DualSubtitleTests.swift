@@ -3,6 +3,71 @@ import XCTest
 @testable import MoonfinNative
 
 final class DualSubtitleTests: XCTestCase {
+    // test/util/secondary_subtitle_track_selection_test.dart — use the original selected stream's
+    // identity, and only remap an index when a single compatible track has that identity.
+    func testRememberedJellyfinSubtitleRemapsAnExactTrackAndKeepsOffDistinct() throws {
+        let original = try restoreFixtureTrack(id: 71, name: "French Dialogue")
+        let reused = try restoreFixtureTrack(id: 71, name: "Other French Dialogue")
+        let moved = try restoreFixtureTrack(id: 97, name: "French Dialogue")
+        let duplicate = try restoreFixtureTrack(id: 103, name: "French Dialogue")
+        let hearingImpaired = try restoreFixtureTrack(id: 104, name: "French Dialogue", hearingImpaired: true)
+        let scope = try XCTUnwrap(JellyfinSecondarySubtitleChoices.Scope(
+            request: restoreFixtureRequest(), sourceID: "edition-a"
+        ))
+        var choices = JellyfinSecondarySubtitleChoices(data: Data())
+        XCTAssertNil(choices[scope])
+        choices[scope] = .track(id: original.id, metadata: try XCTUnwrap(original.secondaryRestoreMetadata))
+        var saved = JellyfinSecondarySubtitleChoices(data: choices.data)
+        XCTAssertEqual(saved.restoredTrack(for: scope, in: [reused, moved, hearingImpaired]), 97)
+        XCTAssertEqual(saved.restoredTrack(for: scope, in: [original, duplicate]), 71)
+        XCTAssertNil(saved.restoredTrack(for: scope, in: [reused, moved, duplicate]))
+        XCTAssertNil(saved.restoredTrack(for: scope, in: [reused, hearingImpaired]))
+        let eligibleWithFrenchPrimary = SecondarySubtitleRules.availableTracks([reused, moved], primary: moved.id)
+        XCTAssertNil(saved.restoredTrack(for: scope, in: eligibleWithFrenchPrimary))
+        saved[scope] = .off
+        let off = JellyfinSecondarySubtitleChoices(data: saved.data)
+        XCTAssertEqual(off[scope], .off)
+        XCTAssertNil(off.restoredTrack(for: scope, in: [original, moved]))
+    }
+
+    func testRememberedJellyfinSubtitleCannotCrossEditionEpisodeViewerOrServer() throws {
+        let track = try restoreFixtureTrack(id: 71, name: "French Dialogue")
+        let scope = try XCTUnwrap(JellyfinSecondarySubtitleChoices.Scope(
+            request: restoreFixtureRequest(), sourceID: "edition-a"
+        ))
+        var choices = JellyfinSecondarySubtitleChoices(data: Data())
+        choices[scope] = .track(id: track.id, metadata: try XCTUnwrap(track.secondaryRestoreMetadata))
+        let saved = JellyfinSecondarySubtitleChoices(data: choices.data)
+        let distinctScopes = [
+            (restoreFixtureRequest(), "edition-b"),
+            (restoreFixtureRequest(item: "another-episode"), "edition-a"),
+            (restoreFixtureRequest(viewer: "different-viewer"), "edition-a"),
+            (restoreFixtureRequest(port: 1235), "edition-a"),
+        ]
+        for (request, sourceID) in distinctScopes {
+            let distinct = try XCTUnwrap(JellyfinSecondarySubtitleChoices.Scope(request: request, sourceID: sourceID))
+            XCTAssertNil(saved[distinct])
+            XCTAssertNil(saved.restoredTrack(for: distinct, in: [track]))
+        }
+        XCTAssertNil(JellyfinSecondarySubtitleChoices.Scope(request: restoreFixtureRequest(), sourceID: nil))
+        XCTAssertEqual(saved.restoredTrack(for: scope, in: [track]), 71)
+    }
+
+    private func restoreFixtureTrack(id: Int, name: String, hearingImpaired: Bool = false) throws -> PlaybackSubtitleTrack {
+        let streams = try JSONDecoder().decode(PlaybackSubtitleTrack.MediaStreams.self, from: Data("""
+        [{"Type":"Subtitle","Index":\(id),"Codec":"srt","IsExternal":true,"Language":"fra",
+          "DisplayTitle":"\(name)","IsHearingImpaired":\(hearingImpaired)}]
+        """.utf8))
+        return try XCTUnwrap(streams.tracks.first)
+    }
+
+    private func restoreFixtureRequest(item: String = "episode", viewer: String = "viewer", port: Int = 1234) -> PlaybackRequest {
+        let url = URL(string: "http://127.0.0.1:\(port)/scope")!
+        return PlaybackRequest(title: "Caption fixture", itemID: item, serverURL: url, userID: viewer,
+                               authorization: "fixture", accessToken: "fixture", usesJellyfinEDL: false,
+                               serverKind: .jellyfin, accountID: "jellyfin|\(url.absoluteString)|\(viewer)")
+    }
+
     // test/playback/appletv_secondary_subtitle_controls_test.dart
     func testSecondaryAvailabilityAndLanguageRankingKeepExactSourceIndices() throws {
         let streams = try JSONDecoder().decode(PlaybackSubtitleTrack.MediaStreams.self, from: Data("""

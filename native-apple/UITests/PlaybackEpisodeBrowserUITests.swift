@@ -4101,6 +4101,8 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             let paused: Bool?
             let source: String?
             let subtitle: Int?
+            let viewer: String?
+            let session: String?
         }
 
         let events: [Event]
@@ -4113,6 +4115,8 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
     private let firstID = "11111111111111111111111111111111"
     private let nextID = "22222222222222222222222222222222"
     private let remote = XCUIRemote.shared
+    private let captionSource = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    private let alternateCaptionSource = "dddddddddddddddddddddddddddddddd"
 
     // test/playback/appletv_prompt_controller_test.dart — a visible preview owns remote input.
     func testJellyfinNextUpBackDismissesThePreviewAndRetainsTheCurrentPlayer() async throws {
@@ -4593,6 +4597,147 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(inactive.events.last(where: { $0.event == "progress" })?.paused, true)
     }
 
+    // test/util/secondary_subtitle_track_selection_test.dart — fresh playback restores matching metadata,
+    // and explicit Off persists independently of the track or language preference.
+    func testJellyfinSecondarySubtitleReopensTheSameSourceAndRemembersExplicitOff() async throws {
+        let address = try fixture("MOONFIN_JELLYFIN_TV_CAPTION_RESTORE_URL")
+        let first = try await openCaptionRestoreEpisode(at: address, startCount: 1)
+        defer { first.app.terminate() }
+        XCTAssertEqual(first.start.source, captionSource)
+        chooseOriginalSecondary(in: first.app)
+        try await closeCaptionRestoreEpisode(first.app, at: address, session: first.start.session)
+
+        try await selectCaptionFixtureEdition("reindexed", at: address)
+        let reopened = try await openCaptionRestoreEpisode(at: address, startCount: 2)
+        defer { reopened.app.terminate() }
+        XCTAssertEqual(reopened.start.source, captionSource)
+        let primaryCue = reopened.app.staticTexts["playback.subtitleText"]
+        let secondaryCue = reopened.app.staticTexts["playback.secondarySubtitleText"]
+        XCTAssertTrue(secondaryCue.waitForExistence(timeout: 8), reopened.app.debugDescription)
+        XCTAssertEqual(secondaryCue.label, "Reindexed source French")
+        XCTAssertFalse(primaryCue.exists, "Reopening the secondary choice must leave primary selection independent.")
+        let restored = try await receipt(at: address)
+        XCTAssertEqual(restored.events.filter { $0.event == "subtitle" && $0.session == reopened.start.session }.map(\.subtitle), [97])
+
+        openExternalSubtitles(in: reopened.app)
+        let primary = element("playback.captions.primary", in: reopened.app)
+        let secondary = element("playback.captions.secondary", in: reopened.app)
+        selectCaptionControl(primary, in: reopened.app)
+        selectCaptionControl(element("playback.captions.primary.external.23", in: reopened.app), in: reopened.app)
+        leaveCaptionPicker(returningTo: secondary, in: reopened.app)
+        selectCaptionControl(secondary, in: reopened.app)
+        selectCaptionControl(element("playback.captions.secondary.off", in: reopened.app), in: reopened.app, direction: .up)
+        leaveCaptionPicker(returningTo: primary, in: reopened.app)
+        remote.press(.menu)
+        XCTAssertTrue(primary.waitForNonExistence(timeout: 8), reopened.app.debugDescription)
+        XCTAssertTrue(secondaryCue.waitForNonExistence(timeout: 8), reopened.app.debugDescription)
+        XCTAssertTrue(primaryCue.exists, reopened.app.debugDescription)
+        XCTAssertEqual(primaryCue.label, "Source clock English")
+        try await closeCaptionRestoreEpisode(reopened.app, at: address, session: reopened.start.session)
+
+        let off = try await openCaptionRestoreEpisode(at: address, startCount: 3)
+        defer { off.app.terminate() }
+        XCTAssertEqual(off.start.source, captionSource)
+        try await assertNoCaptionRestore(in: off.app, at: address, session: off.start.session)
+        try await closeCaptionRestoreEpisode(off.app, at: address, session: off.start.session)
+    }
+
+    func testJellyfinSecondarySubtitleRestoreStaysWithinItsSourceEpisodeAndViewer() async throws {
+        let address = try fixture("MOONFIN_JELLYFIN_TV_CAPTION_RESTORE_URL")
+        let first = try await openCaptionRestoreEpisode(at: address, startCount: 1)
+        defer { first.app.terminate() }
+        chooseOriginalSecondary(in: first.app)
+        try await closeCaptionRestoreEpisode(first.app, at: address, session: first.start.session)
+
+        try await selectCaptionFixtureEdition("alternate", at: address)
+        let otherSource = try await openCaptionRestoreEpisode(at: address, startCount: 2)
+        defer { otherSource.app.terminate() }
+        XCTAssertEqual(otherSource.start.item, firstID)
+        XCTAssertEqual(otherSource.start.source, alternateCaptionSource)
+        try await assertNoCaptionRestore(in: otherSource.app, at: address, session: otherSource.start.session)
+
+        focusCaptionTransportEpisodes(in: otherSource.app)
+        remote.press(.select)
+        let next = element("playback.episodes.item.\(nextID)", in: otherSource.app)
+        selectCaptionControl(next, in: otherSource.app)
+        let advanced = try await receipt(at: address) { result in
+            result.events.contains { $0.event == "start" && $0.item == self.nextID }
+        }
+        let nextStart = try XCTUnwrap(advanced.events.first { $0.event == "start" && $0.item == nextID })
+        try await assertNoCaptionRestore(in: otherSource.app, at: address, session: nextStart.session)
+        try await closeCaptionRestoreEpisode(otherSource.app, at: address, session: nextStart.session)
+
+        try await selectCaptionFixtureEdition("reindexed", at: address)
+        let otherViewer = try await openCaptionRestoreEpisode(at: address, startCount: 4, otherViewer: true)
+        defer { otherViewer.app.terminate() }
+        XCTAssertEqual(otherViewer.start.item, firstID)
+        XCTAssertEqual(otherViewer.start.source, captionSource)
+        XCTAssertEqual(otherViewer.start.viewer, "other-viewer")
+        try await assertNoCaptionRestore(in: otherViewer.app, at: address, session: otherViewer.start.session)
+        try await closeCaptionRestoreEpisode(otherViewer.app, at: address, session: otherViewer.start.session)
+    }
+
+    private func openCaptionRestoreEpisode(at address: URL, startCount: Int,
+                                           otherViewer: Bool = false) async throws -> (app: XCUIApplication, start: Receipt.Event) {
+        let app = launchPlaybackAccount(at: address, fixtureName: "Jellyfin Caption Restore Fixture",
+                                        preferences: ["-tvJellyfinSecondarySubtitlesEnabled", "YES"],
+                                        viewerID: otherViewer ? "other-viewer" : "fixture",
+                                        viewerName: otherViewer ? "Other Viewer" : "Viewer")
+        openFeaturedEpisode(in: app)
+        let started = try await receipt(at: address) { $0.events.filter { $0.event == "start" }.count == startCount }
+        let start = try XCTUnwrap(started.events.last { $0.event == "start" })
+        XCTAssertEqual(start.ticks, 120_000_000)
+        remote.press(.playPause)
+        _ = try await receipt(at: address) { result in
+            result.events.last { $0.event == "progress" && $0.session == start.session }?.paused == true
+        }
+        return (app, start)
+    }
+
+    private func chooseOriginalSecondary(in app: XCUIApplication) {
+        let primary = element("playback.captions.primary", in: app)
+        let secondary = element("playback.captions.secondary", in: app)
+        openExternalSubtitles(in: app)
+        selectCaptionControl(primary, in: app)
+        selectCaptionControl(element("playback.captions.primary.external.23", in: app), in: app)
+        leaveCaptionPicker(returningTo: secondary, in: app)
+        selectCaptionControl(secondary, in: app)
+        selectCaptionControl(element("playback.captions.secondary.71", in: app), in: app)
+        leaveCaptionPicker(returningTo: primary, in: app)
+        remote.press(.menu)
+        XCTAssertTrue(primary.waitForNonExistence(timeout: 8), app.debugDescription)
+        let primaryCue = app.staticTexts["playback.subtitleText"]
+        let secondaryCue = app.staticTexts["playback.secondarySubtitleText"]
+        XCTAssertTrue(primaryCue.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(secondaryCue.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(primaryCue.label, "Source clock English")
+        XCTAssertEqual(secondaryCue.label, "Original source French")
+    }
+
+    private func assertNoCaptionRestore(in app: XCUIApplication, at address: URL, session: String?) async throws {
+        let secondaryCue = app.staticTexts["playback.secondarySubtitleText"]
+        XCTAssertFalse(secondaryCue.waitForExistence(timeout: 2), app.debugDescription)
+        let current = try await receipt(at: address)
+        XCTAssertFalse(current.events.contains { $0.session == session && $0.event == "subtitle" })
+    }
+
+    private func closeCaptionRestoreEpisode(_ app: XCUIApplication, at address: URL, session: String?) async throws {
+        let player = element("playback-close", in: app)
+        for _ in 0..<3 where player.exists { remote.press(.menu) }
+        XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
+        let closed = try await receipt(at: address) { $0.events.contains { $0.event == "stop" && $0.session == session } }
+        XCTAssertEqual(closed.events.filter { $0.event == "stop" && $0.session == session }.count, 1)
+        app.terminate()
+    }
+
+    private func selectCaptionFixtureEdition(_ edition: String, at address: URL) async throws {
+        var request = URLRequest(url: address.appending(path: "caption-fixture/edition/\(edition)"))
+        request.httpMethod = "POST"
+        request.setValue("caption-restore", forHTTPHeaderField: "X-Moonfin-Fixture")
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+    }
+
     private func openExternalSubtitles(in app: XCUIApplication) {
         focusCaptionTransportEpisodes(in: app)
         let options = app.cells["Playback Options"].firstMatch
@@ -4680,18 +4825,19 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         return app
     }
 
-    private func launchPlaybackAccount(at address: URL, fixtureName: String, preferences: [String] = []) -> XCUIApplication {
+    private func launchPlaybackAccount(at address: URL, fixtureName: String, preferences: [String] = [],
+                                       viewerID: String = "fixture", viewerName: String = "Viewer") -> XCUIApplication {
         let port = address.port ?? 0
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
-                               "-preferredStartupAccount", "jellyfin|\(address.appending(path: "scope").absoluteString)|fixture",
+                               "-preferredStartupAccount", "jellyfin|\(address.appending(path: "scope").absoluteString)|\(viewerID)",
                                "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "YES", "-autoplayNextEpisode", "NO",
                                "-playback.nextUpTimeout", "0", "-playback.nextUpDisplay", "extended", "-applyEDL", "YES"] + preferences
         app.launch()
         let featured = element("catalog.featured", in: app)
         if !featured.waitForExistence(timeout: 4) {
-            let account = app.cells["Viewer, \(fixtureName) \(port)"].firstMatch
+            let account = app.cells["\(viewerName), \(fixtureName) \(port)"].firstMatch
             XCTAssertTrue(account.waitForExistence(timeout: 8), app.debugDescription)
             focus(account, in: app, direction: .down)
             remote.press(.select)

@@ -105,6 +105,65 @@ struct SecondarySubtitleLanguagePreferences {
     var data: Data { (try? JSONEncoder().encode(languages)) ?? Data() }
 }
 
+struct SecondarySubtitleRestoreMetadata: Codable, Hashable, Sendable {
+    let language: String?
+    let title: String?
+    let displayTitle: String?
+    let codec: String?
+    let isExternal: Bool?
+    let isForced: Bool?
+    let isHearingImpaired: Bool?
+}
+
+struct JellyfinSecondarySubtitleChoices {
+    static let storageKey = "tvJellyfinSecondarySubtitleChoiceBySource"
+
+    struct Scope: Codable, Hashable {
+        let serverURL: URL
+        let accountID: String
+        let viewerID: String
+        let itemID: String
+        let sourceID: String
+
+        init?(request: PlaybackRequest, sourceID: String?) {
+            guard request.serverKind == .jellyfin, request.localURL == nil, !request.isAudio, !request.isLive,
+                  let serverURL = request.serverURL, let accountID = request.accountID, !accountID.isEmpty,
+                  !request.userID.isEmpty, !request.accessToken.isEmpty, !request.itemID.isEmpty,
+                  let sourceID, !sourceID.isEmpty else { return nil }
+            self.serverURL = serverURL
+            self.accountID = accountID
+            viewerID = request.userID
+            itemID = request.itemID
+            self.sourceID = sourceID
+        }
+    }
+
+    enum Choice: Codable, Equatable {
+        case off
+        case track(id: Int, metadata: SecondarySubtitleRestoreMetadata)
+    }
+
+    private var saved: [Scope: Choice]
+
+    init(data: Data) {
+        saved = (try? JSONDecoder().decode([Scope: Choice].self, from: data)) ?? [:]
+    }
+
+    subscript(scope: Scope) -> Choice? {
+        get { saved[scope] }
+        set { saved[scope] = newValue }
+    }
+
+    func restoredTrack(for scope: Scope, in eligible: [PlaybackSubtitleTrack]) -> Int? {
+        guard case let .track(id, metadata) = saved[scope] else { return nil }
+        let matches = eligible.filter { $0.secondaryRestoreMetadata == metadata }
+        if matches.contains(where: { $0.id == id }) { return id }
+        return matches.count == 1 ? matches.first?.id : nil
+    }
+
+    var data: Data { (try? JSONEncoder().encode(saved)) ?? Data() }
+}
+
 struct SecondarySubtitleAppearance: Codable, Equatable {
     static let storageKey = "nativeSecondarySubtitleAppearance"
 

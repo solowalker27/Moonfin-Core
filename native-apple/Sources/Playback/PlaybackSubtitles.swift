@@ -28,6 +28,7 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
     var serverPath: String? = nil
     var episodeIdentity: PlaybackEpisodeTrackIdentity? = nil
     var sourceLanguage: String? = nil
+    var secondaryRestoreMetadata: SecondarySubtitleRestoreMetadata? = nil
 
     func matchesSourceMetadata(of other: PlaybackSubtitleTrack) -> Bool {
         if let plexSource, let otherSource = other.plexSource { return plexSource == otherSource }
@@ -52,6 +53,7 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
             case type = "Type", index = "Index", codec = "Codec", isExternal = "IsExternal"
             case deliveryMethod = "DeliveryMethod", isText = "IsTextSubtitleStream"
             case title = "Title", displayTitle = "DisplayTitle", language = "Language", path = "Path", isForced = "IsForced"
+            case isHearingImpaired = "IsHearingImpaired"
         }
 
         private static let secondaryCodecs: Set<String> = ["subrip", "srt", "vtt", "webvtt"]
@@ -87,11 +89,20 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
             let isForced = (try? fields.decode(Bool.self, forKey: .isForced)) == true
                 || PlaybackEpisodeTrackIdentity.namesForcedSubtitles(title)
                 || PlaybackEpisodeTrackIdentity.namesForcedSubtitles(displayTitle)
+            let restoreMetadata = SecondarySubtitleRestoreMetadata(
+                language: try? fields.decode(String.self, forKey: .language),
+                title: try? fields.decode(String.self, forKey: .title),
+                displayTitle: try? fields.decode(String.self, forKey: .displayTitle),
+                codec: try? fields.decode(String.self, forKey: .codec),
+                isExternal: try? fields.decode(Bool.self, forKey: .isExternal),
+                isForced: try? fields.decode(Bool.self, forKey: .isForced),
+                isHearingImpaired: try? fields.decode(Bool.self, forKey: .isHearingImpaired)
+            )
             track = PlaybackSubtitleTrack(id: index, title: displayTitle ?? title ?? languageName ?? "Subtitle \(index)",
                                           supportsSecondary: codec.map(Self.secondaryCodecs.contains) == true,
                                           serverPath: text(.path), episodeIdentity:
                                             PlaybackEpisodeTrackIdentity(language: language, title: title ?? displayTitle, isForced: isForced),
-                                          sourceLanguage: language)
+                                          sourceLanguage: language, secondaryRestoreMetadata: restoreMetadata)
         }
     }
 }

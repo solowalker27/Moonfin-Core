@@ -206,8 +206,8 @@ private struct SecondarySubtitlePicker: View {
     private func select(_ choice: Choice) {
         onInteraction()
         switch choice {
-        case .off: session.selectSecondaryExternalSubtitle(nil)
-        case let .track(id): session.selectSecondaryExternalSubtitle(id)
+        case .off: session.selectSecondaryExternalSubtitle(nil, explicitly: true)
+        case let .track(id): session.selectSecondaryExternalSubtitle(id, explicitly: true)
         }
     }
 }

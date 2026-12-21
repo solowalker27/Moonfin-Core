@@ -149,10 +149,15 @@ struct NativePlayerView: View {
         episodeTrackSelection: PlaybackEpisodeTrackSelection? = nil,
         reserveCinemaSkip: (() -> Bool)? = nil
     ) {
+        #if os(tvOS)
+        let secondarySubtitleDefaults: UserDefaults? = syncPlay == nil && watchParty == nil ? .standard : nil
+        #else
+        let secondarySubtitleDefaults: UserDefaults? = nil
+        #endif
         _session = State(initialValue: NativePlayerSession(
             request: request, onPosition: onPosition, onActivity: onActivity, startsPaused: syncPlay != nil || watchParty != nil,
             observesNextUp: onNextUpPreview != nil && syncPlay == nil && watchParty == nil,
-            episodeTrackSelection: episodeTrackSelection
+            episodeTrackSelection: episodeTrackSelection, secondarySubtitleDefaults: secondarySubtitleDefaults
         ))
         self.onFinish = onFinish
         self.onNextUpPreview = onNextUpPreview
