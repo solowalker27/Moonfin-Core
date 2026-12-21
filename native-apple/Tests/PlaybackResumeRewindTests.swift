@@ -3,6 +3,27 @@ import XCTest
 @testable import MoonfinNative
 
 final class PlaybackResumeRewindTests: XCTestCase {
+    func testPausedDescriptionIsOffByDefaultAndScopedToTheCurrentProfile() {
+        var preferences = PlaybackPauseDescriptionPreferences(data: Data([0xff]))
+        XCTAssertFalse(preferences.showsDescription(for: "other profile"))
+        preferences.set(true, for: "viewer")
+        let restored = PlaybackPauseDescriptionPreferences(data: preferences.data)
+        XCTAssertTrue(restored.showsDescription(for: "viewer"))
+        XCTAssertFalse(restored.showsDescription(for: "other profile"))
+        XCTAssertFalse(restored.showsDescription(for: nil))
+        preferences.set(false, for: "viewer")
+        XCTAssertFalse(PlaybackPauseDescriptionPreferences(data: preferences.data).showsDescription(for: "viewer"))
+    }
+
+    func testPausedDescriptionUsesTheAuthorizedItemsOwnOverviewThenTagline() throws {
+        let source = Data(#"{"Name":"Exact Movie","Id":"exact","Type":"Movie","Overview":"  A source-clock story.  ","Taglines":["Different fallback."]}"#.utf8)
+        let item = try JSONDecoder().decode(MediaItem.self, from: source)
+        XCTAssertEqual(PlaybackPauseDescription(overview: item.overview, tagline: item.taglines?.first)?.text,
+                       "A source-clock story.")
+        XCTAssertEqual(PlaybackPauseDescription(overview: " ", tagline: item.taglines?.first)?.text, "Different fallback.")
+        XCTAssertNil(PlaybackPauseDescription(overview: nil, tagline: " "))
+    }
+
     func testMatchesFlutterIntervalsAndClampsOnTheOriginalClock() {
         XCTAssertEqual(PlaybackRewindInterval.allCases.map(\.rawValue), [0, 5, 10, 15, 30])
         XCTAssertEqual(PlaybackRewindInterval.disabled.startPosition(180_000_000), 180_000_000)

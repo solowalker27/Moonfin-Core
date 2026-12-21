@@ -38,6 +38,7 @@ struct PlaybackRequest: Identifiable {
     var requiredPlexNextUpSubtitleOff = false
     var requiredPlexNextUpSidecar: PlaybackEpisodeTrackIdentity?
     var requiredPlexNextUpEmbedded: PlaybackEpisodeTrackIdentity?
+    var pauseDescription: PlaybackPauseDescription?
 
     var id: String { (serverURL?.absoluteString ?? "") + "#" + itemID }
 

@@ -17,6 +17,7 @@ struct MoonfinSettingsView: View {
     @AppStorage("resumePlayback") private var resume = true
     @AppStorage(PlaybackRewindPreferences.resumeStorageKey) private var resumeRewindData = Data()
     @AppStorage(PlaybackRewindPreferences.unpauseStorageKey) private var unpauseRewindData = Data()
+    @AppStorage(PlaybackPauseDescriptionPreferences.storageKey) private var pauseDescriptionData = Data()
     @AppStorage(CinemaModePreferences.storageKey) private var cinemaModeData = Data()
     private var playbackSkips = PlaybackSkipPreferences()
     @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
@@ -642,6 +643,19 @@ struct MoonfinSettingsView: View {
     }
 
     #if os(iOS)
+    private func pauseDescriptionPreference(for accountID: String) -> Binding<Bool> {
+        let revision = accounts.activeProfileRevision
+        return Binding {
+            PlaybackPauseDescriptionPreferences(data: pauseDescriptionData).showsDescription(for: accountID)
+        } set: { enabled in
+            guard accounts.activeProfileRevision == revision, accounts.active?.kind == .jellyfin,
+                  accounts.active?.accountID == accountID, !kidsModePolicy.enabled else { return }
+            var preferences = PlaybackPauseDescriptionPreferences(data: pauseDescriptionData)
+            preferences.set(enabled, for: accountID)
+            pauseDescriptionData = preferences.data
+        }
+    }
+
     private func videoTimelineSettings(for accountID: String) -> VideoPlaybackTimeSettingsView {
         let revision = accounts.activeProfileRevision
         let context = kidsModePolicy.enabled ? nil : accounts.featureMoonbaseContext(for: accounts.active)
@@ -683,6 +697,14 @@ struct MoonfinSettingsView: View {
             }
             Toggle("Resume from Last Position", isOn: $resume)
                 .id("resume")
+            #if os(iOS)
+            if let profile = accounts.active, profile.kind == .jellyfin, !kidsModePolicy.enabled {
+                let choice = pauseDescriptionPreference(for: profile.accountID)
+                Toggle("Show Description on Pause", isOn: choice)
+                    .accessibilityIdentifier("settings.playback.pauseDescription")
+                PlaybackPauseDescriptionPreview(showsDescription: choice.wrappedValue)
+            }
+            #endif
             Picker("Resume Rewind", selection: rewindPreference($resumeRewindData)) {
                 ForEach(PlaybackRewindInterval.allCases) { Text($0.title).tag($0) }
             }

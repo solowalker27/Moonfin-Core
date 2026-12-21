@@ -24,6 +24,8 @@ Pass `--sync-play` to use two authenticated device sessions to create and join a
 
 Run `--native-remux` separately to verify HEVC stream copy with Dolby Digital Plus 5.1 and AAC 7.1, HEVC copy while converting DTS to AAC, and the MP4 Direct Play and H.264 conversion EDL regressions. Pass `--profile7-source /path/to/synthetic-profile7.mkv` to include a synthetic HEVC Main 10 MKV with a Profile 7 enhancement layer. The server verifies the media range and the fixture’s EDL export. A simulator without HDR may select Jellyfin’s SDR fallback. The physical iPhone test requires HEVC video and audio stream copy.
 
+Pass `--pause-description` to run the signed iPhone pause-description and settings-preview scenario. It uses a stock Jellyfin title with an authored overview and opening EDL cut, checks the original source clock, then exercises pause, idle transport, one-tap control restoration, resume and Close. The setting is off by default and its preview switches between the description and the transport controls.
+
 Pass `--aether-compatibility` to prepare the opt-in signed iPhone build and add a Matroska title to the live server. The test resolves the authenticated direct stream, decodes video, pauses and seeks, and checks that Jellyfin stores the final source position. The EDL suite runs in the same build.
 
 Pass `--remote-subtitles` to install a synthetic subtitle provider alongside the EDL plugin. Its signed iPhone test asks stock Jellyfin to save the caption, waits for the chosen source to publish its track, then confirms the edited AVPlayer item renders it without replacement.

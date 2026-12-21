@@ -54,3 +54,33 @@ struct PlaybackRewindPreferences {
 
     var data: Data { (try? JSONEncoder().encode(intervals)) ?? Data() }
 }
+
+struct PlaybackPauseDescription: Equatable {
+    let text: String
+
+    init?(overview: String?, tagline: String?) {
+        let candidates = [overview, tagline].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard let text = candidates.first(where: { !$0.isEmpty }) else { return nil }
+        self.text = text
+    }
+}
+
+struct PlaybackPauseDescriptionPreferences {
+    static let storageKey = "playback.pauseDescriptionByAccount"
+    private var choices: [String: Bool]
+
+    init(data: Data = Data()) {
+        choices = (try? JSONDecoder().decode([String: Bool].self, from: data)) ?? [:]
+    }
+
+    func showsDescription(for accountID: String?) -> Bool {
+        guard let accountID else { return false }
+        return choices[accountID] == true
+    }
+
+    mutating func set(_ enabled: Bool, for accountID: String) {
+        choices[accountID] = enabled ? true : nil
+    }
+
+    var data: Data { (try? JSONEncoder().encode(choices)) ?? Data() }
+}

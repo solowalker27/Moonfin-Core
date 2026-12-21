@@ -93,6 +93,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     var collectionType: String?
     var parentCollectionType: String?
     var overview: String?
+    var taglines: [String]?
     var productionYear: Int?
     var officialRating: String?
     var communityRating: Double?
@@ -145,7 +146,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", type = "Type", collectionType = "CollectionType", overview = "Overview"
-        case parentCollectionType = "ParentCollectionType"
+        case parentCollectionType = "ParentCollectionType", taglines = "Taglines"
         case productionYear = "ProductionYear", officialRating = "OfficialRating", communityRating = "CommunityRating"
         case criticScore = "CriticRating", mediaStreams = "MediaStreams"
         case runtimeTicks = "RunTimeTicks", indexNumber = "IndexNumber", parentIndexNumber = "ParentIndexNumber"

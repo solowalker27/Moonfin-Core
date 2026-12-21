@@ -12,6 +12,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
     let player: AVPlayer
     var videoFit = PlaybackVideoFit.fit
     var scrubPreviewImage: CGImage?
+    var hidesPlaybackControls = false
     var onInteraction: ((PlaybackSurfaceInteraction) -> Void)?
     var onDisplayReadiness: ((Bool) -> Void)?
 
@@ -51,6 +52,9 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
 
     func updateController(_ controller: AVPlayerViewController) {
         if controller.player !== player { controller.player = player }
+        if controller.showsPlaybackControls == hidesPlaybackControls {
+            controller.showsPlaybackControls = !hidesPlaybackControls
+        }
         Self.apply(videoFit, to: controller)
     }
 

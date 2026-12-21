@@ -23,6 +23,7 @@ struct NativePlayerView: View {
     @State private var channelError: String?
     #if os(iOS)
     @AppStorage(PlaybackVideoFitPreferences.storageKey) private var videoFitData = Data()
+    @AppStorage(PlaybackPauseDescriptionPreferences.storageKey) private var pauseDescriptionData = Data()
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var videoTimelineData = Data()
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @FocusState private var playerKeyboardFocused: Bool
@@ -32,6 +33,7 @@ struct NativePlayerView: View {
     @State private var isTransportDragging = false
     @State private var fullPlexStoryboardFrame: VideoTimelineFullStoryboardFrame?
     @State private var hasTappedVideoSurface = false
+    @State private var usesPausedDescriptionTransport = false
     @State private var nativeVideoReady = false
     @Environment(Accounts.self) private var accounts: Accounts?
     @State private var googleCastSelection: GoogleCastCoordinator.Selection?
@@ -89,7 +91,7 @@ struct NativePlayerView: View {
             && session.player.allowsExternalPlayback && castReceiver == nil
             && !session.request.isLive && session.request.cinemaPreroll == nil && !isPresentingNextUp
             && !session.isLoading && !session.isFinished && session.prompt == nil
-            && session.liveRecoveryAttempt == nil && channelSwitch == nil
+            && !(usesPausedDescriptionTransport && showsPlayerActions) && session.liveRecoveryAttempt == nil && channelSwitch == nil
             && session.subtitleError == nil && session.audioTrackError == nil
             && session.streamingQualityError == nil && !showsPrimarySubtitleDelay
             && !VideoPlaybackTimePreferences(data: videoTimelineData).layout(for: session.request.accountID).isEnabled
@@ -230,6 +232,19 @@ struct NativePlayerView: View {
                 .allowsHitTesting(!showsNowPlaying && !synchronized && !session.isFinished && session.prompt == nil)
                 .accessibilityHidden(showsNowPlaying || synchronized)
                 .accessibilityIdentifier("playback-screen")
+            #if os(iOS)
+            if let description = pausedDescription {
+                PlaybackPauseDescriptionCard(title: session.request.title, description: Text(verbatim: description.text),
+                                             titleIdentifier: "playback.pauseDescription.title",
+                                             descriptionIdentifier: "playback.pauseDescription.text")
+                    .background {
+                        LinearGradient(colors: [.black.opacity(0.86), .black.opacity(0.25)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                            .ignoresSafeArea()
+                    }
+                    .allowsHitTesting(false)
+            }
+            #endif
 
             if channelSwitch != nil {
                 ProgressView("Switching Channel…")
@@ -472,11 +487,17 @@ struct NativePlayerView: View {
             } else if let watchParty {
                 MoonbaseWatchPartyControls(playback: watchParty)
             }
+            #if os(iOS)
+            if usesPausedDescriptionTransport, showsPlayerActions, !session.isLoading,
+               !session.isFinished, session.prompt == nil, !showsPrimarySubtitleDelay {
+                supplementalTransport(isPaused: true, actionID: "playback.pauseDescription.play")
+            }
             #if MOONFIN_AETHER_COMPATIBILITY
             if hasCompatibilityPlayback, showsPlayerActions,
                !session.isLoading, !session.isFinished, session.prompt == nil {
-                compatibilityTransport
+                supplementalTransport(isPaused: session.compatibilityIsPaused, actionID: "playback.compatibility.toggle")
             }
+            #endif
             #endif
         }
         .overlay(alignment: .bottom) {
@@ -501,6 +522,10 @@ struct NativePlayerView: View {
             .focused($playerKeyboardFocused)
             .focusEffectDisabled()
             .playbackChromeAutoHide($actionChrome, while: canHidePlayerActions)
+            .onChange(of: pausedDescription) { _, description in
+                // Re-enabling paused AVKit controls does not reveal them on the same touch.
+                if description != nil { usesPausedDescriptionTransport = true }
+            }
             .onChange(of: keepsPlayerActionsVisible) { _, keepsVisible in
                 if keepsVisible { actionChrome.reveal() }
             }
@@ -535,6 +560,7 @@ struct NativePlayerView: View {
                 }
                 if transportStatus == .paused || status == .paused { actionChrome.reveal() }
                 transportStatus = status
+                if status == .playing { usesPausedDescriptionTransport = false }
             }
             .task(id: castingSelection) {
                 guard let owner = castingSelection, let controller = GoogleCastCoordinator.shared else { return }
@@ -815,19 +841,18 @@ struct NativePlayerView: View {
         .accessibilityIdentifier("playback.streamingQuality")
     }
 
-    #if MOONFIN_AETHER_COMPATIBILITY
-    private var compatibilityTransport: some View {
+    #if os(iOS)
+    private func supplementalTransport(isPaused: Bool, actionID: String) -> some View {
         HStack {
             Button(playbackSkips.backward.title(for: .backward), systemImage: playbackSkips.backward.symbol(for: .backward)) {
                 revealPlayerActions()
                 Task { await session.seekRelative(by: playbackSkips.offset(for: .backward)) }
             }
-            Button(session.compatibilityIsPaused ? "Play" : "Pause",
-                   systemImage: session.compatibilityIsPaused ? "play.fill" : "pause.fill") {
+            Button(isPaused ? "Play" : "Pause", systemImage: isPaused ? "play.fill" : "pause.fill") {
                 revealPlayerActions()
                 session.togglePlayback()
             }
-            .accessibilityIdentifier("playback.compatibility.toggle")
+            .accessibilityIdentifier(actionID)
             Button(playbackSkips.forward.title(for: .forward), systemImage: playbackSkips.forward.symbol(for: .forward)) {
                 revealPlayerActions()
                 Task { await session.seekRelative(by: playbackSkips.offset(for: .forward)) }
@@ -857,9 +882,9 @@ struct NativePlayerView: View {
         #if os(iOS)
         if usesPictureInPictureSurface {
             NativePictureInPictureSurface(player: session.player, videoFit: videoFitMode,
-                                          scrubPreviewImage: fullPlexPreviewImage, onInteraction: playerSurfaceInteracted,
-                                          onDisplayReadiness: UIDevice.current.userInterfaceIdiom == .phone
-                                            ? { nativeVideoReady = $0 } : nil)
+                                          scrubPreviewImage: fullPlexPreviewImage,
+                                          hidesPlaybackControls: usesPausedDescriptionTransport || pausedDescription != nil,
+                                          onInteraction: playerSurfaceInteracted, onDisplayReadiness: { nativeVideoReady = $0 })
         } else {
             VideoPlayer(player: session.player)
         }
@@ -916,6 +941,20 @@ struct NativePlayerView: View {
 
     private var showsPlayerActions: Bool { keepsPlayerActionsVisible || actionChrome.isVisible }
 
+    private var eligiblePauseDescription: PlaybackPauseDescription? {
+        guard usesPictureInPictureSurface, nativeVideoReady, !kidsModePolicy.enabled, !voiceOverEnabled,
+              session.request.serverKind == .jellyfin, !session.request.isAudio, !session.request.isLive,
+              session.request.cinemaPreroll == nil, !session.player.isExternalPlaybackActive,
+              PlaybackPauseDescriptionPreferences(data: pauseDescriptionData).showsDescription(for: session.request.accountID)
+        else { return nil }
+        return session.request.pauseDescription
+    }
+
+    private var pausedDescription: PlaybackPauseDescription? {
+        guard transportStatus == .paused, !showsPlayerActions, !isTransportDragging else { return nil }
+        return eligiblePauseDescription
+    }
+
     private var showsVideoTimeline: Bool {
         (usesPictureInPictureSurface || hasCompatibilityPlayback) && !session.request.isLive && !session.isLoading && !session.isFinished
             && session.prompt == nil && session.request.cinemaPreroll == nil
@@ -957,7 +996,7 @@ struct NativePlayerView: View {
         #if MOONFIN_AETHER_COMPATIBILITY
         if hasCompatibilityPlayback { return session.compatibilityIsPlaying }
         #endif
-        return transportStatus == .playing
+        return transportStatus == .playing || (transportStatus == .paused && eligiblePauseDescription != nil)
     }
 
     private func playerSurfaceInteracted(_ interaction: PlaybackSurfaceInteraction) {

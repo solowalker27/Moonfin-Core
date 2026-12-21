@@ -780,6 +780,9 @@ struct MoonfinLibraryShell: View {
             chapterStart: chapterStart
         )
         if !synchronized {
+            if request.serverKind == .jellyfin, !request.isAudio, !request.isLive, request.localURL == nil {
+                request.pauseDescription = PlaybackPauseDescription(overview: item.overview, tagline: item.taglines?.first)
+            }
             request.trackSelection = item.preferredTrackSelection
             request.episodeContext = PlaybackEpisodeContext(item: item)
             if request.serverKind == .plex, let source = item.mediaSources?.first,
