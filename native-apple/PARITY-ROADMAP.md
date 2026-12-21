@@ -14,7 +14,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV typed Search suggestions | Auditing the Flutter provider-backed completions | Verify the authorized active-viewer query, deliberate completion and rejection of stale replies. |
 | Jellyfin iPhone Home reachability recovery | Auditing the existing availability events | Verify automatic recovery of stale current-profile shelves, coalescing and stale viewer rejection. |
-| Jellyfin Apple TV standalone Guide return | Auditing the Flutter return after a retune | Verify exact newly tuned channel focus on Back and no unintended retune. |
+| Jellyfin Apple TV standalone Guide date jump | Translating the pinned date button tests | Verify deliberate date choice, previous state on cancellation, preserved filters and no automatic tune. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -83,6 +83,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin iPhone Home recovery, `7593eff8d`. Signed stock UI and model checks verified shelf retention on transient failure, a successful update, and empty and denied results. Nineteen signed Home regressions and the Apple TV build passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV recent Search, `f874040a6`. Signed native keyboard recall, prefix behavior, Clear and viewer isolation passed along with late People and Featured playback. Dedicated resources were retired.
+
+- Jellyfin Apple TV standalone Guide return, `a87d80c11`. Signed retune from first-row Alpha to second-row Beta restored Beta focus after one Back while keeping Favorites and the same time window. Adjacent Guide checks passed. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
