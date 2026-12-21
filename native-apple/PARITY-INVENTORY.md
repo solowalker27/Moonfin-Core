@@ -1,6 +1,6 @@
 # Native Moonfin feature inventory
 
-December 15, 2026 · iPhone first, followed by iPad and Apple TV
+Platform priority is iPhone, Apple TV, then iPad. The current plan prioritizes Jellyfin playback and everyday use.
 
 ## Branch checkpoint
 
