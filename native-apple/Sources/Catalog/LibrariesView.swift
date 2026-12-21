@@ -532,7 +532,12 @@ struct LibraryItemsView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     #else
-    @FocusState private var focusedItem: String?
+    private enum BrowseFocus: Hashable {
+        case alphabet
+        case title(String)
+    }
+
+    @FocusState private var browseFocus: BrowseFocus?
     @State private var deferredTVLetter: (letter: String, query: Query)?
     #endif
     @AppStorage(LibraryBrowsingPreferences.storageKey) private var browsingData = Data()
@@ -737,7 +742,7 @@ struct LibraryItemsView: View {
                     proxy.scrollTo(target.itemID, anchor: .top)
                     #if os(tvOS)
                     await Task.yield()
-                    if !Task.isCancelled, target == scrollTarget { focusedItem = target.itemID }
+                    if !Task.isCancelled, target == scrollTarget { browseFocus = .title(target.itemID) }
                     #endif
                 }
         }
@@ -832,7 +837,9 @@ struct LibraryItemsView: View {
         if canJump {
             Button("Jump to Letter", systemImage: "textformat.abc") { showsAlphabetPicker = true }
                 .accessibilityIdentifier("catalog.alphabet.jump")
-                #if os(iOS)
+                #if os(tvOS)
+                .focused($browseFocus, equals: .alphabet)
+                #else
                 .popover(isPresented: $showsAlphabetPicker, arrowEdge: .top) {
                     alphabetPicker.presentationDetents([.medium])
                 }
@@ -954,9 +961,23 @@ struct LibraryItemsView: View {
         }
     }
 
+    #if os(tvOS)
+    private var returnsToTVAlphabet: Bool {
+        canJump && catalog.server?.session.kind == .jellyfin && library?.type == "CollectionFolder"
+            && genre == nil && studio == nil && initialFilter == .all
+    }
+
+    private func focusTVAlphabet() {
+        browseFocus = .alphabet
+    }
+    #endif
+
     private func browseTile<Content: View>(id: String, @ViewBuilder content: () -> Content) -> some View {
         #if os(tvOS)
-        content().focused($focusedItem, equals: id).id(id)
+        content()
+            .focused($browseFocus, equals: .title(id))
+            .onExitCommand(perform: returnsToTVAlphabet ? focusTVAlphabet : nil)
+            .id(id)
         #else
         content().id(id)
         #endif

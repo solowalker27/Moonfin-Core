@@ -62,6 +62,35 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinLetterIndexViewer() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"],
+              let baseURL = URL(string: address), baseURL.host == "127.0.0.1",
+              let library = fixture["MOONFIN_BROWSE_SEARCH_OWNED"],
+              let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"] else {
+            throw XCTSkip("Seed only the disposable stock Apple TV letter index fixture.")
+        }
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let viewer = try await MediaServer.signIn(baseURL: baseURL, kind: .jellyfin, username: username,
+                                                  password: password, deviceID: accounts.deviceID)
+        try accounts.add(viewer)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, viewer)
+
+        let scope = LibraryBrowsingPreferences.Scope(accountID: viewer.accountID, libraryID: library, genreID: nil)
+        var preferences = LibraryBrowsingPreferences()
+        var options = preferences.options(scope: scope, initialFilter: .all)
+        options.showsAlphabet = true
+        options.filters.years = [2025]
+        preferences.save(options, scope: scope)
+        defaults.set(preferences.data, forKey: LibraryBrowsingPreferences.storageKey)
+    }
+
+    @MainActor
     func testSeedAppleTVJellyfinMusicViewer() async throws {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_MUSIC_FIXTURE"],
               let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {

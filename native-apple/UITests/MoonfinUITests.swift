@@ -5871,6 +5871,89 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertFalse(result.exists)
     }
 
+    // library_browse_search_test.dart and library_browse_screen.dart's TV letter selection and grid Back.
+    func testAppleTVJellyfinAlphabetJumpsToAFilteredTitleAndReturnsToTheIndex() throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1",
+              let libraryID = fixture["MOONFIN_BROWSE_SEARCH_OWNED"],
+              let letterTitleID = fixture["MOONFIN_BROWSE_SEARCH_LATE"],
+              let firstID = fixture["MOONFIN_BROWSE_SEARCH_FIRST"],
+              let excludedID = fixture["MOONFIN_BROWSE_SEARCH_EXCLUDED"],
+              let outsideID = fixture["MOONFIN_BROWSE_SEARCH_DECOY"] else {
+            throw XCTSkip("Run with the disposable authenticated Apple TV library fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+
+        func hasFocus(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            let host = control.otherElements.firstMatch
+            return control.hasFocus || (host.exists && host.hasFocus)
+        }
+
+        let libraries = element("Libraries", in: app)
+        let home = element("Home", in: app)
+        XCTAssertTrue(libraries.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<5 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        XCTAssertTrue(libraries.hasFocus, app.debugDescription)
+
+        let library = app.cells["Owned Archive"].firstMatch
+        let libraryLink = element("catalog.library.\(libraryID)", in: app)
+        if !library.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(library.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(libraryLink.exists)
+        for _ in 0..<6 where !library.hasFocus && !libraryLink.hasFocus { remote.press(.down) }
+        XCTAssertTrue(library.hasFocus || libraryLink.hasFocus, app.debugDescription)
+        remote.press(.select)
+
+        let first = element("catalog.item.\(firstID)", in: app)
+        let selected = element("catalog.item.\(letterTitleID)", in: app)
+        let jump = element("catalog.alphabet.jump", in: app)
+        let genres = element("catalog.genres", in: app)
+        let options = element("catalog.view-options", in: app)
+        XCTAssertTrue(first.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertFalse(selected.exists, "Z must come from an unloaded page of the exact library.")
+        XCTAssertTrue(jump.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<5 where !hasFocus(jump) && !hasFocus(genres) && !hasFocus(options) { remote.press(.up) }
+        for _ in 0..<3 where !hasFocus(jump) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(jump), app.debugDescription)
+        remote.press(.select)
+
+        let number = element("catalog.alphabet.pick.#", in: app)
+        let letter = element("catalog.alphabet.pick.Z", in: app)
+        XCTAssertTrue(letter.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<6 where !hasFocus(number) { remote.press(.up) }
+        for _ in 0..<6 where !hasFocus(number) { remote.press(.left) }
+        XCTAssertTrue(hasFocus(number), app.debugDescription)
+        for _ in 0..<5 { remote.press(.right) }
+        for _ in 0..<3 where !hasFocus(letter) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(letter), app.debugDescription)
+        remote.press(.select)
+
+        XCTAssertTrue(letter.waitForNonExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(selected.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertEqual(selected.label, "Late Archive Feature")
+        let focused = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in hasFocus(selected) }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [focused], timeout: timeout), .completed,
+                       "Selecting Z must focus the first matching title for the selected year on a later page. \(app.debugDescription)")
+        XCTAssertFalse(element("catalog.item.\(excludedID)", in: app).exists)
+        XCTAssertFalse(element("catalog.item.\(outsideID)", in: app).exists)
+
+        remote.press(.menu)
+        let indexFocused = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in hasFocus(jump) }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [indexFocused], timeout: timeout), .completed,
+                       "One Back from a focused title must return to the library's alphabet control. \(app.debugDescription)")
+        XCTAssertTrue(selected.exists)
+        remote.press(.menu)
+        XCTAssertTrue(library.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(jump.waitForNonExistence(timeout: timeout), app.debugDescription)
+    }
+
     func testAppleTVRemoteCanJumpToFirstLibraryTitle() {
         let app = launchDemo()
         let remote = XCUIRemote.shared

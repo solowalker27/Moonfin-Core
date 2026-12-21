@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the signed scoped iPhone library search against a disposable stock Jellyfin."""
+"""Run signed native library browsing against a disposable stock Jellyfin."""
 
 import argparse
 from http.client import HTTPConnection
@@ -28,6 +28,10 @@ FOLDER_VIEW_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                     "testStockJellyfinFolderViewDefaultsAndRemembersTheExactLibrary")
 CLEAR_FILTERS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                       "testStockJellyfinClearFiltersRestoresOnlyTheSelectedLibrary")
+TV_LETTER_INDEX_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                        "testAppleTVJellyfinAlphabetJumpsToAFilteredTitleAndReturnsToTheIndex")
+TV_LETTER_INDEX_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
+                        "testSeedAppleTVJellyfinLetterIndexViewer")
 USERNAME = "library-viewer"
 OWNED = "Owned Archive"
 OUTSIDE = "Other Archive"
@@ -52,25 +56,32 @@ def create_template(root):
     return template
 
 
-def arrange_catalog(root, administrator, viewer, viewer_id):
+def arrange_catalog(root, administrator, viewer, viewer_id, *, alphabet=False):
     template = create_template(root)
+    prefix_count = 119 if alphabet else 59
+    titles = [(f"A Archive Entry {index:03d}", None) for index in range(prefix_count)]
+    titles += [(EARLY, None), (LATE, ALIAS)]
+    excluded_title = "Zebra Previous Year"
+    if alphabet:
+        titles += [(excluded_title, None), ("Zulu Neighbor", None)]
     for folder, library, titles in (
-        ("owned", OWNED, [(f"A Archive Entry {index:03d}", None) for index in range(59)] + [(EARLY, None), (LATE, ALIAS)]),
-        ("other", OUTSIDE, [(DECOY, None)]),
+        ("owned", OWNED, titles),
+        ("other", OUTSIDE, [(DECOY, "Zebra Outside Archive" if alphabet else None)]),
     ):
         for title, sort in titles:
-            directory = root / "media" / folder / (title + " (2025)")
+            year = 2024 if title == excluded_title else 2025
+            directory = root / "media" / folder / f"{title} ({year})"
             directory.mkdir(parents=True)
             movie = directory / directory.name
             os.link(template, movie.with_suffix(".mp4"))
             alternate = f"<sorttitle>{sort}</sorttitle>" if sort else ""
-            movie.with_suffix(".nfo").write_text(f"<movie><title>{title}</title>{alternate}<year>2025</year></movie>\n")
+            movie.with_suffix(".nfo").write_text(f"<movie><title>{title}</title>{alternate}<year>{year}</year></movie>\n")
         administrator.add_library(library, "movies", "/media/" + folder)
     administrator.request("/Library/Refresh", "POST")
 
-    def items(library, offset, limit):
+    def items(library, offset, limit, **filters):
         args = urlencode({"ParentId": library, "StartIndex": offset, "Limit": limit,
-                          "SortBy": "SortName", "SortOrder": "Ascending", "Fields": "SortName"})
+                          "SortBy": "SortName", "SortOrder": "Ascending", "Fields": "SortName", **filters})
         return viewer.request(f"/Users/{viewer_id}/Items?{args}")["Items"]
 
     def folded(value):
@@ -82,6 +93,23 @@ def arrange_catalog(root, administrator, viewer, viewer_id):
         scoped = {item["Name"]: item["Id"] for item in views if item["Name"] in {OWNED, OUTSIDE}}
         if {OWNED, OUTSIDE}.issubset(scoped):
             first = items(scoped[OWNED], 0, 60)
+            if alphabet:
+                middle = items(scoped[OWNED], 60, 60)
+                tail = items(scoped[OWNED], 120, 60)
+                counterpart = items(scoped[OUTSIDE], 0, 60)
+                excluded = next((item for item in tail if item["Name"] == excluded_title), None)
+                status = {"first": len(first), "middle": len(middle),
+                          "tail": [item["Name"] for item in tail], "other": [item["Name"] for item in counterpart]}
+                if len(first) == len(middle) == 60 and excluded and len(tail) == 3 and len(counterpart) == 1:
+                    visible_tail = items(scoped[OWNED], 120, 60, Years="2025")
+                    status["filtered_tail"] = [(item["Name"], item.get("SortName")) for item in visible_tail]
+                    if ([item["Name"] for item in visible_tail] == [LATE, "Zulu Neighbor"]
+                            and folded(visible_tail[0].get("SortName") or "").startswith("zulu alias")
+                            and counterpart[0]["Name"] == DECOY):
+                        return dict(OWNED=scoped[OWNED], OTHER=scoped[OUTSIDE], FIRST=first[0]["Id"],
+                                    LATE=visible_tail[0]["Id"], EXCLUDED=excluded["Id"], DECOY=counterpart[0]["Id"])
+                time.sleep(1)
+                continue
             later = items(scoped[OWNED], 60, 60)
             other = items(scoped[OUTSIDE], 0, 60)
             early = next((item for item in first if item["Name"] == EARLY), None)
@@ -346,6 +374,19 @@ class LibraryRelay(BaseHTTPRequestHandler):
     do_HEAD = exchange
 
 
+class TVAlphabetRelay(LibraryRelay):
+    def catalog_rejection(self, path, query):
+        relay = self.server
+        status = super().catalog_rejection(path, query)
+        if (status is None and self.is_viewer(path) and query.get("parentid") == relay.owned
+                and "startindex" in query):
+            with relay.lock:
+                relay.receipt["letterPages"].append({
+                    key: query.get(key) for key in ("startindex", "limit", "sortby", "sortorder", "years")
+                })
+        return status
+
+
 class FolderRelay(LibraryRelay):
     captured_keys = ("recursive", "startindex", "limit", "sortby", "sortorder", "includeitemtypes",
                      "excludeitemtypes", "collapseboxsetitems")
@@ -373,19 +414,22 @@ class FilterRelay(FolderRelay):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("device", help="A dedicated booted iPhone simulator identifier.")
+    parser.add_argument("device", help="A dedicated booted simulator identifier.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--folders", action="store_true", help="Exercise direct stock folder browsing.")
     mode.add_argument("--folder-view", action="store_true", help="Exercise the per-library stock Folder View preference.")
     mode.add_argument("--clear-filters", action="store_true", help="Exercise clearing a stock library's combined filters.")
+    mode.add_argument("--tv-letter-index", action="store_true", help="Exercise Apple TV letter jumps and Back.")
     options = parser.parse_args()
     result = options.result_bundle.resolve()
     if result.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
 
-    if options.clear_filters:
+    if options.tv_letter_index:
+        fixture, test, handler = "tv-letter-index", TV_LETTER_INDEX_TEST, TVAlphabetRelay
+    elif options.clear_filters:
         fixture, test, handler = "library-clear-filters", CLEAR_FILTERS_TEST, FilterRelay
     elif options.folder_view:
         fixture, test, handler = "folder-view", FOLDER_VIEW_TEST, FolderRelay
@@ -417,7 +461,9 @@ def main():
                 raise RuntimeError("This fixture requires an ordinary Jellyfin viewer.")
             viewer.authorization += ', Token="' + login["AccessToken"] + '"'
             viewer_id = login["User"]["Id"]
-            if options.clear_filters:
+            if options.tv_letter_index:
+                fixture_values = arrange_catalog(root, administrator, viewer, viewer_id, alphabet=True)
+            elif options.clear_filters:
                 filter_ids = arrange_clear_filters(root, administrator, viewer, viewer_id)
                 fixture_values = {"CLEAR_" + key: value for key, value in filter_ids.items()}
             elif options.folder_view:
@@ -438,7 +484,11 @@ def main():
                 relay.released = Event()
                 relay.tokens = set()
                 relay.receipt = dict(pages=[], heldPages=0, outsidePages=0, serverSearches=0, wrongViewer=0)
-                if options.clear_filters:
+                if options.tv_letter_index:
+                    relay.owned, relay.other = fixture_values["OWNED"], fixture_values["OTHER"]
+                    relay.receipt["letterPages"] = []
+                    relay.released.set()
+                elif options.clear_filters:
                     relay.known_parents = {filter_ids[key]: key.lower() for key in ("SELECTED", "OUTSIDE")}
                 elif options.folder_view:
                     relay.known_parents = {folder_ids[key]: key.lower() for key in folder_ids if not key.endswith("_TITLE")}
@@ -449,7 +499,9 @@ def main():
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
-                if options.clear_filters:
+                if options.tv_letter_index:
+                    print("Stock ordinary-viewer browse proved two full pages and the eligible Zulu title at offset 120.", flush=True)
+                elif options.clear_filters:
                     print("Stock ordinary-viewer browse proved the populated library and an empty Played + Subtitles + tag result.", flush=True)
                 elif options.folder_view:
                     print("Stock ordinary-viewer browse proved alternate direct and recursive results in mixed, home-video and movie libraries.", flush=True)
@@ -464,18 +516,20 @@ def main():
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
                     **{"TEST_RUNNER_MOONFIN_BROWSE_SEARCH_" + key: value for key, value in fixture_values.items()},
                 })
+                scheme = "MoonfinNativeTV" if options.tv_letter_index else "MoonfinNative"
+                tests = [test, TV_LETTER_INDEX_SEED] if options.tv_letter_index else [test]
                 try:
                     subprocess.run([
-                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                         "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                        "-only-testing:" + test,
+                        *("-only-testing:" + target for target in tests),
                         "-resultBundlePath", str(result),
                     ], env=environment, check=True)
                     summary = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result),
                     ]))
-                    if (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) != (1, 0, 0):
+                    if (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) != (len(tests), 0, 0):
                         raise RuntimeError("The signed stock browse test did not execute and pass.")
                 finally:
                     relay.released.set()
