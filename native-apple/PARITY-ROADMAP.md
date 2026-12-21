@@ -12,9 +12,9 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV audiobook sleep timer | Translating the pinned End of Chapter behavior | Verify the exact paused boundary, same playback and no premature successor. |
+| Jellyfin Apple TV direct Add Note | Translating the pinned audiobook saved-place action | Verify the exact source position, cancel/save and return to ordinary playback. |
 | Jellyfin iPhone Issues navigation | Auditing pinned ordinary issue filters and status | Verify exact viewer scope and a normal issue workflow without changing Requests or Discover. |
-| Jellyfin Apple TV mixed-media Collection Queue | Auditing the exact Video-to-Audio handoff | Verify accepted Stop, refusal, authorized Audio and Queue focus. |
+| Jellyfin Apple TV reverse mixed-media Collection Queue | Translating the exact Audio-to-Video handoff | Verify accepted Audio Stop, refusal preserving Audio and same origin on Back. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -183,6 +183,10 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV one-step audiobook bookmark, `1da974edb`. Signed stock saved the exact source position and returned to the same session. Eight signed UI and fourteen hosted cases passed, including verified 2× and Music. Dedicated resources were retired.
 
 - Jellyfin iPhone Requests captions, `3e552698a`. Signed standard and Accessibility Medium verified wrapping requester/date and exact Details and Back. Standard-size Pending, existing cancellation, eleven hosted cases and signed Apple TV build passed. Dedicated resources were retired. Combined localization and inventory verified at `ef4a19d4e`.
+
+- Jellyfin Apple TV Box Set Video-to-Audio, `4f6a27bc8`. Eight signed checks verified exact Stop order, refusal, authorized AAC, Queue access and Back. Dedicated resources were retired.
+
+- Jellyfin Apple TV End of Chapter state, `3953ccd93`. Six signed stock checks verified the exact 40-second pause, Play after Done, no successor, one separate Back and the existing Chapters and 2× routes. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
