@@ -13,7 +13,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV single-file audiobook ending | Translating pinned final Next without a successor | Verify a deliberate finish at the source duration, accepted Stop and no replacement. |
-| Jellyfin iPhone ordinary Calendar preferences | Auditing the pinned layout and Settings tests | Verify an exact scoped viewer preference without changing Home See All or Countdown. |
+| Jellyfin iPhone Discover interactions | Auditing pinned provider-backed slider behavior | Verify a single authorized viewer interaction and exact target while preserving Home and Calendar. |
 | Jellyfin Apple TV whole-collection Play | Translating the pinned recursive Box Set queue | Verify exact playable membership, authorized resume or start and Back. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -161,6 +161,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV terminal audiobook Next, `e9437c4ae`. Ten signed tests verified held and refused Stop, exact selected successor, original player recovery, inline steps, automatic continuation and existing playlist handoff. Dedicated resources were retired.
 
 - Jellyfin Apple TV Collection release order, `ba16cd459`. Seven signed checks verified all 67 authorized members across bounded pages, exact Classic chronology and both Back focus levels, plus normal Playlist playback. Dedicated resources were retired.
+
+- Jellyfin iPhone Calendar library filtering, `1b4c417c5`. Three signed UI cases verified exact eligible viewer libraries, persistent scoped selection and reset across Calendar layouts. Eighteen hosted checks and signed Apple TV build passed. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
