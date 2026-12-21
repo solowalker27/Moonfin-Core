@@ -3,6 +3,45 @@ import XCTest
 @testable import MoonfinNative
 
 final class PlaybackResumeRewindTests: XCTestCase {
+    func testControlsLockRequiresUnlockAndPreservesTheNativeHandoffForThisSession() throws {
+        var lock = PlaybackControlsLock()
+        XCTAssertFalse(lock.isLocked)
+        XCTAssertFalse(lock.ownsTransport)
+        XCTAssertFalse(lock.showsUnlockHint(voiceOverEnabled: true))
+        lock.lock(revealingHint: false)
+        XCTAssertTrue(lock.isLocked)
+        XCTAssertTrue(lock.ownsTransport)
+        XCTAssertNil(lock.hintID)
+        XCTAssertFalse(lock.showsUnlockHint(voiceOverEnabled: false))
+        XCTAssertTrue(lock.showsUnlockHint(voiceOverEnabled: true))
+        lock.revealHint()
+        let oldHint = try XCTUnwrap(lock.hintID)
+        lock.revealHint()
+        lock.hideHint(oldHint)
+        XCTAssertNotNil(lock.hintID)
+        lock.hideHint(try XCTUnwrap(lock.hintID))
+        XCTAssertTrue(lock.isLocked)
+        XCTAssertNil(lock.hintID)
+        lock.unlock()
+        XCTAssertFalse(lock.isLocked)
+        XCTAssertNil(lock.hintID)
+        XCTAssertTrue(lock.ownsTransport)
+        lock.reset()
+        XCTAssertFalse(lock.ownsTransport)
+    }
+
+    func testControlsLockPreferenceIsInitiallyOffAndOnlyAffectsItsProfile() {
+        var preferences = PlaybackControlsLockPreferences(data: Data([0xff]))
+        XCTAssertFalse(preferences.isEnabled(for: "viewer"))
+        preferences.set(true, for: "viewer")
+        let restored = PlaybackControlsLockPreferences(data: preferences.data)
+        XCTAssertTrue(restored.isEnabled(for: "viewer"))
+        XCTAssertFalse(restored.isEnabled(for: "other"))
+        XCTAssertFalse(restored.isEnabled(for: nil))
+        preferences.set(false, for: "viewer")
+        XCTAssertFalse(PlaybackControlsLockPreferences(data: preferences.data).isEnabled(for: "viewer"))
+    }
+
     func testPausedDescriptionIsOffByDefaultAndScopedToTheCurrentProfile() {
         var preferences = PlaybackPauseDescriptionPreferences(data: Data([0xff]))
         XCTAssertFalse(preferences.showsDescription(for: "other profile"))

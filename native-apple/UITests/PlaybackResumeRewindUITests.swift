@@ -4,6 +4,110 @@ import XCTest
 #if os(iOS)
 final class PlaybackResumeRewindUITests: XCTestCase {
     @MainActor
+    func testStockJellyfinControlsLockRestoresTrailingTransportOnLongPress() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_LIVE_JELLYFIN_CONTROLS_LOCK"] == "1",
+              let address = environment["MOONFIN_LIVE_JELLYFIN_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let user = environment["MOONFIN_LIVE_JELLYFIN_USER"],
+              let password = environment["MOONFIN_LIVE_JELLYFIN_PASSWORD"],
+              let authorization = environment["MOONFIN_LIVE_JELLYFIN_REPORT_AUTHORIZATION"] else {
+            throw XCTSkip("Run the disposable Jellyfin integration with --controls-lock.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0",
+                               "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], user),
+                               (app.secureTextFields["login.password"], password)] {
+            reveal(field, in: app)
+            tap(field)
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        reveal(signIn, in: app)
+        tap(signIn)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10))
+        selectTab("Settings", in: app, destination: app.navigationBars["Settings"])
+        for identifier in ["settings.playback.controlsLock", "settings.playback.pauseDescription"] {
+            let choice = app.switches[identifier]
+            reveal(choice, in: app)
+            XCTAssertTrue(choice.waitForExistence(timeout: 8))
+            let bottomBar = app.tabBars.firstMatch.frame.minY
+            for _ in 0..<3 where choice.isHittable && choice.frame.maxY >= bottomBar - 16 {
+                app.swipeUp(velocity: .slow)
+            }
+            XCTAssertTrue(choice.isHittable)
+            XCTAssertLessThan(choice.frame.maxY, bottomBar)
+            XCTAssertEqual(choice.value as? String, "0")
+            let switchControl = choice.switches.firstMatch
+            if switchControl.exists {
+                tap(switchControl)
+            } else {
+                choice.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+            }
+            XCTAssertEqual(choice.value as? String, "1")
+        }
+        app.terminate()
+        app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0",
+                               "-startupAccountBehavior", "lastUsed"]
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10))
+        tap(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Moonfin EDL Fixture")).firstMatch)
+        tap(app.buttons["detail.play"])
+        let original = try await reportedPosition(at: url, authorization: authorization)
+        XCTAssertTrue((39_500_000..<120_000_000).contains(original))
+
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.24, dy: 0.48))
+        let lockedHint = app.buttons["playback.controlsLock.unlock"]
+        let lock = app.buttons["playback.controlsLock.lock"]
+        let transport = app.buttons["playback.controlsLock.transport"]
+        let pausedDescription = app.staticTexts["playback.pauseDescription.text"]
+        let timeline = app.sliders["playback.videoTimeline.slider"]
+        try await Task.sleep(for: .seconds(6))
+        XCTAssertFalse(app.playerCloseControl.exists)
+        XCTAssertFalse(lockedHint.exists)
+        picture.tap()
+        XCTAssertTrue(lockedHint.waitForExistence(timeout: 4))
+        XCTAssertEqual(lockedHint.label, "Long press to unlock")
+        XCTAssertGreaterThan(lockedHint.frame.midX, app.frame.midX, "The unlock hint sits at the trailing edge.")
+        XCTAssertLessThan(lockedHint.frame.minY, app.frame.minY + app.frame.height / 4)
+        XCTAssertFalse(app.playerCloseControl.exists)
+        XCTAssertFalse(transport.exists)
+        tap(lockedHint)
+        XCTAssertTrue(lockedHint.exists, "A short tap must not unlock playback.")
+        recordPauseState("Locked while playing, with trailing hint", app: app)
+        lockedHint.press(forDuration: 0.9)
+        XCTAssertTrue(transport.waitForExistence(timeout: 4))
+        XCTAssertEqual(transport.label, "Pause")
+        XCTAssertTrue(transport.isHittable)
+        XCTAssertTrue(app.playerCloseControl.exists)
+        XCTAssertTrue(timeline.exists)
+        XCTAssertFalse(app.buttons["Play/Pause"].exists, "SwiftUI and AVKit must not both own transport.")
+        recordPauseState("Unlocked source-clock transport", app: app)
+
+        tap(transport)
+        XCTAssertTrue(lock.waitForExistence(timeout: 4))
+        tap(lock)
+        XCTAssertTrue(pausedDescription.waitForExistence(timeout: 4))
+        picture.tap()
+        XCTAssertTrue(lockedHint.waitForExistence(timeout: 4))
+        XCTAssertTrue(pausedDescription.exists)
+        XCTAssertFalse(transport.exists)
+        XCTAssertFalse(app.playerCloseControl.exists)
+        lockedHint.press(forDuration: 0.9)
+        XCTAssertTrue(transport.waitForExistence(timeout: 4))
+        XCTAssertEqual(transport.label, "Play")
+        XCTAssertFalse(pausedDescription.exists)
+        tap(transport)
+        tap(app.playerCloseControl)
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor
     func testStockJellyfinPauseDescriptionPreviewAndSourceClock() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["MOONFIN_LIVE_JELLYFIN_PAUSE_DESCRIPTION"] == "1",

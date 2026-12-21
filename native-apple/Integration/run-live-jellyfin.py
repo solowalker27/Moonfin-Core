@@ -20,6 +20,7 @@ NATIVE = Path(__file__).resolve().parents[1]
 EDL_SUITE = "MoonfinNativeTests/LiveJellyfinPlaybackTests"
 RESUME_SUITE = "MoonfinNativeUITests/PlaybackResumeRewindUITests"
 PAUSE_DESCRIPTION_SUITE = RESUME_SUITE + "/testStockJellyfinPauseDescriptionPreviewAndSourceClock"
+CONTROLS_LOCK_SUITE = RESUME_SUITE + "/testStockJellyfinControlsLockRestoresTrailingTransportOnLongPress"
 AETHER_SUITE = "MoonfinNativeTests/AetherCompatibilityTests/testLiveJellyfinNegotiatesAndKeepsMatroskaPlaybackProgress"
 SMART_SUITE = "MoonfinNativeTests/LiveSmartDownloadsTests"
 AUTOMATION_SUITE = "MoonfinNativeUITests/PlaybackEpisodeBrowserUITests/testStockJellyfinPlaybackAutomationBelongsToEachSignedInProfile"
@@ -160,7 +161,7 @@ class Jellyfin:
             raise RuntimeError(f"{method} {route.split('?')[0]} returned HTTP {error.code}") from None
 
     def setup(self, include_smart, include_aether, resume_rewind=False, episode_browser=False, playback_automation=False,
-              native_remux=False, include_profile7=False, pause_description=False):
+              native_remux=False, include_profile7=False, pause_description=False, controls_lock=False):
         for _ in range(40):
             try:
                 self.request("/health")
@@ -267,7 +268,9 @@ class Jellyfin:
             self.seed_resume_bookmark(edited, user)
         if pause_description:
             environment["MOONFIN_LIVE_JELLYFIN_PAUSE_DESCRIPTION"] = "1"
-        if resume_rewind or pause_description:
+        if controls_lock:
+            environment["MOONFIN_LIVE_JELLYFIN_CONTROLS_LOCK"] = "1"
+        if resume_rewind or pause_description or controls_lock:
             environment["MOONFIN_LIVE_JELLYFIN_REPORT_AUTHORIZATION"] = self.authorization
         return environment
 
@@ -315,7 +318,7 @@ class Jellyfin:
 
 
 def test_run(device, work, result, environment, include_aether, resume_rewind=False, episode_browser=False,
-             playback_automation=False, pause_description=False):
+             playback_automation=False, pause_description=False, controls_lock=False):
     destination = "id=" + device
     derived_data = work / "DerivedData"
     remote_subtitles = environment.get("MOONFIN_LIVE_JELLYFIN_REMOTE_SUBTITLES") == "1"
@@ -333,8 +336,9 @@ def test_run(device, work, result, environment, include_aether, resume_rewind=Fa
         )]
     if "MOONFIN_LIVE_JELLYFIN_PROFILE_SEVEN_TITLE" in environment:
         suites.append(f"-only-testing:{EDL_SUITE}/testLiveJellyfinProfile7PlaysTheHEVCHDR10BaseOnTheSourceClock")
-    if pause_description:
-        suites = [f"-only-testing:{PAUSE_DESCRIPTION_SUITE}"]
+    if pause_description or controls_lock:
+        suite = CONTROLS_LOCK_SUITE if controls_lock else PAUSE_DESCRIPTION_SUITE
+        suites = [f"-only-testing:{suite}"]
         signing = []
     if resume_rewind:
         # The catalog test uses a seeded bookmark the regular playback cases intentionally reset.
@@ -377,7 +381,7 @@ def test_run(device, work, result, environment, include_aether, resume_rewind=Fa
     # Xcode forwards TEST_RUNNER_ variables to the UI runner. Scheme environment
     # variables for an application-hosted XCTest target are set in its test plan.
     runner_environment = None
-    if resume_rewind or episode_browser or playback_automation or pause_description:
+    if resume_rewind or episode_browser or playback_automation or pause_description or controls_lock:
         runner_environment = os.environ.copy()
         runner_environment.update((f"TEST_RUNNER_{key}", value) for key, value in environment.items())
     run(
@@ -408,7 +412,14 @@ def main():
                            help="Verify signed Settings and playback for two users on one stock Jellyfin server")
     arguments.add_argument("--pause-description", action="store_true",
                            help="Verify the signed pause description and live Jellyfin EDL source clock")
+    arguments.add_argument("--controls-lock", action="store_true",
+                           help="Verify the signed iPhone Controls Lock against stock Jellyfin and EDL")
     options = arguments.parse_args()
+    if options.controls_lock and any((options.pause_description, options.resume_rewind, options.smart_downloads,
+                                     options.library_lists, options.episode_browser, options.playback_automation,
+                                     options.sync_play, options.aether_compatibility, options.remote_subtitles,
+                                     options.native_remux, options.profile7_source)):
+        arguments.error("--controls-lock runs its own fixture; run the other opt-in suites separately.")
     if options.pause_description and any((options.resume_rewind, options.smart_downloads, options.library_lists,
                                           options.episode_browser, options.playback_automation, options.sync_play,
                                           options.aether_compatibility, options.remote_subtitles, options.native_remux,
@@ -449,7 +460,8 @@ def main():
         cache.mkdir()
         media = root / "media"
         fixture_media(media, include_series, options.aether_compatibility, native_remux=options.native_remux,
-                      profile7_source=options.profile7_source, pause_description=options.pause_description)
+                      profile7_source=options.profile7_source,
+                      pause_description=options.pause_description or options.controls_lock)
         run(
             "docker", "run", "--rm", "--mount", f"type=bind,source={source},target=/source,readonly",
             "--mount", f"type=bind,source={plugin},target=/out",
@@ -482,7 +494,7 @@ def main():
             credentials = Jellyfin(f"http://{address}").setup(
                 include_series, options.aether_compatibility, options.resume_rewind, options.episode_browser,
                 options.playback_automation, native_remux=options.native_remux, include_profile7=options.profile7_source is not None,
-                pause_description=options.pause_description
+                pause_description=options.pause_description, controls_lock=options.controls_lock
             )
             if options.library_lists:
                 credentials["MOONFIN_LIVE_LIBRARY_LISTS"] = "1"
@@ -491,7 +503,8 @@ def main():
             if options.remote_subtitles:
                 credentials["MOONFIN_LIVE_JELLYFIN_REMOTE_SUBTITLES"] = "1"
             test_run(options.device, root, result.absolute(), credentials, options.aether_compatibility,
-                     options.resume_rewind, options.episode_browser, options.playback_automation, options.pause_description)
+                     options.resume_rewind, options.episode_browser, options.playback_automation,
+                     options.pause_description, options.controls_lock)
         finally:
             run("docker", "stop", container, capture=True)
     print(f"Live Jellyfin test result: {result}")

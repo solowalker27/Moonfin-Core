@@ -21,6 +21,9 @@ struct MoonfinSettingsView: View {
     @AppStorage(PlaybackRewindPreferences.resumeStorageKey) private var resumeRewindData = Data()
     @AppStorage(PlaybackRewindPreferences.unpauseStorageKey) private var unpauseRewindData = Data()
     @AppStorage(PlaybackPauseDescriptionPreferences.storageKey) private var pauseDescriptionData = Data()
+    #if os(iOS)
+    @AppStorage(PlaybackControlsLockPreferences.storageKey) private var controlsLockData = Data()
+    #endif
     @AppStorage(CinemaModePreferences.storageKey) private var cinemaModeData = Data()
     private var playbackSkips = PlaybackSkipPreferences()
     @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
@@ -674,6 +677,19 @@ struct MoonfinSettingsView: View {
         }
     }
 
+    private func controlsLockPreference(for accountID: String) -> Binding<Bool> {
+        let revision = accounts.activeProfileRevision
+        return Binding {
+            PlaybackControlsLockPreferences(data: controlsLockData).isEnabled(for: accountID)
+        } set: { enabled in
+            guard accounts.activeProfileRevision == revision, accounts.active?.kind == .jellyfin,
+                  accounts.active?.accountID == accountID, !kidsModePolicy.enabled else { return }
+            var preferences = PlaybackControlsLockPreferences(data: controlsLockData)
+            preferences.set(enabled, for: accountID)
+            controlsLockData = preferences.data
+        }
+    }
+
     private func videoTimelineSettings(for accountID: String) -> VideoPlaybackTimeSettingsView {
         let revision = accounts.activeProfileRevision
         let context = kidsModePolicy.enabled ? nil : accounts.featureMoonbaseContext(for: accounts.active)
@@ -717,6 +733,11 @@ struct MoonfinSettingsView: View {
                 .id("resume")
             #if os(iOS)
             if let profile = accounts.active, profile.kind == .jellyfin, !kidsModePolicy.enabled {
+                if UIDevice.current.userInterfaceIdiom == .phone {
+                    Toggle("OSD Lock Button", isOn: controlsLockPreference(for: profile.accountID))
+                        .accessibilityHint("Show a lock button that blocks touch input until long-pressed")
+                        .accessibilityIdentifier("settings.playback.controlsLock")
+                }
                 let choice = pauseDescriptionPreference(for: profile.accountID)
                 Toggle("Show Description on Pause", isOn: choice)
                     .accessibilityIdentifier("settings.playback.pauseDescription")

@@ -26,6 +26,8 @@ Run `--native-remux` separately to verify HEVC stream copy with Dolby Digital Pl
 
 Pass `--pause-description` to run the signed iPhone pause-description and settings-preview scenario. It uses a stock Jellyfin title with an authored overview and opening EDL cut, checks the original source clock, then exercises pause, idle transport, one-tap control restoration, resume and Close. The setting is off by default and its preview switches between the description and the transport controls.
 
+Pass `--controls-lock` to verify the signed iPhone Controls Lock on stock Jellyfin. The test exercises the playing idle lock, a top-trailing unlock hint, short-tap refusal, long-press recovery, the source-clock timeline, and manual lock while the paused description is visible. It confirms that unlock restores a single transport before the same title resumes and returns to Details.
+
 Pass `--aether-compatibility` to prepare the opt-in signed iPhone build and add a Matroska title to the live server. The test resolves the authenticated direct stream, decodes video, pauses and seeks, and checks that Jellyfin stores the final source position. The EDL suite runs in the same build.
 
 Pass `--remote-subtitles` to install a synthetic subtitle provider alongside the EDL plugin. Its signed iPhone test asks stock Jellyfin to save the caption, waits for the chosen source to publish its track, then confirms the edited AVPlayer item renders it without replacement.

@@ -24,11 +24,13 @@ struct NativePlayerView: View {
     #if os(iOS)
     @AppStorage(PlaybackVideoFitPreferences.storageKey) private var videoFitData = Data()
     @AppStorage(PlaybackPauseDescriptionPreferences.storageKey) private var pauseDescriptionData = Data()
+    @AppStorage(PlaybackControlsLockPreferences.storageKey) private var controlsLockData = Data()
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var videoTimelineData = Data()
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @FocusState private var playerKeyboardFocused: Bool
     @State private var keyboardFocusRequest = UUID()
     @State private var actionChrome = PlaybackChromeVisibility()
+    @State private var controlsLock = PlaybackControlsLock()
     @State private var transportStatus = AVPlayer.TimeControlStatus.paused
     @State private var isTransportDragging = false
     @State private var fullPlexStoryboardFrame: VideoTimelineFullStoryboardFrame?
@@ -91,7 +93,9 @@ struct NativePlayerView: View {
             && session.player.allowsExternalPlayback && castReceiver == nil
             && !session.request.isLive && session.request.cinemaPreroll == nil && !isPresentingNextUp
             && !session.isLoading && !session.isFinished && session.prompt == nil
-            && !(usesPausedDescriptionTransport && showsPlayerActions) && session.liveRecoveryAttempt == nil && channelSwitch == nil
+            && !(usesPausedDescriptionTransport && showsPlayerActions)
+            && !(controlsLock.ownsTransport && showsPlayerActions)
+            && session.liveRecoveryAttempt == nil && channelSwitch == nil
             && session.subtitleError == nil && session.audioTrackError == nil
             && session.streamingQualityError == nil && !showsPrimarySubtitleDelay
             && !VideoPlaybackTimePreferences(data: videoTimelineData).layout(for: session.request.accountID).isEnabled
@@ -410,6 +414,14 @@ struct NativePlayerView: View {
                     videoFitMenu
                 }
                 #endif
+                #if os(iOS)
+                if offersControlsLock {
+                    Button("OSD Lock Button", systemImage: "lock", action: { lockPlaybackControls(revealingHint: true) })
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.glass)
+                        .accessibilityIdentifier("playback.controlsLock.lock")
+                }
+                #endif
                 if !usesAVKitVideoActions {
                     Button(action: close) {
                         Label("Close Player", systemImage: "xmark")
@@ -474,6 +486,7 @@ struct NativePlayerView: View {
         .overlayPreferenceValue(NativePlayerActionBounds.self) { actionBounds in
             let storyboard = plexTimelineStoryboard
             VideoPlaybackTimelineOverlay(accountID: session.request.accountID, isVisible: showsVideoTimeline,
+                                         presentsDefaultTimeline: controlsLock.ownsTransport,
                                          actionBounds: actionBounds, sample: videoTimelineSample,
                                          seek: { await session.seekFromNavigation(to: $0) },
                                          storyboard: storyboard,
@@ -482,7 +495,13 @@ struct NativePlayerView: View {
                                          onInteraction: playerSurfaceInteracted)
         }
         #endif
-        .overlay(alignment: .bottomTrailing) { playbackMarkerOverlay }
+        .overlay(alignment: .bottomTrailing) {
+            #if os(iOS)
+            if !controlsLock.isLocked { playbackMarkerOverlay }
+            #else
+            playbackMarkerOverlay
+            #endif
+        }
         .overlay(alignment: .bottom) {
             if let syncPlay {
                 SyncPlayControls(playback: syncPlay, player: session)
@@ -490,9 +509,12 @@ struct NativePlayerView: View {
                 MoonbaseWatchPartyControls(playback: watchParty)
             }
             #if os(iOS)
-            if usesPausedDescriptionTransport, showsPlayerActions, !session.isLoading,
-               !session.isFinished, session.prompt == nil, !showsPrimarySubtitleDelay {
-                supplementalTransport(isPaused: true, actionID: "playback.pauseDescription.play")
+            if showsPlayerActions, !session.isLoading, !session.isFinished, session.prompt == nil, !showsPrimarySubtitleDelay {
+                if controlsLock.ownsTransport {
+                    supplementalTransport(isPaused: transportStatus == .paused, actionID: "playback.controlsLock.transport")
+                } else if usesPausedDescriptionTransport {
+                    supplementalTransport(isPaused: true, actionID: "playback.pauseDescription.play")
+                }
             }
             #if MOONFIN_AETHER_COMPATIBILITY
             if hasCompatibilityPlayback, showsPlayerActions,
@@ -520,10 +542,25 @@ struct NativePlayerView: View {
         .preferredColorScheme(.dark)
         #if os(iOS)
         let localPlayerPresentation = content
+            .allowsHitTesting(!controlsLock.isLocked)
+            .accessibilityHidden(controlsLock.isLocked)
+            .overlay {
+                if controlsLock.isLocked {
+                    PlaybackControlsLockOverlay(lock: $controlsLock, unlock: unlockPlaybackControls)
+                }
+            }
             .focusable(interactions: .edit)
             .focused($playerKeyboardFocused)
             .focusEffectDisabled()
-            .playbackChromeAutoHide($actionChrome, while: canHidePlayerActions)
+            .playbackChromeAutoHide($actionChrome, while: canHidePlayerActions) {
+                if transportStatus == .playing { lockPlaybackControls(revealingHint: false) }
+            }
+            .onChange(of: offersControlsLock) { _, allowed in
+                if !allowed && controlsLock.ownsTransport {
+                    controlsLock.reset()
+                    actionChrome.reveal()
+                }
+            }
             .onChange(of: pausedDescription) { _, description in
                 // Re-enabling paused AVKit controls does not reveal them on the same touch.
                 if description != nil { usesPausedDescriptionTransport = true }
@@ -885,7 +922,8 @@ struct NativePlayerView: View {
         if usesPictureInPictureSurface {
             NativePictureInPictureSurface(player: session.player, videoFit: videoFitMode,
                                           scrubPreviewImage: fullPlexPreviewImage,
-                                          hidesPlaybackControls: usesPausedDescriptionTransport || pausedDescription != nil,
+                                          hidesPlaybackControls: controlsLock.ownsTransport
+                                            || usesPausedDescriptionTransport || pausedDescription != nil,
                                           onInteraction: playerSurfaceInteracted, onDisplayReadiness: { nativeVideoReady = $0 })
         } else {
             VideoPlayer(player: session.player)
@@ -953,7 +991,28 @@ struct NativePlayerView: View {
             || isPresentingNextUp || session.request.cinemaPreroll != nil
     }
 
-    private var showsPlayerActions: Bool { keepsPlayerActionsVisible || actionChrome.isVisible }
+    private var showsPlayerActions: Bool {
+        !controlsLock.isLocked && (keepsPlayerActionsVisible || actionChrome.isVisible)
+    }
+
+    private var offersControlsLock: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && usesPictureInPictureSurface && nativeVideoReady
+            && session.request.serverKind == .jellyfin && session.request.localURL == nil && !session.request.isLive
+            && !kidsModePolicy.enabled && !session.isLoading && !session.isFinished && session.prompt == nil
+            && session.request.cinemaPreroll == nil && !isPresentingNextUp && castReceiver == nil
+            && !session.player.isExternalPlaybackActive
+            && PlaybackControlsLockPreferences(data: controlsLockData).isEnabled(for: session.request.accountID)
+    }
+
+    private func lockPlaybackControls(revealingHint: Bool) {
+        guard offersControlsLock, !controlsLock.isLocked else { return }
+        controlsLock.lock(revealingHint: revealingHint)
+    }
+
+    private func unlockPlaybackControls() {
+        controlsLock.unlock()
+        actionChrome.reveal()
+    }
 
     private var eligiblePauseDescription: PlaybackPauseDescription? {
         guard usesPictureInPictureSurface, nativeVideoReady, !kidsModePolicy.enabled, !voiceOverEnabled,
@@ -1006,7 +1065,7 @@ struct NativePlayerView: View {
     }
 
     private var canHidePlayerActions: Bool {
-        guard !keepsPlayerActionsVisible, !isTransportDragging else { return false }
+        guard !keepsPlayerActionsVisible, !isTransportDragging, !controlsLock.isLocked else { return false }
         #if MOONFIN_AETHER_COMPATIBILITY
         if hasCompatibilityPlayback { return session.compatibilityIsPlaying }
         #endif
@@ -1073,7 +1132,8 @@ struct NativePlayerView: View {
     }
 
     private var keyboardAvailable: Bool {
-        castReceiver == nil && allowsKeyboardInput && !voiceOverEnabled && !showsNavigation && !showsPlaybackInformation && !showsAudiobookControls
+        castReceiver == nil && allowsKeyboardInput && !voiceOverEnabled && !controlsLock.isLocked
+            && !showsNavigation && !showsPlaybackInformation && !showsAudiobookControls
             && !showsLiveChannels && !showsLiveGuide && channelSwitch == nil && channelError == nil
             && session.prompt == nil && session.subtitleError == nil && session.audioTrackError == nil
             && syncPlay?.coordinator.error == nil

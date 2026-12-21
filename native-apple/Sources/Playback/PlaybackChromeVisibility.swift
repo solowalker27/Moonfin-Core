@@ -23,15 +23,108 @@ struct PlaybackChromeVisibility {
     }
 }
 
+struct PlaybackControlsLock {
+    private(set) var isLocked = false
+    private(set) var ownsTransport = false
+    private(set) var hintID: UUID?
+
+    mutating func lock(revealingHint: Bool) {
+        guard !isLocked else { return }
+        isLocked = true
+        ownsTransport = true
+        if revealingHint { revealHint() }
+    }
+
+    mutating func revealHint() {
+        if isLocked { hintID = UUID() }
+    }
+
+    func showsUnlockHint(voiceOverEnabled: Bool) -> Bool {
+        isLocked && (voiceOverEnabled || hintID != nil)
+    }
+
+    mutating func hideHint(_ expected: UUID) {
+        if hintID == expected { hintID = nil }
+    }
+
+    mutating func unlock() {
+        isLocked = false
+        hintID = nil
+    }
+
+    mutating func reset() { self = Self() }
+}
+
+struct PlaybackControlsLockPreferences {
+    static let storageKey = "playback.controlsLockByAccount"
+    private var choices: [String: Bool]
+
+    init(data: Data = Data()) {
+        choices = (try? JSONDecoder().decode([String: Bool].self, from: data)) ?? [:]
+    }
+
+    func isEnabled(for accountID: String?) -> Bool {
+        guard let accountID else { return false }
+        return choices[accountID] == true
+    }
+
+    mutating func set(_ enabled: Bool, for accountID: String) {
+        choices[accountID] = enabled ? true : nil
+    }
+
+    var data: Data { (try? JSONEncoder().encode(choices)) ?? Data() }
+}
+
+struct PlaybackControlsLockOverlay: View {
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @Binding var lock: PlaybackControlsLock
+    let unlock: () -> Void
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onTapGesture { lock.revealHint() }
+            .ignoresSafeArea()
+            .accessibilityHidden(true)
+            .overlay(alignment: .topTrailing) {
+                if lock.showsUnlockHint(voiceOverEnabled: voiceOverEnabled) {
+                    Label("Long press to unlock", systemImage: "lock.fill")
+                        .font(.callout.weight(.medium))
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .contentShape(.interaction, Capsule())
+                        .onLongPressGesture(perform: unlock)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Long press to unlock")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { unlock() }
+                        .accessibilityIdentifier("playback.controlsLock.unlock")
+                        .padding([.top, .trailing], 16)
+                }
+            }
+            .task(id: voiceOverEnabled ? nil : lock.hintID) {
+                guard !voiceOverEnabled, let hint = lock.hintID else { return }
+                do {
+                    try await Task.sleep(for: PlaybackChromeVisibility.idleDelay)
+                    guard !Task.isCancelled else { return }
+                    lock.hideHint(hint)
+                } catch {}
+            }
+    }
+}
+
 extension View {
-    func playbackChromeAutoHide(_ visibility: Binding<PlaybackChromeVisibility>, while playing: Bool) -> some View {
+    func playbackChromeAutoHide(_ visibility: Binding<PlaybackChromeVisibility>, while playing: Bool,
+                                onExpire: @escaping () -> Void = {}) -> some View {
         let activity = playing && visibility.wrappedValue.isVisible ? visibility.wrappedValue.activityID : nil
         return task(id: activity) {
             guard let activity else { return }
             do {
                 try await Task.sleep(for: PlaybackChromeVisibility.idleDelay)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, visibility.wrappedValue.activityID == activity else { return }
                 visibility.wrappedValue.expire(activity)
+                onExpire()
             } catch {}
         }
     }

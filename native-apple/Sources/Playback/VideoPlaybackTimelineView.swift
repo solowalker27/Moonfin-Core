@@ -66,6 +66,7 @@ struct VideoPlaybackTimelineOverlay: View {
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var data = Data()
     let accountID: String?
     let isVisible: Bool
+    var presentsDefaultTimeline = false
     var actionBounds: Anchor<CGRect>? = nil
     let sample: () -> VideoPlaybackTimelineSample?
     let seek: (Double) async -> Void
@@ -77,7 +78,7 @@ struct VideoPlaybackTimelineOverlay: View {
     var body: some View {
         let layout = VideoPlaybackTimePreferences(data: data).layout(for: accountID)
         let previewsEnabled = layout.storyboard.mode.showsPreview
-        if layout.isEnabled, isVisible {
+        if (layout.isEnabled || presentsDefaultTimeline), isVisible {
             GeometryReader { geometry in
                 let isWide = geometry.size.width > geometry.size.height
                 // The iPhone action bar can wrap to two rows in portrait.
