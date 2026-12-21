@@ -1204,6 +1204,127 @@ final class MoonfinUITests: XCTestCase {
     }
 
     @MainActor
+    private func openTVWarmArrivalDetails(_ app: XCUIApplication, remote: XCUIRemote) {
+        let coldTitle = app.buttons["catalog.item.11111111111111111111111111111111"].firstMatch
+        let movie = app.buttons["catalog.item." + "22222222222222222222222222222222"].firstMatch
+        _ = searchAppleTVCatalog("arrival", in: app, remote: remote)
+        XCTAssertTrue(movie.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<8 where !coldTitle.hasFocus && !movie.hasFocus { remote.press(.down) }
+        if !movie.hasFocus { remote.press(.right) }
+        XCTAssertTrue(movie.hasFocus, app.debugDescription)
+        remote.press(.select)
+
+        let synopsis = app.staticTexts["Fixture Warm Arrival verified synopsis"].firstMatch
+        XCTAssertTrue(synopsis.waitForExistence(timeout: 10), app.debugDescription)
+    }
+
+    // Nouveau uses the exact server-scoped person ID and remembers the selected credit in its focus row.
+    @MainActor
+    func testAppleTVCastAndCrewOpensExactPersonAndRestoresCreditFocus() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_CAST_CREDITS_FIXTURE"],
+              let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Jellyfin Apple TV cast-credits fixture.")
+        }
+        struct Receipt: Decodable {
+            let details: [String]
+            let appearances: [String]
+            let invalid: [String]
+            let writes: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, response) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/title-link-state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let titleID = "22222222222222222222222222222222"
+        let firstID = "66666666666666666666666666666666"
+        let selectedID = "99999999999999999999999999999999"
+        openTVWarmArrivalDetails(app, remote: remote)
+        let firstCredit = app.buttons["catalog.item." + firstID].firstMatch
+        let selectedCredit = app.buttons["catalog.item." + selectedID].firstMatch
+        for _ in 0..<12 where !firstCredit.hasFocus && !selectedCredit.hasFocus { remote.press(.down) }
+        XCTAssertTrue(firstCredit.hasFocus || selectedCredit.hasFocus, app.debugDescription)
+        if !selectedCredit.hasFocus { remote.press(.right) }
+        XCTAssertTrue(selectedCredit.hasFocus, app.debugDescription)
+        XCTAssertEqual(firstCredit.label, selectedCredit.label)
+        let before = try await receipt()
+        XCTAssertTrue(before.details.contains(titleID))
+        XCTAssertFalse(before.details.contains(firstID) || before.details.contains(selectedID))
+        remote.press(.select)
+
+        let selectedBiography = app.staticTexts["Guest Navigator exact verified biography"].firstMatch
+        XCTAssertTrue(selectedBiography.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Lead Navigator exact verified biography"].exists)
+        let deadline = ContinuousClock.now + .seconds(6)
+        var state = try await receipt()
+        while !state.appearances.contains(selectedID) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(220))
+            state = try await receipt()
+        }
+        XCTAssertEqual(Set(state.appearances), [selectedID])
+        XCTAssertTrue(state.details.contains(selectedID))
+        XCTAssertFalse(state.details.contains(firstID))
+
+        remote.press(.menu)
+        XCTAssertTrue(selectedBiography.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(selectedCredit.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertFalse(firstCredit.hasFocus)
+        let returned = try await receipt()
+        XCTAssertEqual(Set(returned.details), [titleID, selectedID])
+        XCTAssertTrue(returned.invalid.isEmpty)
+        XCTAssertTrue(returned.writes.isEmpty)
+    }
+
+    // Nouveau exposes directors in its own reachable Crew row regardless of the actor count.
+    @MainActor
+    func testAppleTVCastAndCrewReachesDirectorAfterThirtyActorCredits() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_LONG_CAST_CREDITS_FIXTURE"],
+              let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Jellyfin long cast-credits fixture.")
+        }
+        struct Receipt: Decodable {
+            let details: [String]
+            let invalid: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, response) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/title-link-state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        openTVWarmArrivalDetails(app, remote: remote)
+        let firstCredit = app.buttons["catalog.item.66666666666666666666666666666666"].firstMatch
+        let thirtieth = app.buttons["catalog.item.0000000000000000000000000000007f"].firstMatch
+        let directorID = "00000000000000000000000000000080"
+        let director = app.buttons["catalog.item." + directorID].firstMatch
+        for _ in 0..<12 where !firstCredit.hasFocus { remote.press(.down) }
+        XCTAssertTrue(firstCredit.hasFocus, app.debugDescription)
+        for _ in 0..<32 where !thirtieth.exists || !thirtieth.hasFocus { remote.press(.right) }
+        XCTAssertTrue(thirtieth.exists && thirtieth.hasFocus, app.debugDescription)
+        remote.press(.right)
+        XCTAssertTrue(director.waitForExistence(timeout: 6),
+                      "The authorized director must remain reachable after the first thirty actors.")
+        XCTAssertTrue(director.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(director.label, "Fixture Final Director")
+        remote.press(.select)
+        let biography = app.staticTexts["Final Director exact verified biography"].firstMatch
+        XCTAssertTrue(biography.waitForExistence(timeout: 10), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(biography.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(director.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let state = try await receipt()
+        XCTAssertEqual(Set(state.details), ["22222222222222222222222222222222", directorID])
+        XCTAssertTrue(state.invalid.isEmpty)
+    }
+
+    @MainActor
     // Translates Flutter's search_late_people_test.dart actual-card focus check.
     func testAppleTVCatalogSearchKeepsFocusWhenJellyfinPeopleArriveLate() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_LATE_PEOPLE_FIXTURE"],

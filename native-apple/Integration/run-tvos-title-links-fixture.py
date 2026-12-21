@@ -26,6 +26,19 @@ CATALOG_TERM = "arrival"
 LATE_FOLDER_TERM = "arrival cast"
 SEARCH_PERSON = {"Id": "77777777777777777777777777777777", "Type": "Person",
                  "Name": "Fixture Arrival Performer", "Overview": "Fixture Arrival Performer verified biography"}
+CAST_PEOPLE = [
+    {"Id": "66666666666666666666666666666666", "Name": "Fixture Cast Performer", "Type": "Actor",
+     "Role": "Lead Navigator", "Overview": "Lead Navigator exact verified biography"},
+    {"Id": "99999999999999999999999999999999", "Name": "Fixture Cast Performer", "Type": "Actor",
+     "Role": "Guest Navigator", "Overview": "Guest Navigator exact verified biography"},
+]
+LONG_CAST_PEOPLE = [
+    *CAST_PEOPLE,
+    *({"Id": f"{100 + index:032x}", "Name": f"Fixture Supporting Actor {index + 1}", "Type": "Actor",
+       "Role": f"Crewmate {index + 1}"} for index in range(28)),
+    {"Id": f"{128:032x}", "Name": "Fixture Final Director", "Type": "Director",
+     "Overview": "Final Director exact verified biography"},
+]
 SEARCH_FOLDER = {"Id": "88888888888888888888888888888888", "Type": "Folder", "IsFolder": True,
                  "Name": "Fixture Arrival Folder"}
 
@@ -113,6 +126,12 @@ class Fixture(BaseHTTPRequestHandler):
             self.track("details", identifier)
             if identifier == WRONG:
                 return self.data(TITLES[ANCHOR])
+            if getattr(self.server, "cast_credits", False):
+                if identifier == WARM:
+                    return self.data({**TITLES[WARM], "People": self.server.cast_credits})
+                for person in self.server.cast_credits:
+                    if identifier == person["Id"]:
+                        return self.data({**person, "Type": "Person"})
             if identifier in TITLES:
                 return self.data(TITLES[identifier])
             if getattr(self.server, "people_releases", None) and identifier == SEARCH_PERSON["Id"]:
@@ -122,6 +141,13 @@ class Fixture(BaseHTTPRequestHandler):
             return self.page([{"Id": LIBRARY, "Name": "Title Link Library", "Type": "CollectionFolder",
                                "CollectionType": "movies", "IsFolder": True}])
         query = parse_qs(url.query)
+        if getattr(self.server, "cast_credits", False) and query.get("PersonIds"):
+            person_id = query["PersonIds"]
+            if path != f"/Users/{viewer_scope}/Items" or person_id not in ([person["Id"]] for person in self.server.cast_credits):
+                self.track("invalid", path)
+                return self.data({}, 422)
+            self.track("appearances", person_id[0])
+            return self.page([TITLES[WARM]])
         people_releases = getattr(self.server, "people_releases", {})
         term_values = query.get("SearchTerm", [])
         term = term_values[0] if len(term_values) == 1 else ""
@@ -209,18 +235,24 @@ def main():
     parser.add_argument("--delayed-people", action="store_true", help="Wait for explicit People release in catalog Search.")
     parser.add_argument("--recent-search", action="store_true", help="Authorize both disposable Search history viewers.")
     parser.add_argument("--typed-suggestions", action="store_true", help="Exercise stock catalog query shape and delayed suggestion delivery.")
+    credits = parser.add_mutually_exclusive_group()
+    credits.add_argument("--cast-credits", action="store_true", help="Authorize two distinct same-name credits on the movie.")
+    credits.add_argument("--long-cast-credits", action="store_true", help="Put one director after the first thirty cast members.")
     args = parser.parse_args()
     if args.delayed_people and not args.catalog_search:
         parser.error("--delayed-people requires --catalog-search")
     with ThreadingHTTPServer(("127.0.0.1", args.port), Fixture) as server:
         server.device = str(args.device).upper()
         server.catalog_search = args.catalog_search
+        server.cast_credits = LONG_CAST_PEOPLE if args.long_cast_credits else CAST_PEOPLE if args.cast_credits else []
         server.recent_search = args.recent_search
         server.typed_suggestions = args.typed_suggestions
         address = f"http://127.0.0.1:{server.server_port}"
         server.links = links(address)
         server.lock = Lock()
         server.receipt = {key: [] for key in ("links", "details", "invalid", "writes")}
+        if server.cast_credits:
+            server.receipt["appearances"] = []
         if args.catalog_search or args.typed_suggestions:
             server.receipt["searches"] = []
         if args.typed_suggestions:
