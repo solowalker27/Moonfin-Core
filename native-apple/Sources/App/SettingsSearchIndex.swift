@@ -5,7 +5,7 @@ enum SettingsSearchIndex {
         case account, profilePIN, quickConnect, serverPassword, serverMessages, certificate, remoteControl, moonbaseAddress
         case administration, family, calendar
         case appearance, personalRating, appTheme, themeStore, homeRows, mediaBar, mediaBarSources, detailStyle, screensaver, topShelf
-        case downloads, playback, videoTimeline, musicPlaybackTime, cinemaMode, skipSegments, subtitles, edl, nextUpTimeout, nextAirDate, watchParties, syncPlay, about
+        case downloads, playback, videoTimeline, musicPlaybackTime, cinemaMode, skipBack, skipSegments, subtitles, edl, nextUpTimeout, nextAirDate, watchParties, syncPlay, about
 
         var symbol: String {
             switch self {
@@ -24,6 +24,7 @@ enum SettingsSearchIndex {
             case .topShelf: "tv"
             case .downloads: "arrow.down.circle"
             case .subtitles: "captions.bubble"
+            case .skipBack: "gobackward"
             case .skipSegments, .edl: "forward.end"
             case .videoTimeline: "slider.horizontal.3"
             case .musicPlaybackTime: "music.note"
@@ -152,7 +153,7 @@ enum SettingsSearchIndex {
         .init("resume", "Resume from Last Position", .playback, ["Playback"], keywords: "continue watching bookmark seek", anchor: "resume"),
         .init("resume-rewind", "Resume Rewind", .playback, ["Playback"], keywords: "continue watching backward", anchor: "resume-rewind"),
         .init("unpause-rewind", "Unpause Rewind", .playback, ["Playback"], keywords: "pause backward", anchor: "unpause-rewind"),
-        .init("skip-back", "Skip Back Length", .playback, ["Playback"], keywords: "seek seconds rewind backward", anchor: "skip-back"),
+        .init("skip-back", "Skip Back Length", .skipBack, ["Playback"], keywords: "seek seconds rewind backward", anchor: "skip-back"),
         .init("skip-forward", "Skip Forward Length", .playback, ["Playback"], keywords: "seek seconds fast-forward", anchor: "skip-forward"),
         .init("skip-segments", "Skip Segments", .skipSegments, ["Playback"], keywords: "intro credits markers opening ending"),
         .init("subtitles", "Subtitle Appearance", .subtitles, ["Playback"], keywords: "accessibility closed captions font size color contrast HDR"),
