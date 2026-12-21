@@ -300,6 +300,23 @@ class Fixture(DVR["Fixture"]):
         if route.path == "/fixture/state":
             with self.server.lock:
                 return self.reply(200, self.server.state)
+        if self.server.guide_recordings and route.path == "/LiveTv/Recordings":
+            if not self.authenticated():
+                return self.reply(401)
+            shared = {"UserId": ["viewer"], "Fields": ["Overview"], "EnableImages": ["true"]}
+            if query == dict(shared, Limit=["40"]):
+                shelf = "recent"
+                rows = [{"Id": "f00d0000000000000000000000000001", "Name": "Guide Archive Recording"}]
+            else:
+                shelf = next((name for name, flag in (
+                    ("movies", "IsMovie"), ("series", "IsSeries"), ("sports", "IsSports"), ("kids", "IsKids"),
+                ) if query == dict(shared, Limit=["60"], **{flag: ["true"]})), None)
+                if shelf is None:
+                    return self.reject()
+                rows = []
+            with self.server.lock:
+                self.server.state["recordingReads"].append(shelf)
+            return self.reply(200, {"Items": rows})
         if self.server.standalone_guide_artwork:
             if route.path == "/fixture/program-artwork-redirect-target":
                 with self.server.lock:
@@ -746,6 +763,7 @@ def main():
     parser.add_argument("--guide-sort", action="store_true")
     parser.add_argument("--guide-now-next-profile", choices=["first", "second"])
     parser.add_argument("--guide-date", action="store_true")
+    parser.add_argument("--guide-recordings", action="store_true")
     parser.add_argument("--guide-paging", action="store_true")
     parser.add_argument("--guide-in-player-anchor", action="store_true")
     parser.add_argument("--guide-favorites-paging", action="store_true")
@@ -776,6 +794,7 @@ def main():
             server.release_program_artwork = Event()
             server.guide_now_next_profile = args.guide_now_next_profile
             server.guide_date = args.guide_date
+            server.guide_recordings = args.guide_recordings
             server.guide_paging = args.guide_paging or args.guide_favorites_paging or args.guide_in_player_anchor
             server.guide_premiere_paging = args.guide_premiere_paging
             server.gap_beta_replaced = False
@@ -836,6 +855,8 @@ def main():
                 server.end = window_start + timedelta(minutes=85, seconds=19)
             server.state = dict(lifecycle=[], favoriteChanges=[], invalidRequests=0, recordingWrites=0,
                                 media={"alpha": 0, "beta": 0}, artwork={"alpha": 0, "beta": 0})
+            if server.guide_recordings:
+                server.state["recordingReads"] = []
             if server.guide_focus:
                 server.state["focusSchedule"] = dict(
                     start=server.start.isoformat(), end=server.end.isoformat(),

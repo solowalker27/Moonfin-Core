@@ -803,13 +803,15 @@ struct LiveTVDestinationView: View {
     let play: (_ item: LiveTVItem, _ isLive: Bool, _ resumeTicks: Int64) -> Void
 
     var body: some View {
+        let playRecording = { (item: LiveTVItem, resumeTicks: Int64) in play(item, false, resumeTicks) }
         switch destination {
         case .guide:
-            LiveTVGuideView(client: client, authorizesFilteredChannelWatch: authorizesFilteredChannelWatch) {
+            LiveTVGuideView(client: client, authorizesFilteredChannelWatch: authorizesFilteredChannelWatch,
+                            playRecording: playRecording) {
                 play($0, true, 0)
             }
         case .recordings:
-            LiveTVSavedRecordingsView(client: client) { play($0, false, $1) }
+            LiveTVSavedRecordingsView(client: client, play: playRecording)
         case .schedule:
             LiveTVScheduleView(client: client)
         case .series:

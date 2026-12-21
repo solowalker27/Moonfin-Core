@@ -5225,6 +5225,99 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         add(updatedGuide)
     }
 
+    func testSiriRemoteStandaloneGuideRecordingsReturnsToTheSameWindowAndFocus() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_TV_RECORDINGS"] == "1" else {
+            throw XCTSkip("Run with the authenticated Apple TV Guide recordings fixture.")
+        }
+        let url = try seededGuideFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openStandaloneProgramGuide(in: app, with: remote)
+
+        let grid = app.scrollViews["liveGuide.standalone.schedule"]
+        let alpha = grid.buttons["liveGuide.channel.alpha"]
+        let beta = grid.buttons["liveGuide.channel.beta"]
+        let all = app.buttons["liveGuide.tvFilter.all"]
+        let favorites = app.buttons["liveGuide.tvFilter.favorites"]
+        let later = app.buttons["Later"]
+        let shortcut = app.buttons["liveGuide.standalone.recordings"]
+        let windowControls = [app.buttons["Earlier"], app.buttons["liveGuide.standalone.date"], app.buttons["Now"], later]
+        XCTAssertTrue(alpha.waitForExistence(timeout: 10), app.debugDescription)
+        let initial = try await state(url)
+        let initialWindow = try XCTUnwrap(initial.guideWindows?.last)
+        XCTAssertEqual(initial.recordingReads, [])
+
+        focusGuideFilters(all: all, favorites: favorites, in: app, with: remote)
+        if !hasFocus(favorites) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(favorites), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(favorites.wait(for: \.isSelected, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertFalse(beta.exists)
+        if !windowControls.contains(where: hasFocus) { remote.press(.down) }
+        for _ in 0..<4 where !hasFocus(later) { remote.press(.right) }
+        XCTAssertTrue(hasFocus(later), app.debugDescription)
+        remote.press(.select)
+
+        var shifted = try await state(url)
+        for _ in 0..<30 where shifted.guideWindows?.last?.start == initialWindow.start {
+            try await Task.sleep(for: .milliseconds(100))
+            shifted = try await state(url)
+        }
+        let window = try XCTUnwrap(shifted.guideWindows?.last)
+        XCTAssertNotEqual(window.start, initialWindow.start)
+        let windowStart = try XCTUnwrap(ISO8601DateFormatter().date(from: window.start))
+        let time = grid.staticTexts[windowStart.formatted(.dateTime.hour().minute())].firstMatch
+        XCTAssertTrue(time.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(shortcut.waitForExistence(timeout: 4),
+                      "The Apple TV Guide should offer the standard Recordings screen from its window controls.")
+        XCTAssertEqual(app.buttons.matching(identifier: shortcut.identifier).count, 1)
+        XCTAssertLessThan(later.frame.minX, shortcut.frame.minX)
+        XCTAssertTrue(hasFocus(later), app.debugDescription)
+        remote.press(.right)
+        XCTAssertTrue(shortcut.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let beforeOpen = try await state(url)
+        XCTAssertEqual(beforeOpen.recordingReads, [])
+        XCTAssertTrue(beforeOpen.lifecycle.isEmpty)
+
+        remote.press(.select)
+        let recordingsTitle = app.navigationBars["Recordings"]
+        let archive = app.buttons["Guide Archive Recording"].firstMatch
+        XCTAssertTrue(recordingsTitle.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(archive.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.cells["All Recordings"].exists, app.debugDescription)
+        let visibleRecordings = XCTAttachment(screenshot: app.screenshot())
+        visibleRecordings.name = "Normal Recordings list opened from the Apple TV Guide"
+        visibleRecordings.lifetime = .keepAlways
+        add(visibleRecordings)
+        let opened = try await state(url)
+        let reads = try XCTUnwrap(opened.recordingReads)
+        XCTAssertEqual(reads.count, 5)
+        XCTAssertEqual(Set(reads), ["recent", "movies", "series", "sports", "kids"])
+        XCTAssertTrue(opened.lifecycle.isEmpty)
+
+        remote.press(.menu)
+        XCTAssertTrue(grid.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(recordingsTitle.exists, app.debugDescription)
+        XCTAssertTrue(shortcut.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(favorites.isSelected, app.debugDescription)
+        XCTAssertTrue(time.exists, app.debugDescription)
+        XCTAssertFalse(beta.exists)
+        let restoredGuide = XCTAttachment(screenshot: app.screenshot())
+        restoredGuide.name = "Back restores Recordings focus in the exact Favorites window"
+        restoredGuide.lifetime = .keepAlways
+        add(restoredGuide)
+        let returned = try await state(url)
+        XCTAssertEqual(returned.guideWindows, shifted.guideWindows)
+        XCTAssertEqual(returned.recordingReads, reads)
+        XCTAssertTrue(returned.lifecycle.isEmpty)
+        XCTAssertTrue(returned.media.values.allSatisfy { $0 == 0 })
+        XCTAssertTrue(returned.favoriteChanges.isEmpty)
+        XCTAssertEqual(returned.recordingWrites, 0)
+        XCTAssertEqual(returned.invalidRequests, 0)
+    }
+
     func testSiriRemoteStandaloneGuideUpFromLaterAiringReachesGuideControls() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_LIVE_GUIDE_TV_STANDALONE_TOP_EDGE"] == "1" else {
             throw XCTSkip("Run with the standalone Apple TV guide top-edge fixture.")
@@ -6287,6 +6380,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let artwork: [String: Int]?
         let invalidRequests: Int
         let recordingWrites: Int
+        let recordingReads: [String]?
         let programArtwork: ProgramArtworkReceipt?
         let focusSchedule: FocusSchedule?
         let guideWindows: [GuideWindowReceipt]?

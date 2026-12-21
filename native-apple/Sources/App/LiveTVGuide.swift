@@ -786,6 +786,7 @@ struct LiveTVGuideView: View {
     var lineupRevision = 0
     var onRecordingChanged: (() -> Void)? = nil
     var onFavoriteChanged: (() -> Void)? = nil
+    var playRecording: ((LiveTVItem, Int64) -> Void)? = nil
     #if os(tvOS)
     var onFocusedDetailsChanged: ((LiveTVGuideFocusDetails?) -> Void)? = nil
     @FocusState private var focusedTarget: LiveTVGuideFocusDetails.Target?
@@ -817,6 +818,8 @@ struct LiveTVGuideView: View {
     @State private var dateSelection: LiveTVGuideDateSelection?
     #if os(tvOS)
     @FocusState private var calendarFocused: Bool
+    @FocusState private var recordingsFocused: Bool
+    @State private var showsGuideRecordings = false
     #endif
     #if os(iOS)
     @AppStorage(LiveTVGuideLayoutPreferences.storageKey) private var guideLayoutData = Data()
@@ -838,6 +841,17 @@ struct LiveTVGuideView: View {
             dateSelection = LiveTVGuideDateSelection(window: window, now: .now, calendar: calendar)
         }
     }
+
+    #if os(tvOS)
+    private var openRecordings: (() -> Void)? {
+        guard currentChannelID == nil, client.session.kind == .jellyfin, playRecording != nil,
+              let authorized = authorizesFilteredChannelWatch, authorized() else { return nil }
+        return {
+            guard authorized() else { return }
+            showsGuideRecordings = true
+        }
+    }
+    #endif
 
     private var channelSort: LiveTVChannelSort {
         LiveTVChannelSortPreferences(data: channelSortData).order(for: client.session.accountID)
@@ -1032,6 +1046,18 @@ struct LiveTVGuideView: View {
             }
         }
         #if os(tvOS)
+        .navigationDestination(isPresented: $showsGuideRecordings) {
+            if let playRecording, authorizesFilteredChannelWatch?() == true {
+                LiveTVSavedRecordingsView(client: client, play: playRecording)
+            }
+        }
+        .onChange(of: showsGuideRecordings) { wasOpen, isOpen in
+            guard wasOpen, !isOpen else { return }
+            Task { @MainActor in
+                await Task.yield()
+                if openRecordings != nil { recordingsFocused = true }
+            }
+        }
         .background {
             if let onFocusedDetailsChanged {
                 TimelineView(.explicit(focusRefreshDates)) { _ in
@@ -1158,7 +1184,8 @@ struct LiveTVGuideView: View {
     @ViewBuilder
     private func tvGuideWindowControls(authorized: @escaping () -> Bool) -> some View {
         let rail = tvFilterRail(authorized: authorized).padding(.leading)
-        let windowControls = PickerRow(window: $window, openCalendar: openCalendar, calendarFocus: $calendarFocused)
+        let windowControls = PickerRow(window: $window, openCalendar: openCalendar, calendarFocus: $calendarFocused,
+                                       recordings: openRecordings.map { ($0, $recordingsFocused) })
         if tvGuideFilterOptions.count > 2 {
             let singleLineRail = rail.fixedSize(horizontal: true, vertical: false)
             VStack(alignment: .leading, spacing: 0) {
@@ -1883,6 +1910,7 @@ private struct PickerRow: View {
     var resetCurrentWindowScroll: (() -> Void)? = nil
     #if os(tvOS)
     var calendarFocus: FocusState<Bool>.Binding? = nil
+    var recordings: (open: () -> Void, focus: FocusState<Bool>.Binding)? = nil
     #endif
 
     var body: some View {
@@ -1907,6 +1935,13 @@ private struct PickerRow: View {
             }
             Button("Later", systemImage: "chevron.right") { window = window.shifted(by: 1) }
                 .labelStyle(.iconOnly)
+            #if os(tvOS)
+            if let recordings {
+                Button("Recordings", systemImage: "record.circle", action: recordings.open)
+                    .accessibilityIdentifier("liveGuide.standalone.recordings")
+                    .focused(recordings.focus)
+            }
+            #endif
         }
         .buttonStyle(.bordered)
         .padding()
