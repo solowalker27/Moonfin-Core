@@ -3539,6 +3539,8 @@ final class MoonfinUITests: XCTestCase {
         let play = app.buttons["detail.play-container"].firstMatch
         XCTAssertTrue(play.waitForExistence(timeout: 8), "Jellyfin Apple TV Box Set Details needs a primary Play or Resume action.")
         let resumes = mode == "resume"
+        let orderMode = environment["MOONFIN_TV_JELLYFIN_COLLECTION_ORDER_MODE"]
+        let usesSavedOrder = orderMode == "saved"
         XCTAssertTrue(play.wait(for: \.label, toEqual: resumes ? "Resume" : "Play", timeout: 8), app.debugDescription)
         for _ in 0..<5 where !hasTVPlaylistFocus(play) { remote.press(.down) }
         for _ in 0..<5 where !hasTVPlaylistFocus(play) { remote.press(.left) }
@@ -3553,7 +3555,7 @@ final class MoonfinUITests: XCTestCase {
         let episode = "22222222222222222222222222222222"
         let closing = "33333333333333333333333333333333"
         let audio = "55555555555555555555555555555555"
-        let expected = resumes ? episode : opening
+        let expected = usesSavedOrder ? closing : resumes ? episode : opening
         let startTicks: Int64 = resumes ? 80_000_000 : 0
         func awaitReceipt(_ predicate: ([TVPlaylistEvent]) -> Bool) async throws -> [TVPlaylistEvent] {
             let deadline = ContinuousClock.now + .seconds(12)
@@ -3569,11 +3571,12 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(playing.filter { $0.event == "start" }.map(\.item), [expected])
         XCTAssertEqual(playing.first { $0.event == "start" }?.ticks, startTicks)
         let stream = try XCTUnwrap(playing.first { $0.event == "stream" })
-        XCTAssertEqual(stream.source, String(repeating: resumes ? "b" : "a", count: 32))
+        XCTAssertEqual(stream.source, String(repeating: usesSavedOrder ? "c" : resumes ? "b" : "a", count: 32))
         XCTAssertEqual(stream.session, "session-" + expected)
 
         let queue = openTVPlaylistPlaybackQueue(app, remote: remote)
-        let pending = (resumes ? [closing, audio] : [episode, closing, audio]).map { id in
+        let next = usesSavedOrder ? [episode, opening, audio] : resumes ? [closing, audio] : [episode, closing, audio]
+        let pending = next.map { id in
             app.buttons["playback.queue.item." + id].firstMatch
         }
         for row in pending { XCTAssertTrue(row.exists, app.debugDescription) }
@@ -3599,9 +3602,16 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(events.filter { $0.event == "negotiate" }.map(\.item), [expected])
         XCTAssertEqual(events.filter { $0.event == "stop" }.map(\.item), [expected])
         XCTAssertEqual(Set(events.filter { $0.event == "stream" }.map(\.item)), [expected])
+        if orderMode != nil {
+            let reads = events.filter { $0.event == "collection-order" }
+            XCTAssertEqual(Set(reads.map(\.item)), ["cinema-duology"])
+            XCTAssertEqual(Set(reads.compactMap(\.route)), ["/scope/Moonfin/Collections/cinema-duology/Order"])
+        }
         XCTAssertEqual(Set(events.filter { ["collection-playable", "collection-server-order"].contains($0.event) }.map(\.item)),
                        ["cinema-duology"])
-        XCTAssertEqual(Set(events.filter { $0.event == "collection-series" }.map(\.item)), ["44444444444444444444444444444444"])
+        if !usesSavedOrder {
+            XCTAssertEqual(Set(events.filter { $0.event == "collection-series" }.map(\.item)), ["44444444444444444444444444444444"])
+        }
     }
 
     // Translate pinned BoxSet Shuffle's top-level and single-loaded-row recursive membership rules.

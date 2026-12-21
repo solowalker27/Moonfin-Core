@@ -72,6 +72,17 @@ class PlaylistFixture(NEXT_UP["NextUpFixture"]):
         route = urlsplit(self.path)
         path = route.path
         query = parse_qs(route.query)
+        if self.server.collection_order and path.startswith("/scope/Moonfin/Collections/"):
+            if not self.authorized("scope"):
+                return
+            if path != "/scope/Moonfin/Collections/cinema-duology/Order" or query:
+                return self.send_error(422)
+            self.record("collection-order", "cinema-duology", route=path)
+            if self.server.collection_order == "saved":
+                return self.reply([OUTSIDE, THIRD, THIRD])
+            if self.server.collection_order == "empty":
+                return self.reply([])
+            return self.send_error(403 if self.server.collection_order == "denied" else 404)
         if self.server.mixed_queue and path == f"/scope/Audio/{SECOND}/stream":
             return self.stream(SECOND, query, headers_only=False)
         viewer_items = f"/scope/Users/{USER}/Items"
@@ -187,8 +198,11 @@ def main():
                         choices=("fresh", "resume", "selected-member", "selected-member-movie", "mixed-queue",
                                  "mixed-queue-audio-first", "mixed-queue-completion"))
     parser.add_argument("--collection-shuffle", choices=("top-level", "recursive-fallback"))
+    parser.add_argument("--collection-order", choices=("saved", "empty", "denied", "absent"))
     parser.add_argument("--queue-stop", choices=("hold", "reject"))
     args = parser.parse_args()
+    if args.collection_order and args.collection_playback != "fresh":
+        parser.error("--collection-order requires --collection-playback fresh")
     natural_completion = args.collection_playback == "mixed-queue-completion"
     audio_first = args.collection_playback == "mixed-queue-audio-first" or natural_completion
     mixed_queue = args.collection_playback == "mixed-queue" or audio_first
@@ -207,6 +221,7 @@ def main():
                 THIRD: film(THIRD, "Unrelated Film"),
             }
             server.collection_playback = args.collection_playback or args.collection_shuffle
+            server.collection_order = args.collection_order
             server.mixed_queue = mixed_queue
             server.collection_details = args.collection_details or args.collection_chronology or server.collection_playback
             server.collection_chronology = args.collection_chronology
@@ -237,6 +252,8 @@ def main():
                                              "archive-collection": (OUTSIDE,)}
                 server.collection_playable = (THIRD, COLLECTION_AUDIO, SECOND, FIRST)
                 server.collection_episodes = (SECOND,)
+            if args.collection_order:
+                server.rows[SECOND]["PremiereDate"] = "1998-04-01T00:00:00Z"
             if args.collection_playback in ("selected-member", "selected-member-movie"):
                 server.rows[SECOND]["UserData"]["PlaybackPositionTicks"] = 80_000_000
                 server.rows[THIRD]["UserData"]["PlaybackPositionTicks"] = 110_000_000

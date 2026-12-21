@@ -80,6 +80,29 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
         XCTAssertEqual(plan.upcoming.last?.type, "Audio")
     }
 
+    // A saved order pins only authorized playable members, then appends new leaves in release order.
+    @MainActor
+    func testAppleTVJellyfinCollectionUsesItsViewerSavedOrderOrServerFallback() async throws {
+        guard let mode = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_COLLECTION_ORDER_MODE"] else {
+            throw XCTSkip("Run with the authenticated Jellyfin Collection Order fixture.")
+        }
+        let viewer = try await signInToTVPlaylistFixture()
+        let catalog = CatalogModel(session: viewer)
+        let lists = try await LibraryListsClient(server: MediaServer(session: viewer)).lists(.collection)
+        let collection = try XCTUnwrap(lists.first { $0.id == "cinema-duology" })
+        let rail = try await catalog.children(of: collection)
+        let opening = "11111111111111111111111111111111"
+        let episode = "22222222222222222222222222222222"
+        let closing = "33333333333333333333333333333333"
+        let audio = "55555555555555555555555555555555"
+        XCTAssertEqual(rail.map(\.id), [closing, "44444444444444444444444444444444", opening])
+        let result = try await catalog.containerPlayback(for: collection, resume: false, loadedChildren: rail)
+        let plan = try XCTUnwrap(result)
+        XCTAssertEqual([plan.first.id] + plan.upcoming.map(\.id),
+                       mode == "saved" ? [closing, episode, opening, audio] : [opening, episode, closing, audio])
+        XCTAssertEqual(plan.resumeTicks, 0)
+    }
+
     // Pinned Shuffle chooses loaded top-level titles before filtering, with a recursive fallback for one row.
     @MainActor
     func testAppleTVJellyfinCollectionShufflePreparesTheExactCandidateSet() async throws {

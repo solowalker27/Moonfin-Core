@@ -360,16 +360,7 @@ final class CatalogModel {
         let members = try await pagedCollectionItems { offset in
             try await server.page(.items(parentID: id, startIndex: offset, sort: .title, filter: .all))
         }
-        // Classic Moonfin compares release dates, with January 1 as the year-only fallback.
-        let keyedMembers = members.map { (item: $0, release: Self.collectionReleaseDate($0), name: $0.name.lowercased()) }
-        return keyedMembers.sorted { lhs, rhs in
-            switch (lhs.release, rhs.release) {
-            case let (left?, right?) where left != right: return left < right
-            case (_?, nil): return true
-            case (nil, _?): return false
-            default: return lhs.name.utf16.lexicographicallyPrecedes(rhs.name.utf16)
-            }
-        }.map(\.item)
+        return Self.collectionReleaseOrder(members)
     }
 
     func jellyfinCollectionOffersResume(_ item: MediaItem, policy: KidsModePolicy) async -> Bool {
@@ -415,8 +406,20 @@ final class CatalogModel {
         let collection = try await details(for: item)
         guard collection.type == "BoxSet", policy.allows(collection) else { return [] }
         async let topLevel = jellyfinCollectionItems(collection.id, server: server)
+        async let savedOrder = jellyfinSavedCollectionOrder(collection.id, server: server)
         let playable = try await jellyfinCollectionPlayable(collection.id, server: server, policy: policy)
         guard !playable.isEmpty else { return [] }
+        let savedIDs = await savedOrder
+        try Task.checkCancellation()
+        if !savedIDs.isEmpty {
+            // The saved list supplies ranks. Only the current viewer's authorized collection supplies members.
+            var unranked = Dictionary(playable.map { ($0.id.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
+            let ranked = savedIDs.compactMap { unranked.removeValue(forKey: $0.lowercased()) }
+            if !ranked.isEmpty {
+                let remaining = playable.compactMap { unranked.removeValue(forKey: $0.id.lowercased()) }
+                return ranked + Self.collectionReleaseOrder(remaining)
+            }
+        }
         let members = policy.visibleItems((try? await topLevel) ?? [])
         var rankedIDs: [String: Int] = [:]
         for member in members {
@@ -440,6 +443,15 @@ final class CatalogModel {
         return playable.sorted { rankedIDs[$0.id.lowercased(), default: Int.max] < rankedIDs[$1.id.lowercased(), default: Int.max] }
     }
 
+    private func jellyfinSavedCollectionOrder(_ id: String, server: MediaServer) async -> [String] {
+        guard !server.session.token.isEmpty,
+              var request = try? server.request(path: ["Moonfin", "Collections", id, "Order"]) else { return [] }
+        request.timeoutInterval = 10
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let data = try? await server.send(request) else { return [] }
+        return (try? JSONDecoder().decode([String].self, from: data)) ?? []
+    }
+
     private func jellyfinCollectionShuffle(_ item: MediaItem, displayedMembers: [MediaItem], server: MediaServer,
                                            policy: KidsModePolicy) async throws -> [MediaItem] {
         let collection = try await details(for: item)
@@ -456,6 +468,19 @@ final class CatalogModel {
         return policy.visibleItems(candidates).filter {
             $0.isPlayable && !$0.hasChildren && EpisodeQueuePlanner.hasAvailableMedia($0, now: now)
         }
+    }
+
+    private static func collectionReleaseOrder(_ members: [MediaItem]) -> [MediaItem] {
+        // Moonfin compares release dates, with January 1 as the year-only fallback.
+        let keyedMembers = members.map { (item: $0, release: collectionReleaseDate($0), name: $0.name.lowercased()) }
+        return keyedMembers.sorted { lhs, rhs in
+            switch (lhs.release, rhs.release) {
+            case let (left?, right?) where left != right: return left < right
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return lhs.name.utf16.lexicographicallyPrecedes(rhs.name.utf16)
+            }
+        }.map(\.item)
     }
 
     private static func collectionReleaseDate(_ item: MediaItem) -> Date? {
