@@ -5982,6 +5982,157 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertFalse(result.exists)
     }
 
+    // library_browse_search_test.dart and the TV LocalSearchField search the current paged library.
+    @MainActor
+    func testAppleTVJellyfinLibrarySearchKeepsItsExactFilteredPagesAndResultOnBack() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"],
+              let libraryID = fixture["MOONFIN_BROWSE_SEARCH_OWNED"],
+              let firstID = fixture["MOONFIN_BROWSE_SEARCH_FIRST"],
+              let resultID = fixture["MOONFIN_BROWSE_SEARCH_LATE"],
+              let excludedID = fixture["MOONFIN_BROWSE_SEARCH_EXCLUDED"],
+              let outsideID = fixture["MOONFIN_BROWSE_SEARCH_DECOY"] else {
+            throw XCTSkip("Run with the disposable Apple TV selected-library search fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Page: Decodable {
+                let startindex: String
+                let limit: String
+                let sortby: String
+                let sortorder: String
+                let years: String
+            }
+            let letterPages: [Page]
+            let heldPages: Int
+            let outsidePages: Int
+            let serverSearches: Int
+            let wrongViewer: Int
+        }
+        func receipt(release: Bool = false) async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: release ? "fixture/release" : "fixture/state"))
+            request.httpMethod = release ? "POST" : "GET"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            let host = control.otherElements.firstMatch
+            return control.hasFocus || (host.exists && host.hasFocus)
+        }
+        let home = element("Home", in: app)
+        let libraries = element("Libraries", in: app)
+        XCTAssertTrue(libraries.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<5 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        XCTAssertTrue(libraries.hasFocus, app.debugDescription)
+        let library = app.cells["Owned Archive"].firstMatch
+        let libraryLink = element("catalog.library.\(libraryID)", in: app)
+        if !library.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(library.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(libraryLink.exists)
+        for _ in 0..<6 where !library.hasFocus && !libraryLink.hasFocus { remote.press(.down) }
+        XCTAssertTrue(library.hasFocus || libraryLink.hasFocus, app.debugDescription)
+        remote.press(.select)
+
+        let libraryBar = app.navigationBars["Owned Archive"]
+        let first = element("catalog.item.\(firstID)", in: app)
+        let result = element("catalog.item.\(resultID)", in: app)
+        let outside = element("catalog.item.\(outsideID)", in: app)
+        let excluded = element("catalog.item.\(excludedID)", in: app)
+        let jump = element("catalog.alphabet.jump", in: app)
+        let search = app.textFields["catalog.library.search"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(libraryBar.exists)
+        XCTAssertTrue(jump.exists)
+        XCTAssertFalse(result.exists)
+        let initial = try await receipt()
+        XCTAssertEqual(initial.letterPages.map(\.startindex), ["0"])
+        XCTAssertTrue(search.waitForExistence(timeout: timeout),
+                      "The selected Apple TV library must expose its own searchable field. \(app.debugDescription)")
+
+        let genres = element("catalog.genres", in: app)
+        let options = element("catalog.view-options", in: app)
+        let keyboard = app.keyboards.firstMatch
+        func enter(_ text: String) {
+            for _ in 0..<5 where !focused(search) && !focused(options) && !focused(genres) && !focused(jump) {
+                remote.press(.up)
+            }
+            for _ in 0..<5 where !focused(search) { remote.press(.right) }
+            XCTAssertTrue(focused(search), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(keyboard.waitForExistence(timeout: timeout), app.debugDescription)
+            search.typeText(text)
+            remote.press(.menu)
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: timeout), app.debugDescription)
+            XCTAssertTrue(libraryBar.exists, "Keyboard Back must stay in the selected library.")
+        }
+        enter("ENTRY 000")
+        XCTAssertEqual(search.value as? String, "ENTRY 000")
+        XCTAssertTrue(first.waitForExistence(timeout: timeout), app.debugDescription)
+        let holdDeadline = ContinuousClock.now + .seconds(7)
+        var holding = try await receipt()
+        while holding.heldPages == 0, ContinuousClock.now < holdDeadline {
+            try await Task.sleep(for: .milliseconds(150))
+            holding = try await receipt()
+        }
+        XCTAssertEqual(holding.heldPages, 1, "A query must retrieve the next page without manual scrolling.")
+
+        enter(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "ENTRY 000".count) + "alias")
+        XCTAssertEqual(search.value as? String, "alias")
+        _ = try await receipt(release: true)
+        XCTAssertTrue(result.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertEqual(result.label, "Late Archive Feature")
+        XCTAssertFalse(first.exists)
+        XCTAssertFalse(excluded.exists)
+        XCTAssertFalse(outside.exists)
+        XCTAssertFalse(jump.exists)
+        let completed = try await receipt()
+        let offsets = completed.letterPages.map(\.startindex)
+        XCTAssertEqual(Set(offsets), Set(["0", "60", "120"]))
+        XCTAssertEqual(offsets.filter { $0 == "0" }.count, 1)
+        XCTAssertEqual(offsets.filter { $0 == "120" }.count, 1)
+        // The keyboard replacement can pass through empty text, canceling and retrying the held page once.
+        XCTAssertLessThanOrEqual(offsets.filter { $0 == "60" }.count, 2)
+
+        for _ in 0..<6 where !focused(result) { remote.press(.down) }
+        XCTAssertTrue(focused(result), app.debugDescription)
+        remote.press(.select)
+        let play = element("detail.play", in: app)
+        XCTAssertTrue(play.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Late Archive Feature"].exists, app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(play.waitForNonExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(libraryBar.exists)
+        XCTAssertTrue(result.waitForExistence(timeout: timeout), app.debugDescription)
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(result) }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: timeout), .completed,
+                       "One Back must restore the same focused, scoped result. \(app.debugDescription)")
+        XCTAssertEqual(search.value as? String, "alias")
+        XCTAssertFalse(first.exists)
+        XCTAssertFalse(outside.exists)
+
+        enter(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "alias".count))
+        XCTAssertTrue(first.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(jump.exists)
+        let final = try await receipt()
+        XCTAssertEqual(final.letterPages.map(\.startindex), offsets, "Back and clear reuse the current library pages.")
+        XCTAssertTrue(final.letterPages.allSatisfy {
+            $0.limit == "60" && $0.sortby == "SortName" && $0.sortorder == "Ascending" && $0.years == "2025"
+        })
+        XCTAssertEqual(final.outsidePages, 0)
+        XCTAssertEqual(final.serverSearches, 0)
+        XCTAssertEqual(final.wrongViewer, 0)
+    }
+
     // test/data/viewmodels/library_browse_filters_test.dart clears every criterion in the current scope.
     @MainActor
     func testAppleTVJellyfinClearFiltersRecoversAnEmptyLibraryAndRestoresItsAlphabet() async throws {

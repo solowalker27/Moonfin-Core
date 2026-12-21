@@ -526,8 +526,8 @@ struct LibraryItemsView: View {
     var studio: MediaItem? = nil
     var genreScope: GenreScope? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
-    #if os(iOS)
     @Environment(Accounts.self) private var accounts: Accounts?
+    #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
@@ -671,14 +671,10 @@ struct LibraryItemsView: View {
     private var showsAlphabet: Bool { alphabetApplies && options.showsAlphabet && activeSearch == nil }
 
     private var searchScope: LibraryBrowseTextQuery.Scope? {
-        #if os(iOS)
         guard let accounts, let session = catalog.server?.session, session.kind == .jellyfin,
               accounts.active == session, library?.type == "CollectionFolder", genre == nil,
               studio == nil, !kidsModePolicy.enabled else { return nil }
         return .init(query: query, profileRevision: accounts.activeProfileRevision)
-        #else
-        return nil
-        #endif
     }
 
     private var activeSearch: LibraryBrowseTextQuery? {
@@ -722,11 +718,6 @@ struct LibraryItemsView: View {
         if searchScope != nil {
             browseContent
                 .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always))
-                .task(id: pendingSearch) { await fillSearch(pendingSearch) }
-                .onChange(of: activeSearch?.scope) { _, _ in
-                    if loadingSearchPage { cancelBrowseWork() }
-                }
-                .onChange(of: accounts?.activeProfileRevision) { _, _ in searchText = "" }
         } else {
             browseContent
         }
@@ -761,6 +752,11 @@ struct LibraryItemsView: View {
         }) { alphabetPicker }
         #endif
         .task(id: facetSources) { await facetOptions.load(sources: facetSources) }
+        .task(id: pendingSearch) { await fillSearch(pendingSearch) }
+        .onChange(of: activeSearch?.scope) { _, _ in
+            if loadingSearchPage { cancelBrowseWork() }
+        }
+        .onChange(of: accounts?.activeProfileRevision) { _, _ in searchText = "" }
         .task(id: query) {
             guard loadedQuery != query else { return }
             cancelBrowseWork()
@@ -874,7 +870,13 @@ struct LibraryItemsView: View {
                     Button("Try Again") { loadFirstPage() }
                 }
             } else if activeSearch != nil {
+                #if os(tvOS)
                 results(visible)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .focusSection()
+                #else
+                results(visible)
+                #endif
                 if let error {
                     Text(error).font(.footnote).foregroundStyle(.secondary)
                 } else if loading || pendingSearch != nil {
@@ -903,11 +905,18 @@ struct LibraryItemsView: View {
         .contentMargins(.bottom, CatalogLayout.inset, for: .scrollContent)
         #if os(tvOS)
         .safeAreaInset(edge: .top, spacing: 0) {
-            HStack(spacing: CatalogLayout.spacing) { browseActions }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, CatalogLayout.inset)
-                .padding(.vertical, 8)
-                .focusSection()
+            HStack(spacing: CatalogLayout.spacing) {
+                browseActions
+                if searchScope != nil {
+                    TextField("Search", text: $searchText)
+                        .frame(maxWidth: 460)
+                        .accessibilityIdentifier("catalog.library.search")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, CatalogLayout.inset)
+            .padding(.vertical, 8)
+            .focusSection()
         }
         #else
         .safeAreaInset(edge: .trailing, spacing: 0) {

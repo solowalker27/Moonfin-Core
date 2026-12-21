@@ -30,6 +30,8 @@ CLEAR_FILTERS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                       "testStockJellyfinClearFiltersRestoresOnlyTheSelectedLibrary")
 TV_LETTER_INDEX_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                         "testAppleTVJellyfinAlphabetJumpsToAFilteredTitleAndReturnsToTheIndex")
+TV_LIBRARY_SEARCH_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                          "testAppleTVJellyfinLibrarySearchKeepsItsExactFilteredPagesAndResultOnBack")
 TV_LETTER_INDEX_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
                         "testSeedAppleTVJellyfinLetterIndexViewer")
 TV_CLEAR_FILTERS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
@@ -468,6 +470,7 @@ def main():
     mode.add_argument("--clear-filters", action="store_true", help="Exercise clearing a stock library's combined filters.")
     mode.add_argument("--tv-letter-index", action="store_true", help="Exercise Apple TV letter jumps and Back.")
     mode.add_argument("--tv-clear-filters", action="store_true", help="Exercise Apple TV scoped Clear Filters.")
+    mode.add_argument("--tv-library-search", action="store_true", help="Exercise Apple TV selected-library search.")
     options = parser.parse_args()
     result = options.result_bundle.resolve()
     if result.exists():
@@ -475,6 +478,8 @@ def main():
 
     if options.tv_letter_index:
         fixture, test, handler = "tv-letter-index", TV_LETTER_INDEX_TEST, TVAlphabetRelay
+    elif options.tv_library_search:
+        fixture, test, handler = "tv-library-search", TV_LIBRARY_SEARCH_TEST, TVAlphabetRelay
     elif options.tv_clear_filters:
         fixture, test, handler = "tv-clear-filters", TV_CLEAR_FILTERS_TEST, FilterRelay
     elif options.clear_filters:
@@ -509,7 +514,7 @@ def main():
                 raise RuntimeError("This fixture requires an ordinary Jellyfin viewer.")
             viewer.authorization += ', Token="' + login["AccessToken"] + '"'
             viewer_id = login["User"]["Id"]
-            if options.tv_letter_index:
+            if options.tv_letter_index or options.tv_library_search:
                 fixture_values = arrange_catalog(root, administrator, viewer, viewer_id, alphabet=True)
             elif options.tv_clear_filters:
                 filter_ids = arrange_tv_clear_filters(root, administrator, viewer, viewer_id)
@@ -535,10 +540,11 @@ def main():
                 relay.released = Event()
                 relay.tokens = set()
                 relay.receipt = dict(pages=[], heldPages=0, outsidePages=0, serverSearches=0, wrongViewer=0)
-                if options.tv_letter_index:
+                if options.tv_letter_index or options.tv_library_search:
                     relay.owned, relay.other = fixture_values["OWNED"], fixture_values["OTHER"]
                     relay.receipt["letterPages"] = []
-                    relay.released.set()
+                    if options.tv_letter_index:
+                        relay.released.set()
                 elif options.clear_filters or options.tv_clear_filters:
                     relay.known_parents = {filter_ids[key]: key.lower() for key in ("SELECTED", "OUTSIDE")}
                 elif options.folder_view:
@@ -550,7 +556,7 @@ def main():
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
-                if options.tv_letter_index:
+                if options.tv_letter_index or options.tv_library_search:
                     print("Stock ordinary-viewer browse proved two full pages and the eligible Zulu title at offset 120.", flush=True)
                 elif options.tv_clear_filters:
                     print("Stock viewer verified Year 2024, an empty Year plus Tags combination, and an outside decoy.", flush=True)
@@ -569,9 +575,10 @@ def main():
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
                     **{"TEST_RUNNER_MOONFIN_BROWSE_SEARCH_" + key: value for key, value in fixture_values.items()},
                 })
-                scheme = "MoonfinNativeTV" if options.tv_letter_index or options.tv_clear_filters else "MoonfinNative"
+                tv = options.tv_letter_index or options.tv_clear_filters or options.tv_library_search
+                scheme = "MoonfinNativeTV" if tv else "MoonfinNative"
                 tests = [test]
-                if options.tv_letter_index:
+                if options.tv_letter_index or options.tv_library_search:
                     tests.append(TV_LETTER_INDEX_SEED)
                 if options.tv_clear_filters:
                     tests.append(TV_CLEAR_FILTERS_SEED)
