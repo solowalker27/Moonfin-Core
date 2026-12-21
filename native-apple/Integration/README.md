@@ -999,6 +999,10 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-home-reco
 
 Stock Jellyfin 12.4 supplies real library items and ordinary-viewer bookmarks. The fixture introduces a temporary failure only on the authorized video Continue Watching endpoint, while Recently Added remains available. The signed iPhone checks that Home Options → Refresh keeps the stale shelf and viewport during the failure, recovers the replacement bookmark, and clears the shelf after an authorized empty response. Pass `--hosted` with a new result path to verify the same stock read sequence at the model level, including an explicit access denial.
 
+### Jellyfin Next Up shelf recovery
+
+Pass `--next-up` to the stock Home runner and choose a new result bundle. Stock Jellyfin generates Next Up from a three-episode series and the ordinary viewer’s actual watched history. The relay faults only the authorized Next Up route. The signed iPhone verifies that Refresh preserves the visible episode, shelf order and viewport on a temporary 503, then shows the next actual episode after Jellyfin recovers. A denied read and an authorized empty result each clear Next Up while Continue Watching and Recently Added stay available. Pass `--next-up-hosted` to verify that a retained page keeps its original paging cutoff and a changed Next Up window cannot reuse it.
+
 ### Automatic Jellyfin Home recovery
 
 Pass `--automatic` to the same stock Home runner and choose a new result bundle. The local relay drops the simulator’s transport, then returns HTTP 503 and 403 on the stock Ping route before allowing its genuine response to pass through again. The signed iPhone verifies that only the confirmed transport recovery refreshes the current Jellyfin catalog, that repeat probes leave it alone, and that Home Options → Refresh still works.

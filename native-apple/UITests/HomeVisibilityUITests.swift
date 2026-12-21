@@ -100,6 +100,92 @@ final class HomeVisibilityUITests: XCTestCase {
         XCTAssertTrue(latest.exists)
     }
 
+    // test/ui/screens/home/home_row_failure_test.dart
+    @MainActor
+    func testStockJellyfinHomeRetainsNextUpThroughAnIsolatedTemporaryFailure() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let stock = StockHomeFixture.configured(),
+              let second = environment["MOONFIN_HOME_NEXT_UP_SECOND"],
+              let third = environment["MOONFIN_HOME_NEXT_UP_THIRD"] else {
+            throw XCTSkip("Run the disposable stock Jellyfin Next Up integration.")
+        }
+        continueAfterFailure = false
+        let app = openHome(stock)
+        let resume = app.staticTexts["catalog.shelf.heading.builtin:resume"]
+        let nextUp = app.staticTexts["catalog.shelf.heading.builtin:next"]
+        let latest = app.staticTexts["catalog.shelf.heading.builtin:latest"]
+        let healthyResume = app.buttons["catalog.item." + stock.oldTitle].firstMatch
+        let healthyLatest = app.buttons["catalog.item." + stock.healthyTitle].firstMatch
+
+        func inNextUp(_ id: String) -> Bool {
+            guard nextUp.exists, latest.exists else { return false }
+            let lower = nextUp.frame.maxY
+            let upper = latest.frame.minY
+            return app.buttons.matching(identifier: "catalog.item." + id).allElementsBoundByIndex.contains {
+                $0.frame.midY > lower && $0.frame.midY < upper
+            }
+        }
+
+        func expectHealthyRows() {
+            XCTAssertTrue(resume.exists)
+            XCTAssertTrue(latest.exists)
+            XCTAssertTrue(healthyResume.exists)
+            XCTAssertTrue(healthyLatest.exists)
+            XCTAssertLessThan(resume.frame.minY, latest.frame.minY)
+        }
+
+        func expectNextUp(_ item: String) {
+            XCTAssertTrue(nextUp.exists)
+            XCTAssertTrue(inNextUp(item), app.debugDescription)
+            XCTAssertLessThan(resume.frame.minY, nextUp.frame.minY)
+            XCTAssertLessThan(nextUp.frame.minY, latest.frame.minY)
+        }
+
+        func refresh(_ action: String, waitsFor change: (HomeRecoveryReceipt, HomeRecoveryReceipt) -> Bool) async throws {
+            let before = try await stock.fixture(action)
+            tapHomeRefresh(in: app)
+            let after = try await stock.wait(.seconds(8)) {
+                change(before, $0) && $0.resumeSuccesses > before.resumeSuccesses && $0.latestReads > before.latestReads
+            }
+            XCTAssertTrue(change(before, after), "Refresh must read the exact Next Up route for the ordinary viewer.")
+            XCTAssertGreaterThan(after.resumeSuccesses, before.resumeSuccesses)
+            XCTAssertGreaterThan(after.latestReads, before.latestReads)
+            XCTAssertEqual(after.wrongViewer, 0)
+            try await Task.sleep(for: .milliseconds(850))
+        }
+
+        XCTAssertTrue(nextUp.waitForExistence(timeout: 12), app.debugDescription)
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.76))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.57))
+        start.press(forDuration: 0.08, thenDragTo: end)
+        XCTAssertTrue(latest.waitForExistence(timeout: 8), app.debugDescription)
+        expectHealthyRows()
+        expectNextUp(second)
+        XCTAssertFalse(inNextUp(third))
+        let anchor = nextUp.frame.minY
+
+        try await refresh("next-fail") { $1.nextUpFailures > $0.nextUpFailures }
+        expectHealthyRows()
+        XCTAssertTrue(nextUp.exists, "A temporary Next Up 503 must retain the episodic shelf.")
+        expectNextUp(second)
+        XCTAssertEqual(nextUp.frame.minY, anchor, accuracy: 16)
+
+        try await refresh("next-recover") { $1.nextUpSuccesses > $0.nextUpSuccesses }
+        expectHealthyRows()
+        expectNextUp(third)
+        XCTAssertFalse(inNextUp(second))
+
+        try await refresh("next-deny") { $1.nextUpDenials > $0.nextUpDenials }
+        XCTAssertTrue(nextUp.waitForNonExistence(timeout: 8), "A denied Next Up response clears the shelf.")
+        expectHealthyRows()
+
+        try await refresh("next-restore") { $1.nextUpSuccesses > $0.nextUpSuccesses }
+        expectNextUp(third)
+        try await refresh("next-empty") { $1.nextUpSuccesses > $0.nextUpSuccesses }
+        XCTAssertTrue(nextUp.waitForNonExistence(timeout: 8), "A genuine empty Next Up response clears the shelf.")
+        expectHealthyRows()
+    }
+
     // test/ui/screens/home/home_reachability_reload_test.dart
     @MainActor
     func testStockJellyfinHomeAutomaticallyReloadsOnRealTransportRecovery() async throws {
@@ -286,6 +372,9 @@ final class HomeVisibilityUITests: XCTestCase {
         let pingUnavailable: Int
         let pingDenied: Int
         let fixtureDrops: Int
+        let nextUpSuccesses: Int
+        let nextUpFailures: Int
+        let nextUpDenials: Int
     }
 }
 #endif

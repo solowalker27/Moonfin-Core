@@ -128,15 +128,15 @@ final class CatalogModel {
             }
         }
         async let resume = loadHomeResume(server)
-        async let nextUp = try? server.page(.nextUp(startIndex: nil, cutoff: cutoff))
+        async let nextUp = loadHomeNextUp(server, cutoff: cutoff)
         async let latest = optionalPage(server, .latest(parentID: nil))
         async let latestConfiguration = try? server.latestConfiguration()
         let configuration = await latestConfiguration
         await loadLibraries(force: force, configuration: configuration, whileCurrent: whileCurrent)
-        let (resumeRead, nextUpPage, recentlyAdded) = await (resume, nextUp, latest)
+        let (resumeRead, nextUpRead, recentlyAdded) = await (resume, nextUp, latest)
         guard !Task.isCancelled, whileCurrent(), windowRevision == homeNextUpWindowRevision else { return }
         let continuing = resumeRead.page?.items
-        let next = nextUpPage?.items
+        let next = nextUpRead.page?.items
         let resumeIDs = Set(continuing?.map(\.id) ?? [])
         let nextItems = next?.filter { !resumeIDs.contains($0.id) } ?? []
         let latestItems = recentlyAdded ?? []
@@ -172,8 +172,8 @@ final class CatalogModel {
         featuredTitles = FeaturedMediaBarSelection.titles(in: latestItems + libraryShelves.flatMap(\.items))
         homeResumePage = resumeRead.page
         if resumeRead.fresh { homeResumeRevision += 1 }
-        homeNextUpPage = nextUpPage
-        homeNextUpCutoff = cutoff
+        homeNextUpPage = nextUpRead.page
+        homeNextUpCutoff = nextUpRead.cutoff
         shelves = updated
         homeError = updated.isEmpty && continuing == nil && next == nil && recentlyAdded == nil
             ? (libraryError ?? "Moonfin couldn’t load the server’s home rows.") : nil
@@ -185,16 +185,31 @@ final class CatalogModel {
         do {
             return (try await server.page(.resume(startIndex: nil)), true)
         } catch {
-            guard !Task.isCancelled, server.session.kind == .jellyfin,
+            guard keepsJellyfinHomePage(after: error, from: server),
                   let currentPage = homeResumePage, !currentPage.items.isEmpty else { return (nil, false) }
-            switch error {
-            case MediaServerError.http(let status) where status == 408 || status == 429 || (500..<600).contains(status):
-                return (currentPage, false)
-            case let connection as URLError where HomeAvailabilityRecovery.isConnectionLoss(connection.code):
-                return (currentPage, false)
-            default:
-                return (nil, false)
-            }
+            return (currentPage, false)
+        }
+    }
+
+    private func loadHomeNextUp(_ server: MediaServer, cutoff: Date?) async -> (page: MediaPage?, cutoff: Date?) {
+        do {
+            return (try await server.page(.nextUp(startIndex: nil, cutoff: cutoff)), cutoff)
+        } catch {
+            guard keepsJellyfinHomePage(after: error, from: server),
+                  let currentPage = homeNextUpPage, !currentPage.items.isEmpty else { return (nil, cutoff) }
+            return (currentPage, homeNextUpCutoff)
+        }
+    }
+
+    private func keepsJellyfinHomePage(after error: any Error, from server: MediaServer) -> Bool {
+        guard !Task.isCancelled, server.session.kind == .jellyfin else { return false }
+        switch error {
+        case MediaServerError.http(let status) where status == 408 || status == 429 || (500..<600).contains(status):
+            return true
+        case let connection as URLError:
+            return HomeAvailabilityRecovery.isConnectionLoss(connection.code)
+        default:
+            return false
         }
     }
 

@@ -357,3 +357,59 @@ final class HomeAvailabilityRecoveryTests: XCTestCase {
                                      deviceID: "signed-test"), profileRevision: UUID())
     }
 }
+
+@MainActor
+final class HomeNextUpShelfLiveTests: XCTestCase {
+    // test/ui/screens/home/home_row_failure_test.dart
+    func testStockJellyfinRetainedNextUpKeepsItsCutoffAndDoesNotCrossWindowChanges() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_HOME_RECOVERY_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let username = environment["MOONFIN_HOME_RECOVERY_USER"],
+              let password = environment["MOONFIN_HOME_RECOVERY_PASSWORD"],
+              let key = environment["MOONFIN_HOME_RECOVERY_KEY"],
+              let bookmark = environment["MOONFIN_HOME_RECOVERY_OLD_ITEM"],
+              let second = environment["MOONFIN_HOME_NEXT_UP_SECOND"],
+              let third = environment["MOONFIN_HOME_NEXT_UP_THIRD"] else {
+            throw XCTSkip("Run the stock Jellyfin episodic Next Up integration.")
+        }
+
+        func fixture(_ action: String) async throws -> [String: Int] {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode([String: Int].self, from: data)
+        }
+
+        let session = try await MediaServer.signIn(baseURL: url, kind: .jellyfin, username: username,
+                                                    password: password, deviceID: UUID().uuidString)
+        let catalog = CatalogModel(session: session)
+        await catalog.updateHomeNextUpWindow(.days365)
+        if catalog.homeNextUpPage == nil { await catalog.loadHome() }
+        let originalCutoff = try XCTUnwrap(catalog.homeNextUpCutoff)
+        XCTAssertEqual(catalog.homeNextUpPage?.items.map(\.id), [second])
+        XCTAssertEqual(catalog.homeResumePage?.items.map(\.id), [bookmark])
+
+        let before = try await fixture("next-fail")
+        await catalog.loadHome(force: true)
+        let failed = try await fixture("state")
+        XCTAssertEqual(failed["nextUpFailures"], (before["nextUpFailures"] ?? 0) + 1)
+        XCTAssertEqual(catalog.homeNextUpPage?.items.map(\.id), [second])
+        XCTAssertEqual(catalog.homeNextUpCutoff, originalCutoff, "Paging a retained row must use its own original cutoff.")
+        XCTAssertEqual(catalog.homeResumePage?.items.map(\.id), [bookmark])
+
+        await catalog.updateHomeNextUpWindow(.days30)
+        XCTAssertNil(catalog.homeNextUpPage, "A window change cannot reuse Next Up contents loaded under the older cutoff.")
+        XCTAssertFalse(catalog.shelves.contains { $0.id == HomeLayout.nextUp })
+        XCTAssertEqual(catalog.homeResumePage?.items.map(\.id), [bookmark])
+
+        _ = try await fixture("next-recover")
+        await catalog.loadHome(force: true)
+        XCTAssertEqual(catalog.homeNextUpPage?.items.map(\.id), [third])
+        XCTAssertGreaterThan(try XCTUnwrap(catalog.homeNextUpCutoff), originalCutoff)
+        let finished = try await fixture("state")
+        XCTAssertEqual(finished["wrongViewer"], 0)
+    }
+}

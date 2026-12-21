@@ -27,11 +27,16 @@ HOSTED_TEST = ("MoonfinNativeTests/HomeResumeShelfLiveTests/"
                "testStockJellyfinDistinguishesATransientShelfFailureFromAnEmptyOrDeniedRead")
 AUTOMATIC_TEST = ("MoonfinNativeUITests/HomeVisibilityUITests/"
                   "testStockJellyfinHomeAutomaticallyReloadsOnRealTransportRecovery")
+NEXT_UP_TEST = ("MoonfinNativeUITests/HomeVisibilityUITests/"
+                "testStockJellyfinHomeRetainsNextUpThroughAnIsolatedTemporaryFailure")
+NEXT_UP_HOSTED_TEST = ("MoonfinNativeTests/HomeNextUpShelfLiveTests/"
+                       "testStockJellyfinRetainedNextUpKeepsItsCutoffAndDoesNotCrossWindowChanges")
 USERNAME = "home-viewer"
+SERIES = "Home Next Up Series"
 TITLES = ("Home Original Bookmark", "Home Replacement Bookmark", "Home Unaffected Movie")
 
 
-def arrange_movies(root, administrator, viewer, viewer_id):
+def arrange_movies(root, administrator, viewer, viewer_id, *, separate_library=False):
     template = root / "template.mp4"
     subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
@@ -39,6 +44,9 @@ def arrange_movies(root, administrator, viewer, viewer_id):
         "-pix_fmt", "yuv420p", str(template),
     ], check=True)
     media = root / "media"
+    if separate_library:
+        media /= "movies"
+        media.mkdir()
     for title in TITLES:
         directory = media / (title + " (2025)")
         directory.mkdir()
@@ -49,7 +57,7 @@ def arrange_movies(root, administrator, viewer, viewer_id):
     options = administrator.request("/System/Configuration")
     options["MinResumeDurationSeconds"] = 0
     administrator.request("/System/Configuration", "POST", options)
-    administrator.add_library("Home Recovery Movies", "movies", "/media")
+    administrator.add_library("Home Recovery Movies", "movies", "/media/movies" if separate_library else "/media")
     administrator.request("/Library/Refresh", "POST")
     query = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie", "Fields": "MediaSources"})
     for _ in range(45):
@@ -61,12 +69,43 @@ def arrange_movies(root, administrator, viewer, viewer_id):
     raise RuntimeError("Stock Jellyfin did not index the ordinary viewer’s exact fixture titles.")
 
 
+def arrange_episodes(root, administrator, viewer, viewer_id):
+    series = root / "media" / "series" / (SERIES + " (2025)")
+    season = series / "Season 01"
+    season.mkdir(parents=True)
+    (series / "tvshow.nfo").write_text(f"<tvshow><title>{SERIES}</title><year>2025</year></tvshow>\n")
+    for number in (1, 2, 3):
+        stem = season / f"{SERIES} S01E{number:02d}"
+        shutil.copyfile(root / "template.mp4", stem.with_suffix(".mp4"))
+        stem.with_suffix(".nfo").write_text(
+            f"<episodedetails><title>Journey {number}</title><season>1</season>"
+            f"<episode>{number}</episode><aired>2025-01-0{number}</aired></episodedetails>\n"
+        )
+
+    administrator.add_library("Home Next Up Television", "tvshows", "/media/series")
+    administrator.request("/Library/Refresh", "POST")
+    show_query = urlencode({"Recursive": "true", "IncludeItemTypes": "Series"})
+    for _ in range(45):
+        shows = viewer.request(f"/Users/{viewer_id}/Items?{show_query}")["Items"]
+        show = next((item for item in shows if item["Name"] == SERIES), None)
+        if show is not None:
+            episodes = viewer.request(f"/Shows/{show['Id']}/Episodes?UserId={viewer_id}")["Items"]
+            by_number = {item.get("IndexNumber"): item for item in episodes
+                         if item["Type"] == "Episode" and item.get("ParentIndexNumber") == 1}
+            if set(by_number) == {1, 2, 3}:
+                return [by_number[number] for number in (1, 2, 3)]
+        time.sleep(1)
+    raise RuntimeError("Stock Jellyfin did not index all three exact Next Up episodes.")
+
+
 class Fixture:
-    def __init__(self, upstream, viewer, viewer_id, movies):
+    def __init__(self, upstream, viewer, viewer_id, movies, episodes=None):
         self.upstream = upstream
         self.viewer = viewer
         self.viewer_id = viewer_id
         self.old, self.new, self.healthy = movies
+        self.episodes = episodes
+        self.next_up_status = None
         self.key = secrets.token_urlsafe(24)
         self.lock = Lock()
         self.app_tokens = set()
@@ -76,9 +115,24 @@ class Fixture:
         self.resume_gate = Event()
         self.resume_gate.set()
         self.counts = dict(resumeFailures=0, resumeSuccesses=0, latestReads=0, wrongViewer=0,
-                           pingSuccesses=0, pingDrops=0, pingUnavailable=0, pingDenied=0, fixtureDrops=0, heldResumeReads=0)
+                           pingSuccesses=0, pingDrops=0, pingUnavailable=0, pingDenied=0, fixtureDrops=0, heldResumeReads=0,
+                           nextUpSuccesses=0, nextUpFailures=0, nextUpDenials=0)
         viewer.seed_resume_bookmark(self.old, viewer_id)
         self.require_resume([self.old["Id"]])
+        if self.episodes:
+            self.viewer.request("/UserPlayedItems/" + self.episodes[0]["Id"], "POST")
+            self.require_next_up([self.episodes[1]["Id"]])
+
+    def require_next_up(self, expected):
+        query = urlencode({"UserId": self.viewer_id, "Limit": "18"})
+        rows = self.viewer.request(f"/Shows/NextUp?{query}")["Items"]
+        if [row["Id"] for row in rows] != expected:
+            raise RuntimeError("Stock Jellyfin did not return the exact expected Next Up episodes.")
+
+    def requires_latest(self):
+        latest = self.viewer.request(f"/Users/{self.viewer_id}/Items/Latest?Limit=18")
+        if not latest:
+            raise RuntimeError("The unrelated stock Recently Added service must remain populated.")
 
     def require_resume(self, expected):
         scope = urlencode({"MediaTypes": "Video"})
@@ -111,6 +165,20 @@ class Fixture:
                 self.resume_gate.clear()
             elif action == "release-resume":
                 self.resume_gate.set()
+            elif action == "next-fail":
+                self.next_up_status = 503
+            elif action == "next-deny":
+                self.next_up_status = 403
+            elif action == "next-restore":
+                self.next_up_status = None
+            elif action == "next-recover":
+                self.viewer.request("/UserPlayedItems/" + self.episodes[1]["Id"], "POST")
+                self.require_next_up([self.episodes[2]["Id"]])
+                self.next_up_status = None
+            elif action == "next-empty":
+                self.viewer.request("/UserPlayedItems/" + self.episodes[2]["Id"], "POST")
+                self.require_next_up([])
+                self.requires_latest()
             elif action == "empty":
                 self.viewer.request("/UserPlayedItems/" + self.new["Id"], "POST")
                 self.require_resume([])
@@ -151,6 +219,8 @@ class Relay(BaseHTTPRequestHandler):
             actions = {"state", "fail", "recover", "deny", "restore", "empty",
                        "transport-down", "transport-check", "probe-503", "probe-403", "probe-healthy",
                        "hold-resume", "release-resume"}
+            if self.fixture.episodes:
+                actions.update({"next-fail", "next-deny", "next-restore", "next-recover", "next-empty"})
             if (self.headers.get("X-Moonfin-Fixture-Key") != self.fixture.key or self.command != method
                     or action not in actions):
                 return self.reply(404)
@@ -166,14 +236,17 @@ class Relay(BaseHTTPRequestHandler):
         query = {key.lower(): value for key, value in parse_qs(route.query).items()}
         resume = route.path == "/UserItems/Resume" and query.get("mediatypes") == ["Video"]
         latest = route.path.endswith("/Items/Latest")
+        next_up = self.fixture.episodes is not None and route.path == "/Shows/NextUp"
         ping = route.path == "/System/Ping"
         token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
         wait_for_resume_release = False
-        if resume or latest or ping:
+        if resume or latest or ping or next_up:
             with self.fixture.lock:
                 requested_user = query.get("userid", [self.fixture.viewer_id])
                 correct_user = token is not None and token[1] in self.fixture.app_tokens \
                     and requested_user == [self.fixture.viewer_id]
+                if next_up:
+                    correct_user = correct_user and query.get("userid") == [self.fixture.viewer_id]
                 if latest:
                     parts = route.path.split("/")
                     correct_user = correct_user and parts[1:3] == ["Users", self.fixture.viewer_id]
@@ -188,6 +261,10 @@ class Relay(BaseHTTPRequestHandler):
                     counter = "pingUnavailable" if self.fixture.ping_status == 503 else "pingDenied"
                     self.fixture.counts[counter] += 1
                     return self.reply(self.fixture.ping_status)
+                if next_up and self.fixture.next_up_status is not None:
+                    counter = "nextUpFailures" if self.fixture.next_up_status == 503 else "nextUpDenials"
+                    self.fixture.counts[counter] += 1
+                    return self.reply(self.fixture.next_up_status)
                 if resume and self.fixture.mode != "live":
                     self.fixture.counts["resumeFailures"] += 1
                     return self.reply(503 if self.fixture.mode == "offline" else 403)
@@ -217,6 +294,8 @@ class Relay(BaseHTTPRequestHandler):
                         self.fixture.counts["resumeSuccesses"] += 1
                     if latest:
                         self.fixture.counts["latestReads"] += 1
+                    if next_up:
+                        self.fixture.counts["nextUpSuccesses"] += 1
             return self.reply(response.status, body, response.getheader("Content-Type", "application/octet-stream"))
         finally:
             connection.close()
@@ -232,11 +311,18 @@ def main():
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--hosted", action="store_true", help="Run the signed model case without UI gestures.")
-    selection.add_argument("--automatic", action="store_true", help="Run real transport loss and automatic Home recovery.")
+    selection.add_argument("--hosted", dest="case", action="store_const", const=HOSTED_TEST,
+                           help="Run the signed model case without UI gestures.")
+    selection.add_argument("--automatic", dest="case", action="store_const", const=AUTOMATIC_TEST,
+                           help="Run real transport loss and automatic Home recovery.")
+    selection.add_argument("--next-up", dest="case", action="store_const", const=NEXT_UP_TEST,
+                           help="Run the stock episodic Next Up Home regression.")
+    selection.add_argument("--next-up-hosted", dest="case", action="store_const", const=NEXT_UP_HOSTED_TEST,
+                           help="Verify retained Next Up cutoffs on the signed stock model.")
+    parser.set_defaults(case=TEST)
     options = parser.parse_args()
     result = options.result_bundle.resolve()
-    test_case = HOSTED_TEST if options.hosted else AUTOMATIC_TEST if options.automatic else TEST
+    next_up = options.case in {NEXT_UP_TEST, NEXT_UP_HOSTED_TEST}
     if result.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
 
@@ -264,8 +350,16 @@ def main():
                 raise RuntimeError("The test must use an ordinary Jellyfin viewer.")
             viewer.authorization += ', Token="' + sign_in["AccessToken"] + '"'
             viewer_id = sign_in["User"]["Id"]
-            movies = arrange_movies(root, administrator, viewer, viewer_id)
-            fixture = Fixture(urlsplit(address), viewer, viewer_id, movies)
+            if next_up:
+                # Completion should empty Next Up while leaving the unrelated Latest data intact.
+                profile = viewer.request(f"/Users/{viewer_id}")["Configuration"]
+                profile["HidePlayedInLatest"] = False
+                viewer.request("/Users/Configuration", "POST", profile)
+                if viewer.request(f"/Users/{viewer_id}")["Configuration"]["HidePlayedInLatest"]:
+                    raise RuntimeError("The disposable profile must keep completed media in Recently Added.")
+            movies = arrange_movies(root, administrator, viewer, viewer_id, separate_library=next_up)
+            episodes = arrange_episodes(root, administrator, viewer, viewer_id) if next_up else None
+            fixture = Fixture(urlsplit(address), viewer, viewer_id, movies, episodes)
 
             with ThreadingHTTPServer(("127.0.0.1", 0), Relay) as relay:
                 relay.fixture = fixture
@@ -281,12 +375,18 @@ def main():
                     "TEST_RUNNER_MOONFIN_HOME_RECOVERY_NEW_ITEM": fixture.new["Id"],
                     "TEST_RUNNER_MOONFIN_HOME_RECOVERY_HEALTHY_ITEM": fixture.healthy["Id"],
                 })
+                if episodes:
+                    print("Stock /Shows/NextUp returned exact season-one episode two for the signed-in viewer.", flush=True)
+                    environment.update({
+                        "TEST_RUNNER_MOONFIN_HOME_NEXT_UP_SECOND": episodes[1]["Id"],
+                        "TEST_RUNNER_MOONFIN_HOME_NEXT_UP_THIRD": episodes[2]["Id"],
+                    })
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
                         "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                        "-only-testing:" + test_case, "-resultBundlePath", str(result),
+                        "-only-testing:" + options.case, "-resultBundlePath", str(result),
                     ], env=environment, check=True)
                     summary = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result),
