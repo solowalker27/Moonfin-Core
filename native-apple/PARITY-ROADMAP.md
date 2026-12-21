@@ -12,8 +12,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV recent Search terms | Translating the native keyboard history flow | Verify empty-query suggestions, deliberate recall, clearing and viewer isolation. |
-| Jellyfin iPhone Home recovery | Auditing Flutter Home reachability and failed-shelf behavior | Verify that a failed shelf can recover without losing existing rows, order or viewer scope. |
+| Jellyfin Apple TV typed Search suggestions | Auditing the Flutter provider-backed completions | Verify the authorized active-viewer query, deliberate completion and rejection of stale replies. |
+| Jellyfin iPhone Home reachability recovery | Auditing the existing availability events | Verify automatic recovery of stale current-profile shelves, coalescing and stale viewer rejection. |
 | Jellyfin Apple TV standalone Guide return | Auditing the Flutter return after a retune | Verify exact newly tuned channel focus on Back and no unintended retune. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -79,6 +79,10 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV delayed People, `bfb64d7e0`. Signed directional navigation reached the lone Person, preserved existing focus when results arrived and restored exact Person focus after Back. Ordinary Search passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV in-player Guide positioning, `12bdf93af`. Signed selection and reopen at channel 61 of 105 preserved native preview focus and the same tuner. Miniature, Favorites and deliberate retune passed. Dedicated resources were retired.
+
+- Jellyfin iPhone Home recovery, `7593eff8d`. Signed stock UI and model checks verified shelf retention on transient failure, a successful update, and empty and denied results. Nineteen signed Home regressions and the Apple TV build passed. Dedicated resources were retired.
+
+- Jellyfin Apple TV recent Search, `f874040a6`. Signed native keyboard recall, prefix behavior, Clear and viewer isolation passed along with late People and Featured playback. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
