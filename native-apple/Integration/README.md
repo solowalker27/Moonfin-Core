@@ -1013,6 +1013,16 @@ Pass `--automatic` to the same stock Home runner and choose a new result bundle.
 
 Only the selected, foreground Home on iPhone checks reachability. Healthy checks are spaced 30 seconds apart. A transport error is confirmed with a second probe before starting the 5-, 10-, 20-, and 30-second retry sequence. A reply that shows the service is unavailable or access is denied does not release a pending recovery.
 
+## iPhone Jellyfin library browse search
+
+Use Docker, FFmpeg and a booted dedicated iPhone simulator with no saved Moonfin account.
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-library-browse-search.py SIMULATOR_ID --result-bundle /private/tmp/MoonfinLibraryBrowseSearch.xcresult
+```
+
+The signed test uses an ordinary Jellyfin viewer and two stock libraries. It checks case- and accent-insensitive title matching, a title found only by its server sort name on a later page, and the same query after returning from Details. A held second page exercises editing during pagination. The relay verifies the selected viewer, library, page size, and ordering on every browse request.
+
 ## iPhone video double-tap
 
 Run against a booted, dedicated iPhone simulator with no saved Moonfin account. Docker and FFmpeg must be available.

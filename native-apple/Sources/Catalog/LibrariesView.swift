@@ -265,6 +265,7 @@ struct LibraryItemsView: View {
     var genreScope: GenreScope? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     #if os(iOS)
+    @Environment(Accounts.self) private var accounts: Accounts?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
@@ -285,6 +286,9 @@ struct LibraryItemsView: View {
     @State private var showsAlphabetPicker = false
     @State private var jumpRequestID: UUID?
     @State private var scrollTarget: ScrollTarget?
+    @State private var searchText = ""
+    @State private var loadingSearchPage = false
+    @State private var refreshingFirstPage = false
 
     struct Query: Equatable {
         let sort: LibrarySort
@@ -348,7 +352,26 @@ struct LibraryItemsView: View {
                      genre: genre, genreScope: genreScope, studioName: studio?.name, restricted: kidsModePolicy.enabled)
     }
     private var alphabetApplies: Bool { LibraryAlphabet.applies(sort: effectiveSort, genreScope: genreScope) }
-    private var showsAlphabet: Bool { alphabetApplies && options.showsAlphabet }
+    private var showsAlphabet: Bool { alphabetApplies && options.showsAlphabet && activeSearch == nil }
+
+    private var searchScope: LibraryBrowseTextQuery.Scope? {
+        #if os(iOS)
+        guard let accounts, let session = catalog.server?.session, session.kind == .jellyfin,
+              accounts.active == session, library?.type == "CollectionFolder", genre == nil,
+              studio == nil, !kidsModePolicy.enabled else { return nil }
+        return .init(query: query, profileRevision: accounts.activeProfileRevision)
+        #else
+        return nil
+        #endif
+    }
+
+    private var activeSearch: LibraryBrowseTextQuery? {
+        searchScope.flatMap { LibraryBrowseTextQuery(text: searchText, scope: $0) }
+    }
+
+    private var pendingSearch: LibraryBrowseTextQuery? {
+        !refreshingFirstPage && loadedQuery == query && canLoadMore && error == nil ? activeSearch : nil
+    }
 
     private var facetSources: [LibraryBrowseFacets.Source] {
         guard !kidsModePolicy.enabled, let session = catalog.server?.session else { return [] }
@@ -358,13 +381,33 @@ struct LibraryItemsView: View {
     }
 
     private var visibleItems: [MediaItem] {
-        loadedQuery == query ? kidsModePolicy.visibleItems(items) : []
+        guard loadedQuery == query else { return [] }
+        let permitted = kidsModePolicy.visibleItems(items)
+        return activeSearch.map { permitted.filter($0.matches) } ?? permitted
     }
     private var canJump: Bool {
         showsAlphabet && loadedQuery == query && (!visibleItems.isEmpty || canLoadMore)
     }
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        #if os(iOS)
+        if searchScope != nil {
+            browseContent
+                .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always))
+                .task(id: pendingSearch) { await fillSearch(pendingSearch) }
+                .onChange(of: activeSearch?.scope) { _, _ in
+                    if loadingSearchPage { cancelBrowseWork() }
+                }
+                .onChange(of: accounts?.activeProfileRevision) { _, _ in searchText = "" }
+        } else {
+            browseContent
+        }
+        #else
+        browseContent
+        #endif
+    }
+
+    private var browseContent: some View {
         ScrollViewReader { proxy in
             catalogScroll
                 .task(id: scrollTarget) {
@@ -478,7 +521,8 @@ struct LibraryItemsView: View {
     }
 
     private var catalogScroll: some View {
-        ScrollView {
+        let visible = visibleItems
+        return ScrollView {
             if let error, items.isEmpty {
                 ContentUnavailableView {
                     Label("Library Unavailable", systemImage: "wifi.exclamationmark")
@@ -487,17 +531,26 @@ struct LibraryItemsView: View {
                 } actions: {
                     Button("Try Again") { loadFirstPage() }
                 }
-            } else if visibleItems.isEmpty {
+            } else if activeSearch != nil {
+                results(visible)
+                if let error {
+                    Text(error).font(.footnote).foregroundStyle(.secondary)
+                } else if loading || pendingSearch != nil {
+                    ProgressView().padding(.vertical)
+                } else if visible.isEmpty {
+                    ContentUnavailableView.search(text: searchText)
+                }
+            } else if visible.isEmpty {
                 if loading {
                     ProgressView("Loading \(title)").padding(.top, 60)
                 } else {
                     ContentUnavailableView("No Titles", systemImage: "rectangle.stack", description: Text("Try another filter or add media to this library."))
                 }
             } else {
-                results(visibleItems)
+                results(visible)
                 if let error { Text(error).font(.footnote).foregroundStyle(.secondary) }
             }
-            if canLoadMore, loadedQuery == query {
+            if canLoadMore, loadedQuery == query, pendingSearch == nil {
                 Button("Load More") { loadMore() }
                     .buttonStyle(.bordered)
                     .disabled(loading || jumpRequestID != nil)
@@ -600,19 +653,40 @@ struct LibraryItemsView: View {
         jumpRequestID = nil
         scrollTarget = nil
         loading = false
+        loadingSearchPage = false
+        refreshingFirstPage = false
     }
 
     private func loadFirstPage() {
         cancelBrowseWork()
         let current = query
-        queryTask = Task { _ = await loadPage(offset: 0, query: current) }
+        refreshingFirstPage = true
+        queryTask = Task {
+            defer { if !Task.isCancelled { refreshingFirstPage = false } }
+            _ = await loadPage(offset: 0, query: current)
+        }
     }
 
-    private func loadMore() {
-        guard loadedQuery == query, !loading, jumpRequestID == nil else { return }
+    private func loadMore(search: LibraryBrowseTextQuery? = nil) {
+        guard loadedQuery == query, !loading, !loadingSearchPage, jumpRequestID == nil else { return }
         let current = query
         let offset = nextOffset
-        queryTask = Task { _ = await loadPage(offset: offset, query: current) }
+        loadingSearchPage = search != nil
+        queryTask = Task {
+            defer { if !Task.isCancelled { loadingSearchPage = false } }
+            _ = await loadPage(offset: offset, query: current, search: search)
+        }
+    }
+
+    private func fillSearch(_ search: LibraryBrowseTextQuery?) async {
+        guard let search else { return }
+        do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+        while !Task.isCancelled, pendingSearch == search {
+            let offset = nextOffset
+            loadMore(search: search)
+            await queryTask?.value
+            if nextOffset <= offset { return }
+        }
     }
 
     private func jump(_ letter: String) {
@@ -636,9 +710,9 @@ struct LibraryItemsView: View {
     }
 
     @discardableResult
-    private func loadPage(offset: Int, query: Query) async -> Bool {
+    private func loadPage(offset: Int, query: Query, search: LibraryBrowseTextQuery? = nil) async -> Bool {
         guard !Task.isCancelled, query == self.query, library.map(kidsModePolicy.allows) ?? true,
-              studio == nil || !kidsModePolicy.enabled else { return false }
+              studio == nil || !kidsModePolicy.enabled, search?.canApplyPage(to: activeSearch) ?? true else { return false }
         loading = true
         error = nil
         defer { if !Task.isCancelled { loading = false } }
@@ -647,7 +721,7 @@ struct LibraryItemsView: View {
                                                   filter: .all, genre: query.genre, genreScope: query.genreScope,
                                                   browseFilters: query.filters, studioName: query.studioName)
             try Task.checkCancellation()
-            guard query == self.query else { return false }
+            guard query == self.query, search?.canApplyPage(to: activeSearch) ?? true else { return false }
             let existing = offset == 0 ? [] : items
             var seen = Set(existing.map(\.id))
             items = existing + result.items.filter { seen.insert($0.id).inserted }
@@ -657,9 +731,38 @@ struct LibraryItemsView: View {
             return true
         } catch where Task.isCancelled {
         } catch {
-            if query == self.query { self.error = error.localizedDescription }
+            if query == self.query, search?.canApplyPage(to: activeSearch) ?? true { self.error = error.localizedDescription }
         }
         return false
+    }
+}
+
+struct LibraryBrowseTextQuery: Equatable {
+    struct Scope: Equatable {
+        let query: LibraryItemsView.Query
+        let profileRevision: UUID
+    }
+
+    let scope: Scope
+    private let term: String
+
+    init?(text: String, scope: Scope) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        self.scope = scope
+        term = Self.fold(trimmed)
+    }
+
+    func canApplyPage(to current: Self?) -> Bool {
+        scope == current?.scope
+    }
+
+    func matches(_ item: MediaItem) -> Bool {
+        Self.fold(item.name).contains(term) || (item.sortName.map { Self.fold($0).contains(term) } ?? false)
+    }
+
+    private static func fold(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
     }
 }
 

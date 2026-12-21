@@ -113,6 +113,65 @@ final class LibraryAlphabetTests: XCTestCase {
         }
     }
 
+    func testLibraryTextSearchFoldsDisplayAndSortNamesInBrowseOrder() throws {
+        let source = session("owner")
+        let scope = LibraryBrowseTextQuery.Scope(query: query(session: source), profileRevision: UUID())
+        let titles = try items("""
+        [
+          {"Id":"1","Name":"Cançó of the Archive","Type":"Movie"},
+          {"Id":"2","Name":"Late Archive Feature","SortName":"Cañço Alias","Type":"Movie"},
+          {"Id":"3","Name":"Arcadia","SortName":"Archive 3","Type":"Movie"}
+        ]
+        """)
+        let search = try XCTUnwrap(LibraryBrowseTextQuery(text: "  CANCO  ", scope: scope))
+        XCTAssertEqual(titles.filter(search.matches).map(\.id), ["1", "2"])
+        XCTAssertNil(LibraryBrowseTextQuery(text: " \n ", scope: scope))
+    }
+
+    func testDelayedBrowseSearchPageCanServeEditedTextOnlyWithinTheExactScope() throws {
+        let source = session("owner")
+        let revision = UUID()
+        let original = LibraryBrowseTextQuery.Scope(query: query(session: source), profileRevision: revision)
+        let previous = try XCTUnwrap(LibraryBrowseTextQuery(text: "first", scope: original))
+        let latest = try XCTUnwrap(LibraryBrowseTextQuery(text: "later", scope: original))
+        XCTAssertTrue(previous.canApplyPage(to: latest))
+        let arrived = try items(#"[{"Id":"1","Name":"Later Result","Type":"Movie"}]"#)
+        XCTAssertTrue(latest.matches(try XCTUnwrap(arrived.first)))
+        XCTAssertFalse(previous.matches(try XCTUnwrap(arrived.first)))
+        XCTAssertFalse(previous.canApplyPage(to: nil))
+
+        let changedQueries = [
+            query(session: source, libraryID: "elsewhere"),
+            query(session: session("new-token")),
+            query(sort: .newest, session: source),
+            query(filters: .init(legacy: .favorite), session: source)
+        ]
+        let changedScopes = changedQueries.map {
+            LibraryBrowseTextQuery.Scope(query: $0, profileRevision: revision)
+        } + [.init(query: query(session: source), profileRevision: UUID())]
+        for scope in changedScopes {
+            XCTAssertFalse(previous.canApplyPage(to: LibraryBrowseTextQuery(text: "later", scope: scope)))
+        }
+    }
+
+    func testJellyfinSelectedLibraryRequestsSortNameForSearchUnderOtherSorts() throws {
+        let server = MediaServer(session: session("profile-token"))
+        let filters = LibraryBrowseFilters(legacy: .favorite)
+        let request = try server.request(for: .items(parentID: "movies", startIndex: 60, sort: .newest,
+                                                     filter: .all, browseFilters: filters))
+        let components = try XCTUnwrap(URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false))
+        let parameters = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(parameters["ParentId"], "movies")
+        XCTAssertEqual(parameters["SortBy"], "DateCreated")
+        XCTAssertEqual(parameters["SortOrder"], "Descending")
+        XCTAssertEqual(parameters["StartIndex"], "60")
+        XCTAssertEqual(parameters["Limit"], "60")
+        XCTAssertTrue(parameters["Fields"]?.split(separator: ",").contains("SortName") ?? false)
+        XCTAssertEqual(parameters["IsFavorite"], "true")
+        XCTAssertNil(parameters["SearchTerm"])
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("profile-token") ?? false)
+    }
+
     private func query(sort: LibrarySort = .title, filters: LibraryBrowseFilters = .init(legacy: .all),
                        session: ServerSession, libraryID: String = "movies") -> LibraryItemsView.Query {
         .init(sort: sort, filters: filters, session: session, libraryID: libraryID)

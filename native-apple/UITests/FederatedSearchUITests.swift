@@ -2,6 +2,127 @@ import XCTest
 
 #if os(iOS)
 final class FederatedSearchUITests: XCTestCase {
+    // test/data/viewmodels/library_browse_search_test.dart
+    @MainActor
+    func testStockJellyfinBrowseSearchKeepsTheExactLibraryPagesAndQueryOnBack() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let origin = environment["MOONFIN_BROWSE_SEARCH_URL"],
+              let url = URL(string: origin), url.host() == "127.0.0.1",
+              let key = environment["MOONFIN_BROWSE_SEARCH_KEY"],
+              let username = environment["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = environment["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let library = environment["MOONFIN_BROWSE_SEARCH_OWNED"],
+              let first = environment["MOONFIN_BROWSE_SEARCH_FIRST"],
+              let early = environment["MOONFIN_BROWSE_SEARCH_EARLY"],
+              let late = environment["MOONFIN_BROWSE_SEARCH_LATE"],
+              let decoy = environment["MOONFIN_BROWSE_SEARCH_DECOY"] else {
+            throw XCTSkip("Run the owned stock Jellyfin library browse search fixture.")
+        }
+        continueAfterFailure = false
+
+        func receipt(_ action: String = "state") async throws -> BrowseSearchReceipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(BrowseSearchReceipt.self, from: data)
+        }
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-startupAccountBehavior", "chooseEveryTime", "-mergeOpenServerLibraries", "NO"]
+        app.launch()
+        for (field, value) in [(app.textFields["login.address"], origin), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            for _ in 0..<8 where !field.isHittable { app.swipeUp() }
+            XCTAssertTrue(field.waitForExistence(timeout: 10))
+            field.tap()
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        for _ in 0..<8 where !signIn.isHittable { app.swipeUp() }
+        tap(signIn)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
+        let skipPasswordSave = app.buttons["Not Now"]
+        if skipPasswordSave.waitForExistence(timeout: 2) { skipPasswordSave.tap() }
+
+        let libraries = app.tabBars.buttons["Libraries"].firstMatch
+        XCTAssertTrue(libraries.waitForExistence(timeout: 8))
+        libraries.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.navigationBars["Libraries"].waitForExistence(timeout: 8), app.debugDescription)
+        let ownedLibrary = app.buttons["catalog.library." + library].firstMatch
+        tap(ownedLibrary)
+        XCTAssertTrue(app.navigationBars["Owned Archive"].waitForExistence(timeout: 8))
+        let firstCard = app.buttons["catalog.item." + first].firstMatch
+        let earlyCard = app.buttons["catalog.item." + early].firstMatch
+        let lateCard = app.buttons["catalog.item." + late].firstMatch
+        let decoyCard = app.buttons["catalog.item." + decoy].firstMatch
+        XCTAssertTrue(firstCard.waitForExistence(timeout: 10))
+        let initial = try await receipt()
+        XCTAssertEqual(initial.pages.map(\.offset), [0])
+        XCTAssertEqual(initial.wrongViewer, 0)
+
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 7), "Search belongs inside the current library browse screen.")
+        tap(search)
+        search.typeText("CANCO")
+        XCTAssertTrue(earlyCard.waitForExistence(timeout: 8), "The first page matches display titles without case or accent sensitivity.")
+        XCTAssertFalse(firstCard.exists)
+        let deadline = ContinuousClock.now + .seconds(9)
+        var reading = try await receipt()
+        while reading.heldPages == 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(200))
+            reading = try await receipt()
+        }
+        XCTAssertGreaterThan(reading.heldPages, 0, "The active search must page past the original 60 records.")
+
+        search.tap()
+        search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "CANCO".count) + "alias")
+        _ = try await receipt("release")
+        XCTAssertTrue(lateCard.waitForExistence(timeout: 10), "The later page matches the folded stock SortName.")
+        XCTAssertFalse(earlyCard.exists, "A late page cannot restore the previous query’s results.")
+        XCTAssertFalse(firstCard.exists)
+        XCTAssertFalse(decoyCard.exists)
+
+        tap(lateCard)
+        let details = app.navigationBars["Details"]
+        XCTAssertTrue(details.waitForExistence(timeout: 9), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Late Archive Feature"].exists)
+        tap(details.buttons["BackButton"].firstMatch)
+        XCTAssertTrue(app.navigationBars["Owned Archive"].waitForExistence(timeout: 8))
+        XCTAssertTrue(lateCard.waitForExistence(timeout: 8), "One Back restores the same scoped result list.")
+        XCTAssertEqual(search.value as? String, "alias")
+        XCTAssertFalse(earlyCard.exists)
+        XCTAssertFalse(decoyCard.exists)
+
+        tap(search)
+        search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "alias".count))
+        XCTAssertTrue(firstCard.waitForExistence(timeout: 8), "Clearing the query restores the already loaded browse list.")
+        let final = try await receipt()
+        XCTAssertEqual(Set(final.pages.map(\.offset)), Set([0, 60]))
+        XCTAssertEqual(final.pages.filter { $0.offset == 0 }.count, 1, "Clearing and Back must reuse the original browse page.")
+        XCTAssertTrue(final.pages.allSatisfy { $0.limit == 60 && $0.sort == "SortName" && $0.direction == "Ascending" })
+        XCTAssertEqual(final.serverSearches, 0)
+        XCTAssertEqual(final.outsidePages, 0)
+        XCTAssertEqual(final.wrongViewer, 0)
+    }
+
+    private struct BrowseSearchReceipt: Decodable {
+        struct Page: Decodable {
+            let offset: Int
+            let limit: Int
+            let sort: String
+            let direction: String
+        }
+
+        let pages: [Page]
+        let heldPages: Int
+        let outsidePages: Int
+        let serverSearches: Int
+        let wrongViewer: Int
+    }
+
     @MainActor
     func testGamesCategoryUsesTheActiveAccountDuringFederatedSearch() throws {
         let app = try launchWithTwoOpenServers()

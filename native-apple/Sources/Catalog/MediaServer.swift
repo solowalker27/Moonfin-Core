@@ -312,9 +312,13 @@ struct MediaServer: Sendable {
         case .latestLibraries:
             return try get(user + ["Views"], ("IncludeHidden", isEmby ? nil : "true"))
         case .items(let parentID, let offset, let sort, let filter, let browseFilters):
+            var fields = sort.browseCardFields
+            if session.kind == .jellyfin, parentID != nil, !fields.split(separator: ",").contains("SortName") {
+                fields += ",SortName"
+            }
             return try get(items, ("ParentId", parentID), ("Recursive", parentID == nil ? "true" : nil),
                 ("StartIndex", String(offset)), ("Limit", String(Self.pageSize)), ("SortBy", sort.mediaSortKey),
-                ("SortOrder", sort.mediaSortOrder), ("Fields", sort.browseCardFields),
+                ("SortOrder", sort.mediaSortOrder), ("Fields", fields),
                 ("EnableTotalRecordCount", "true"), extra: filter.queryItems(for: session.kind, browseFilters: browseFilters))
         case .search(let raw):
             guard let term = CatalogSearchTerm(raw) else { throw MediaServerError.invalidURL }

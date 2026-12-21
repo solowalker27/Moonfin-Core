@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""Run the signed scoped iPhone library search against a disposable stock Jellyfin."""
+
+import argparse
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import secrets
+import subprocess
+import tempfile
+from threading import Event, Lock, Thread
+import time
+from unicodedata import combining, normalize
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+
+NATIVE = Path(__file__).resolve().parents[1]
+DVR = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-dvr.py"))
+TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
+        "testStockJellyfinBrowseSearchKeepsTheExactLibraryPagesAndQueryOnBack")
+USERNAME = "library-viewer"
+OWNED = "Owned Archive"
+OUTSIDE = "Other Archive"
+EARLY = "Cançó of the Archive"
+LATE = "Late Archive Feature"
+ALIAS = "Zulu Álias Archive"
+DECOY = "Álias Outside the Library"
+
+
+def arrange_catalog(root, administrator, viewer, viewer_id):
+    template = root / "template.mp4"
+    subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+        "color=c=navy:s=320x180:r=24:d=6", "-c:v", "libx264", "-preset", "ultrafast",
+        "-pix_fmt", "yuv420p", str(template),
+    ], check=True)
+    for folder, library, titles in (
+        ("owned", OWNED, [(f"A Archive Entry {index:03d}", None) for index in range(59)] + [(EARLY, None), (LATE, ALIAS)]),
+        ("other", OUTSIDE, [(DECOY, None)]),
+    ):
+        for title, sort in titles:
+            directory = root / "media" / folder / (title + " (2025)")
+            directory.mkdir(parents=True)
+            movie = directory / directory.name
+            os.link(template, movie.with_suffix(".mp4"))
+            alternate = f"<sorttitle>{sort}</sorttitle>" if sort else ""
+            movie.with_suffix(".nfo").write_text(f"<movie><title>{title}</title>{alternate}<year>2025</year></movie>\n")
+        administrator.add_library(library, "movies", "/media/" + folder)
+    administrator.request("/Library/Refresh", "POST")
+
+    def items(library, offset, limit):
+        args = urlencode({"ParentId": library, "StartIndex": offset, "Limit": limit,
+                          "SortBy": "SortName", "SortOrder": "Ascending", "Fields": "SortName"})
+        return viewer.request(f"/Users/{viewer_id}/Items?{args}")["Items"]
+
+    def folded(value):
+        return "".join(character for character in normalize("NFD", value.casefold()) if not combining(character))
+
+    status = {}
+    for _ in range(55):
+        views = viewer.request(f"/Users/{viewer_id}/Views")["Items"]
+        scoped = {item["Name"]: item["Id"] for item in views if item["Name"] in {OWNED, OUTSIDE}}
+        if {OWNED, OUTSIDE}.issubset(scoped):
+            first = items(scoped[OWNED], 0, 60)
+            later = items(scoped[OWNED], 60, 60)
+            other = items(scoped[OUTSIDE], 0, 60)
+            early = next((item for item in first if item["Name"] == EARLY), None)
+            status = {"first_page_count": len(first), "early_title": early is not None,
+                      "later_titles": [(item["Name"], item.get("SortName")) for item in later],
+                      "other_titles": [item["Name"] for item in other]}
+            if (len(first) == 60 and early and len(later) == 1 and later[0]["Name"] == LATE
+                    and "alias" in folded(later[0].get("SortName") or "") and len(other) == 1 and other[0]["Name"] == DECOY):
+                return scoped[OWNED], scoped[OUTSIDE], first[0]["Id"], early["Id"], later[0]["Id"], other[0]["Id"]
+        time.sleep(1)
+    raise RuntimeError(f"Stock Jellyfin did not expose the expected first, later and other-library pages: {status}")
+
+
+class LibraryRelay(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, body=b"", content_type="application/json"):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def exchange(self):
+        route = urlsplit(self.path)
+        server = self.server
+        if route.path in {"/fixture/state", "/fixture/release"}:
+            action = route.path.rsplit("/", 1)[-1]
+            if (self.headers.get("X-Moonfin-Fixture-Key") != server.fixture_key
+                    or self.command != ("GET" if action == "state" else "POST")):
+                return self.reply(404)
+            with server.lock:
+                if action == "release":
+                    server.released.set()
+                body = json.dumps(server.receipt).encode()
+            return self.reply(200, body)
+
+        query = {key.lower(): values[0] for key, values in parse_qs(route.query).items()}
+        app_token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+        browse = route.path.endswith("/Items") and query.get("parentid") in {server.owned, server.other}
+        global_search = "searchterm" in query and not browse
+        if browse or global_search:
+            with server.lock:
+                if route.path != f"/Users/{server.viewer_id}/Items" or not app_token or app_token[1] not in server.tokens:
+                    server.receipt["wrongViewer"] += 1
+                    return self.reply(403)
+                if "searchterm" in query:
+                    server.receipt["serverSearches"] += 1
+                if query.get("parentid") == server.other:
+                    server.receipt["outsidePages"] += 1
+                else:
+                    page = dict(offset=int(query.get("startindex", "0")), limit=int(query.get("limit", "0")),
+                                sort=query.get("sortby", ""), direction=query.get("sortorder", ""))
+                    server.receipt["pages"].append(page)
+                    if page["offset"] == 60 and not server.released.is_set():
+                        server.receipt["heldPages"] += 1
+                        wait = True
+                    else:
+                        wait = False
+            if query.get("parentid") == server.owned and wait and not server.released.wait(timeout=24):
+                return self.reply(504)
+
+        headers = {name: value for name, value in self.headers.items()
+                   if name.lower() not in {"connection", "host", "accept-encoding", "x-moonfin-fixture-key"}}
+        length = int(self.headers.get("Content-Length", "0"))
+        connection = HTTPConnection(server.upstream.hostname, server.upstream.port, timeout=20)
+        try:
+            connection.request(self.command, self.path, self.rfile.read(length) if length else None, headers)
+            response = connection.getresponse()
+            body = response.read()
+            if response.status == 200 and route.path == "/Users/AuthenticateByName":
+                sign_in = json.loads(body)
+                if sign_in["User"]["Id"] == server.viewer_id and not sign_in["User"]["Policy"]["IsAdministrator"]:
+                    with server.lock:
+                        server.tokens.add(sign_in["AccessToken"])
+            try:
+                return self.reply(response.status, body, response.getheader("Content-Type", "application/octet-stream"))
+            except (BrokenPipeError, ConnectionResetError):
+                return
+        finally:
+            connection.close()
+
+    do_GET = exchange
+    do_POST = exchange
+    do_HEAD = exchange
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("device", help="A dedicated booted iPhone simulator identifier.")
+    parser.add_argument("--result-bundle", type=Path, required=True)
+    parser.add_argument("--derived-data", type=Path)
+    options = parser.parse_args()
+    result = options.result_bundle.resolve()
+    if result.exists():
+        parser.error("--result-bundle must point to a new .xcresult path.")
+
+    with tempfile.TemporaryDirectory(prefix="moonfin-live-library-browse-search-") as temporary:
+        root = Path(temporary)
+        for folder in ("media", "config", "cache"):
+            (root / folder).mkdir()
+        container = subprocess.check_output([
+            "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
+            "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",
+            "--mount", f"type=bind,source={root / 'config'},target=/config",
+            "--mount", f"type=bind,source={root / 'cache'},target=/cache",
+            "ghcr.io/jellyfin/jellyfin:12.4",
+        ], text=True).strip()
+        try:
+            port = subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
+            address = "http://" + port
+            administrator = DVR["Jellyfin"](address)
+            DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
+            password = secrets.token_urlsafe(18)
+            administrator.request("/Users/New", "POST", {"Name": USERNAME, "Password": password})
+            viewer = DVR["Jellyfin"](address)
+            login = viewer.request("/Users/AuthenticateByName", "POST", {"Username": USERNAME, "Pw": password})
+            if login["User"]["Policy"]["IsAdministrator"]:
+                raise RuntimeError("This fixture requires an ordinary Jellyfin viewer.")
+            viewer.authorization += ', Token="' + login["AccessToken"] + '"'
+            viewer_id = login["User"]["Id"]
+            owned, other, first, early, late, decoy = arrange_catalog(root, administrator, viewer, viewer_id)
+
+            with ThreadingHTTPServer(("127.0.0.1", 0), LibraryRelay) as relay:
+                relay.upstream = urlsplit(address)
+                relay.fixture_key = secrets.token_urlsafe(24)
+                relay.viewer_id = viewer_id
+                relay.owned, relay.other = owned, other
+                relay.lock = Lock()
+                relay.released = Event()
+                relay.tokens = set()
+                relay.receipt = dict(pages=[], heldPages=0, outsidePages=0, serverSearches=0, wrongViewer=0)
+                thread = Thread(target=relay.serve_forever, daemon=True)
+                thread.start()
+                print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
+                print("Stock ordinary-viewer browse proved the first 60 records and the exact SortName match at offset 60.", flush=True)
+                environment = dict(os.environ, **{
+                    "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
+                    "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
+                    "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": USERNAME,
+                    "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
+                    "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED": owned,
+                    "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_FIRST": first,
+                    "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_EARLY": early,
+                    "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_LATE": late,
+                    "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_DECOY": decoy,
+                })
+                try:
+                    subprocess.run([
+                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                        "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
+                        "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
+                        "-only-testing:" + TEST, "-resultBundlePath", str(result),
+                    ], env=environment, check=True)
+                    summary = json.loads(subprocess.check_output([
+                        "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result),
+                    ]))
+                    if (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) != (1, 0, 0):
+                        raise RuntimeError("The signed stock library browse search did not execute and pass.")
+                finally:
+                    relay.released.set()
+                    relay.shutdown()
+                    thread.join()
+                    print(json.dumps(relay.receipt, sort_keys=True), flush=True)
+        finally:
+            subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
+
+
+if __name__ == "__main__":
+    main()
