@@ -999,6 +999,12 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-home-reco
 
 Stock Jellyfin 12.4 supplies real library items and ordinary-viewer bookmarks. The fixture introduces a temporary failure only on the authorized video Continue Watching endpoint, while Recently Added remains available. The signed iPhone checks that Home Options → Refresh keeps the stale shelf and viewport during the failure, recovers the replacement bookmark, and clears the shelf after an authorized empty response. Pass `--hosted` with a new result path to verify the same stock read sequence at the model level, including an explicit access denial.
 
+### Automatic Jellyfin Home recovery
+
+Pass `--automatic` to the same stock Home runner and choose a new result bundle. The local relay drops the simulator’s transport, then returns HTTP 503 and 403 on the stock Ping route before allowing its genuine response to pass through again. The signed iPhone verifies that only the confirmed transport recovery refreshes the current Jellyfin catalog, that repeat probes leave it alone, and that Home Options → Refresh still works.
+
+Only the selected, foreground Home on iPhone checks reachability. Healthy checks are spaced 30 seconds apart. A transport error is confirmed with a second probe before starting the 5-, 10-, 20-, and 30-second retry sequence. A reply that shows the service is unavailable or access is denied does not release a pending recovery.
+
 ## iPhone video double-tap
 
 Run against a booted, dedicated iPhone simulator with no saved Moonfin account. Docker and FFmpeg must be available.

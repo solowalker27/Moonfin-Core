@@ -26,46 +26,14 @@ final class HomeVisibilityUITests: XCTestCase {
     // test/ui/screens/home/home_row_failure_test.dart
     @MainActor
     func testStockJellyfinHomeRetainsFailedResumeShelfUntilAnAuthorizedRefresh() async throws {
-        let environment = ProcessInfo.processInfo.environment
-        guard let address = environment["MOONFIN_HOME_RECOVERY_URL"],
-              let url = URL(string: address), url.host() == "127.0.0.1",
-              let username = environment["MOONFIN_HOME_RECOVERY_USER"],
-              let password = environment["MOONFIN_HOME_RECOVERY_PASSWORD"],
-              let fixtureKey = environment["MOONFIN_HOME_RECOVERY_KEY"],
-              let oldTitle = environment["MOONFIN_HOME_RECOVERY_OLD_ITEM"],
-              let newTitle = environment["MOONFIN_HOME_RECOVERY_NEW_ITEM"],
-              let healthyTitle = environment["MOONFIN_HOME_RECOVERY_HEALTHY_ITEM"] else {
+        guard let stock = StockHomeFixture.configured() else {
             throw XCTSkip("Run the disposable stock Jellyfin Home recovery integration.")
         }
         continueAfterFailure = false
-
-        func fixture(_ action: String = "state") async throws -> HomeRecoveryReceipt {
-            var request = URLRequest(url: url.appending(path: "fixture/" + action))
-            request.setValue(fixtureKey, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
-            if action != "state" { request.httpMethod = "POST" }
-            let (data, response) = try await URLSession.shared.data(for: request)
-            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-            return try JSONDecoder().decode(HomeRecoveryReceipt.self, from: data)
-        }
-
-        let app = XCUIApplication()
-        app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
-                               "-startupAccountBehavior", "chooseEveryTime", "-mergeOpenServerLibraries", "NO"]
-        app.launch()
-        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], username),
-                               (app.secureTextFields["login.password"], password)] {
-            for _ in 0..<8 where !field.isHittable { app.swipeUp() }
-            XCTAssertTrue(field.waitForExistence(timeout: 10))
-            field.tap()
-            field.typeText(value)
-        }
-        let signIn = app.buttons["login.signIn"]
-        for _ in 0..<8 where !signIn.isHittable { app.swipeUp() }
-        XCTAssertTrue(signIn.waitForExistence(timeout: 10))
-        signIn.tap()
-        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
-        let skipPasswordSave = app.buttons["Not Now"]
-        if skipPasswordSave.waitForExistence(timeout: 2) { skipPasswordSave.tap() }
+        let app = openHome(stock)
+        let oldTitle = stock.oldTitle
+        let newTitle = stock.newTitle
+        let healthyTitle = stock.healthyTitle
 
         let resume = app.staticTexts["catalog.shelf.heading.builtin:resume"]
         let latest = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@", "catalog.shelf.heading.builtin:latest")).firstMatch
@@ -98,7 +66,7 @@ final class HomeVisibilityUITests: XCTestCase {
             XCTAssertTrue(refreshHome.waitForExistence(timeout: 6), "Home Options provides an accessible Refresh Home action.")
             refreshHome.tap()
             for _ in 0..<35 {
-                let receipt = try await fixture()
+                let receipt = try await stock.fixture()
                 if updated(receipt), receipt.latestReads > previous.latestReads {
                     try await Task.sleep(for: .milliseconds(850))
                     XCTAssertEqual(receipt.wrongViewer, 0)
@@ -109,7 +77,7 @@ final class HomeVisibilityUITests: XCTestCase {
             XCTFail("Home did not issue its deliberate refresh to the exact Jellyfin viewer.")
         }
 
-        let failed = try await fixture("fail")
+        let failed = try await stock.fixture("fail")
         try await refresh(after: failed) { $0.resumeFailures > failed.resumeFailures }
         XCTAssertTrue(inResume(oldTitle), "A transient refresh must keep the viewer’s visible Continue Watching item.")
         XCTAssertFalse(inResume(newTitle))
@@ -118,7 +86,7 @@ final class HomeVisibilityUITests: XCTestCase {
         XCTAssertLessThan(resume.frame.minY, latest.frame.minY, "The unaffected shelf must remain after Continue Watching.")
         XCTAssertEqual(resume.frame.minY, anchor, accuracy: 16, "Refreshing a failed shelf keeps the current vertical position.")
 
-        let restored = try await fixture("recover")
+        let restored = try await stock.fixture("recover")
         try await refresh(after: restored) { $0.resumeSuccesses > restored.resumeSuccesses }
         XCTAssertTrue(inResume(newTitle), app.debugDescription)
         XCTAssertFalse(inResume(oldTitle), "A successful refresh replaces a stale bookmark with the stock response.")
@@ -126,10 +94,186 @@ final class HomeVisibilityUITests: XCTestCase {
         XCTAssertTrue(latestTile.exists)
         XCTAssertLessThan(resume.frame.minY, latest.frame.minY)
 
-        let empty = try await fixture("empty")
+        let empty = try await stock.fixture("empty")
         try await refresh(after: empty) { $0.resumeSuccesses > empty.resumeSuccesses }
         XCTAssertTrue(resume.waitForNonExistence(timeout: 8), "An authorized empty result clears the old shelf.")
         XCTAssertTrue(latest.exists)
+    }
+
+    // test/ui/screens/home/home_reachability_reload_test.dart
+    @MainActor
+    func testStockJellyfinHomeAutomaticallyReloadsOnRealTransportRecovery() async throws {
+        guard let stock = StockHomeFixture.configured() else {
+            throw XCTSkip("Run the disposable stock Jellyfin Home transport integration.")
+        }
+        continueAfterFailure = false
+        let app = openHome(stock)
+        let resume = app.staticTexts["catalog.shelf.heading.builtin:resume"]
+        let latest = app.staticTexts["catalog.shelf.heading.builtin:latest"]
+        func inResume(_ id: String) -> Bool {
+            guard resume.exists, latest.exists else { return false }
+            let lower = resume.frame.maxY
+            let upper = latest.frame.minY
+            return app.buttons.matching(identifier: "catalog.item." + id).allElementsBoundByIndex.contains {
+                $0.frame.midY > lower && $0.frame.midY < upper
+            }
+        }
+
+        XCTAssertTrue(resume.waitForExistence(timeout: 10))
+        XCTAssertTrue(latest.waitForExistence(timeout: 8))
+        XCTAssertTrue(inResume(stock.oldTitle))
+        XCTAssertFalse(inResume(stock.newTitle))
+        let starting = try await stock.fixture()
+        XCTAssertGreaterThan(starting.resumeSuccesses, 0)
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.73))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.62))
+        start.press(forDuration: 0.08, thenDragTo: end)
+
+        // A 503 from one Home row is not a transport outage while the server still answers.
+        let failed = try await stock.fixture("fail")
+        tapHomeRefresh(in: app)
+        let temporary = try await stock.wait(.seconds(8)) { $0.resumeFailures > failed.resumeFailures }
+        XCTAssertGreaterThan(temporary.resumeFailures, failed.resumeFailures)
+        XCTAssertTrue(inResume(stock.oldTitle))
+        let beforeOutage = try await stock.fixture("restore")
+        try await Task.sleep(for: .seconds(2))
+        let stable = try await stock.fixture()
+        XCTAssertEqual(stable.resumeSuccesses, beforeOutage.resumeSuccesses)
+
+        let disconnected = try await stock.fixture("transport-down")
+        do {
+            _ = try await URLSession.shared.data(for: stock.request("transport-check", method: "GET"))
+            XCTFail("The simulator must observe a real connection loss without an HTTP response.")
+        } catch let error as URLError {
+            XCTAssertTrue([.networkConnectionLost, .cannotConnectToHost, .badServerResponse].contains(error.code))
+        }
+        let out = try await stock.wait(.seconds(33)) { $0.pingDrops >= disconnected.pingDrops + 2 }
+        XCTAssertGreaterThan(out.fixtureDrops, disconnected.fixtureDrops)
+        XCTAssertTrue(inResume(stock.oldTitle))
+
+        let unavailable = try await stock.fixture("probe-503")
+        let unavailableRead = try await stock.wait(.seconds(out.pingDrops > 0 ? 12 : 2)) { $0.pingUnavailable > unavailable.pingUnavailable }
+        XCTAssertEqual(unavailableRead.resumeSuccesses, stable.resumeSuccesses, "HTTP 503 must not publish a recovery.")
+        XCTAssertTrue(inResume(stock.oldTitle))
+
+        let denied = try await stock.fixture("probe-403")
+        let deniedRead = try await stock.wait(.seconds(out.pingDrops > 0 ? 22 : 2)) { $0.pingDenied > denied.pingDenied }
+        XCTAssertEqual(deniedRead.resumeSuccesses, stable.resumeSuccesses, "HTTP 403 must not publish a recovery.")
+        XCTAssertTrue(inResume(stock.oldTitle))
+
+        XCUIDevice.shared.press(.home)
+        let background = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.state != .runningForeground }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [background], timeout: 6), .completed)
+        let recovered = try await stock.fixture("probe-healthy")
+        // Cover the next scheduled retry while the app is in the background.
+        try await Task.sleep(for: .seconds(out.pingDrops > 0 ? 22 : 1))
+        let away = try await stock.fixture()
+        XCTAssertEqual(away.pingSuccesses, recovered.pingSuccesses, "An inactive Home does not keep probing.")
+        XCTAssertEqual(away.resumeSuccesses, recovered.resumeSuccesses)
+        app.activate()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 8))
+        let updated = try await stock.wait(.seconds(out.pingDrops > 0 ? 15 : 8)) { $0.resumeSuccesses > recovered.resumeSuccesses }
+        XCTAssertEqual(updated.resumeSuccesses, recovered.resumeSuccesses + 1,
+                       "A successful real Ping must trigger exactly one automatic resume reload.")
+        XCTAssertGreaterThan(out.pingDrops, disconnected.pingDrops)
+        XCTAssertGreaterThan(unavailableRead.pingUnavailable, unavailable.pingUnavailable)
+        XCTAssertGreaterThan(deniedRead.pingDenied, denied.pingDenied)
+        XCTAssertGreaterThan(updated.pingSuccesses, recovered.pingSuccesses)
+        XCTAssertEqual(updated.wrongViewer, 0)
+        let replacement = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in inResume(stock.newTitle) }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [replacement], timeout: 6), .completed)
+        XCTAssertFalse(inResume(stock.oldTitle))
+        XCTAssertTrue(latest.exists)
+
+        tapHomeRefresh(in: app)
+        let explicit = try await stock.wait(.seconds(8)) { $0.resumeSuccesses > updated.resumeSuccesses }
+        XCTAssertEqual(explicit.resumeSuccesses, updated.resumeSuccesses + 1)
+        XCTAssertEqual(explicit.wrongViewer, 0)
+    }
+
+    @MainActor
+    private func tapHomeRefresh(in app: XCUIApplication) {
+        let options = app.buttons["home.options"]
+        let refresh = app.buttons["home.refresh"]
+        for _ in 0..<2 {
+            guard options.waitForExistence(timeout: 4) else { break }
+            options.tap()
+            if refresh.waitForExistence(timeout: 3), refresh.isEnabled {
+                refresh.tap()
+                return
+            }
+        }
+        XCTFail("The existing Home Options Refresh action did not open.")
+    }
+
+    @MainActor
+    private func openHome(_ stock: StockHomeFixture) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-startupAccountBehavior", "chooseEveryTime", "-mergeOpenServerLibraries", "NO"]
+        app.launch()
+        for (field, value) in [(app.textFields["login.address"], stock.url.absoluteString), (app.textFields["login.username"], stock.username),
+                               (app.secureTextFields["login.password"], stock.password)] {
+            for _ in 0..<8 where !field.isHittable { app.swipeUp() }
+            XCTAssertTrue(field.waitForExistence(timeout: 10))
+            field.tap()
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        for _ in 0..<8 where !signIn.isHittable { app.swipeUp() }
+        XCTAssertTrue(signIn.waitForExistence(timeout: 10))
+        signIn.tap()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
+        let skipPasswordSave = app.buttons["Not Now"]
+        if skipPasswordSave.waitForExistence(timeout: 2) { skipPasswordSave.tap() }
+        return app
+    }
+
+    private struct StockHomeFixture {
+        let url: URL
+        let username: String
+        let password: String
+        let key: String
+        let oldTitle: String
+        let newTitle: String
+        let healthyTitle: String
+
+        static func configured() -> Self? {
+            let environment = ProcessInfo.processInfo.environment
+            guard let address = environment["MOONFIN_HOME_RECOVERY_URL"],
+                  let url = URL(string: address), url.host() == "127.0.0.1",
+                  let username = environment["MOONFIN_HOME_RECOVERY_USER"],
+                  let password = environment["MOONFIN_HOME_RECOVERY_PASSWORD"],
+                  let key = environment["MOONFIN_HOME_RECOVERY_KEY"],
+                  let oldTitle = environment["MOONFIN_HOME_RECOVERY_OLD_ITEM"],
+                  let newTitle = environment["MOONFIN_HOME_RECOVERY_NEW_ITEM"],
+                  let healthyTitle = environment["MOONFIN_HOME_RECOVERY_HEALTHY_ITEM"] else { return nil }
+            return .init(url: url, username: username, password: password, key: key,
+                         oldTitle: oldTitle, newTitle: newTitle, healthyTitle: healthyTitle)
+        }
+
+        func request(_ action: String, method: String) -> URLRequest {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            request.httpMethod = method
+            return request
+        }
+
+        func fixture(_ action: String = "state") async throws -> HomeRecoveryReceipt {
+            let (data, response) = try await URLSession.shared.data(for: request(action, method: action == "state" ? "GET" : "POST"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(HomeRecoveryReceipt.self, from: data)
+        }
+
+        func wait(_ timeout: Duration, until changed: (HomeRecoveryReceipt) -> Bool) async throws -> HomeRecoveryReceipt {
+            let deadline = ContinuousClock.now + timeout
+            var receipt = try await fixture()
+            while !changed(receipt), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(250))
+                receipt = try await fixture()
+            }
+            return receipt
+        }
     }
 
     private struct HomeRecoveryReceipt: Decodable {
@@ -137,6 +281,11 @@ final class HomeVisibilityUITests: XCTestCase {
         let resumeSuccesses: Int
         let latestReads: Int
         let wrongViewer: Int
+        let pingSuccesses: Int
+        let pingDrops: Int
+        let pingUnavailable: Int
+        let pingDenied: Int
+        let fixtureDrops: Int
     }
 }
 #endif

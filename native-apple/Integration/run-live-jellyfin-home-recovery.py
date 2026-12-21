@@ -11,9 +11,10 @@ import re
 import runpy
 import secrets
 import shutil
+from socket import SHUT_RDWR
 import subprocess
 import tempfile
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -24,6 +25,8 @@ TEST = ("MoonfinNativeUITests/HomeVisibilityUITests/"
         "testStockJellyfinHomeRetainsFailedResumeShelfUntilAnAuthorizedRefresh")
 HOSTED_TEST = ("MoonfinNativeTests/HomeResumeShelfLiveTests/"
                "testStockJellyfinDistinguishesATransientShelfFailureFromAnEmptyOrDeniedRead")
+AUTOMATIC_TEST = ("MoonfinNativeUITests/HomeVisibilityUITests/"
+                  "testStockJellyfinHomeAutomaticallyReloadsOnRealTransportRecovery")
 USERNAME = "home-viewer"
 TITLES = ("Home Original Bookmark", "Home Replacement Bookmark", "Home Unaffected Movie")
 
@@ -68,7 +71,12 @@ class Fixture:
         self.lock = Lock()
         self.app_tokens = set()
         self.mode = "live"
-        self.counts = dict(resumeFailures=0, resumeSuccesses=0, latestReads=0, wrongViewer=0)
+        self.transport_down = False
+        self.ping_status = None
+        self.resume_gate = Event()
+        self.resume_gate.set()
+        self.counts = dict(resumeFailures=0, resumeSuccesses=0, latestReads=0, wrongViewer=0,
+                           pingSuccesses=0, pingDrops=0, pingUnavailable=0, pingDenied=0, fixtureDrops=0, heldResumeReads=0)
         viewer.seed_resume_bookmark(self.old, viewer_id)
         self.require_resume([self.old["Id"]])
 
@@ -86,15 +94,32 @@ class Fixture:
                 self.mode = "denied"
             elif action == "restore":
                 self.mode = "live"
+            elif action == "transport-down":
+                self.transport_down = True
+            elif action == "probe-503":
+                self.transport_down = False
+                self.ping_status = 503
+                self.replace_bookmark()
+            elif action == "probe-403":
+                self.ping_status = 403
+            elif action == "probe-healthy":
+                self.ping_status = None
             elif action == "recover":
-                self.viewer.request("/UserPlayedItems/" + self.old["Id"], "POST")
-                self.viewer.seed_resume_bookmark(self.new, self.viewer_id)
-                self.require_resume([self.new["Id"]])
+                self.replace_bookmark()
                 self.mode = "live"
+            elif action == "hold-resume":
+                self.resume_gate.clear()
+            elif action == "release-resume":
+                self.resume_gate.set()
             elif action == "empty":
                 self.viewer.request("/UserPlayedItems/" + self.new["Id"], "POST")
                 self.require_resume([])
             return self.counts.copy()
+
+    def replace_bookmark(self):
+        self.viewer.request("/UserPlayedItems/" + self.old["Id"], "POST")
+        self.viewer.seed_resume_bookmark(self.new, self.viewer_id)
+        self.require_resume([self.new["Id"]])
 
 
 class Relay(BaseHTTPRequestHandler):
@@ -114,22 +139,37 @@ class Relay(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def drop_transport(self):
+        self.close_connection = True
+        self.connection.shutdown(SHUT_RDWR)
+
     def exchange(self):
         route = urlsplit(self.path)
         if route.path.startswith("/fixture/"):
             action = route.path.removeprefix("/fixture/")
-            method = "GET" if action == "state" else "POST"
+            method = "GET" if action in {"state", "transport-check"} else "POST"
+            actions = {"state", "fail", "recover", "deny", "restore", "empty",
+                       "transport-down", "transport-check", "probe-503", "probe-403", "probe-healthy",
+                       "hold-resume", "release-resume"}
             if (self.headers.get("X-Moonfin-Fixture-Key") != self.fixture.key or self.command != method
-                    or action not in {"state", "fail", "recover", "deny", "restore", "empty"}):
+                    or action not in actions):
                 return self.reply(404)
+            if action == "transport-check":
+                with self.fixture.lock:
+                    if self.fixture.transport_down:
+                        self.fixture.counts["fixtureDrops"] += 1
+                        return self.drop_transport()
+                return self.reply(200)
             receipt = self.fixture.control(action)
             return self.reply(200, json.dumps(receipt).encode())
 
         query = {key.lower(): value for key, value in parse_qs(route.query).items()}
         resume = route.path == "/UserItems/Resume" and query.get("mediatypes") == ["Video"]
         latest = route.path.endswith("/Items/Latest")
+        ping = route.path == "/System/Ping"
         token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
-        if resume or latest:
+        wait_for_resume_release = False
+        if resume or latest or ping:
             with self.fixture.lock:
                 requested_user = query.get("userid", [self.fixture.viewer_id])
                 correct_user = token is not None and token[1] in self.fixture.app_tokens \
@@ -140,9 +180,22 @@ class Relay(BaseHTTPRequestHandler):
                 if not correct_user:
                     self.fixture.counts["wrongViewer"] += 1
                     return self.reply(403)
+                if self.fixture.transport_down:
+                    if ping:
+                        self.fixture.counts["pingDrops"] += 1
+                    return self.drop_transport()
+                if ping and self.fixture.ping_status is not None:
+                    counter = "pingUnavailable" if self.fixture.ping_status == 503 else "pingDenied"
+                    self.fixture.counts[counter] += 1
+                    return self.reply(self.fixture.ping_status)
                 if resume and self.fixture.mode != "live":
                     self.fixture.counts["resumeFailures"] += 1
                     return self.reply(503 if self.fixture.mode == "offline" else 403)
+                if resume and not self.fixture.resume_gate.is_set():
+                    self.fixture.counts["heldResumeReads"] += 1
+                    wait_for_resume_release = True
+        if wait_for_resume_release and not self.fixture.resume_gate.wait(timeout=12):
+            return self.reply(504)
 
         headers = {key: value for key, value in self.headers.items()
                    if key.lower() not in {"connection", "host", "accept-encoding", "x-moonfin-fixture-key"}}
@@ -158,6 +211,8 @@ class Relay(BaseHTTPRequestHandler):
                         sign_in = json.loads(body)
                         if sign_in["User"]["Id"] == self.fixture.viewer_id and not sign_in["User"]["Policy"]["IsAdministrator"]:
                             self.fixture.app_tokens.add(sign_in["AccessToken"])
+                    if ping:
+                        self.fixture.counts["pingSuccesses"] += 1
                     if resume:
                         self.fixture.counts["resumeSuccesses"] += 1
                     if latest:
@@ -176,9 +231,12 @@ def main():
     parser.add_argument("device", help="The dedicated booted iPhone simulator identifier.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
-    parser.add_argument("--hosted", action="store_true", help="Run the signed model case without UI gestures.")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--hosted", action="store_true", help="Run the signed model case without UI gestures.")
+    selection.add_argument("--automatic", action="store_true", help="Run real transport loss and automatic Home recovery.")
     options = parser.parse_args()
     result = options.result_bundle.resolve()
+    test_case = HOSTED_TEST if options.hosted else AUTOMATIC_TEST if options.automatic else TEST
     if result.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
 
@@ -228,7 +286,7 @@ def main():
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
                         "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                        "-only-testing:" + (HOSTED_TEST if options.hosted else TEST), "-resultBundlePath", str(result),
+                        "-only-testing:" + test_case, "-resultBundlePath", str(result),
                     ], env=environment, check=True)
                     summary = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result),

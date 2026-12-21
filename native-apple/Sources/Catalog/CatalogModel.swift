@@ -25,6 +25,8 @@ final class CatalogModel {
     private(set) var libraryError: String?
     private(set) var loadingHome = false
     private(set) var homeRevision = 0
+    @ObservationIgnored private(set) var homeResumeRevision = 0
+    @ObservationIgnored var homeAvailability = HomeAvailabilityRecovery()
     private(set) var loadingLibraries = false
     private var loadedHome = false
     private var homeNextUpWindow = HomeNextUpWindow.unlimited
@@ -67,20 +69,23 @@ final class CatalogModel {
 
     static func demo() -> CatalogModel { CatalogModel() }
 
-    func loadLibraries(force: Bool = false, configuration: MediaServer.LatestConfiguration? = nil) async {
-        guard let server, !loadingLibraries, !loadedLibraries || force else { return }
+    func loadLibraries(force: Bool = false, configuration: MediaServer.LatestConfiguration? = nil,
+                       whileCurrent: () -> Bool = { true }) async {
+        guard let server, whileCurrent(), !loadingLibraries, !loadedLibraries || force else { return }
         let revision = libraryNavigationRevision
         loadingLibraries = true
         libraryError = nil
         defer { loadingLibraries = false }
         do {
             let updated = try await server.navigationLibraries(configuration: configuration)
-            guard !Task.isCancelled, revision == libraryNavigationRevision else { return }
+            guard !Task.isCancelled, whileCurrent(), revision == libraryNavigationRevision else { return }
             libraries = updated
             loadedLibraries = true
         } catch is CancellationError {
         } catch {
-            if !Task.isCancelled && revision == libraryNavigationRevision { libraryError = error.localizedDescription }
+            if !Task.isCancelled, whileCurrent(), revision == libraryNavigationRevision {
+                libraryError = error.localizedDescription
+            }
         }
     }
 
@@ -103,8 +108,8 @@ final class CatalogModel {
         await loadHome(force: true)
     }
 
-    func loadHome(force: Bool = false) async {
-        guard let server, !loadedHome || force else { return }
+    func loadHome(force: Bool = false, whileCurrent: @escaping () -> Bool = { true }) async {
+        guard let server, whileCurrent(), !loadedHome || force else { return }
         if loadingHome {
             if force { refreshHomeAfterLoad = true }
             return
@@ -117,8 +122,8 @@ final class CatalogModel {
             loadingHome = false
             if refreshHomeAfterLoad {
                 refreshHomeAfterLoad = false
-                if !Task.isCancelled {
-                    Task { await loadHome(force: true) }
+                if !Task.isCancelled && whileCurrent() {
+                    Task { await loadHome(force: true, whileCurrent: whileCurrent) }
                 }
             }
         }
@@ -127,10 +132,10 @@ final class CatalogModel {
         async let latest = optionalPage(server, .latest(parentID: nil))
         async let latestConfiguration = try? server.latestConfiguration()
         let configuration = await latestConfiguration
-        await loadLibraries(force: force, configuration: configuration)
-        let (resumePage, nextUpPage, recentlyAdded) = await (resume, nextUp, latest)
-        guard !Task.isCancelled, windowRevision == homeNextUpWindowRevision else { return }
-        let continuing = resumePage?.items
+        await loadLibraries(force: force, configuration: configuration, whileCurrent: whileCurrent)
+        let (resumeRead, nextUpPage, recentlyAdded) = await (resume, nextUp, latest)
+        guard !Task.isCancelled, whileCurrent(), windowRevision == homeNextUpWindowRevision else { return }
+        let continuing = resumeRead.page?.items
         let next = nextUpPage?.items
         let resumeIDs = Set(continuing?.map(\.id) ?? [])
         let nextItems = next?.filter { !resumeIDs.contains($0.id) } ?? []
@@ -162,10 +167,11 @@ final class CatalogModel {
             for await entry in group { if let entry { result.append(entry) } }
             return result.sorted { $0.0 < $1.0 }.map(\.1)
         }
-        guard !Task.isCancelled, windowRevision == homeNextUpWindowRevision else { return }
+        guard !Task.isCancelled, whileCurrent(), windowRevision == homeNextUpWindowRevision else { return }
         updated.append(contentsOf: libraryShelves)
         featuredTitles = FeaturedMediaBarSelection.titles(in: latestItems + libraryShelves.flatMap(\.items))
-        homeResumePage = resumePage
+        homeResumePage = resumeRead.page
+        if resumeRead.fresh { homeResumeRevision += 1 }
         homeNextUpPage = nextUpPage
         homeNextUpCutoff = cutoff
         shelves = updated
@@ -175,29 +181,20 @@ final class CatalogModel {
         homeRevision += 1
     }
 
-    private func loadHomeResume(_ server: MediaServer) async -> MediaPage? {
+    private func loadHomeResume(_ server: MediaServer) async -> (page: MediaPage?, fresh: Bool) {
         do {
-            return try await server.page(.resume(startIndex: nil))
+            return (try await server.page(.resume(startIndex: nil)), true)
         } catch {
             guard !Task.isCancelled, server.session.kind == .jellyfin,
-                  let currentPage = homeResumePage, !currentPage.items.isEmpty else { return nil }
+                  let currentPage = homeResumePage, !currentPage.items.isEmpty else { return (nil, false) }
             switch error {
             case MediaServerError.http(let status) where status == 408 || status == 429 || (500..<600).contains(status):
-                return currentPage
-            case let connection as URLError where Self.isTemporaryHomeConnectionFailure(connection.code):
-                return currentPage
+                return (currentPage, false)
+            case let connection as URLError where HomeAvailabilityRecovery.isConnectionLoss(connection.code):
+                return (currentPage, false)
             default:
-                return nil
+                return (nil, false)
             }
-        }
-    }
-
-    private static func isTemporaryHomeConnectionFailure(_ code: URLError.Code) -> Bool {
-        switch code {
-        case .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .networkConnectionLost, .notConnectedToInternet:
-            true
-        default:
-            false
         }
     }
 
@@ -488,4 +485,101 @@ private extension CatalogModel {
         MediaItem(id: "music", name: "Music", type: "CollectionFolder", collectionType: "music")
     ]
     static let demoItems = [demoMovie, demoFilm, demoSeries] + demoEpisodes + [demoAlbum, demoSong, demoNextSong]
+}
+
+struct HomeAvailabilityRecovery {
+    struct Scope: Equatable {
+        let session: ServerSession
+        let profileRevision: UUID
+    }
+
+    struct Observation: Equatable {
+        let scope: Scope
+        fileprivate let id = UUID()
+    }
+
+    enum Probe {
+        case reachable, unreachable, inconclusive
+    }
+
+    private var observation: Observation?
+    private var unavailableRevision: Int?
+    private var retryStep = 0
+    private var recovering = false
+
+    var interval: Duration {
+        unavailableRevision == nil ? .seconds(30) : .seconds(min(5 << retryStep, 30))
+    }
+
+    mutating func begin(_ scope: Scope) -> Observation {
+        if observation?.scope != scope {
+            unavailableRevision = nil
+            retryStep = 0
+        }
+        let next = Observation(scope: scope)
+        observation = next
+        recovering = false
+        return next
+    }
+
+    func isCurrent(_ candidate: Observation) -> Bool { observation == candidate }
+
+    mutating func receive(_ probe: Probe, from candidate: Observation, resumeRevision: Int,
+                          isRefreshing: Bool = false) -> Bool {
+        guard isCurrent(candidate) else { return false }
+        switch probe {
+        case .unreachable:
+            if unavailableRevision == nil {
+                unavailableRevision = resumeRevision
+                retryStep = 0
+            } else {
+                retryStep = min(retryStep + 1, 3)
+            }
+        case .inconclusive:
+            if unavailableRevision != nil { retryStep = min(retryStep + 1, 3) }
+        case .reachable:
+            guard let revision = unavailableRevision else { return false }
+            retryStep = 0
+            if revision != resumeRevision {
+                unavailableRevision = nil
+            } else if !recovering && !isRefreshing {
+                recovering = true
+                return true
+            }
+        }
+        return false
+    }
+
+    mutating func complete(_ candidate: Observation, committed: Bool) {
+        guard isCurrent(candidate) else { return }
+        recovering = false
+        if committed { unavailableRevision = nil }
+    }
+
+    static func probe(_ server: MediaServer) async -> Probe {
+        for _ in 0..<2 {
+            guard !Task.isCancelled else { return .inconclusive }
+            do {
+                var request = try server.request(path: ["System", "Ping"])
+                request.cachePolicy = .reloadIgnoringLocalCacheData
+                request.timeoutInterval = 4
+                _ = try await server.send(request)
+                return .reachable
+            } catch let error as URLError where isConnectionLoss(error.code) {
+                continue
+            } catch {
+                return .inconclusive
+            }
+        }
+        return Task.isCancelled ? .inconclusive : .unreachable
+    }
+
+    static func isConnectionLoss(_ code: URLError.Code) -> Bool {
+        switch code {
+        case .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .networkConnectionLost, .notConnectedToInternet:
+            true
+        default:
+            false
+        }
+    }
 }

@@ -138,6 +138,15 @@ struct HomeView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
 
+    #if os(iOS)
+    private var homeAvailabilityScope: HomeAvailabilityRecovery.Scope? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, scenePhase == .active,
+              allowsFeaturedRotation, atCatalogRoot, !editingLayout, !kidsModePolicy.enabled,
+              let owner = catalog.server?.session, owner.kind == .jellyfin, owner == accounts.active else { return nil }
+        return .init(session: owner, profileRevision: accounts.activeProfileRevision)
+    }
+    #endif
+
     @AppStorage(SeerrDiscoveryPreferences.storageKey) private var seerrDiscoveryData = Data()
     @AppStorage("hiddenHomeTitles") private var hiddenTitles = Data()
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
@@ -1069,6 +1078,11 @@ struct HomeView: View {
         }
         .task(id: activityPagingRequest) { await loadActivityPage(activityPagingRequest) }
         .task { await catalog.loadHome() }
+        #if os(iOS)
+        .task(id: homeAvailabilityScope) {
+            if let scope = homeAvailabilityScope { await watchHomeAvailability(scope) }
+        }
+        #endif
         .task(id: featuredSourceLoad) { await loadFeaturedSource(featuredSourceLoad) }
         .task(id: featuredReleaseLoad) { await loadFeaturedReleases(featuredReleaseLoad) }
         .task(id: featuredRatingsLoad) { await loadFeaturedRatings(featuredRatingsLoad) }
@@ -1388,6 +1402,29 @@ struct HomeView: View {
     }
 
     #if os(iOS)
+    private func watchHomeAvailability(_ scope: HomeAvailabilityRecovery.Scope) async {
+        guard scope == homeAvailabilityScope, let server = catalog.server else { return }
+        let observation = catalog.homeAvailability.begin(scope)
+
+        func isCurrent() -> Bool {
+            !Task.isCancelled && scope == homeAvailabilityScope && catalog.homeAvailability.isCurrent(observation)
+        }
+
+        while isCurrent() {
+            let verdict = await HomeAvailabilityRecovery.probe(server)
+            guard isCurrent() else { return }
+            if catalog.homeAvailability.receive(verdict, from: observation, resumeRevision: catalog.homeResumeRevision,
+                                               isRefreshing: catalog.loadingHome || refreshingHome) {
+                let revision = catalog.homeRevision
+                await catalog.loadHome(force: true, whileCurrent: isCurrent)
+                catalog.homeAvailability.complete(observation, committed: catalog.homeRevision != revision)
+            }
+            guard isCurrent() else { return }
+            do { try await Task.sleep(for: catalog.homeAvailability.interval) }
+            catch { return }
+        }
+    }
+
     private func refreshHome() async {
         let owner = catalog.server?.session
         guard !refreshingHome, owner == nil || owner == accounts.active else { return }

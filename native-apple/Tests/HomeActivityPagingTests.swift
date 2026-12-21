@@ -250,6 +250,23 @@ final class HomeResumeShelfLiveTests: XCTestCase {
         XCTAssertEqual(catalog.shelves.map(\.id), order)
 
         _ = try await change("recover")
+        let held = try await change("hold-resume")
+        var isCurrentProfile = true
+        let staleLoad = Task { await catalog.loadHome(force: true, whileCurrent: { isCurrentProfile }) }
+        let deadline = ContinuousClock.now + .seconds(8)
+        var inFlight = try await change("state", method: "GET")
+        while inFlight["heldResumeReads"] == held["heldResumeReads"], ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+            inFlight = try await change("state", method: "GET")
+        }
+        XCTAssertEqual(inFlight["heldResumeReads"], (held["heldResumeReads"] ?? 0) + 1)
+        isCurrentProfile = false
+        _ = try await change("release-resume")
+        await staleLoad.value
+        XCTAssertEqual(catalog.homeResumePage?.items.map(\.id), [oldTitle],
+                       "A real late response must not publish after its profile has gone away.")
+        XCTAssertEqual(catalog.shelves.map(\.id), order)
+
         await catalog.loadHome(force: true)
         XCTAssertEqual(catalog.homeResumePage?.items.map(\.id), [newTitle])
         XCTAssertEqual(catalog.shelves.map(\.id), order)
@@ -269,5 +286,74 @@ final class HomeResumeShelfLiveTests: XCTestCase {
         XCTAssertEqual(catalog.homeResumePage?.items, [])
         XCTAssertFalse(catalog.shelves.contains { $0.id == HomeLayout.resume })
         XCTAssertTrue(hasHealthyTile())
+    }
+}
+
+final class HomeAvailabilityRecoveryTests: XCTestCase {
+    // test/ui/screens/home/home_reachability_reload_test.dart
+    func testOnlyConfirmedTransportLossFollowedByReachabilityReloads() {
+        var recovery = HomeAvailabilityRecovery()
+        let observation = recovery.begin(scope("viewer"))
+        XCTAssertEqual(recovery.interval, .seconds(30))
+        XCTAssertFalse(recovery.receive(.reachable, from: observation, resumeRevision: 1))
+        XCTAssertFalse(recovery.receive(.inconclusive, from: observation, resumeRevision: 1))
+        XCTAssertFalse(recovery.receive(.reachable, from: observation, resumeRevision: 1))
+
+        XCTAssertFalse(recovery.receive(.unreachable, from: observation, resumeRevision: 1))
+        XCTAssertEqual(recovery.interval, .seconds(5))
+        XCTAssertFalse(recovery.receive(.unreachable, from: observation, resumeRevision: 1))
+        XCTAssertEqual(recovery.interval, .seconds(10))
+        XCTAssertFalse(recovery.receive(.inconclusive, from: observation, resumeRevision: 1))
+        XCTAssertEqual(recovery.interval, .seconds(20))
+        XCTAssertFalse(recovery.receive(.unreachable, from: observation, resumeRevision: 1))
+        XCTAssertEqual(recovery.interval, .seconds(30))
+        XCTAssertTrue(recovery.receive(.reachable, from: observation, resumeRevision: 1))
+        XCTAssertFalse(recovery.receive(.reachable, from: observation, resumeRevision: 1))
+        recovery.complete(observation, committed: true)
+        XCTAssertFalse(recovery.receive(.reachable, from: observation, resumeRevision: 1))
+    }
+
+    func testLateResultsCannotArmOrRecoverAnotherProfileOrObservation() {
+        var recovery = HomeAvailabilityRecovery()
+        let old = recovery.begin(scope("old"))
+        XCTAssertFalse(recovery.receive(.unreachable, from: old, resumeRevision: 1))
+
+        let current = recovery.begin(scope("current"))
+        XCTAssertFalse(recovery.receive(.reachable, from: old, resumeRevision: 1))
+        XCTAssertFalse(recovery.receive(.unreachable, from: old, resumeRevision: 1))
+        XCTAssertFalse(recovery.receive(.reachable, from: current, resumeRevision: 1))
+        XCTAssertFalse(recovery.receive(.unreachable, from: current, resumeRevision: 1))
+
+        let next = recovery.begin(current.scope)
+        XCTAssertFalse(recovery.receive(.reachable, from: current, resumeRevision: 1))
+        XCTAssertTrue(recovery.receive(.reachable, from: next, resumeRevision: 1))
+        recovery.complete(current, committed: true)
+        recovery.complete(next, committed: false)
+        XCTAssertTrue(recovery.receive(.reachable, from: next, resumeRevision: 1),
+                      "A canceled load still needs to recover for the same profile.")
+
+        let reselected = recovery.begin(.init(session: next.scope.session, profileRevision: UUID()))
+        XCTAssertFalse(recovery.receive(.unreachable, from: next, resumeRevision: 1))
+        XCTAssertFalse(recovery.receive(.reachable, from: reselected, resumeRevision: 1))
+    }
+
+    func testExplicitRefreshCoalescesIfItLandedOrDefersWhileStillRunning() {
+        var recovery = HomeAvailabilityRecovery()
+        let observation = recovery.begin(scope("viewer"))
+        XCTAssertFalse(recovery.receive(.unreachable, from: observation, resumeRevision: 1))
+        XCTAssertFalse(recovery.receive(.reachable, from: observation, resumeRevision: 1, isRefreshing: true))
+        XCTAssertFalse(recovery.receive(.reachable, from: observation, resumeRevision: 2))
+        XCTAssertFalse(recovery.receive(.reachable, from: observation, resumeRevision: 2))
+
+        XCTAssertFalse(recovery.receive(.unreachable, from: observation, resumeRevision: 2))
+        XCTAssertFalse(recovery.receive(.reachable, from: observation, resumeRevision: 2, isRefreshing: true))
+        XCTAssertTrue(recovery.receive(.reachable, from: observation, resumeRevision: 2))
+        XCTAssertFalse(recovery.receive(.reachable, from: observation, resumeRevision: 2))
+    }
+
+    private func scope(_ viewer: String) -> HomeAvailabilityRecovery.Scope {
+        .init(session: ServerSession(baseURL: URL(string: "https://jellyfin.invalid")!, serverName: "Fixture",
+                                     kind: .jellyfin, userID: viewer, userName: viewer, token: "fixture",
+                                     deviceID: "signed-test"), profileRevision: UUID())
     }
 }
