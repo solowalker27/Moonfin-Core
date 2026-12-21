@@ -86,6 +86,13 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinAudiobookControlsViewer() async throws {
+        try await seedAppleTVStockAudioViewers(fixtureKey: "MOONFIN_TV_JELLYFIN_AUDIOBOOK_CONTROLS_FIXTURE",
+                                              serverName: "Jellyfin Audiobook Controls Fixture", resumePlayback: true)
+        UserDefaults.standard.removeObject(forKey: "audiobookDefaultSpeed")
+    }
+
+    @MainActor
     func testSeedAppleTVJellyfinMusicCreditViewer() async throws {
         try await seedAppleTVStockAudioViewers(fixtureKey: "MOONFIN_TV_JELLYFIN_MUSIC_CREDITS_FIXTURE",
                                               serverName: "Jellyfin Music Credits Fixture", resumePlayback: false)

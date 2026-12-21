@@ -42,6 +42,18 @@ final class AudiobookSavedPlacesStore {
         edit(key) { $0.bookmarks.set(bookmark, id: bookmark.id, at: now) }
     }
 
+    @discardableResult
+    func addBookmark(atSourceTime seconds: Double, for playback: PlaybackRequest) -> Int64? {
+        guard let key = playback.savedPlacesKey else { return nil }
+        let position = max(0, Int64(exactly: (seconds * 1_000).rounded(.down)) ?? 0)
+        let label = Duration.milliseconds(position).formatted(.time(pattern: .hourMinuteSecond))
+        addBookmark(at: position, label: label, for: key)
+        if let companion = AudiobookSavedPlacesClient(playback: playback) {
+            Task { await synchronize(key, with: companion) }
+        }
+        return position
+    }
+
     func removeBookmark(at position: Int64, for key: ReaderBookmarkKey, now: Date = .now) {
         edit(key) { $0.bookmarks.set(nil, id: position, at: now) }
     }

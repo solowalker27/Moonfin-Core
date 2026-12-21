@@ -15,6 +15,9 @@ struct AudioNowPlayingView: View {
     @State private var scrubbedPosition: Double?
     @State private var isScrubbing = false
     @State private var isApplyingPosition = false
+    #if os(tvOS)
+    @State private var addedBookmarkPosition: Int64?
+    #endif
 
     var body: some View {
         GeometryReader { geometry in
@@ -46,6 +49,9 @@ struct AudioNowPlayingView: View {
                 timeline
                 transport
                 if session.offersAudiobookControls { additionalControls }
+                #if os(tvOS)
+                quickBookmark
+                #endif
             }
             .frame(maxWidth: 540)
             .padding(.horizontal, 24)
@@ -66,11 +72,14 @@ struct AudioNowPlayingView: View {
     }
 
     #if os(tvOS)
-    private var usesNativeAudiobookRows: Bool {
+    private var isJellyfinAudiobook: Bool {
         let request = session.request
         return request.serverKind == .jellyfin && request.isAudiobook && request.serverURL != nil
             && request.localURL == nil && !request.isLive
-            && (!session.navigation.chapters.isEmpty || canAdvanceCurrentFile || canEndCurrentFile)
+    }
+
+    private var usesNativeAudiobookRows: Bool {
+        isJellyfinAudiobook && (!session.navigation.chapters.isEmpty || canAdvanceCurrentFile || canEndCurrentFile)
     }
 
     private func audiobookList(coverSize: CGFloat) -> some View {
@@ -101,9 +110,34 @@ struct AudioNowPlayingView: View {
             timeline
             transport
             additionalControls
+            quickBookmark
         }
         .listStyle(.plain)
         .focusSection()
+    }
+
+    @ViewBuilder
+    private var quickBookmark: some View {
+        if isJellyfinAudiobook, !session.isLoading, session.request.savedPlacesKey != nil {
+            let confirmed = addedBookmarkPosition.map { abs(position - Double($0) / 1_000) < 3 } ?? false
+            Button {
+                addedBookmarkPosition = AudiobookSavedPlacesStore.production.addBookmark(
+                    atSourceTime: session.navigationPosition, for: session.request
+                )
+            } label: {
+                HStack {
+                    Label("Add Bookmark", systemImage: confirmed ? "bookmark.fill" : "bookmark")
+                    if confirmed {
+                        Spacer()
+                        Text("Added")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .accessibilityLabel("Add Bookmark")
+            .accessibilityValue(confirmed ? Text("Added") : Text(""))
+            .accessibilityIdentifier("playback.audio.bookmark.add-now-playing")
+        }
     }
 
     @ViewBuilder

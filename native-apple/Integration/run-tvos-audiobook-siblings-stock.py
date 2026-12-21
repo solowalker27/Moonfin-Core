@@ -254,6 +254,7 @@ class Observer(BaseHTTPRequestHandler):
         if route == "/Sessions/Playing/Progress" and getattr(self.server, "records_progress", False):
             event = "progress"
         event_body = json.loads(body) if event else None
+        received_ns = time.monotonic_ns() if event else None
         if event == "stop":
             with self.server.lock:
                 self.server.receipt["transport"].append({"event": "stopRequested", "item": event_body["ItemId"],
@@ -297,7 +298,7 @@ class Observer(BaseHTTPRequestHandler):
                                                          "session": event_body.get("PlaySessionId"),
                                                          "source": event_body.get("MediaSourceId"), "viewer": viewer,
                                                          "position": event_body["PositionTicks"], "status": status,
-                                                         "paused": event_body.get("IsPaused")})
+                                                         "paused": event_body.get("IsPaused"), "receivedNS": received_ns})
         return self.respond(status, payload, reply_headers)
 
     do_GET = handle_request

@@ -12,9 +12,7 @@ struct AudiobookSavedPlacesView: View {
         List {
             Section("Bookmarks") {
                 Button("Add bookmark", systemImage: "bookmark") {
-                    let position = currentPosition
-                    store.addBookmark(at: position, label: timeLabel(position), for: key)
-                    synchronizeAfterEdit()
+                    store.addBookmark(atSourceTime: session.navigationPosition, for: session.request)
                 }
                 .accessibilityIdentifier("playback.audio.bookmark.add")
                 ForEach(store.bookmarks(for: key)) { bookmark in

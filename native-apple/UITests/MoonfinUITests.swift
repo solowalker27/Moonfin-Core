@@ -1941,7 +1941,7 @@ final class MoonfinUITests: XCTestCase {
         let app = XCUIApplication()
         let remote = XCUIRemote.shared
         if chapterless {
-            startChapterlessFixtureAudio("Larkspur Part Two", item: item, in: app, remote: remote)
+            startAppleTVFixtureAudio("Larkspur Part Two", item: item, in: app, remote: remote)
         } else {
             _ = searchAppleTVCatalog("Larkspur Part Two", in: app, remote: remote)
             let result = element("catalog.item.\(item)", in: app)
@@ -2247,7 +2247,7 @@ final class MoonfinUITests: XCTestCase {
     }
 
     @MainActor
-    private func startChapterlessFixtureAudio(
+    private func startAppleTVFixtureAudio(
         _ title: String, item: String, in app: XCUIApplication, remote: XCUIRemote
     ) {
         _ = searchAppleTVCatalog(title, in: app, remote: remote)
@@ -2281,7 +2281,7 @@ final class MoonfinUITests: XCTestCase {
         let item = try XCTUnwrap(book.ordered.first)
         let app = XCUIApplication()
         let remote = XCUIRemote.shared
-        startChapterlessFixtureAudio("Larkspur Part Two", item: item, in: app, remote: remote)
+        startAppleTVFixtureAudio("Larkspur Part Two", item: item, in: app, remote: remote)
 
         let started = try await waitForChapterlessAudiobookReceipt {
             $0.transport.contains { $0.event == "start" && $0.item == item } && !$0.lookups.isEmpty
@@ -2341,7 +2341,7 @@ final class MoonfinUITests: XCTestCase {
         let book = try await chapterlessAudiobookReceipt().book
         let app = XCUIApplication()
         let remote = XCUIRemote.shared
-        startChapterlessFixtureAudio("Field Notes In C", item: book.music, in: app, remote: remote)
+        startAppleTVFixtureAudio("Field Notes In C", item: book.music, in: app, remote: remote)
 
         let started = try await waitForChapterlessAudiobookReceipt {
             $0.transport.contains { $0.event == "progress" && $0.item == book.music && ($0.position ?? 0) > 0 }
@@ -2352,6 +2352,8 @@ final class MoonfinUITests: XCTestCase {
         let artist = app.staticTexts["playback.music.artist"].firstMatch
         XCTAssertTrue(artist.wait(for: \.label, toEqual: "Fixture Artist", timeout: 6), app.debugDescription)
         XCTAssertFalse(app.buttons["playback.audiobook.finish"].exists)
+        XCTAssertFalse(app.buttons["playback.audio.controls"].exists)
+        XCTAssertFalse(app.buttons["playback.audio.bookmark.add-now-playing"].exists)
         XCTAssertFalse(app.buttons["playback.audio.chapter.next"].exists)
         XCTAssertFalse(app.buttons["playback.audiobook.file.next"].exists)
         remote.press(.down)
@@ -2377,6 +2379,247 @@ final class MoonfinUITests: XCTestCase {
         let stopped = try XCTUnwrap(completed.transport.first { $0.event == "stop" && $0.item == book.music })
         XCTAssertEqual(stopped.session, initial.session)
         XCTAssertEqual(stopped.status, 204)
+    }
+
+    private struct AppleTVAudiobookControlsFixture {
+        let baseURL: URL
+
+        init() throws {
+            guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_AUDIOBOOK_CONTROLS_FIXTURE"],
+                  let address = URL(string: value), address.host == "127.0.0.1" else {
+                throw XCTSkip("Run with the disposable stock Jellyfin audiobook Controls fixture.")
+            }
+            baseURL = address
+        }
+
+        struct Receipt: Decodable {
+            struct Book: Decodable {
+                let ordered: [String]
+                let viewer: String
+            }
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let viewer: String?
+                let source: String?
+                let session: String?
+                let position: Int64?
+                let status: Int?
+                let paused: Bool?
+                let receivedNS: Int64?
+            }
+            let book: Book
+            let transport: [Event]
+        }
+
+        func receipt() async throws -> Receipt {
+            let (data, response) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func waitForReceipt(seconds: Int64 = 10, where predicate: (Receipt) -> Bool) async throws -> Receipt {
+            var current = try await receipt()
+            let deadline = ContinuousClock.now + .seconds(seconds)
+            while !predicate(current), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                current = try await receipt()
+            }
+            return current
+        }
+    }
+
+    @MainActor
+    // Flutter's AudiobookActionRail opens speed choices and persists the selected playback rate.
+    func testAppleTVJellyfinAudiobookControlsChangesSpeedInTheSameFile() async throws {
+        let fixture = try AppleTVAudiobookControlsFixture()
+        continueAfterFailure = false
+        let book = try await fixture.receipt().book
+        XCTAssertEqual(book.ordered.count, 1)
+        let item = try XCTUnwrap(book.ordered.first)
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        startAppleTVFixtureAudio("Larkspur Part Two", item: item, in: app, remote: remote)
+        let before = try await fixture.waitForReceipt { $0.transport.contains { $0.event == "start" } }
+        let start = try XCTUnwrap(before.transport.first { $0.event == "start" })
+        XCTAssertEqual(start.item, item)
+        XCTAssertEqual(start.viewer, book.viewer)
+        XCTAssertEqual(start.position, 0)
+        XCTAssertEqual(start.status, 204)
+        XCTAssertNotNil(start.session)
+        XCTAssertNotNil(start.source)
+
+        let controlsID = "playback.audio.controls"
+        let controls = app.buttons[controlsID].firstMatch
+        let controlsCell = app.cells.containing(.button, identifier: controlsID).firstMatch
+        func controlsFocused() -> Bool {
+            (controls.exists && controls.hasFocus) || (controlsCell.exists && controlsCell.hasFocus)
+        }
+        XCTAssertTrue(controls.waitForExistence(timeout: 8), app.debugDescription)
+        let rewind = app.buttons["playback.audio.transport.back"].firstMatch
+        let playPause = app.buttons["playback.audio.transport.toggle"].firstMatch
+        let fastForward = app.buttons["playback.audio.transport.forward"].firstMatch
+        for _ in 0..<10 where !controlsFocused() && !rewind.hasFocus && !playPause.hasFocus && !fastForward.hasFocus {
+            remote.press(.down)
+        }
+        if !controlsFocused() {
+            for _ in 0..<3 where !rewind.hasFocus { remote.press(.left) }
+            XCTAssertTrue(rewind.hasFocus, app.debugDescription)
+            remote.press(.down)
+        }
+        XCTAssertTrue(controlsFocused(), "The Siri Remote needs to reach the Audiobook Controls action. \(app.debugDescription)")
+        remote.press(.select)
+
+        let currentRate = app.staticTexts["playback.audio.speed.current"].firstMatch
+        XCTAssertTrue(currentRate.waitForExistence(timeout: 6), "Select must open Audiobook Controls. \(app.debugDescription)")
+        XCTAssertEqual(currentRate.label, "1×")
+        let presets = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "playback.audio.speed."))
+        let fast = app.buttons["playback.audio.speed.2"].firstMatch
+        XCTAssertTrue(fast.waitForExistence(timeout: 6), app.debugDescription)
+        for _ in 0..<10 where !presets.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(.down) }
+        let firstPreset = app.buttons["playback.audio.speed.0.5"].firstMatch
+        let alignedPreset = app.buttons["playback.audio.speed.0.65"].firstMatch
+        if !fast.hasFocus {
+            for _ in 0..<6 where !alignedPreset.hasFocus && !firstPreset.hasFocus { remote.press(.left) }
+            if firstPreset.hasFocus { remote.press(.right) }
+            XCTAssertTrue(alignedPreset.hasFocus, app.debugDescription)
+            remote.press(.down)
+        }
+        XCTAssertTrue(fast.hasFocus, "The Siri Remote needs to reach the 2× speed preset. \(app.debugDescription)")
+        remote.press(.select)
+        XCTAssertTrue(currentRate.wait(for: \.label, toEqual: "2×", timeout: 6), app.debugDescription)
+
+        remote.press(.menu)
+        XCTAssertTrue(currentRate.waitForNonExistence(timeout: 6), app.debugDescription)
+        let title = app.staticTexts["playback.audio.title"].firstMatch
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Larkspur Part Two", timeout: 6), app.debugDescription)
+        let returned = try await fixture.receipt()
+        func subsequentProgress(_ state: AppleTVAudiobookControlsFixture.Receipt) -> [AppleTVAudiobookControlsFixture.Receipt.Event] {
+            state.transport.dropFirst(returned.transport.count).filter {
+                $0.event == "progress" && $0.paused == false
+            }
+        }
+        let progressed = try await fixture.waitForReceipt(seconds: 26) { subsequentProgress($0).count >= 2 }
+        let samples = subsequentProgress(progressed)
+        XCTAssertGreaterThanOrEqual(samples.count, 2)
+        let first = try XCTUnwrap(samples.first)
+        let last = try XCTUnwrap(samples.last)
+        let elapsedNS = try XCTUnwrap(last.receivedNS) - XCTUnwrap(first.receivedNS)
+        let elapsedTicks = try XCTUnwrap(last.position) - XCTUnwrap(first.position)
+        XCTAssertGreaterThan(elapsedNS, 0)
+        let measuredRate = Double(elapsedTicks) * 100 / Double(elapsedNS)
+        XCTAssertTrue((1.5...2.45).contains(measuredRate), "The live source advanced at \(measuredRate)×.")
+        XCTAssertTrue(samples.allSatisfy { $0.item == item && $0.viewer == book.viewer && $0.source == start.source && $0.session == start.session })
+        XCTAssertEqual(progressed.transport.filter { $0.event == "negotiate" || $0.event == "start" }.map(\.item), [item, item])
+        XCTAssertFalse(progressed.transport.contains { $0.event == "stopRequested" })
+
+        remote.press(.menu)
+        XCTAssertTrue(element("playback-screen", in: app).waitForNonExistence(timeout: 6), app.debugDescription)
+        let stopped = try await fixture.waitForReceipt { $0.transport.contains { $0.event == "stop" } }
+        let stop = try XCTUnwrap(stopped.transport.first { $0.event == "stop" })
+        XCTAssertEqual(stop.item, item)
+        XCTAssertEqual(stop.viewer, book.viewer)
+        XCTAssertEqual(stop.source, start.source)
+        XCTAssertEqual(stop.session, start.session)
+        XCTAssertEqual(stop.status, 204)
+    }
+
+    @MainActor
+    // Flutter's tvOS audiobook action rail bookmarks the current source position in one Select.
+    func testAppleTVJellyfinAudiobookBookmarksTheExactPlayingFileFromNowPlaying() async throws {
+        let fixture = try AppleTVAudiobookControlsFixture()
+        continueAfterFailure = false
+        let book = try await fixture.receipt().book
+        let item = try XCTUnwrap(book.ordered.first)
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        startAppleTVFixtureAudio("Larkspur Part Two", item: item, in: app, remote: remote)
+        let before = try await fixture.waitForReceipt { $0.transport.contains { $0.event == "start" } }
+        let start = try XCTUnwrap(before.transport.first { $0.event == "start" })
+        XCTAssertEqual(start.item, item)
+        XCTAssertEqual(start.viewer, book.viewer)
+        XCTAssertEqual(start.status, 204)
+        XCTAssertNotNil(start.session)
+        XCTAssertNotNil(start.source)
+
+        func focused(_ buttonID: String) -> Bool {
+            let button = app.buttons[buttonID].firstMatch
+            let row = app.cells.containing(.button, identifier: buttonID).firstMatch
+            return (button.exists && button.hasFocus) || (row.exists && row.hasFocus)
+        }
+        let quickBookmarkID = "playback.audio.bookmark.add-now-playing"
+        let quickBookmark = app.buttons[quickBookmarkID].firstMatch
+        XCTAssertTrue(quickBookmark.waitForExistence(timeout: 6),
+                      "Now Playing needs the direct Add Bookmark action. \(app.debugDescription)")
+        let rewind = app.buttons["playback.audio.transport.back"].firstMatch
+        let playPause = app.buttons["playback.audio.transport.toggle"].firstMatch
+        let fastForward = app.buttons["playback.audio.transport.forward"].firstMatch
+        for _ in 0..<10 where !focused(quickBookmarkID) && !rewind.hasFocus && !playPause.hasFocus && !fastForward.hasFocus {
+            remote.press(.down)
+        }
+        if !focused(quickBookmarkID) {
+            for _ in 0..<3 where !rewind.hasFocus { remote.press(.left) }
+            XCTAssertTrue(rewind.hasFocus, app.debugDescription)
+            for _ in 0..<3 where !focused(quickBookmarkID) { remote.press(.down) }
+        }
+        XCTAssertTrue(focused(quickBookmarkID), app.debugDescription)
+
+        remote.press(.playPause)
+        let paused = try await fixture.waitForReceipt {
+            $0.transport.contains { $0.event == "progress" && $0.paused == true && ($0.position ?? 0) > 0 }
+        }
+        let sample = try XCTUnwrap(paused.transport.last { $0.event == "progress" && $0.paused == true })
+        XCTAssertEqual(sample.source, start.source)
+        XCTAssertEqual(sample.session, start.session)
+        let expectedMilliseconds = try XCTUnwrap(sample.position) / 10_000
+        XCTAssertTrue(focused(quickBookmarkID), app.debugDescription)
+        remote.press(.select)
+        XCTAssertEqual(quickBookmark.value as? String, "Added")
+
+        let title = app.staticTexts["playback.audio.title"].firstMatch
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Larkspur Part Two", timeout: 6), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["playback.audio.speed.current"].exists)
+        let saved = try await fixture.receipt()
+        XCTAssertFalse(saved.transport.contains { $0.event == "stopRequested" || $0.item != item })
+        XCTAssertEqual(saved.transport.filter { $0.event == "start" }.count, 1)
+
+        let controlsID = "playback.audio.controls"
+        for _ in 0..<4 where !focused(controlsID) { remote.press(.up) }
+        XCTAssertTrue(focused(controlsID), app.debugDescription)
+        remote.press(.select)
+        let places = element("playback.audio.savedPlaces", in: app)
+        XCTAssertTrue(places.waitForExistence(timeout: 6), app.debugDescription)
+        for _ in 0..<6 where !focused("playback.audio.savedPlaces") && !places.hasFocus { remote.press(.down) }
+        XCTAssertTrue(focused("playback.audio.savedPlaces") || places.hasFocus, app.debugDescription)
+        remote.press(.select)
+
+        let prefix = "playback.audio.bookmark.jump."
+        let bookmarks = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix))
+        let bookmark = bookmarks.firstMatch
+        XCTAssertTrue(bookmark.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertEqual(bookmarks.count, 1)
+        let bookmarkedMilliseconds = try XCTUnwrap(Int64(bookmark.identifier.dropFirst(prefix.count)))
+        XCTAssertLessThanOrEqual(abs(bookmarkedMilliseconds - expectedMilliseconds), 100)
+
+        remote.press(.menu)
+        XCTAssertTrue(bookmark.waitForNonExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(places.waitForExistence(timeout: 6), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(places.waitForNonExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Larkspur Part Two", timeout: 6), app.debugDescription)
+        let returned = try await fixture.receipt()
+        XCTAssertEqual(returned.transport.filter { $0.event == "negotiate" || $0.event == "start" }.map(\.item), [item, item])
+        XCTAssertFalse(returned.transport.contains { $0.event == "stopRequested" })
+
+        remote.press(.menu)
+        XCTAssertTrue(element("playback-screen", in: app).waitForNonExistence(timeout: 6), app.debugDescription)
+        let finished = try await fixture.waitForReceipt { $0.transport.contains { $0.event == "stop" } }
+        let stop = try XCTUnwrap(finished.transport.first { $0.event == "stop" })
+        XCTAssertEqual(stop.item, item)
+        XCTAssertEqual(stop.viewer, book.viewer)
+        XCTAssertEqual(stop.source, start.source)
+        XCTAssertEqual(stop.session, start.session)
+        XCTAssertEqual(stop.status, 204)
     }
 
     @MainActor
