@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV system Now Playing | Auditing the current AVKit session and Flutter reference | Verify exact item metadata, source elapsed time and supported system media actions. Track simulator limits and physical acceptance separately. |
+| Jellyfin Apple TV Settings navigation | Auditing the Siri Remote category and leaf sequence | Verify directional navigation, the selected value, one-level Back and originating-row focus. |
 | Jellyfin iPhone embedded PGS | Verifying stock burn-in and translating the in-player tests | Verify exact selected-source caption pixels and Off, accepted Stop, and the EDL clock before replacing an AVPlayer item. |
 | Jellyfin Apple TV secondary subtitle controls | Translating Siri Remote tests | Verify directional transport entry, exact primary and secondary selection, spacing, Off, Back and the Jellyfin source clock. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -41,6 +41,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV Top Shelf, `3de3472c5`. Signed Home Screen extension rendering, exact title selection, and five cache and identity tests passed. The dedicated simulator, shared cache, fixtures and builds were retired. Physical App Group provisioning remains open.
 
 - Jellyfin iPhone Controls Lock, `f6547c159`. Signed stock EDL and ordinary pause, Close and rotation passed. The ten hosted checks covered the persistent VoiceOver unlock affordance. Signed Apple TV compilation passed. The dedicated simulator, fixtures and builds were retired.
+
+- Jellyfin Apple TV AVKit title metadata, `8aad5862e`. Signed title, 12-second elapsed time, Pause, Play, Close, EDL Timeline and ordinary playback passed. The simulator Control Center showed no Now Playing tab. External commands remain a physical verification item. The dedicated simulator, fixtures and build were retired.
 
 ## Jellyfin iPhone and shared implementation
 
@@ -84,7 +86,7 @@ Exit with feature-specific acceptance records, existing data migration checks an
 
 - [ ] Complete Siri Remote focus and Back on Home styles, Media Bar, Search and keyboard suggestions, collections, title details, guide, recordings, queue and Settings. Cover long lists, repeated navigation, initial and restored focus, directional remote input and release, selection while scrolling and interrupted playback. Exercise remembered-user and recent-server suggestions, locale keyboard input, caret movement, paste and one-level Back.
 - [ ] Verify native remote player controls, directional access to the SwiftUI Timeline from AVKit, channel preview and DVR navigation, Next Up, Still Watching and marker priority, queues, secondary subtitle choices and spacing, speed, EDL, resume and system overlays on the supported receiver paths. Verify on physical Apple TV where required, including HDMI surround formats, HDR and frame cadence.
-- [ ] Finish Top Shelf on physical Apple TV after App Group provisioning. The signed simulator verified the extension, viewer-scoped Latest Media publisher and exact cold and warm title links. Verify physical tile invalidation after a viewer change, App Banner, and the separate playback action from Flutter where applicable. Audit Now Playing and remote media commands across supported player routes.
+- [ ] Finish Top Shelf on physical Apple TV after App Group provisioning. The signed simulator verified the extension, viewer-scoped Latest Media publisher and exact cold and warm title links. Verify physical tile invalidation after a viewer change, App Banner, and the separate playback action from Flutter where applicable. Verify system Now Playing and commands from an external remote or receiver on physical Apple TV. The simulator verified the title and elapsed time in AVKit, plus foreground Siri Remote playback commands.
 - [ ] Cover profile setup, device links and phone-to-TV certificate import scoped to the exact HTTPS origin. Cover parties, remote messaging and games/controller interaction. Verify Apple TV reader availability for EPUB, comics and PDF with remote page controls, saved progress and one-level Back. Ordinary offline downloads are outside the pinned tvOS behavior.
 - [ ] Verify Aerial handoff, sleep, wake, paused playback, resume and Siri Remote/controller input on actual hardware. Retain signed tvOS guide navigation and playback regressions alongside the hardware evidence.
 
