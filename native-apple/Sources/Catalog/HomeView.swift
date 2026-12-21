@@ -476,6 +476,14 @@ struct HomeView: View {
 
     private var homeReleaseOptions: HomeReleaseCalendarOptions { layout.releaseCalendar(accountID: accountID) }
 
+    private var supportsCalendarSeeAllCard: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone && catalog.server?.session.kind == .jellyfin
+        #else
+        false
+        #endif
+    }
+
     private var featureContext: MoonbaseFeatureContext? {
         accounts.featureMoonbaseContext(for: catalog.server?.session)
     }
@@ -981,7 +989,7 @@ struct HomeView: View {
                                     options: homeReleaseOptions,
                                     client: ReleaseCalendarClient(server: server, companion: calendarContext?.companion),
                                     availability: availability, libraries: catalog.libraries,
-                                    progress: releaseResult?.2 ?? [:])
+                                    progress: releaseResult?.2 ?? [:], usesSeeAllCard: supportsCalendarSeeAllCard)
                             }
                         }
                         #if os(tvOS)
@@ -1022,7 +1030,8 @@ struct HomeView: View {
         }
         .sheet(isPresented: $editingLayout) {
             HomeLayoutEditor(accountID: accountID, rows: availableRows, customCatalog: catalog,
-                             includesReleaseOptions: calendarAvailability != nil, externalRowsFeature: externalRowsFeature,
+                             includesReleaseOptions: calendarAvailability != nil, includesCalendarSeeAllCard: supportsCalendarSeeAllCard,
+                             externalRowsFeature: externalRowsFeature,
                              moonbaseOrderEndpoint: moonbaseOrderEndpoint, includesLatestOptions: catalog.server != nil, includesSeasonalOptions: includesSeasonalOptions,
                              includesActivityMerge: true, includesActivityAction: allowsActivityAction,
                              imageTypeRows: imageTypeRows, allowsRowImageSync: homeSettingsSyncContext != nil,
@@ -1731,6 +1740,7 @@ struct HomeLayoutEditor: View {
     var includesRecommendations = true
     var customCatalog: CatalogModel? = nil
     var includesReleaseOptions = false
+    var includesCalendarSeeAllCard = false
     var externalRowsFeature: ExternalHomeRowsFeature? = nil
     var moonbaseOrderEndpoint: URL? = nil
     var includesLatestOptions = false
@@ -1994,6 +2004,9 @@ struct HomeLayoutEditor: View {
     private var releaseOptions: some View {
         Section("Upcoming Releases") {
             Toggle("Merge Movie and TV Releases", isOn: releaseBinding(\.merge))
+            if includesCalendarSeeAllCard {
+                Toggle("See All card", isOn: releaseBinding(\.showsSeeAllCard))
+            }
             Toggle("Hide Downloaded Movies", isOn: releaseBinding(\.hideDownloadedMovies))
             Toggle("Hide Downloaded Episodes", isOn: releaseBinding(\.hideDownloadedShows))
             Toggle("Show Movie Release Dates", isOn: releaseBinding(\.showMovieDates))

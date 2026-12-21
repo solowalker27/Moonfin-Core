@@ -161056,6 +161056,41 @@
         }
       }
     },
+    "See All card": {
+      "extractionState": "manual",
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Targeta «Veure-ho tot»"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Katso kaikki kortti"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Visuel « Voir tout »"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scheda Vedi Tutto"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tümünü Gör kartı"
+          }
+        }
+      }
+    },
     "Seen": {
       "extractionState": "manual",
       "localizations": {

@@ -8,14 +8,10 @@ struct HomeReleaseCalendarShelf: View {
     let availability: ReleaseCalendarAvailability
     let libraries: [MediaItem]
     let progress: [String: ReleaseCalendarSeriesProgress]
+    let usesSeeAllCard: Bool
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
-    private var opensFullMonth: Bool {
-        #if os(iOS)
-        UIDevice.current.userInterfaceIdiom == .phone && client.server.session.kind == .jellyfin
-        #else
-        false
-        #endif
-    }
+    private var tileWidth: CGFloat { CatalogLayout.posterWidth(sizeClass) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -26,14 +22,7 @@ struct HomeReleaseCalendarShelf: View {
                     Text(LocalizedStringKey(section.title)).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 }
                 Spacer()
-                NavigationLink {
-                    ReleaseCalendarView(client: client, libraries: libraries, availability: availability,
-                                        opensFullMonth: opensFullMonth)
-                } label: {
-                    Label("See All", systemImage: "chevron.forward")
-                        .labelStyle(.titleAndIcon)
-                }
-                .accessibilityIdentifier("home.calendar.all.\(section.id)")
+                if !usesSeeAllCard { seeAll }
             }
             .padding(.horizontal, CatalogLayout.inset)
 
@@ -44,12 +33,15 @@ struct HomeReleaseCalendarShelf: View {
                             ReleaseEntryView(client: client, entry: entry, presentation: presentation(for: entry),
                                              supportsReminders: availability.supportsReminders)
                         } label: {
-                            Tile(entry: entry, options: options)
+                            Tile(entry: entry, options: options, width: tileWidth)
                         }
                         #if os(iOS)
                         .buttonStyle(.plain)
                         #endif
                         .accessibilityIdentifier("home.calendar.release.\(entry.id)")
+                    }
+                    if usesSeeAllCard && options.showsSeeAllCard && !entries.isEmpty {
+                        seeAll.buttonStyle(.plain)
                     }
                 }
                 .padding(.horizontal, CatalogLayout.inset)
@@ -64,16 +56,33 @@ struct HomeReleaseCalendarShelf: View {
         #endif
     }
 
+    private var seeAll: some View {
+        NavigationLink {
+            ReleaseCalendarView(client: client, libraries: libraries, availability: availability,
+                                opensFullMonth: usesSeeAllCard)
+        } label: {
+            if usesSeeAllCard {
+                Label("See All", systemImage: "calendar")
+                    .font(.headline)
+                    .frame(width: tileWidth, height: tileWidth * 1.45)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                Label("See All", systemImage: "chevron.forward")
+                    .labelStyle(.titleAndIcon)
+            }
+        }
+        .accessibilityIdentifier("home.calendar.all.\(section.id)")
+    }
+
     private func presentation(for entry: ReleaseCalendarEntry) -> ReleaseCalendarPresentation {
         let hidesSpoilers = entry.isEpisode && entry.itemID.flatMap { progress[$0]?.behind } == true
         return entry.presentation(hidingSpoilers: hidesSpoilers)
     }
 
     private struct Tile: View {
-        @Environment(\.horizontalSizeClass) private var sizeClass
         let entry: ReleaseCalendarEntry
         let options: HomeReleaseCalendarOptions
-        private var width: CGFloat { CatalogLayout.posterWidth(sizeClass) }
+        let width: CGFloat
 
         var body: some View {
             VStack(alignment: .leading, spacing: 4) {

@@ -42,4 +42,10 @@ struct HomeReleaseCalendarOptions: Codable, Equatable {
     var showMovieDates = true
     var showEpisodeDates = true
     var showEpisodeNumbers = true
+    private var seeAllCard: Bool?
+
+    var showsSeeAllCard: Bool {
+        get { seeAllCard != false }
+        set { seeAllCard = newValue ? nil : false }
+    }
 }

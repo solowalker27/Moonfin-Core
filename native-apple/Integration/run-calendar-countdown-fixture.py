@@ -4,6 +4,7 @@
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
+import argparse
 import json
 
 NOW = datetime.now(timezone.utc)
@@ -75,6 +76,13 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--home-see-all", action="store_true", help="Populate both Upcoming shelves for Home card tests.")
+    options = parser.parse_args()
+    variable = "MOONFIN_CALENDAR_COUNTDOWN_FIXTURE_URL"
+    if options.home_see_all:
+        FILMS = [{"id": 51, "tmdbId": 151, "title": "Midweek Movie", "digitalRelease": airing(2)}]
+        variable = "MOONFIN_CALENDAR_HOME_CARDS_FIXTURE_URL"
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
-        print(f"MOONFIN_CALENDAR_COUNTDOWN_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)
+        print(f"{variable}=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

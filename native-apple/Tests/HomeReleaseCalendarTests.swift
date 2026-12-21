@@ -55,6 +55,42 @@ final class HomeReleaseCalendarTests: XCTestCase {
         XCTAssertFalse(restored.releaseCalendar(accountID: "b").merge)
     }
 
+    // test/ui/screens/home/calendar_see_all_test.dart
+    func testSeeAllCardDefaultsOnAndPersistsOnlyForTheProfileThatChangedIt() {
+        let legacy = Data("""
+        {
+          "first": {
+            "order": [], "hidden": [], "pinned": [],
+            "releaseCalendarOptions": {
+              "merge": true, "releases": ["cinema"], "hideDownloadedMovies": false,
+              "hideDownloadedShows": true, "showMovieDates": false, "showEpisodeDates": true,
+              "showEpisodeNumbers": true
+            }
+          }
+        }
+        """.utf8)
+        var layout = HomeLayout(data: legacy)
+        var options = layout.releaseCalendar(accountID: "first")
+        XCTAssertTrue(options.showsSeeAllCard)
+        XCTAssertTrue(options.merge)
+        XCTAssertEqual(options.releases, [.cinema])
+        XCTAssertFalse(options.hideDownloadedMovies)
+        XCTAssertFalse(options.showMovieDates)
+        XCTAssertTrue(layout.releaseCalendar(accountID: "other").showsSeeAllCard)
+
+        options.showsSeeAllCard = false
+        layout.setReleaseCalendar(options, accountID: "first")
+        var restored = HomeLayout(data: layout.data)
+        XCTAssertFalse(restored.releaseCalendar(accountID: "first").showsSeeAllCard)
+        XCTAssertTrue(restored.releaseCalendar(accountID: "other").showsSeeAllCard)
+        XCTAssertTrue(restored.releaseCalendar(accountID: "first").merge)
+        XCTAssertEqual(restored.releaseCalendar(accountID: "first").releases, [.cinema])
+
+        options.showsSeeAllCard = true
+        restored.setReleaseCalendar(options, accountID: "first")
+        XCTAssertTrue(HomeLayout(data: restored.data).releaseCalendar(accountID: "first").showsSeeAllCard)
+    }
+
     private func days() throws -> (yesterday: Date, today: Date, tomorrow: Date) {
         let calendar = Calendar(identifier: .gregorian)
         let day = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 10, day: 31)))
