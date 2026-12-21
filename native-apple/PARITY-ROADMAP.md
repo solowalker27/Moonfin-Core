@@ -12,9 +12,9 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV alphabetical library navigation | Auditing the pinned long-library quick-jump controls | Verify an exact focused letter or section in the authorized library. |
-| Jellyfin iPhone Saved Shows | Translating pinned local season selection and resume | Verify exact local season, Specials, Back and offline playback. |
-| Jellyfin Apple TV local Collection sort | Translating the pinned remote sort chooser | Verify exact authorized rail order, one Back and unchanged saved-order playback. |
+| Jellyfin Apple TV library browse focus | Auditing per-library filters, sort and long-grid Back | Verify one exact signed navigation gap without changing alphabet Back. |
+| Jellyfin iPhone downloaded episode Details | Auditing the pinned Saved Shows episode action | Verify the exact local authorized episode, offline playback and same-season Back. |
+| Jellyfin Apple TV sorted Collection row playback | Translating the pinned selected-row Play action | Verify the exact authorized row and sorted remaining queue while preserving main Play and Resume. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -205,6 +205,12 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV saved Collection order, `c9c181a1e`. The actual pinned Moonbase API proved ordinary-viewer isolation on stock Jellyfin, and fourteen signed UI/hosted cases verified authorized saved-prefix ordering, absent/empty/denied fallback, Back, Resume and Shuffle. Dedicated resources were retired.
 
 - Jellyfin Apple TV saved-note position, `8b65bfffb`. Five signed stock checks verified captured 12-second position, same-session Cancel and Save, persisted identity and ordinary Add Note. Dedicated resources were retired.
+
+- Jellyfin iPhone Saved Shows, `13ddc74be`. Signed stock verified exact Original downloads, Specials and numbered seasons, ordinary viewer isolation, 24-second offline Resume and same-season Close. Four signed Downloads regressions and 33 hosted checks passed. Dedicated resources were retired.
+
+- Jellyfin Apple TV Collection Playlist Order, `2f244a33f`. Seventeen signed checks verified all four local choices, the complete authorized index, Back and exact ordered Play, with saved order and ordinary playback intact. Dedicated resources were retired.
+
+- Jellyfin Apple TV alphabet Back, `5edfc26be`. Signed stock Year-filtered Z beyond two pages verified exact title focus and one Back to Jump to Letter before returning to Libraries. The First Title regression passed. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
