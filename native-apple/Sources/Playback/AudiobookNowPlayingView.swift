@@ -5,6 +5,7 @@ struct AudioNowPlayingView: View {
     let hasNextAudioItem: Bool
     let nextAudioItem: () -> Void
     let showControls: () -> Void
+    var audiobookFileStopRejected = false
 
     @Environment(\.locale) private var locale
     @AppStorage(MusicPlaybackTimePreferences.storageKey) private var musicTimeData = Data()
@@ -80,6 +81,12 @@ struct AudioNowPlayingView: View {
                     nextChapterButton
                 } header: {
                     chapterLabel(chapter)
+                } footer: {
+                    if audiobookFileStopRejected {
+                        Text("Jellyfin couldn’t confirm that the previous audiobook file stopped.")
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("playback.audiobook.next.stop-rejected")
+                    }
                 }
             }
             timeline

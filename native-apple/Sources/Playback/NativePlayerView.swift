@@ -173,9 +173,11 @@ struct NativePlayerView: View {
     let allowsKeyboardInput: Bool
     let hasNextAudioItem: Bool
     let isPlaylistQueue: Bool
+    let audiobookFileStopRejected: Bool
     typealias QueueSelectionStop = @MainActor () async -> Bool
     let onShowQueue: ((QueueSelectionStop?) -> Void)?
     let onShowEpisodes: ((PlaybackEpisodeStop) -> Void)?
+    let onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)?
     let onQueueStep: ((PlaybackKeyboardAction) -> Bool)?
     let reserveCinemaSkip: (() -> Bool)?
 
@@ -198,8 +200,10 @@ struct NativePlayerView: View {
         allowsKeyboardInput: Bool = true,
         hasNextAudioItem: Bool = false,
         isPlaylistQueue: Bool = false,
+        audiobookFileStopRejected: Bool = false,
         onShowQueue: ((QueueSelectionStop?) -> Void)? = nil,
         onShowEpisodes: ((PlaybackEpisodeStop) -> Void)? = nil,
+        onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)? = nil,
         onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil,
         episodeTrackSelection: PlaybackEpisodeTrackSelection? = nil,
         reserveCinemaSkip: (() -> Bool)? = nil
@@ -229,8 +233,10 @@ struct NativePlayerView: View {
         self.allowsKeyboardInput = allowsKeyboardInput
         self.hasNextAudioItem = hasNextAudioItem
         self.isPlaylistQueue = isPlaylistQueue
+        self.audiobookFileStopRejected = audiobookFileStopRejected
         self.onShowQueue = onShowQueue
         self.onShowEpisodes = onShowEpisodes
+        self.onAdvanceAudiobookFile = onAdvanceAudiobookFile
         self.onQueueStep = onQueueStep
         self.reserveCinemaSkip = reserveCinemaSkip
     }
@@ -357,8 +363,9 @@ struct NativePlayerView: View {
                 }
             } else if showsNowPlaying, session.prompt == nil {
                 AudioNowPlayingView(session: session, hasNextAudioItem: hasNextAudioItem,
-                                    nextAudioItem: { _ = onQueueStep?(.next) },
-                                    showControls: { showsAudiobookControls = true })
+                                    nextAudioItem: advanceAudioItem,
+                                    showControls: { showsAudiobookControls = true },
+                                    audiobookFileStopRejected: audiobookFileStopRejected)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("playback-screen")
             }
@@ -1143,6 +1150,16 @@ struct NativePlayerView: View {
         } message: { Text(liveChannelFavorite.error ?? "") }
     }
     #endif
+
+    private func advanceAudioItem() {
+        if let onAdvanceAudiobookFile {
+            let session = session
+            guard session.request.isAudiobook, !session.hasNextAudioChapter else { return }
+            onAdvanceAudiobookFile { await session.confirmJellyfinStopForQueueSelection() }
+        } else {
+            _ = onQueueStep?(.next)
+        }
+    }
 
     private func openPlaybackNavigation() {
         #if os(tvOS)

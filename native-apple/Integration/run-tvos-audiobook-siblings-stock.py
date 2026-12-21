@@ -9,7 +9,7 @@ from pathlib import Path
 import secrets
 import signal
 import tempfile
-from threading import Lock
+from threading import Event, Lock
 import time
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -173,6 +173,11 @@ class Observer(BaseHTTPRequestHandler):
     def handle_request(self):
         target = urlsplit(self.path)
         route = target.path
+        stop_gate = getattr(self.server, "inline_stop_gate", None)
+        if (self.command == "POST" and route == "/fixture/release-inline-stop"
+                and stop_gate is not None and self.headers.get("X-Moonfin-Fixture") == "release-inline-stop"):
+            stop_gate.set()
+            return self.respond(200, b"{}")
         if self.command == "GET" and route in ("/fixture/profiles", "/fixture/state"):
             with self.server.lock:
                 value = self.server.profiles if route.endswith("profiles") else self.server.receipt
@@ -197,12 +202,16 @@ class Observer(BaseHTTPRequestHandler):
         if event == "stop":
             with self.server.lock:
                 self.server.receipt["transport"].append({"event": "stopRequested", "item": event_body["ItemId"],
-                                                         "session": event_body.get("PlaySessionId"), "viewer": viewer})
+                                                         "session": event_body.get("PlaySessionId"), "viewer": viewer,
+                                                         "position": event_body.get("PositionTicks")})
         if event == "stop" and self.server.reject_stop and event_body["ItemId"] == self.server.receipt["book"]["ordered"][0]:
             with self.server.lock:
                 self.server.receipt["transport"].append({"event": "stopRejected", "item": event_body["ItemId"],
                                                          "session": event_body.get("PlaySessionId"), "viewer": viewer})
             return self.respond(503, b"{}")
+        if event == "stop" and stop_gate is not None and event_body["ItemId"] == self.server.receipt["book"]["ordered"][0]:
+            if not stop_gate.wait(timeout=15):
+                return self.respond(504, b"{}")
 
         if route.startswith("/Items/") and route.endswith("/PlaybackInfo"):
             with self.server.lock:
@@ -244,7 +253,10 @@ def main():
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--reject-stop", action="store_true")
     parser.add_argument("--inline-chapters", action="store_true")
+    parser.add_argument("--hold-inline-stop", action="store_true")
     args = parser.parse_args()
+    if args.hold_inline_stop and (not args.inline_chapters or args.reject_stop):
+        parser.error("--hold-inline-stop requires --inline-chapters without --reject-stop")
     name = f"moonfin-audiobook-siblings-{uuid4().hex[:10]}"
     with tempfile.TemporaryDirectory(prefix="moonfin-book-stock-") as directory, ExitStack() as cleanup:
         media = Path(directory) / "media"
@@ -260,6 +272,7 @@ def main():
             observer.upstream = upstream
             observer.profiles = profiles
             observer.reject_stop = args.reject_stop
+            observer.inline_stop_gate = Event() if args.hold_inline_stop else None
             observer.records_progress = args.inline_chapters
             observer.lock = Lock()
             observer.receipt = {"book": book, "lookups": [], "transport": []}

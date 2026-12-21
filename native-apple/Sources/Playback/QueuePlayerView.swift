@@ -32,6 +32,7 @@ struct QueuePlayerView: View {
     @State private var showsQueue = false
     @State private var playlistQueueStop: (playbackID: UUID, perform: NativePlayerView.QueueSelectionStop)?
     @State private var playlistQueueStopRejected = false
+    @State private var audiobookFileStopRejectedFor: UUID?
     @State private var showsEpisodes = false
     @State private var episodeBrowser: PlaybackEpisodeBrowser?
     @State private var episodeStop: PlaybackEpisodeStop?
@@ -203,8 +204,9 @@ struct QueuePlayerView: View {
                queue = PlaybackQueue(request: next)
            },
            allowsKeyboardInput: !showsQueue && !showsEpisodes && episodeTransition == nil && stillWatching.pending == nil,
-           hasNextAudioItem: !requiresAudiobookStop && !queue.upcoming.isEmpty,
+           hasNextAudioItem: requiresAudiobookStop ? nextAudiobookFile != nil : !queue.upcoming.isEmpty,
            isPlaylistQueue: allowRepeats,
+           audiobookFileStopRejected: audiobookFileStopRejectedFor == playbackID,
            onShowQueue: !requiresAudiobookStop && episodeTransition == nil && (queue.previous != nil || !queue.upcoming.isEmpty)
                ? { stop in
                    guard queue.playbackID == playbackID, authorizesAutomation() else { return }
@@ -214,6 +216,8 @@ struct QueuePlayerView: View {
            onShowEpisodes: browseRequest == nil || episodeTransition != nil || !episodeBrowserAccess() ? nil : { transport in
                if let browseRequest, queue.playbackID == playbackID { openEpisodes(browseRequest, stop: transport) }
            },
+           onAdvanceAudiobookFile: requiresAudiobookStop
+               ? { stop in advanceAudiobookFile(from: playbackID, confirming: stop) } : nil,
            onQueueStep: { action in
             guard !requiresAudiobookStop, queue.playbackID == playbackID, nextUpTransition == nil, episodeTransition == nil,
                   !playbackStopUnconfirmed, authorizesAutomation() else { return false }
@@ -587,6 +591,44 @@ struct QueuePlayerView: View {
                 }
                 #endif
             }
+        }
+    }
+
+    private var nextAudiobookFile: PlaybackRequest? {
+        guard requiresAudiobookStop, !queue.didFinishCurrent, let next = queue.upcoming.first,
+              next.isAudiobook, next.serverKind == .jellyfin, next.accountID == queue.current.accountID,
+              next.serverURL == queue.current.serverURL else { return nil }
+        return next
+    }
+
+    private func advanceAudiobookFile(from playbackID: UUID, confirming stop: @escaping NativePlayerView.QueueSelectionStop) {
+        guard let next = nextAudiobookFile, episodeTransition == nil, nextUpTransition == nil,
+              !playbackStopUnconfirmed else { return }
+        let isCurrent = {
+            !isClosing && queue.playbackID == playbackID && authorizesAutomation() && nextAudiobookFile?.id == next.id
+        }
+        guard isCurrent() else { return }
+        audiobookFileStopRejectedFor = nil
+        episodeTransition = Task {
+            defer { episodeTransition = nil }
+            guard !Task.isCancelled, isCurrent() else { return }
+            let confirmation = Task {
+                guard !Task.isCancelled, isCurrent() else { return false }
+                return await stop()
+            }
+            let accepted = await withTaskCancellationHandler {
+                await PlaybackAutomationSelection.permitsTransition(
+                    after: confirmation, requiresSuccessfulStop: true, ifCurrent: isCurrent
+                )
+            } onCancel: {
+                confirmation.cancel()
+            }
+            guard !Task.isCancelled, isCurrent() else { return }
+            guard accepted else {
+                audiobookFileStopRejectedFor = playbackID
+                return
+            }
+            if queue.playUpcoming(at: 0) { stillWatching.noteActivity() }
         }
     }
 
