@@ -1496,6 +1496,117 @@ final class MoonfinUITests: XCTestCase {
     }
 
     @MainActor
+    // Translates Flutter's audiobook_siblings_test.dart and the exact file-entry Details route.
+    func testAppleTVJellyfinAudiobookContinuesOnlyThroughItsAuthorizedSiblingFiles() async throws {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_AUDIOBOOK_SIBLINGS_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run on the dedicated Apple TV simulator with the stock Jellyfin sibling fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Book: Decodable {
+                let parent: String
+                let ordered: [String]
+                let prior: String
+                let otherAlbum: String
+                let otherBook: String
+                let restricted: String
+                let episode: String
+                let viewer: String
+                let chapterTicks: Int64
+            }
+            struct Lookup: Decodable {
+                let viewer: String?
+                let parent: String
+                let types: String
+            }
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let session: String?
+                let source: String?
+                let viewer: String?
+                let position: Int64?
+                let status: Int?
+            }
+            let book: Book
+            let lookups: [Lookup]
+            let transport: [Event]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, response) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func waitForReceipt(seconds: Int64, where predicate: (Receipt) -> Bool) async throws -> Receipt {
+            var current = try await receipt()
+            let deadline = ContinuousClock.now + .seconds(seconds)
+            while !predicate(current), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                current = try await receipt()
+            }
+            return current
+        }
+
+        continueAfterFailure = false
+        let expected = try await receipt().book
+        let first = try XCTUnwrap(expected.ordered.first)
+        XCTAssertEqual(expected.ordered.count, 3)
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        _ = searchAppleTVCatalog("Larkspur Part Two", in: app, remote: remote)
+        let result = element("catalog.item.\(first)", in: app)
+        XCTAssertTrue(result.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<9 where !result.hasFocus { remote.press(.down) }
+        XCTAssertTrue(result.hasFocus, app.debugDescription)
+        remote.press(.select)
+        let opening = app.buttons["Opening File"].firstMatch
+        let chosenChapter = app.buttons["The Chosen Chapter"].firstMatch
+        XCTAssertTrue(chosenChapter.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<9 where !opening.hasFocus && !chosenChapter.hasFocus { remote.press(.down) }
+        if opening.hasFocus { remote.press(.right) }
+        XCTAssertTrue(chosenChapter.hasFocus, app.debugDescription)
+        remote.press(.select)
+        let title = app.staticTexts["playback.audio.title"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(title.label, "Larkspur Part Two")
+        let active = try await waitForReceipt(seconds: 12) { $0.transport.contains { $0.event == "start" } }
+        let initial = try XCTUnwrap(active.transport.first(where: { $0.event == "start" }))
+        XCTAssertEqual(initial.item, first)
+        XCTAssertEqual(initial.position, expected.chapterTicks)
+        XCTAssertEqual(initial.viewer, expected.viewer)
+
+        let rejectsStop = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_AUDIOBOOK_SIBLINGS_REJECT_STOP"] == "1"
+        if rejectsStop {
+            let rejected = try await waitForReceipt(seconds: 20) { $0.transport.contains { $0.event == "stopRejected" } }
+            XCTAssertEqual(rejected.transport.map(\.event), ["negotiate", "start", "stopRequested", "stopRejected"])
+            XCTAssertTrue(app.staticTexts["Jellyfin couldn’t confirm that the previous audiobook file stopped."].firstMatch
+                .waitForExistence(timeout: 8), app.debugDescription)
+            let final = try await receipt()
+            XCTAssertTrue(final.transport.allSatisfy { $0.item == first && $0.viewer == expected.viewer })
+            XCTAssertEqual(final.transport.filter { $0.event == "start" }.count, 1)
+        } else {
+            let complete = try await waitForReceipt(seconds: 40) { $0.transport.filter { $0.event == "stop" }.count == 3 }
+            XCTAssertEqual(complete.lookups.count, 1, "Load only the exact leaf’s parent for the signed-in viewer.")
+            let lookup = try XCTUnwrap(complete.lookups.first)
+            XCTAssertEqual(lookup.parent, expected.parent)
+            XCTAssertEqual(lookup.viewer, expected.viewer)
+            XCTAssertEqual(Set(lookup.types.split(separator: ",")), Set(["Audio", "AudioBook"]))
+            XCTAssertEqual(complete.transport.map(\.item), expected.ordered.flatMap { Array(repeating: $0, count: 4) })
+            XCTAssertEqual(complete.transport.map(\.event), expected.ordered.flatMap { _ in ["negotiate", "start", "stopRequested", "stop"] })
+            XCTAssertTrue(complete.transport.allSatisfy { $0.viewer == expected.viewer })
+            let forbidden = [expected.prior, expected.otherAlbum, expected.otherBook, expected.restricted, expected.episode]
+            XCTAssertTrue(complete.transport.allSatisfy { !forbidden.contains($0.item) })
+            let starts = complete.transport.filter { $0.event == "start" }
+            let stops = complete.transport.filter { $0.event == "stop" }
+            XCTAssertEqual(Set(starts.compactMap(\.session)).count, 3)
+            XCTAssertEqual(starts.compactMap(\.session), stops.compactMap(\.session))
+            XCTAssertEqual(starts.compactMap(\.source), stops.compactMap(\.source))
+            XCTAssertTrue((starts + stops).allSatisfy { (200..<300).contains($0.status ?? 0) })
+            XCTAssertEqual(starts.dropFirst().compactMap(\.position), [0, 0])
+        }
+    }
+
+    @MainActor
     // Translates Flutter Detail's playFromChapter(item, startPosition, mediaSourceId) path.
     func testAppleTVStartsTheExactJellyfinAudiobookChapterFromDetails() async throws {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_AUDIOBOOK_DETAIL_FIXTURE"],

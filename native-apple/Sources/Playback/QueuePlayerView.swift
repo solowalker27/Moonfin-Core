@@ -35,7 +35,7 @@ struct QueuePlayerView: View {
     @State private var episodeStop: PlaybackEpisodeStop?
     @State private var pickedEpisodeTracks: (playbackID: UUID, selection: PlaybackEpisodeTrackSelection)?
     @State private var episodeTransition: Task<Void, Never>?
-    @State private var episodeStopUnconfirmed = false
+    @State private var playbackStopUnconfirmed = false
     @State private var hasReplacedEpisodeQueue = false
     @State private var secondsRemaining = 0
     @State private var nextUpPreview: (playbackID: UUID, presentation: PlaybackNextUpPreview)?
@@ -58,6 +58,7 @@ struct QueuePlayerView: View {
     let automation: PlaybackAutomationOptions
     let authorizesAutomation: () -> Bool
     let allowRepeats: Bool
+    let requiresAudiobookStop: Bool
     let loadUpcoming: @MainActor () async -> [PlaybackRequest]
     let onFinish: (PlaybackRequest) -> Void
     let onPosition: (PlaybackRequest, Int64) -> Void
@@ -76,6 +77,7 @@ struct QueuePlayerView: View {
         automation: PlaybackAutomationOptions,
         authorizesAutomation: @escaping () -> Bool,
         allowRepeats: Bool = false,
+        requiresAudiobookStop: Bool = false,
         loadUpcoming: @escaping @MainActor () async -> [PlaybackRequest] = { [] },
         onFinish: @escaping (PlaybackRequest) -> Void,
         onPosition: @escaping (PlaybackRequest, Int64) -> Void,
@@ -94,6 +96,7 @@ struct QueuePlayerView: View {
         self.automation = automation
         self.authorizesAutomation = authorizesAutomation
         self.allowRepeats = allowRepeats
+        self.requiresAudiobookStop = requiresAudiobookStop
         self.loadUpcoming = loadUpcoming
         self.onFinish = onFinish
         self.onPosition = onPosition
@@ -198,14 +201,15 @@ struct QueuePlayerView: View {
                queue = PlaybackQueue(request: next)
            },
            allowsKeyboardInput: !showsQueue && !showsEpisodes && episodeTransition == nil && stillWatching.pending == nil,
-           hasNextAudioItem: !queue.upcoming.isEmpty,
-           onShowQueue: episodeTransition == nil && (queue.previous != nil || !queue.upcoming.isEmpty) ? { showsQueue = true } : nil,
+           hasNextAudioItem: !requiresAudiobookStop && !queue.upcoming.isEmpty,
+           onShowQueue: !requiresAudiobookStop && episodeTransition == nil && (queue.previous != nil || !queue.upcoming.isEmpty)
+               ? { showsQueue = true } : nil,
            onShowEpisodes: browseRequest == nil || episodeTransition != nil || !episodeBrowserAccess() ? nil : { transport in
                if let browseRequest, queue.playbackID == playbackID { openEpisodes(browseRequest, stop: transport) }
            },
            onQueueStep: { action in
-            guard queue.playbackID == playbackID, nextUpTransition == nil, episodeTransition == nil,
-                  !episodeStopUnconfirmed, authorizesAutomation() else { return false }
+            guard !requiresAudiobookStop, queue.playbackID == playbackID, nextUpTransition == nil, episodeTransition == nil,
+                  !playbackStopUnconfirmed, authorizesAutomation() else { return false }
             if action == .next, let offer = queue.nextUp {
                 stillWatching.noteActivity()
                 commitNextUp(offer)
@@ -244,10 +248,12 @@ struct QueuePlayerView: View {
                                            onPick: switchEpisode)
             }
         }
-        .alert("Playback Unavailable", isPresented: $episodeStopUnconfirmed) {
+        .alert("Playback Unavailable", isPresented: $playbackStopUnconfirmed) {
             Button("Close Player", role: .cancel, action: close)
         } message: {
-            if managesAppleTVJellyfinNextUp {
+            if requiresAudiobookStop {
+                Text("Jellyfin couldn’t confirm that the previous audiobook file stopped.")
+            } else if managesAppleTVJellyfinNextUp {
                 Text("Jellyfin couldn’t confirm that the previous episode stopped.")
             } else {
                 Text("Plex couldn’t confirm that the previous episode stopped.")
@@ -306,8 +312,9 @@ struct QueuePlayerView: View {
             switch signal.command {
             case .next:
                 if let offer = queue.nextUp { commitNextUp(offer) }
-                else { queue.playUpcoming(at: 0) }
-            case .previous: _ = queue.playPrevious()
+                else if !requiresAudiobookStop { queue.playUpcoming(at: 0) }
+            case .previous:
+                if !requiresAudiobookStop { queue.playPrevious() }
             default:
                 transportPlayerID = queue.playbackID
                 transportSignal = signal
@@ -347,7 +354,7 @@ struct QueuePlayerView: View {
 
     private func openEpisodes(_ request: PlaybackEpisodeBrowserRequest, stop: PlaybackEpisodeStop) {
         guard episodeBrowserAccess(), episodeTransition == nil, nextUpTransition == nil,
-              !episodeStopUnconfirmed, !isClosing else { return }
+              !playbackStopUnconfirmed, !isClosing else { return }
         let browser = episodeBrowser.flatMap { $0.isFor(request) ? $0 : nil }
             ?? PlaybackEpisodeBrowser(request: request, policy: kidsModePolicy, isCurrent: episodeBrowserAccess)
         episodeBrowser = browser
@@ -403,7 +410,7 @@ struct QueuePlayerView: View {
                     pickedEpisodeTracks = nil
                 }
             case .unconfirmedPlexStop:
-                episodeStopUnconfirmed = true
+                playbackStopUnconfirmed = true
                 return
             }
             hasReplacedEpisodeQueue = true
@@ -718,7 +725,7 @@ struct QueuePlayerView: View {
 
     private func commitNextUp(_ prompt: PlaybackQueue.NextUp, afterPreviewCountdown: Bool = false) {
         guard authorizesAutomation(), queue.nextUp == prompt, nextUpTransition == nil,
-              episodeTransition == nil, !episodeStopUnconfirmed else { return }
+              episodeTransition == nil, !playbackStopUnconfirmed else { return }
         let previousPlexFile = activePlexNextUpFile
         let plexFile = queue.matchingPlexNextUpFile(verifiedPlexFile: previousPlexFile)
         let plexSplit = queue.splitNextUpTarget
@@ -728,10 +735,10 @@ struct QueuePlayerView: View {
         if afterPreviewCountdown || plexFile != nil || queue.requiresSplitNextUpProof || mixed != nil {
             attemptedTimedNextUp = prompt
         }
-        let requiresJellyfinStop = managesAppleTVJellyfinNextUp
+        let requiresJellyfinStop = managesAppleTVJellyfinNextUp || requiresAudiobookStop
         let requiresSuccessfulStop = attemptedTimedNextUp == prompt || requiresJellyfinStop
         guard let stopReport = finishedStopReport, stopReport.playbackID == prompt.playbackID else {
-            if requiresJellyfinStop { episodeStopUnconfirmed = true }
+            if requiresJellyfinStop { playbackStopUnconfirmed = true }
             else if !requiresSuccessfulStop { queue.advance(prompt) }
             return
         }
@@ -744,10 +751,10 @@ struct QueuePlayerView: View {
             )
             guard !Task.isCancelled, authorizesAutomation(), queue.nextUp == prompt else { return }
             guard confirmed else {
-                if requiresJellyfinStop { episodeStopUnconfirmed = true }
+                if requiresJellyfinStop { playbackStopUnconfirmed = true }
                 return
             }
-            if (afterPreviewCountdown || requiresJellyfinStop), holdsNextUpForStillWatching(prompt) { return }
+            if (afterPreviewCountdown || managesAppleTVJellyfinNextUp), holdsNextUpForStillWatching(prompt) { return }
             if let mixed {
                 queue.advance(prompt, requiringMixedPlexTarget: mixed)
             } else {

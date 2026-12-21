@@ -71,3 +71,36 @@ enum ContainerPlaybackPlanner {
         )
     }
 }
+
+extension MediaServer {
+    func audiobookSiblingContinuation(after leaf: MediaItem) async throws -> [MediaItem] {
+        guard session.kind == .jellyfin, !session.userID.isEmpty, !session.token.isEmpty,
+              ["audio", "audiobook"].contains(leaf.type.lowercased()), leaf.isAudiobook, leaf.isPlayable, !leaf.hasChildren,
+              let parentID = leaf.parentID, !parentID.isEmpty else { return [] }
+        let parent = try await item(parentID)
+        guard parent.id.caseInsensitiveCompare(parentID) == .orderedSame, parent.hasChildren,
+              parent.type == "Folder" || parent.isAudiobook else { return [] }
+        let request = try request(path: ["Users", session.userID, "Items"], query: [
+            URLQueryItem(name: "ParentId", value: parentID),
+            URLQueryItem(name: "Recursive", value: "false"),
+            URLQueryItem(name: "IncludeItemTypes", value: "Audio,AudioBook"),
+            URLQueryItem(name: "SortBy", value: "ParentIndexNumber,IndexNumber,SortName"),
+            URLQueryItem(name: "SortOrder", value: "Ascending"),
+            URLQueryItem(name: "Fields", value: "ParentId,SortName,MediaSources,UserData")
+        ])
+        let page = try JSONDecoder().decode(MediaPage.self, from: await send(request))
+        var used = Set<String>()
+        let files = page.items.filter { item in
+            (item.type == "Audio" || item.type == "AudioBook") && !item.hasChildren && !item.id.isEmpty
+                && item.parentID?.caseInsensitiveCompare(parentID) == .orderedSame && used.insert(item.id.lowercased()).inserted
+        }
+        guard let start = files.firstIndex(where: { $0.id.caseInsensitiveCompare(leaf.id) == .orderedSame }) else { return [] }
+        let album = files[start].album ?? leaf.album ?? ""
+        return files.dropFirst(start + 1).compactMap { item in
+            guard album.caseInsensitiveCompare(item.album ?? "") == .orderedSame else { return nil }
+            var part = item
+            if !part.isAudiobook { part.parentCollectionType = "books" }
+            return part
+        }
+    }
+}

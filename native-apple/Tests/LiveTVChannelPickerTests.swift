@@ -80,6 +80,39 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinAudiobookSiblingViewers() async throws {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_AUDIOBOOK_SIBLINGS_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Seed only the stock Jellyfin audiobook sibling fixture.")
+        }
+        struct Profile: Decodable {
+            let userID: String
+            let name: String
+            let token: String
+        }
+        struct Profiles: Decodable {
+            let selected: Profile
+            let other: Profile
+        }
+        let (data, response) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/profiles"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let profiles = try JSONDecoder().decode(Profiles.self, from: data)
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(true, forKey: "resumePlayback")
+        let accounts = Accounts(demo: false, defaults: defaults)
+        for profile in [profiles.other, profiles.selected] {
+            let session = ServerSession(baseURL: baseURL, serverName: "Jellyfin Audiobooks Fixture", kind: .jellyfin,
+                                        userID: profile.userID, userName: profile.name, token: profile.token,
+                                        deviceID: accounts.deviceID)
+            try accounts.add(session)
+        }
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active?.userID, profiles.selected.userID)
+    }
+
+    @MainActor
     func testSeedAppleTVJellyfinAudiobookDetailViewer() async throws {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_AUDIOBOOK_DETAIL_FIXTURE"],
               let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {

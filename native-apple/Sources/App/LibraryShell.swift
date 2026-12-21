@@ -547,13 +547,21 @@ struct MoonfinLibraryShell: View {
             automation: automation,
             authorizesAutomation: { accounts.isCurrentPlaybackAutomation(selection) && kidsModePolicy.allows(.play) },
             allowRepeats: playback.containerKind == .playlist,
+            requiresAudiobookStop: playback.jellyfinAudiobookLeaf != nil,
             loadUpcoming: {
-                let episodes: [MediaItem] = if let episode = playback.episode {
-                    await catalog.episodeQueue(after: episode)
+                let upcoming: [MediaItem]
+                if let leaf = playback.jellyfinAudiobookLeaf {
+                    guard !Task.isCancelled, let server = catalog.server, accounts.active == server.session,
+                          accounts.isCurrentPlaybackAutomation(selection) else { return [] }
+                    upcoming = (try? await server.audiobookSiblingContinuation(after: leaf)) ?? []
+                    guard !Task.isCancelled, accounts.active == server.session, accounts.isCurrentPlaybackAutomation(selection) else { return [] }
+                } else if let episode = playback.episode {
+                    let episodes = await catalog.episodeQueue(after: episode)
+                    upcoming = episodes.isEmpty ? playback.plannedUpcoming : episodes
                 } else {
-                    []
+                    upcoming = playback.plannedUpcoming
                 }
-                return kidsModePolicy.visibleItems(episodes.isEmpty ? playback.plannedUpcoming : episodes).map {
+                return kidsModePolicy.visibleItems(upcoming).map {
                     makeRequest(for: $0, startAtBeginning: true)
                 }
             },
@@ -825,7 +833,15 @@ struct MoonfinLibraryShell: View {
         } else {
             let start = resume ? (item.userData?.positionTicks ?? 0) : 0
             let cinema = chapterStart == nil ? cinemaMode(for: item, request: request, openingTicks: start) : nil
-            presentPlayback(request, episode: item.type == "Episode" ? item : nil, cinemaMode: cinema)
+            #if os(tvOS)
+            let audiobookLeaf = request.serverKind == .jellyfin && request.localURL == nil && request.isAudiobook
+                && ["audio", "audiobook"].contains(item.type.lowercased())
+                && item.isPlayable && !item.hasChildren && item.parentID?.isEmpty == false ? item : nil
+            #else
+            let audiobookLeaf: MediaItem? = nil
+            #endif
+            presentPlayback(request, episode: item.type == "Episode" ? item : nil,
+                            jellyfinAudiobookLeaf: audiobookLeaf, cinemaMode: cinema)
         }
     }
 
@@ -926,7 +942,7 @@ struct MoonfinLibraryShell: View {
     }
 
     private func presentPlayback(
-        _ request: PlaybackRequest, episode: MediaItem? = nil,
+        _ request: PlaybackRequest, episode: MediaItem? = nil, jellyfinAudiobookLeaf: MediaItem? = nil,
         plannedUpcoming: [MediaItem] = [], containerKind: ContainerPlaybackPlan.Kind? = nil,
         cinemaMode: CinemaModeOptions? = nil, syncPlay: SyncPlayPlayback? = nil, watchParty: MoonbaseWatchPartyPlayer? = nil
     ) {
@@ -938,7 +954,8 @@ struct MoonfinLibraryShell: View {
         tvGuidePlaybackReturn = nil
         #endif
         playback = PresentedPlayback(
-            request: request, episode: episode, plannedUpcoming: plannedUpcoming, containerKind: containerKind,
+            request: request, episode: episode, jellyfinAudiobookLeaf: jellyfinAudiobookLeaf,
+            plannedUpcoming: plannedUpcoming, containerKind: containerKind,
             cinemaMode: cinemaMode, syncPlay: syncPlay, watchParty: watchParty, automationSelection: automationSelection
         )
     }
@@ -1266,6 +1283,7 @@ private struct PresentedPlayback: Identifiable {
     #endif
     let request: PlaybackRequest
     let episode: MediaItem?
+    let jellyfinAudiobookLeaf: MediaItem?
     let plannedUpcoming: [MediaItem]
     let containerKind: ContainerPlaybackPlan.Kind?
     let cinemaMode: CinemaModeOptions?
@@ -1274,7 +1292,7 @@ private struct PresentedPlayback: Identifiable {
     let automationSelection: PlaybackAutomationSelection
 
     var id: String { watchParty?.selection.id ?? syncPlay?.selection.id ?? request.id }
-    var continuousPlayback: Bool { containerKind == .album || containerKind == .playlist }
+    var continuousPlayback: Bool { containerKind == .album || containerKind == .playlist || jellyfinAudiobookLeaf != nil }
 }
 
 private struct PresentedQuickLook: Identifiable {
