@@ -44,6 +44,7 @@ struct QueuePlayerView: View {
     @State private var nextUpPreview: (playbackID: UUID, presentation: PlaybackNextUpPreview)?
     @State private var dismissedPreview = false
     @State private var finishedLoadingQueue = false
+    @State private var audiobookListingIsComplete = false
     @State private var upcomingEpisode: (scope: UpcomingEpisodeScope, episode: PlaybackUpcomingEpisode)?
     @State private var upcomingSecondsRemaining: Int?
     @State private var dismissingUpcomingEpisode = false
@@ -62,7 +63,7 @@ struct QueuePlayerView: View {
     let authorizesAutomation: () -> Bool
     let allowRepeats: Bool
     let requiresAudiobookStop: Bool
-    let loadUpcoming: @MainActor () async -> [PlaybackRequest]
+    let loadUpcoming: @MainActor () async -> (requests: [PlaybackRequest], audiobookListingIsComplete: Bool)
     let onFinish: (PlaybackRequest) -> Void
     let onPosition: (PlaybackRequest, Int64) -> Void
     let onClose: (() -> Void)?
@@ -81,7 +82,7 @@ struct QueuePlayerView: View {
         authorizesAutomation: @escaping () -> Bool,
         allowRepeats: Bool = false,
         requiresAudiobookStop: Bool = false,
-        loadUpcoming: @escaping @MainActor () async -> [PlaybackRequest] = { [] },
+        loadUpcoming: @escaping @MainActor () async -> (requests: [PlaybackRequest], audiobookListingIsComplete: Bool) = { ([], false) },
         onFinish: @escaping (PlaybackRequest) -> Void,
         onPosition: @escaping (PlaybackRequest, Int64) -> Void,
         onClose: (() -> Void)? = nil,
@@ -205,6 +206,7 @@ struct QueuePlayerView: View {
            },
            allowsKeyboardInput: !showsQueue && !showsEpisodes && episodeTransition == nil && stillWatching.pending == nil,
            hasNextAudioItem: requiresAudiobookStop ? nextAudiobookFile != nil : !queue.upcoming.isEmpty,
+           canEndAudiobookFile: canEndAudiobookFile,
            isPlaylistQueue: allowRepeats,
            audiobookFileStopRejected: audiobookFileStopRejectedFor == playbackID,
            onShowQueue: !requiresAudiobookStop && episodeTransition == nil && (queue.previous != nil || !queue.upcoming.isEmpty)
@@ -287,9 +289,10 @@ struct QueuePlayerView: View {
         .preferredColorScheme(.dark)
         .task {
             guard !hasReplacedEpisodeQueue, authorizesAutomation() else { return }
-            let upcoming = await loadUpcoming()
+            let loaded = await loadUpcoming()
             guard !Task.isCancelled, !hasReplacedEpisodeQueue, authorizesAutomation() else { return }
-            queue.append(upcoming, allowRepeats: allowRepeats)
+            queue.append(loaded.requests, allowRepeats: allowRepeats)
+            audiobookListingIsComplete = loaded.audiobookListingIsComplete
             finishedLoadingQueue = true
         }
         .task(id: upcomingLookup) {
@@ -592,6 +595,11 @@ struct QueuePlayerView: View {
                 #endif
             }
         }
+    }
+
+    private var canEndAudiobookFile: Bool {
+        requiresAudiobookStop && audiobookListingIsComplete && queue.upcoming.isEmpty
+            && !queue.didFinishCurrent && !isClosing && authorizesAutomation()
     }
 
     private var nextAudiobookFile: PlaybackRequest? {

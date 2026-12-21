@@ -5,6 +5,7 @@ struct AudioNowPlayingView: View {
     let hasNextAudioItem: Bool
     let nextAudioItem: () -> Void
     let showControls: () -> Void
+    var canEndCurrentFile = false
     var audiobookFileStopRejected = false
 
     @Environment(\.locale) private var locale
@@ -123,7 +124,7 @@ struct AudioNowPlayingView: View {
                 nextAudioItem()
             }
         }
-        .disabled(!session.hasNextAudioChapter && !hasNextAudioItem)
+        .disabled(!session.hasNextAudioChapter && !hasNextAudioItem && !canEndCurrentFile)
         .accessibilityIdentifier("playback.audio.chapter.next")
     }
 

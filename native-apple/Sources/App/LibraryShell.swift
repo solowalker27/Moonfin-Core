@@ -550,20 +550,25 @@ struct MoonfinLibraryShell: View {
             requiresAudiobookStop: playback.jellyfinAudiobookLeaf != nil,
             loadUpcoming: {
                 let upcoming: [MediaItem]
+                var audiobookListingIsComplete = false
                 if let leaf = playback.jellyfinAudiobookLeaf {
                     guard !Task.isCancelled, let server = catalog.server, accounts.active == server.session,
-                          accounts.isCurrentPlaybackAutomation(selection) else { return [] }
-                    upcoming = (try? await server.audiobookSiblingContinuation(after: leaf)) ?? []
-                    guard !Task.isCancelled, accounts.active == server.session, accounts.isCurrentPlaybackAutomation(selection) else { return [] }
+                          accounts.isCurrentPlaybackAutomation(selection),
+                          let continuation = try? await server.audiobookSiblingContinuation(after: leaf),
+                          !Task.isCancelled, accounts.active == server.session,
+                          accounts.isCurrentPlaybackAutomation(selection) else { return ([], false) }
+                    upcoming = continuation.files
+                    audiobookListingIsComplete = continuation.listingIsComplete
                 } else if let episode = playback.episode {
                     let episodes = await catalog.episodeQueue(after: episode)
                     upcoming = episodes.isEmpty ? playback.plannedUpcoming : episodes
                 } else {
                     upcoming = playback.plannedUpcoming
                 }
-                return kidsModePolicy.visibleItems(upcoming).map {
+                let requests = kidsModePolicy.visibleItems(upcoming).map {
                     makeRequest(for: $0, startAtBeginning: true)
                 }
+                return (requests, audiobookListingIsComplete)
             },
             onFinish: playbackFinished, onPosition: { request, ticks in
                 playbackPositionChanged(request, ticks, presentation: playback)

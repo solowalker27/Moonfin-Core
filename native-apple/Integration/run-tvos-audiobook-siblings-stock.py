@@ -35,7 +35,7 @@ TRACKS = [
 ]
 
 
-def make_media(root, inline_chapters=False):
+def make_media(root, tracks, inline_chapters=False):
     chapter_metadata = root.parent / "chapter-metadata.txt"
     chapter_sections = ([(0, 12000, "Opening File"), (12000, 26000, "The Chosen Chapter"),
                  (26000, 75000, "The Final Chapter")] if inline_chapters else
@@ -44,7 +44,7 @@ def make_media(root, inline_chapters=False):
         f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={start}\nEND={end}\ntitle={title}\n"
         for start, end, title in chapter_sections
     ))
-    for folder, title, album, disc, track in TRACKS:
+    for folder, title, album, disc, track in tracks:
         directory = root / folder
         directory.mkdir(parents=True, exist_ok=True)
         duration = 75 if inline_chapters and title == SELECTED else 7.5
@@ -61,7 +61,7 @@ def make_media(root, inline_chapters=False):
              "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast", "-c:a", "aac", str(episode))
 
 
-def seed(upstream, inline_chapters=False):
+def seed(upstream, tracks, inline_chapters=False, lone_file=False):
     admin = live.Jellyfin(upstream)
     for _ in range(45):
         try:
@@ -95,7 +95,7 @@ def seed(upstream, inline_chapters=False):
         entries = admin.request(f"/Users/{admin_id}/Items?{query}")["Items"]
         by_title = {entry["Name"]: entry for entry in entries}
         episode = next((entry for entry in entries if entry["Type"] == "Episode"), None)
-        if episode and all(title in by_title for _, title, _, _, _ in TRACKS):
+        if episode and all(title in by_title for _, title, _, _, _ in tracks):
             break
         time.sleep(1)
     else:
@@ -131,21 +131,37 @@ def seed(upstream, inline_chapters=False):
         else:
             raise RuntimeError("A disposable viewer could read the wrong book library")
 
-    selected, following, last = (by_title[title] for title in (SELECTED, NEXT, LAST))
+    titles = (SELECTED,) if lone_file else (SELECTED, NEXT, LAST)
+    ordered = [by_title[title] for title in titles]
+    selected = ordered[0]
+    parent_id = selected["ParentId"]
     assert all(entry["Type"] == "AudioBook" and entry["MediaType"] == "Audio" and not entry["IsFolder"]
-               for entry in (selected, following, last))
-    assert selected["ParentId"] == following["ParentId"] == last["ParentId"]
-    assert by_title["Elsewhere Part One"]["ParentId"] != selected["ParentId"]
+               and entry["ParentId"] == parent_id for entry in ordered)
+    assert by_title["Elsewhere Part One"]["ParentId"] != parent_id
+    if lone_file:
+        account = profiles["selected"]
+        client = live.Jellyfin(upstream)
+        client.authorization += f', Token="{account["token"]}"'
+        parent = client.request(f'/Users/{account["userID"]}/Items/{parent_id}')
+        direct_children = urlencode({"ParentId": parent_id, "Recursive": "false", "IncludeItemTypes": "Audio,AudioBook"})
+        siblings = client.request(f'/Users/{account["userID"]}/Items?{direct_children}')
+        assert siblings["TotalRecordCount"] == 1
+        assert [entry["Id"] for entry in siblings["Items"]] == [selected["Id"]]
     chapter_ticks = [chapter["StartPositionTicks"] for chapter in selected.get("Chapters", [])]
     if inline_chapters:
         assert chapter_ticks == [0, 120_000_000, 260_000_000]
     else:
         assert 12_500_000 in chapter_ticks
-    evidence = {"version": version, "parent": selected["ParentId"], "ordered": [entry["Id"] for entry in (selected, following, last)],
-                "prior": by_title["Larkspur Part One"]["Id"], "otherAlbum": by_title["Different Album Decoy"]["Id"],
+    evidence = {"version": version, "parent": parent_id, "ordered": [entry["Id"] for entry in ordered],
                 "otherBook": by_title["Elsewhere Part One"]["Id"], "restricted": by_title["Restricted Part One"]["Id"],
                 "episode": episode["Id"], "viewer": profiles["selected"]["userID"], "chapterTicks": chapter_ticks[1],
-                "chapterStarts": chapter_ticks}
+                "chapterStarts": chapter_ticks, "runtimeTicks": selected["RunTimeTicks"]}
+    if lone_file:
+        evidence["parentType"] = parent["Type"]
+        evidence["parentCollectionType"] = parent.get("CollectionType")
+    else:
+        evidence["prior"] = by_title["Larkspur Part One"]["Id"]
+        evidence["otherAlbum"] = by_title["Different Album Decoy"]["Id"]
     return profiles, evidence
 
 
@@ -254,20 +270,26 @@ def main():
     parser.add_argument("--reject-stop", action="store_true")
     parser.add_argument("--inline-chapters", action="store_true")
     parser.add_argument("--hold-inline-stop", action="store_true")
+    parser.add_argument("--lone-file", action="store_true")
     args = parser.parse_args()
+    if args.lone_file and (not args.inline_chapters or args.hold_inline_stop or args.reject_stop):
+        parser.error("--lone-file requires --inline-chapters and ordinary Stop handling")
+    tracks = [track for track in TRACKS if not args.lone_file or track[0] != "Books/Larkspur Book" or track[1] == SELECTED]
+    if args.lone_file:
+        tracks.append(("Books/Elsewhere Book", "Elsewhere Part Two", "Elsewhere Book", 1, 2))
     if args.hold_inline_stop and (not args.inline_chapters or args.reject_stop):
         parser.error("--hold-inline-stop requires --inline-chapters without --reject-stop")
     name = f"moonfin-audiobook-siblings-{uuid4().hex[:10]}"
     with tempfile.TemporaryDirectory(prefix="moonfin-book-stock-") as directory, ExitStack() as cleanup:
         media = Path(directory) / "media"
-        make_media(media, args.inline_chapters)
+        make_media(media, tracks, args.inline_chapters)
         live.run("docker", "run", "--rm", "--pull", "never", "-d", "--name", name, "-p", "127.0.0.1::8096",
                  "-v", f"{media}:/media:ro", args.image, capture=True)
         cleanup.callback(live.run, "docker", "stop", name, capture=True)
         published = live.run("docker", "port", name, "8096/tcp", capture=True).strip()
         assert published.startswith("127.0.0.1:")
         upstream = "http://" + published
-        profiles, book = seed(upstream, args.inline_chapters)
+        profiles, book = seed(upstream, tracks, args.inline_chapters, args.lone_file)
         with ThreadingHTTPServer(("127.0.0.1", args.port), Observer) as observer:
             observer.upstream = upstream
             observer.profiles = profiles

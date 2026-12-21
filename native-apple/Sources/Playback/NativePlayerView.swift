@@ -172,6 +172,7 @@ struct NativePlayerView: View {
     @Environment(RemotePlaybackVolumeControl.self) private var remoteVolume: RemotePlaybackVolumeControl?
     let allowsKeyboardInput: Bool
     let hasNextAudioItem: Bool
+    let canEndAudiobookFile: Bool
     let isPlaylistQueue: Bool
     let audiobookFileStopRejected: Bool
     typealias QueueSelectionStop = @MainActor () async -> Bool
@@ -199,6 +200,7 @@ struct NativePlayerView: View {
         onLiveChannelSelected: ((PlaybackRequest) -> Void)? = nil,
         allowsKeyboardInput: Bool = true,
         hasNextAudioItem: Bool = false,
+        canEndAudiobookFile: Bool = false,
         isPlaylistQueue: Bool = false,
         audiobookFileStopRejected: Bool = false,
         onShowQueue: ((QueueSelectionStop?) -> Void)? = nil,
@@ -232,6 +234,7 @@ struct NativePlayerView: View {
         self.onLiveChannelSelected = onLiveChannelSelected
         self.allowsKeyboardInput = allowsKeyboardInput
         self.hasNextAudioItem = hasNextAudioItem
+        self.canEndAudiobookFile = canEndAudiobookFile
         self.isPlaylistQueue = isPlaylistQueue
         self.audiobookFileStopRejected = audiobookFileStopRejected
         self.onShowQueue = onShowQueue
@@ -365,6 +368,7 @@ struct NativePlayerView: View {
                 AudioNowPlayingView(session: session, hasNextAudioItem: hasNextAudioItem,
                                     nextAudioItem: advanceAudioItem,
                                     showControls: { showsAudiobookControls = true },
+                                    canEndCurrentFile: audiobookEndPosition != nil,
                                     audiobookFileStopRejected: audiobookFileStopRejected)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("playback-screen")
@@ -1151,8 +1155,17 @@ struct NativePlayerView: View {
     }
     #endif
 
+    private var audiobookEndPosition: Double? {
+        guard canEndAudiobookFile, session.request.isAudiobook, session.offersNavigation,
+              !session.hasNextAudioChapter else { return nil }
+        return session.navigationDuration
+    }
+
     private func advanceAudioItem() {
-        if let onAdvanceAudiobookFile {
+        if let end = audiobookEndPosition {
+            let session = session
+            Task { await session.seekFromNavigation(to: end) }
+        } else if let onAdvanceAudiobookFile {
             let session = session
             guard session.request.isAudiobook, !session.hasNextAudioChapter else { return }
             onAdvanceAudiobookFile { await session.confirmJellyfinStopForQueueSelection() }
