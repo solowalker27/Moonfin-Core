@@ -360,14 +360,34 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try await verifyStockPlexDirectEpisodePicker(.splitToSingle, refusesStop: true)
     }
 
+    func testStockPlexDirectEpisodePickerCarriesExplicitSubtitleOffAcrossTheSplitFiles() async throws {
+        try await verifyStockPlexDirectEpisodePicker(.singleToSplit, refusesStop: false, splitSubtitles: .off)
+    }
+
+    func testStockPlexDirectEpisodePickerKeepsTheSplitFilesSavedSubtitlesWithoutAnExplicitChoice() async throws {
+        try await verifyStockPlexDirectEpisodePicker(.singleToSplit, refusesStop: false, splitSubtitles: .saved)
+    }
+
+    func testStockPlexDirectEpisodePickerDoesNotCarrySubtitleOffAfterARefusedStop() async throws {
+        try await verifyStockPlexDirectEpisodePicker(.singleToSplit, refusesStop: true, splitSubtitles: .off)
+    }
+
+    private enum StockDirectSplitSubtitles {
+        case off, saved
+
+        var fixture: String { "MOONFIN_STOCK_PLEX_MANUAL_DIRECT_SPLIT_SUBTITLE_OFF_URL" }
+    }
+
     private enum StockDirectEpisodeShapes {
         case splitToSplit, singleToSplit, splitToSingle
     }
 
-    private func verifyStockPlexDirectEpisodePicker(_ shapes: StockDirectEpisodeShapes, refusesStop: Bool) async throws {
-        let address = try fixture(shapes == .splitToSplit
+    private func verifyStockPlexDirectEpisodePicker(_ shapes: StockDirectEpisodeShapes, refusesStop: Bool,
+                                                   splitSubtitles: StockDirectSplitSubtitles? = nil) async throws {
+        if splitSubtitles != nil { continueAfterFailure = false }
+        let address = try fixture(splitSubtitles?.fixture ?? (shapes == .splitToSplit
                                   ? "MOONFIN_STOCK_PLEX_DIRECT_SPLIT_NEXT_UP_URL"
-                                  : "MOONFIN_STOCK_PLEX_MANUAL_DIRECT_MIXED_URL")
+                                  : "MOONFIN_STOCK_PLEX_MANUAL_DIRECT_MIXED_URL"))
         let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/episode-audio"))
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         let stock = try JSONDecoder().decode(StockPlexEpisodeAudio.self, from: data)
@@ -380,8 +400,9 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let originalPart = first.splitParts?.last?.part ?? first.part
         let selectedPart = next.splitParts?.last?.part ?? next.part
         let successorIDs = Set(next.splitParts?.map { $0.part } ?? [next.part])
-        let app = openStockPlexEpisode(at: address, stock: stock, episode: first,
-                                       playbackArguments: ["-autoplayNextEpisode", "NO", "-playback.nextUpDisplay", "disabled"])
+        let playbackArguments = ["-autoplayNextEpisode", "NO", "-playback.nextUpDisplay", "disabled",
+                                 "-playback.skipBackSeconds", "60"]
+        let app = openStockPlexEpisode(at: address, stock: stock, episode: first, playbackArguments: playbackArguments)
         defer { app.terminate() }
         try await captureSplitDirectPicture(channel: 2, name: "Original Direct picture before Episodes selection")
         let pause = app.buttons["Pause"].firstMatch
@@ -396,6 +417,14 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(old.time, "62000")
         XCTAssertEqual(Set(playing.filter { $0.event == "part" }.map(\.item)), [originalPart])
 
+        if let splitSubtitles {
+            expectCaption(try XCTUnwrap(first.cue), in: app)
+            if splitSubtitles == .off {
+                let subtitles = app.buttons["playback.externalSubtitles"]
+                chooseNativeCaption("Off", on: subtitles, in: app)
+                XCTAssertTrue(app.staticTexts["playback.subtitleText"].waitForNonExistence(timeout: 5))
+            }
+        }
         openEpisodesSheet(in: app)
         let browser = app.navigationBars["Episodes"]
         let target = app.buttons["playback.episodes.item.\(next.id)"]
@@ -454,7 +483,74 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertFalse(launched.contains { $0.event.contains("encoder") || $0.event.contains("preference-write") })
         try await captureSplitDirectPicture(channel: shapes == .splitToSingle ? 0 : 1,
                                             name: "Picked Direct original at the saved bookmark")
+        if let splitSubtitles {
+            try await verifyPickedSplitSubtitles(splitSubtitles, app: app, address: address, stock: stock,
+                                                 picked: next, session: successor.session, arguments: playbackArguments)
+        } else {
+            tap(app.revealPlayerCloseControl())
+        }
+    }
+
+    private func verifyPickedSplitSubtitles(_ choice: StockDirectSplitSubtitles, app: XCUIApplication, address: URL,
+                                            stock: StockPlexEpisodeAudio, picked: StockPlexEpisodeAudio.Episode,
+                                            session: String?, arguments: [String]) async throws {
+        let parts = try XCTUnwrap(picked.splitParts)
+        let first = try XCTUnwrap(parts.first)
+        let second = try XCTUnwrap(parts.last)
+        let expectedCaptions = try Set(parts.map { try XCTUnwrap($0.caption) })
+        XCTAssertEqual(expectedCaptions.count, 2)
+        if choice == .off { XCTAssertNotNil(second.embeddedCue) }
+        try await verifySplitSubtitle(choice, part: second, app: app)
+
+        app.typeKey("j", modifierFlags: [])
+        _ = try await stockNextUpState(at: address) { $0.contains { $0.event == "part" && $0.item == first.part } }
+        try await captureSplitDirectPicture(channel: 0, name: "First split file after backward seek")
+        try await verifySplitSubtitle(choice, part: first, app: app)
+        let switched = try await stockNextUpState(at: address)
+        XCTAssertEqual(Set(switched.filter { $0.event == "playing" && $0.item == picked.id }.compactMap(\.session)),
+                       [try XCTUnwrap(session)])
+        let requested = Set(switched.filter { $0.event == "caption" }.map(\.item)).intersection(expectedCaptions)
+        XCTAssertEqual(requested, choice == .off ? [] : expectedCaptions)
+        XCTAssertFalse(switched.contains { $0.event.contains("encoder") || $0.event.contains("preference-write") })
+
         tap(app.revealPlayerCloseControl())
+        _ = try await stockNextUpState(at: address) {
+            $0.contains { $0.event == "stopped" && $0.item == picked.id && $0.session == session
+                && ($0.time.flatMap(Int.init) ?? 0) < first.duration }
+        }
+        if choice == .off {
+            app.terminate()
+            let reopened = openStockPlexEpisode(at: address, stock: stock, episode: picked, playbackArguments: arguments)
+            defer { reopened.terminate() }
+            expectCaption(first.cue, in: reopened)
+            captureStockToolbar("Saved split caption after independent reopen")
+            let saved = try await stockNextUpState(at: address)
+            XCTAssertTrue(saved.contains { $0.event == "caption" && $0.item == first.caption })
+            XCTAssertFalse(saved.contains { $0.event.contains("encoder") || $0.event.contains("preference-write") })
+        }
+    }
+
+    private func verifySplitSubtitle(_ choice: StockDirectSplitSubtitles, part: StockPlexEpisodeAudio.Episode.SplitPart,
+                                     app: XCUIApplication) async throws {
+        if choice == .saved {
+            expectCaption(part.cue, in: app)
+            captureStockToolbar("Saved caption on split file \(part.part)")
+            return
+        }
+        let subtitles = app.buttons["playback.externalSubtitles"]
+        if !subtitles.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60)).tap() }
+        expectValue("Off", on: subtitles)
+        for _ in 0..<3 {
+            XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists)
+            let screenshot = XCUIScreen.main.screenshot()
+            let text = try recognizeNativeCaption(in: screenshot).joined(separator: " ")
+            XCTAssertFalse(text.localizedCaseInsensitiveContains(part.cue), text)
+            if let embeddedCue = part.embeddedCue {
+                XCTAssertFalse(text.localizedCaseInsensitiveContains(embeddedCue), text)
+            }
+            try await Task.sleep(for: .milliseconds(650))
+        }
+        captureStockToolbar("Explicit Off with no external or native cue on split file \(part.part)")
     }
 
     func testStockPlexManualCappedSingleToSplitRejectsTheStaleSelectedOriginal() async throws {
@@ -3140,6 +3236,8 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
                 let defaultAudioID: Int
                 let savedSubtitleID: Int
                 let cue: String
+                let caption: String?
+                let embeddedCue: String?
                 let alternateSubtitleID: Int?
                 let alternateSubtitleTitle: String?
                 let alternateCue: String?

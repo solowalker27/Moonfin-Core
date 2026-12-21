@@ -380,10 +380,14 @@ struct QueuePlayerView: View {
                 guard queue.replaceSeason(with: requests, startingAt: choice.index, requiringCappedPlexFile: file,
                                           requiringCappedPlexSplit: split) else { return }
                 pickedEpisodeTracks = nil
-            case .directOriginal:
+            case .directOriginal(let primarySubtitleOff):
                 guard let directHandoff, queue.replaceSeason(with: requests, startingAt: choice.index,
                                                               requiringDirectPlexOriginal: directHandoff.selected) else { return }
-                pickedEpisodeTracks = nil
+                if primarySubtitleOff, case .file = directHandoff.previous, case .split = directHandoff.selected {
+                    pickedEpisodeTracks = (queue.playbackID, PlaybackEpisodeTrackSelection(subtitle: .off))
+                } else {
+                    pickedEpisodeTracks = nil
+                }
             case .unconfirmedPlexStop:
                 episodeStopUnconfirmed = true
                 return

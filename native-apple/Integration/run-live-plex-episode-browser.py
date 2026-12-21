@@ -28,6 +28,7 @@ SPLIT_EPISODES = (
 )
 SPLIT_BOOKMARKS = (62_000, 65_000)
 SPLIT_REPLACEMENT_CUE = "Bonjour Split"
+SPLIT_SIDECAR_CUES = ("Saved first file sidecar", "Saved second file sidecar")
 EPISODE_CUES = {1: "Default caption from the original episode", 2: "Default caption from the picked episode"}
 CHOSEN_CUES = {1: "Chosen Japanese caption from the original episode", 2: "Chosen Japanese caption from the picked episode"}
 EMBEDDED_DEFAULT_CUES = {1: "English default original episode", 2: "English default picked episode"}
@@ -413,6 +414,7 @@ class AuthenticatedLoopback(BaseHTTPRequestHandler):
             return
         is_caption = any(episode.get("caption") == route.path
                          or any(track["route"] == route.path for track in episode.get("alternates", []))
+                         or any(part.get("caption") == route.path for part in episode.get("splitParts", []))
                          for episode in (self.server.episode_tracks or {}).get("episodes", []))
         if not (route.path == "/:/timeline" or route.path.startswith(("/library/sections", "/library/metadata/", "/library/parts/"))
                 or (is_caption and self.server.episode_tracks) or capped):
@@ -633,14 +635,15 @@ def fixture_captions(upstream, episode, part, season, carry_mode=None):
 
 
 
-def split_episode_fixture(upstream, item, season, season_number, caption_replacement=False):
+def split_episode_fixture(upstream, item, season, season_number, caption_replacement=False, sidecars=None):
     def rendition():
         detail = json.loads(upstream(f"/library/metadata/{item}"))["MediaContainer"]["Metadata"][0]
         return detail, detail["Media"][0]
     for _ in range(30):
         detail, media = rendition()
         parts = media["Part"]
-        expected_streams = [3, 4] if caption_replacement and season_number == 1 else [3, 3]
+        expects_second_embedded = sidecars == "embedded-decoy" or caption_replacement and season_number == 1
+        expected_streams = [3, 4 if expects_second_embedded else 3]
         if len(detail["Media"]) == 1 and [len(file.get("Stream", [])) for file in parts] == expected_streams:
             break
         time.sleep(0.5)
@@ -650,12 +653,22 @@ def split_episode_fixture(upstream, item, season, season_number, caption_replace
     saved = []
     for index, part in enumerate(parts, 1):
         audio, = [row["id"] for row in part["Stream"] if row["streamType"] == 2]
-        caption, = [row["id"] for row in part["Stream"] if row["streamType"] == 3
-                    and row.get("codec") == "mov_text" and row.get("languageCode") in ("eng", "en")]
-        query = urlencode({"subtitleStreamID": caption, "allParts": "0"})
+        caption, = [row for row in part["Stream"] if row["streamType"] == 3
+                    and row.get("codec") == ("srt" if sidecars else "mov_text")
+                    and row.get("languageCode") in ("eng", "en")]
+        query = urlencode({"subtitleStreamID": caption["id"], "allParts": "0"})
         upstream(f"/library/parts/{part['id']}?{query}", "PUT")
+        embedded_cue = f"Saved caption in season {season_number} file {index}"
         record = {"part": str(part["id"]), "duration": part["duration"], "defaultAudioID": audio,
-                  "savedSubtitleID": caption, "cue": f"Saved caption in season {season_number} file {index}"}
+                  "savedSubtitleID": caption["id"], "cue": embedded_cue}
+        if sidecars:
+            key = caption.get("key")
+            cue = SPLIT_SIDECAR_CUES[index - 1]
+            if not re.fullmatch(r"/library/streams/\d+(?:\.srt)?", key or "") or cue not in upstream(key):
+                raise RuntimeError("Stock Plex did not serve the exact authored split SRT.")
+            record.update(caption=key, cue=cue)
+            if sidecars == "embedded-decoy" and index == 2:
+                record.update(embeddedCue=embedded_cue)
         if caption_replacement and season_number == 1 and index == 2:
             alternate, = [row for row in part["Stream"] if row["streamType"] == 3
                           and row.get("codec") == "mov_text" and row.get("languageCode") in ("fra", "fre", "fr")]
@@ -722,6 +735,8 @@ def main():
                         help="Generate two stacked Direct Play episodes and trace their original-file requests.")
     parser.add_argument("--direct-mixed-episodes", choices=("split-first", "single-first"),
                         help="Generate a mixed single-file and split-file Direct Play episode pair.")
+    parser.add_argument("--direct-mixed-subtitle-off", choices=("embedded-decoy", "sidecar-only"),
+                        help="Save an external SRT on every file, with an optional native legible decoy on file two.")
     parser.add_argument("--capped-mixed-episodes", choices=("split-first", "single-first"),
                         help="Generate a mixed single-file and split-file pair with separate verified capped encoders.")
     parser.add_argument("--stale-capped-mixed-original", action="store_true",
@@ -760,6 +775,8 @@ def main():
     if (args.direct_split_episodes or args.direct_mixed_episodes) and (not args.next_up or args.next_up_capped
             or args.next_up_subtitle_default or args.next_up_subtitles or args.next_up_embedded or args.next_up_audio):
         parser.error("Direct split and mixed episodes require an uncapped Next Up fixture")
+    if args.direct_mixed_subtitle_off and args.direct_mixed_episodes != "single-first":
+        parser.error("--direct-mixed-subtitle-off requires the Direct single-first fixture")
     if args.stale_capped_mixed_original and args.capped_mixed_episodes != "single-first":
         parser.error("--stale-capped-mixed-original requires the capped single-first fixture")
     if sum(bool(mode) for mode in (args.manual_capped_split_episodes, args.direct_split_episodes,
@@ -805,6 +822,11 @@ def main():
                     caption_duration = duration if args.align_split_caption_end else None
                     write_embedded_cue(subtitle, cue, duration=caption_duration)
                     embedded = [("eng", subtitle, False)]
+                    if args.direct_mixed_subtitle_off:
+                        write_embedded_cue(split_output.with_suffix(".en.srt"), SPLIT_SIDECAR_CUES[part - 1],
+                                           duration=duration)
+                        if args.direct_mixed_subtitle_off != "embedded-decoy" or part != 2:
+                            embedded = []
                     if args.split_caption_replacement and season == 1 and part == 2:
                         alternate = root / "split-caption-alternate.srt"
                         write_embedded_cue(alternate, SPLIT_REPLACEMENT_CUE, duration=caption_duration)
@@ -816,7 +838,7 @@ def main():
                 single_color, tone, duration = ("navy", 440, 92) if season == 1 else ("maroon", 520, 120)
                 tracks = [("eng", 270), ("jpn", tone)] if args.capped_mixed_episodes else [("eng", tone)]
                 create_episode_audio(output, single_color, tracks, duration=duration, capped=bool(args.capped_mixed_episodes))
-                if args.capped_mixed_episodes:
+                if args.capped_mixed_episodes or args.direct_mixed_subtitle_off:
                     output.with_suffix(".en.srt").write_text(f"1\n00:00:00,100 --> 00:01:58,000\n{EPISODE_CUES[season]}\n")
                 continue
             if uses_episode_tracks:
@@ -915,7 +937,8 @@ def main():
                     detail = json.loads(upstream(f"/library/metadata/{episode}"))["MediaContainer"]["Metadata"][0]
                     if has_split_originals(season["index"]):
                         records.append(split_episode_fixture(upstream, episode, season_id, season["index"],
-                                                             caption_replacement=args.split_caption_replacement))
+                                                             caption_replacement=args.split_caption_replacement,
+                                                             sidecars=args.direct_mixed_subtitle_off))
                         continue
                     if mixed_episodes:
                         rendition, = detail["Media"]
@@ -938,6 +961,8 @@ def main():
                                          if row["streamType"] == 2 and row.get("selected")]
                             if selected != audio:
                                 raise RuntimeError("Plex did not retain the mixed single-file fixture's saved audio.")
+                        if args.direct_mixed_subtitle_off:
+                            record.update(fixture_captions(upstream, episode, original, season["index"]))
                         records.append(record)
                         continue
                     part = detail["Media"][0]["Part"][0]

@@ -24,7 +24,7 @@ struct PlaybackEpisodeStop {
         case ordinary(PlaybackEpisodeTrackSelection)
         case capped(bitrate: Int, tracks: PlaybackEpisodeTrackSelection)
         case cappedSplit(bitrate: Int)
-        case directOriginal
+        case directOriginal(primarySubtitleOff: Bool)
         case unconfirmedPlexStop
     }
 

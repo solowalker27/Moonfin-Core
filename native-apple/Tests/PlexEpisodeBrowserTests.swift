@@ -494,6 +494,7 @@ final class PlexEpisodeBrowserTests: XCTestCase {
                           "MOONFIN_STOCK_PLEX_DIRECT_SPLIT_NEXT_UP_URL",
                           "MOONFIN_STOCK_PLEX_DIRECT_MIXED_NEXT_UP_URL",
                           "MOONFIN_STOCK_PLEX_MANUAL_DIRECT_MIXED_URL",
+                          "MOONFIN_STOCK_PLEX_MANUAL_DIRECT_SPLIT_SUBTITLE_OFF_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_MIXED_NEXT_UP_URL",
                           "MOONFIN_STOCK_PLEX_MANUAL_CAPPED_MIXED_URL",
                           "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_URL", "MOONFIN_STOCK_PLEX_CAPPED_NEXT_UP_EMBEDDED_AMBIGUOUS_URL",
