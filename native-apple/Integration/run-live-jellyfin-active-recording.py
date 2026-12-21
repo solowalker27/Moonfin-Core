@@ -20,6 +20,10 @@ NATIVE = Path(__file__).resolve().parents[1]
 DVR = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-dvr.py"))
 TEST = ("MoonfinNativeUITests/MoonbaseIncompleteRecordingsUITests/"
         "testStockJellyfinWatchesTheExactRecordingWhileTheTunerKeepsWriting")
+TV_SEED = ("MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/"
+           "testSeedAppleTVJellyfinActiveRecordingAccount")
+TV_TEST = ("MoonfinNativeTVUITests/MoonbaseIncompleteRecordingsUITests/"
+           "testAppleTVRemoteWatchesTheExactStockJellyfinActiveRecording")
 TITLE = "Growing DVR Fixture"
 TUNER = """from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -33,6 +37,7 @@ class Tuner(BaseHTTPRequestHandler):
         if self.path != "/channel.ts":
             self.send_error(404)
             return
+        print("Opened tuner channel", flush=True)
         self.send_response(200)
         self.send_header("Content-Type", "video/mp2t")
         self.end_headers()
@@ -129,8 +134,9 @@ def authorize_viewer(administrator, address):
     signed_in = viewer.request("/Users/AuthenticateByName", "POST", {"Username": "dvr-viewer", "Pw": password})
     if signed_in["User"]["Policy"]["IsAdministrator"]:
         raise RuntimeError("The fixture must play under an ordinary viewer.")
-    viewer.authorization += ', Token="' + signed_in["AccessToken"] + '"'
-    return viewer, signed_in["User"]["Id"], password
+    token = signed_in["AccessToken"]
+    viewer.authorization += ', Token="' + token + '"'
+    return viewer, signed_in["User"]["Id"], password, token
 
 
 def growing_source(viewer, user, item):
@@ -184,7 +190,9 @@ def growing_source(viewer, user, item):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("device", help="A booted iPhone Simulator identifier.")
+    parser.add_argument("device", help="The booted simulator identifier.")
+    parser.add_argument("--appletv", action="store_true", help="Exercise the Apple TV Siri Remote flow.")
+    parser.add_argument("--xctestrun", type=Path, help="Use the existing signed test build.")
     parser.add_argument("--result-bundle", required=True, type=Path)
     parser.add_argument("--derived-data", type=Path)
     options = parser.parse_args()
@@ -214,20 +222,39 @@ def main():
         admin = DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
         print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
         item = start_recording(administrator, admin)
-        viewer, user, password = authorize_viewer(administrator, address)
+        viewer, user, password, token = authorize_viewer(administrator, address)
         source = growing_source(viewer, user, item)
+        tuner_opens = docker("logs", tuner).count("Opened tuner channel")
+        if not tuner_opens:
+            raise RuntimeError("The exact recording did not open its tuner.")
         environment = dict(os.environ, **{
             "TEST_RUNNER_MOONFIN_ACTIVE_DVR_" + key: value for key, value in {
                 "URL": address, "PASSWORD": password, "USER_ID": user, "ITEM": item["Id"], "TIMER": item["TimerId"],
                 "SOURCE": source, "AUTHORIZATION": viewer.authorization,
+                "TOKEN": token,
             }.items()
         })
-        subprocess.run([
-            "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
-            "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
-            "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-            "-only-testing:" + TEST, "-resultBundlePath", str(result),
+        if options.xctestrun:
+            command = ["xcodebuild", "test-without-building", "-xctestrun", str(options.xctestrun.resolve())]
+        else:
+            scheme = "MoonfinNativeTV" if options.appletv else "MoonfinNative"
+            command = [
+                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
+                "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
+                "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
+            ]
+        tests = [TV_SEED, TV_TEST] if options.appletv else [TEST]
+        subprocess.run(command + [
+            "-destination", "id=" + options.device, "-parallel-testing-enabled", "NO",
+            *("-only-testing:" + test for test in tests), "-resultBundlePath", str(result),
         ], env=environment, check=True)
+        if docker("logs", tuner).count("Opened tuner channel") != tuner_opens:
+            raise RuntimeError("Playing the growing DVR recording opened another tuner stream.")
+        timer_id = item["TimerId"]
+        timer = viewer.request(f"/LiveTv/Timers/{timer_id}?" + urlencode({"UserId": user}))
+        if timer["Id"] != timer_id or timer["Status"] != "InProgress":
+            raise RuntimeError("The exact recording timer was no longer active after playback.")
+        print(f"The recording timer is still active. Tuner requests remained at {tuner_opens}.", flush=True)
     print(f"Live growing Jellyfin recording result: {result}")
 
 

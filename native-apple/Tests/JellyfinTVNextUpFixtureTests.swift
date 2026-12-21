@@ -84,11 +84,30 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinActiveRecordingAccount() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_ACTIVE_DVR_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", address.port != nil,
+              let userID = environment["MOONFIN_ACTIVE_DVR_USER_ID"],
+              let token = environment["MOONFIN_ACTIVE_DVR_TOKEN"] else {
+            throw XCTSkip("Seed only the disposable Apple TV Jellyfin recording fixture.")
+        }
+        let server = ServerSession(baseURL: address, serverName: "Jellyfin DVR Fixture", kind: .jellyfin,
+                                   userID: userID, userName: "dvr-viewer", token: token, deviceID: "active-dvr-tv")
+        try seedAccount(server)
+    }
+
+    @MainActor
     private func seedAccount(_ address: URL, name: String, userID: String = "fixture", userName: String = "Viewer",
                              token: String = "scope-fixture-token") throws {
         let server = ServerSession(baseURL: address.appending(path: "scope"), serverName: name,
                                    kind: .jellyfin, userID: userID, userName: userName, token: token,
                                    deviceID: "fixture-next-up-tv")
+        try seedAccount(server)
+    }
+
+    @MainActor
+    private func seedAccount(_ server: ServerSession) throws {
         let defaults = UserDefaults.standard
         defaults.set("useThisProfile", forKey: "startupAccountBehavior")
         defaults.set(server.accountID, forKey: "preferredStartupAccount")

@@ -1,8 +1,9 @@
 import Foundation
 import XCTest
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
+    #if os(iOS)
     @MainActor
     func testStockJellyfinWatchesTheExactRecordingWhileTheTunerKeepsWriting() async throws {
         let environment = ProcessInfo.processInfo.environment
@@ -47,9 +48,9 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
         tap(play)
 
         let first = try await dvrPlaybackPosition(at: url, authorization: authorization, itemID: itemID,
-                                                 sourceID: sourceID, after: 0)
+                                                 sourceID: sourceID, viewerID: viewerID, after: 0)
         let next = try await dvrPlaybackPosition(at: url, authorization: authorization, itemID: itemID,
-                                                sourceID: sourceID, after: first + 10_000_000)
+                                                sourceID: sourceID, viewerID: viewerID, after: first + 10_000_000)
         XCTAssertGreaterThan(next, first)
         XCTAssertTrue(try hasRecordingPixels(), "The signed player must display the genuine tuner picture.")
         let image = XCTAttachment(screenshot: app.screenshot())
@@ -66,9 +67,96 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
         XCTAssertEqual(timer["Status"] as? String, "InProgress")
     }
 
+    #else
+    @MainActor
+    func testAppleTVRemoteWatchesTheExactStockJellyfinActiveRecording() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_ACTIVE_DVR_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let viewerID = environment["MOONFIN_ACTIVE_DVR_USER_ID"],
+              let itemID = environment["MOONFIN_ACTIVE_DVR_ITEM"],
+              let timerID = environment["MOONFIN_ACTIVE_DVR_TIMER"],
+              let sourceID = environment["MOONFIN_ACTIVE_DVR_SOURCE"],
+              let authorization = environment["MOONFIN_ACTIVE_DVR_AUTHORIZATION"] else {
+            throw XCTSkip("Run the disposable Jellyfin active recording integration on Apple TV.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let account = "jellyfin|\(url.absoluteString)|\(viewerID)"
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", account, "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func element(_ label: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: label).firstMatch
+        }
+
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            return control.hasFocus || control.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus)
+                || app.cells.containing(control.elementType, identifier: control.identifier)
+                    .allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+
+        func select(_ control: XCUIElement, moving directions: [XCUIRemote.Button],
+                    file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(control.waitForExistence(timeout: 12), app.debugDescription, file: file, line: line)
+            for direction in directions where !focused(control) { remote.press(direction) }
+            XCTAssertTrue(focused(control), app.debugDescription, file: file, line: line)
+            remote.press(.select)
+        }
+
+        let home = element("Home")
+        let libraries = element("Libraries")
+        XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<5 where !focused(home) && !focused(libraries) { remote.press(.up) }
+        if !focused(libraries) { remote.press(.right) }
+        XCTAssertTrue(focused(libraries), app.debugDescription)
+        let liveTV = app.navigationBars["Libraries"].buttons
+            .matching(NSPredicate(format: "label IN %@", ["tv", "Live TV"])).firstMatch
+        if !liveTV.waitForExistence(timeout: 2) { remote.press(.select) }
+        select(liveTV, moving: [.down, .up, .left, .left, .left])
+        select(app.cells["Recordings"].firstMatch, moving: [.down, .down, .up])
+        select(app.cells["All Recordings"].firstMatch, moving: [.down, .up])
+        let title = "Growing DVR Fixture"
+        let row = app.buttons[title].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 12), app.debugDescription)
+        let recordingShelf = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        recordingShelf.name = "The active recording appears by name in Apple TV Recordings"
+        recordingShelf.lifetime = .keepAlways
+        add(recordingShelf)
+        XCTAssertTrue(row.staticTexts[title].exists, "The recording name must be visible on the focused row.")
+        select(row, moving: [.down, .up])
+        let play = element("dvr.recording.play")
+        select(play, moving: [.up, .down, .down])
+
+        let first = try await dvrPlaybackPosition(at: url, authorization: authorization, itemID: itemID,
+                                                 sourceID: sourceID, viewerID: viewerID, after: 0)
+        let next = try await dvrPlaybackPosition(at: url, authorization: authorization, itemID: itemID,
+                                                sourceID: sourceID, viewerID: viewerID, after: first + 10_000_000)
+        XCTAssertGreaterThan(next, first)
+        XCTAssertTrue(try hasRecordingPixels(), "The signed Apple TV player must display the genuine tuner picture.")
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        image.name = "Siri Remote plays the exact growing DVR recording"
+        image.lifetime = .keepAlways
+        add(image)
+
+        remote.press(.menu)
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(focused(play), app.debugDescription)
+        let timerURL = url.appending(path: "LiveTv/Timers").appending(component: timerID)
+            .appending(queryItems: [URLQueryItem(name: "UserId", value: viewerID)])
+        let timer = try await dvrObject(at: timerURL, authorization: authorization)
+        XCTAssertEqual(timer["Id"] as? String, timerID)
+        XCTAssertEqual(timer["Status"] as? String, "InProgress")
+    }
+    #endif
+
     @MainActor
     private func dvrPlaybackPosition(at url: URL, authorization: String, itemID: String,
-                                     sourceID: String, after previous: Int64) async throws -> Int64 {
+                                     sourceID: String, viewerID: String, after previous: Int64) async throws -> Int64 {
         var request = URLRequest(url: url.appending(path: "Sessions"))
         request.setValue(authorization, forHTTPHeaderField: "Authorization")
         let deadline = ContinuousClock.now + .seconds(28)
@@ -76,7 +164,7 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
             let (data, response) = try await URLSession.shared.data(for: request)
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
             let sessions = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
-            for session in sessions where session["Client"] as? String == "Moonfin" {
+            for session in sessions where session["Client"] as? String == "Moonfin" && session["UserId"] as? String == viewerID {
                 guard let media = session["NowPlayingItem"] as? [String: Any],
                       let id = media["Id"] as? String,
                       id.replacingOccurrences(of: "-", with: "").lowercased() == itemID.lowercased(),
@@ -126,6 +214,7 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
         return colored > 250
     }
 
+    #if os(iOS)
     @MainActor
     func testJellyfinBadgesAndKeepsOnlyTheSelectedRecording() async throws {
         try await exercise(provider: "Jellyfin", variable: "MOONFIN_JELLYFIN_INCOMPLETE_URL",
@@ -207,5 +296,6 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
             app.swipeUp()
         }
     }
+    #endif
 }
 #endif

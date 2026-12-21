@@ -308,6 +308,11 @@ private struct LiveTVSavedRecordingDetail: View {
     let onStatusDismissed: () -> Void
 
     @Environment(Accounts.self) private var accounts
+    #if os(tvOS)
+    @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
+    @FocusState private var primaryPlaybackFocused: Bool
+    @State private var restoresPlaybackFocus = false
+    #endif
     @AppStorage("resumePlayback") private var resumeEnabled = true
     @State private var status: MoonbaseIncompleteRecordingSnapshot?
     @State private var confirmedRecording: LiveTVRecordingDetails?
@@ -346,6 +351,9 @@ private struct LiveTVSavedRecordingDetail: View {
                     playbackRequest = PlaybackSelection(resumes: canResume)
                 }
                     .accessibilityIdentifier("dvr.recording.play")
+                    #if os(tvOS)
+                    .focused($primaryPlaybackFocused)
+                    #endif
                     .disabled(playbackRequest != nil || favoriteRequest != nil)
                 if canResume {
                     Button("Restart", systemImage: "restart") {
@@ -389,9 +397,21 @@ private struct LiveTVSavedRecordingDetail: View {
         .task(id: favoriteRequest) {
             if let favoriteRequest { await updateFavorite(favoriteRequest) }
         }
+        #if os(tvOS)
+        .task(id: tvPlaybackIsPresented) {
+            guard !tvPlaybackIsPresented, restoresPlaybackFocus, isCurrent else { return }
+            await Task.yield()
+            guard !Task.isCancelled, isCurrent else { return }
+            restoresPlaybackFocus = false
+            primaryPlaybackFocused = true
+        }
+        #endif
         .onDisappear {
             playbackRequest = nil
             favoriteRequest = nil
+            #if os(tvOS)
+            restoresPlaybackFocus = false
+            #endif
         }
         .alert("Recordings", isPresented: Binding(
             get: { actionError != nil }, set: { if !$0 { actionError = nil } }
@@ -446,12 +466,17 @@ private struct LiveTVSavedRecordingDetail: View {
             var item = authorized.item
             item.activeRecording = try await client.activeRecordingPlayback(for: authorized)
             guard !Task.isCancelled, isCurrent, playbackRequest == request else { return }
+            let resumeTicks: Int64
             if request.resumes {
                 guard resumeEnabled, let bookmark = authorized.bookmark else { return }
-                play(item, bookmark)
+                resumeTicks = bookmark
             } else {
-                play(item, 0)
+                resumeTicks = 0
             }
+            #if os(tvOS)
+            restoresPlaybackFocus = true
+            #endif
+            play(item, resumeTicks)
         } catch {
             guard !Task.isCancelled, isCurrent, playbackRequest == request else { return }
             actionError = error.localizedDescription
