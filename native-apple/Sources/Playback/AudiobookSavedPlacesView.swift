@@ -188,6 +188,12 @@ struct AudiobookNoteEditor: View {
         NavigationStack {
             Form {
                 #if os(tvOS)
+                LabeledContent("Position") {
+                    Text(Duration.milliseconds(draft.position), format: .time(pattern: .hourMinuteSecond))
+                        .monospacedDigit()
+                }
+                .accessibilityIdentifier("playback.audio.note.position")
+
                 TextField("Note", text: $bodyText)
                     .accessibilityIdentifier("playback.audio.note.body")
                 #else

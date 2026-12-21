@@ -141,6 +141,70 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinAudiobookEditNotesViewer() async throws {
+        try await seedAppleTVStockAudioViewers(fixtureKey: "MOONFIN_TV_JELLYFIN_AUDIOBOOK_CONTROLS_FIXTURE",
+                                              serverName: "Jellyfin Audiobook Note Edit Fixture", resumePlayback: true)
+        UserDefaults.standard.removeObject(forKey: "audiobookDefaultSpeed")
+        let scope = try await appleTVStockNoteEditScope()
+        let store = AudiobookSavedPlacesStore(defaults: .standard)
+        store.saveNote("Original note", at: 12_000, id: "fixture-edit-target", for: scope.selected,
+                       now: Date(timeIntervalSince1970: 100))
+        store.saveNote("Unrelated note", at: 26_000, id: "fixture-edit-control", for: scope.selected,
+                       now: Date(timeIntervalSince1970: 101))
+        store.saveNote("Other book note", at: 12_000, id: "fixture-edit-target", for: scope.otherBook,
+                       now: Date(timeIntervalSince1970: 102))
+        store.saveNote("Other viewer note", at: 12_000, id: "fixture-edit-target", for: scope.otherViewer,
+                       now: Date(timeIntervalSince1970: 103))
+    }
+
+    @MainActor
+    func testReadAppleTVJellyfinAudiobookEditedNotePreservesItsSourceAndOtherRecords() async throws {
+        let scope = try await appleTVStockNoteEditScope()
+        let store = AudiobookSavedPlacesStore(defaults: .standard)
+        let entries = store.notes(for: scope.selected)
+        XCTAssertEqual(entries.map(\.id), ["fixture-edit-target", "fixture-edit-control"])
+        XCTAssertEqual(entries.map(\.body), ["Confirmed edit", "Unrelated note"])
+        XCTAssertEqual(entries.map(\.positionMs), [12_000, 26_000])
+        XCTAssertEqual(entries.last?.updatedAt, Date(timeIntervalSince1970: 101))
+        XCTAssertEqual(store.notes(for: scope.otherBook), [
+            AudiobookNote(id: "fixture-edit-target", positionMs: 12_000, body: "Other book note",
+                          updatedAt: Date(timeIntervalSince1970: 102))
+        ])
+        XCTAssertEqual(store.notes(for: scope.otherViewer), [
+            AudiobookNote(id: "fixture-edit-target", positionMs: 12_000, body: "Other viewer note",
+                          updatedAt: Date(timeIntervalSince1970: 103))
+        ])
+    }
+
+    @MainActor
+    private func appleTVStockNoteEditScope() async throws -> (selected: ReaderBookmarkKey, otherBook: ReaderBookmarkKey, otherViewer: ReaderBookmarkKey) {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_AUDIOBOOK_CONTROLS_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV note edit fixture.")
+        }
+        struct State: Decodable {
+            struct Book: Decodable {
+                let ordered: [String]
+                let viewer: String
+                let otherBook: String
+            }
+            let book: Book
+        }
+        let (data, response) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/state"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let book = try JSONDecoder().decode(State.self, from: data).book
+        let item = try XCTUnwrap(book.ordered.first)
+        let accounts = Accounts(demo: false, defaults: .standard)
+        let selected = try XCTUnwrap(accounts.saved.first { $0.baseURL == baseURL && $0.userID == book.viewer })
+        let other = try XCTUnwrap(accounts.saved.first { $0.baseURL == baseURL && $0.userID != book.viewer })
+        return (
+            ReaderBookmarkKey(accountID: selected.accountID, itemID: item),
+            ReaderBookmarkKey(accountID: selected.accountID, itemID: book.otherBook),
+            ReaderBookmarkKey(accountID: other.accountID, itemID: item)
+        )
+    }
+
+    @MainActor
     func testSeedAppleTVJellyfinMusicCreditViewer() async throws {
         try await seedAppleTVStockAudioViewers(fixtureKey: "MOONFIN_TV_JELLYFIN_MUSIC_CREDITS_FIXTURE",
                                               serverName: "Jellyfin Music Credits Fixture", resumePlayback: false)

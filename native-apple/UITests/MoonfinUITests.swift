@@ -3189,6 +3189,148 @@ final class MoonfinUITests: XCTestCase {
     }
 
     @MainActor
+    // Flutter's tvOS saved-note action edits the selected record at its original source position.
+    func testAppleTVJellyfinAudiobookEditsTheExactSavedNoteWithoutReplacingPlayback() async throws {
+        let fixture = try AppleTVAudiobookControlsFixture()
+        continueAfterFailure = false
+        let book = try await fixture.receipt().book
+        let item = try XCTUnwrap(book.ordered.first)
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        startAppleTVFixtureAudio("Larkspur Part Two", item: item, in: app, remote: remote)
+        let began = try await fixture.waitForReceipt {
+            $0.transport.contains { $0.event == "start" && $0.item == item && $0.paused == false }
+        }
+        let start = try XCTUnwrap(began.transport.first { $0.event == "start" })
+        XCTAssertEqual(start.viewer, book.viewer)
+        XCTAssertEqual(start.item, item)
+        XCTAssertEqual(start.status, 204)
+        XCTAssertNotNil(start.session)
+        XCTAssertNotNil(start.source)
+        openAppleTVAudiobookSavedPlaces(in: app, remote: remote)
+
+        let targetID = "playback.audio.note.jump.fixture-edit-target"
+        let target = app.buttons[targetID].firstMatch
+        let control = app.buttons["playback.audio.note.jump.fixture-edit-control"].firstMatch
+        let editorID = "playback.audio.note.body"
+        let editor = app.textFields[editorID].firstMatch
+        let toolbar = app.navigationBars["Edit note"]
+        let save = toolbar.buttons["Save"].firstMatch
+        let capturedTime = element("playback.audio.note.position", in: app)
+
+        func verifyCapturedTime() {
+            XCTAssertTrue(capturedTime.waitForExistence(timeout: 6),
+                          "The editor needs to display this saved note’s source position. \(app.debugDescription)")
+            let time = "0:00:12"
+            XCTAssertTrue(capturedTime.label.contains(time) || capturedTime.value as? String == time
+                || capturedTime.staticTexts[time].exists, app.debugDescription)
+        }
+
+        func sourceProgress(after prior: AppleTVAudiobookControlsFixture.Receipt, paused: Bool) async throws
+            -> AppleTVAudiobookControlsFixture.Receipt {
+            func hasProgress(_ value: AppleTVAudiobookControlsFixture.Receipt) -> Bool {
+                value.transport.dropFirst(prior.transport.count).contains {
+                    $0.event == "progress" && $0.paused == paused && $0.item == item
+                        && $0.viewer == book.viewer && $0.session == start.session && $0.source == start.source
+                }
+            }
+            let state = try await fixture.waitForReceipt(where: hasProgress)
+            XCTAssertTrue(hasProgress(state), "The editor must preserve the exact active source and its playing state.")
+            XCTAssertFalse(state.transport.contains { $0.event == "stopRequested" || $0.item != item })
+            return state
+        }
+        func openExactEditor() {
+            XCTAssertTrue(target.waitForExistence(timeout: 6), app.debugDescription)
+            let row = app.cells.containing(.button, identifier: targetID).firstMatch
+            let actions = row.descendants(matching: .any).containing(.image, identifier: "ellipsis.circle")
+            func actionsFocused() -> Bool { actions.allElementsBoundByIndex.contains { $0.exists && $0.hasFocus } }
+            func targetFocused() -> Bool { target.hasFocus || (row.exists && row.hasFocus) || actionsFocused() }
+            for _ in 0..<10 where !targetFocused() { remote.press(.down) }
+            for _ in 0..<7 where !targetFocused() { remote.press(.up) }
+            XCTAssertTrue(targetFocused(), app.debugDescription)
+            for _ in 0..<4 where !actionsFocused() { remote.press(.right) }
+            XCTAssertTrue(actionsFocused(), "The Siri Remote needs to reach the selected note’s Edit action. \(app.debugDescription)")
+            remote.press(.select)
+
+            let edit = element("Edit note", in: app)
+            let editRows = app.cells.containing(.other, identifier: "Edit note")
+            let editButtons = app.buttons.matching(identifier: "Edit note")
+            func editFocused() -> Bool {
+                (edit.exists && edit.hasFocus)
+                    || editRows.allElementsBoundByIndex.contains { $0.exists && $0.hasFocus }
+                    || editButtons.allElementsBoundByIndex.contains { $0.exists && $0.hasFocus }
+            }
+            XCTAssertTrue(edit.waitForExistence(timeout: 6), app.debugDescription)
+            for _ in 0..<6 where !editFocused() { remote.press(.down) }
+            XCTAssertTrue(editFocused(), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(editor.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(editor.value as? String, "Original note")
+        }
+        func replaceNote(with text: String) {
+            let row = app.cells.containing(.textField, identifier: editorID).firstMatch
+            func editorFocused() -> Bool { editor.hasFocus || (row.exists && row.hasFocus) }
+            for _ in 0..<6 where !editorFocused() { remote.press(.down) }
+            XCTAssertTrue(editorFocused(), app.debugDescription)
+            remote.press(.select)
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 8), app.debugDescription)
+            editor.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Original note".count) + text)
+            remote.press(.menu)
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(editor.value as? String, text)
+            XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 6), app.debugDescription)
+        }
+
+        openExactEditor()
+        let editing = try await sourceProgress(after: began, paused: true)
+        let livePosition = try XCTUnwrap(editing.transport.last { $0.event == "progress" && $0.paused == true }?.position)
+        XCTAssertGreaterThan(abs(livePosition - 120_000_000), 5_000_000)
+        verifyCapturedTime()
+        replaceNote(with: "Discard change")
+        remote.press(.menu)
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(target.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(target.label.contains("Original note"))
+        XCTAssertTrue(control.label.contains("Unrelated note"))
+        let cancelled = try await sourceProgress(after: editing, paused: false)
+
+        openExactEditor()
+        let editingAgain = try await sourceProgress(after: cancelled, paused: true)
+        verifyCapturedTime()
+        replaceNote(with: "Confirmed edit")
+        for _ in 0..<6 where !save.hasFocus { remote.press(.up) }
+        for _ in 0..<5 where !save.hasFocus { remote.press(.right) }
+        XCTAssertTrue(save.hasFocus, app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(target.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(target.label.contains("Confirmed edit"), app.debugDescription)
+        XCTAssertTrue(control.label.contains("Unrelated note"), app.debugDescription)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "playback.audio.note.jump.")).count, 2)
+        _ = try await sourceProgress(after: editingAgain, paused: false)
+
+        remote.press(.menu)
+        XCTAssertTrue(target.waitForNonExistence(timeout: 6), app.debugDescription)
+        let places = element("playback.audio.savedPlaces", in: app)
+        XCTAssertTrue(places.waitForExistence(timeout: 6), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(places.waitForNonExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["playback.audio.title"]
+            .firstMatch.wait(for: \.label, toEqual: "Larkspur Part Two", timeout: 6), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(element("playback-screen", in: app).waitForNonExistence(timeout: 6), app.debugDescription)
+        let finished = try await fixture.waitForReceipt { $0.transport.contains { $0.event == "stop" } }
+        let stop = try XCTUnwrap(finished.transport.first { $0.event == "stop" })
+        XCTAssertEqual(stop.item, item)
+        XCTAssertEqual(stop.source, start.source)
+        XCTAssertEqual(stop.session, start.session)
+        XCTAssertEqual(stop.viewer, book.viewer)
+        XCTAssertEqual(stop.status, 204)
+        XCTAssertEqual(finished.transport.filter { $0.event == "negotiate" || $0.event == "start" }.map(\.item), [item, item])
+    }
+
+    @MainActor
     // Flutter chapter_transport_test.dart keeps the active file when selecting a chapter.
     func testAppleTVJellyfinAudiobookChaptersOpenCancelAndSeekInTheSamePlayer() async throws {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_AUDIOBOOK_DETAIL_FIXTURE"],
