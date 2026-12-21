@@ -14,7 +14,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV audiobook navigation | Auditing pinned chapters and queue behavior | Verify exact current chapter or queue navigation, Back and playback lifecycle. |
 | Jellyfin iPhone Folder View preference | Translating pinned library defaults and persistence | Verify folder and flat routes, per-viewer library scope and unchanged in-library Search. |
-| Jellyfin Apple TV direct live recording | Auditing the pinned current-program action | Verify deliberate recording, exact authorized program, readback and uninterrupted tuner. |
+| Jellyfin Apple TV CBZ reading | Auditing the pinned TV comic reader and native archive support | Verify authorized document, remote page controls and progress or Back. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -113,6 +113,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV music cover art, `c81bea687`. Signed exact artwork, native AVKit elapsed time, same-session Pause and Play and one Stop on Back passed. Ordinary video passed. Dedicated resources were retired. System Control Center remains a physical check.
 
 - Jellyfin iPhone folder browsing, `ea8b63e80`. Signed stock direct children, nested folder, media paging and parent search/sort passed. Twenty-two focused hosted checks and the signed Apple TV build passed. Dedicated resources were retired.
+
+- Jellyfin Apple TV current-program Record, `47298650d`. Signed exact airing, safe initial Close, deliberate timer creation, readback and uninterrupted live tuner passed. Eight signed TV checks and the iPhone DVR regression passed. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
