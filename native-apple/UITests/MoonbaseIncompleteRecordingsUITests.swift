@@ -122,13 +122,28 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
         select(app.cells["All Recordings"].firstMatch, moving: [.down, .up])
         let title = "Growing DVR Fixture"
         let row = app.buttons[title].firstMatch
+        let rowCell = app.cells[title].firstMatch
+        func rowHasFocus() -> Bool { focused(row) || focused(rowCell) }
         XCTAssertTrue(row.waitForExistence(timeout: 12), app.debugDescription)
-        let recordingShelf = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        recordingShelf.name = "The active recording appears by name in Apple TV Recordings"
+        for direction in [XCUIRemote.Button.down, .up] where !rowHasFocus() { remote.press(direction) }
+        XCTAssertTrue(rowHasFocus(), app.debugDescription)
+        let shelfScreenshot = XCUIScreen.main.screenshot()
+        let dimensions = try XCTUnwrap(shelfScreenshot.image.cgImage)
+        let recordingShelf = XCTAttachment(screenshot: shelfScreenshot)
+        recordingShelf.name = "Focused recording at \(dimensions.width) × \(dimensions.height)"
         recordingShelf.lifetime = .keepAlways
         add(recordingShelf)
-        XCTAssertTrue(row.staticTexts[title].exists, "The recording name must be visible on the focused row.")
-        select(row, moving: [.down, .up])
+        let titleLabel = row.staticTexts[title]
+        let icon = row.images["record.circle"]
+        XCTAssertTrue(titleLabel.exists)
+        XCTAssertTrue(icon.exists)
+        XCTAssertGreaterThan(titleLabel.frame.width, icon.frame.width,
+                             "The focused title needs its own layout width beside the recording symbol.")
+        XCTAssertGreaterThanOrEqual(titleLabel.frame.minX - icon.frame.maxX, 20,
+                                    "The enlarged tvOS focus symbol needs clearance before the title.")
+        remote.press(.select)
+        let detail = app.navigationBars[title]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8), app.debugDescription)
         let play = element("dvr.recording.play")
         select(play, moving: [.up, .down, .down])
 
@@ -151,6 +166,12 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
         let timer = try await dvrObject(at: timerURL, authorization: authorization)
         XCTAssertEqual(timer["Id"] as? String, timerID)
         XCTAssertEqual(timer["Status"] as? String, "InProgress")
+        XCTAssertTrue(detail.exists, app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(detail.exists, app.debugDescription)
+        for _ in 0..<12 where !rowHasFocus() { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertTrue(rowHasFocus(), app.debugDescription)
     }
     #endif
 

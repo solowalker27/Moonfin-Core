@@ -185,10 +185,22 @@ struct LiveTVSavedRecordingsView: View {
                                 .multilineTextAlignment(.leading)
                         }
                     } else {
+                        #if os(tvOS)
+                        // The focus effect grows the symbol beyond its layout frame.
+                        HStack(spacing: 24) {
+                            Image(systemName: "record.circle")
+                            Text(recording.name)
+                                .multilineTextAlignment(.leading)
+                        }
+                        #else
                         Label(recording.name, systemImage: "record.circle")
+                        #endif
                     }
                 }
                 .buttonStyle(.borderless)
+                #if os(tvOS)
+                .accessibilityLabel(recording.name)
+                #endif
                 .disabled(selection != nil || upcomingSelection != nil)
                 if let status {
                     MoonbaseRecordingStatusView(client: moonbase, snapshot: status, recordingID: recording.id) {

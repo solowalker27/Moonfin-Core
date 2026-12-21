@@ -3471,6 +3471,52 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(final["invalidWrites"] as? [String], [])
     }
 
+    func testSiriRemoteArtworkRecordingRowReturnsFromTheExactDetails() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_DVR_SAVED_ROW_ARTWORK"] == "YES",
+              let url = environment["MOONFIN_DVR_SAVED_SHELVES_URL"].flatMap(URL.init(string:)),
+              url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the seeded Jellyfin Saved Recordings artwork fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        openLiveTVLibrary(in: app, with: remote)
+        let recordings = app.cells["Recordings"].firstMatch
+        XCTAssertTrue(recordings.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<6 where !hasFocus(recordings) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(recordings), app.debugDescription)
+        remote.press(.select)
+
+        let title = "Recent Documentary Recording"
+        let row = app.buttons[title].firstMatch
+        let rowCell = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        func rowHasFocus() -> Bool { hasFocus(row) || hasFocus(rowCell) }
+        XCTAssertTrue(row.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<6 where !rowHasFocus() { remote.press(.down) }
+        XCTAssertTrue(rowHasFocus(), app.debugDescription)
+        let (data, _) = try await URLSession.shared.data(from: url.appending(path: "fixture/saved-state"))
+        let state = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let reads = try XCTUnwrap(state["artworkReads"] as? [[String: Any]])
+        XCTAssertTrue(reads.contains { $0["id"] as? String == "aaaa0000000000000000000000000001"
+            && ($0["route"] as? String)?.hasSuffix("/Images/Primary") == true })
+        let photo = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        photo.name = "Apple TV focused recording row with authorized artwork"
+        photo.lifetime = .keepAlways
+        add(photo)
+
+        remote.press(.select)
+        let detail = app.navigationBars[title]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(detail.exists, app.debugDescription)
+        for _ in 0..<12 where !rowHasFocus() { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertTrue(rowHasFocus(), app.debugDescription)
+    }
+
     func testSiriRemoteBrowsesChannelsWithoutTuningThenConfirmsTheSwitch() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_TV_CAROUSEL_URL"],
               let url = URL(string: address), url.host == "127.0.0.1" else {
