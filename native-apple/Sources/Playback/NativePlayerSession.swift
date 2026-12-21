@@ -859,7 +859,9 @@ final class NativePlayerSession {
     private func pauseForExpiredAudiobookSleep(_ setting: AudiobookSleepTimer.Setting) {
         expiredAudiobookSleep = setting
         player.pause()
-        if canReportPosition { reportPosition(currentMediaTime) }
+        let position = currentMediaTime
+        updateAudiobookPlaybackState(at: position)
+        if canReportPosition { reportPosition(position) }
         if startedReporting { reportProgress() }
     }
 

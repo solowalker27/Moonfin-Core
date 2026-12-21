@@ -36,10 +36,11 @@ TRACKS = [
 ]
 
 
-def make_media(root, tracks, inline_chapters=False, chapterless=False):
+def make_media(root, tracks, inline_chapters=False, chapterless=False, short_final_chapter=False):
     chapter_metadata = root.parent / "chapter-metadata.txt"
+    book_duration = 40 if short_final_chapter else 75
     chapter_sections = ([(0, 12000, "Opening File"), (12000, 26000, "The Chosen Chapter"),
-                 (26000, 75000, "The Final Chapter")] if inline_chapters else
+                 (26000, book_duration * 1000, "The Final Chapter")] if inline_chapters else
                 [(0, 1250, "Opening File"), (1250, 7500, "The Chosen Chapter")])
     chapter_metadata.write_text(";FFMETADATA1\n" + "".join(
         f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={start}\nEND={end}\ntitle={title}\n"
@@ -48,7 +49,7 @@ def make_media(root, tracks, inline_chapters=False, chapterless=False):
     for folder, title, album, disc, track in tracks:
         directory = root / folder
         directory.mkdir(parents=True, exist_ok=True)
-        duration = 75 if (inline_chapters and title == SELECTED) or (chapterless and title in (SELECTED, NEXT)) else 7.5
+        duration = book_duration if (inline_chapters and title == SELECTED) or (chapterless and title in (SELECTED, NEXT)) else 7.5
         audio = ["-f", "lavfi", "-i", f"sine=frequency={240 + track * 45}:duration={duration}"]
         chapters = (["-i", str(chapter_metadata), "-map", "0:a", "-map_chapters", "1"]
                     if title == SELECTED and not chapterless else [])
@@ -316,7 +317,10 @@ def main():
     parser.add_argument("--lone-file", action="store_true")
     parser.add_argument("--chapterless", action="store_true", help="Seed one long audiobook with no chapters and ordinary music.")
     parser.add_argument("--chapterless-siblings", action="store_true", help="Seed chapterless files with authorized siblings.")
+    parser.add_argument("--short-final-chapter", action="store_true", help="Use a 40-second chaptered audiobook for natural timer expiry.")
     args = parser.parse_args()
+    if args.short_final_chapter and not args.inline_chapters:
+        parser.error("--short-final-chapter requires --inline-chapters")
     if args.chapterless_siblings and (args.chapterless or args.inline_chapters or args.lone_file):
         parser.error("--chapterless-siblings uses its own multi-file fixture mode")
     if args.chapterless and (args.inline_chapters or args.lone_file or args.hold_inline_stop or args.reject_stop):
@@ -333,7 +337,7 @@ def main():
     name = f"moonfin-audiobook-siblings-{uuid4().hex[:10]}"
     with tempfile.TemporaryDirectory(prefix="moonfin-book-stock-") as directory, ExitStack() as cleanup:
         media = Path(directory) / "media"
-        make_media(media, tracks, args.inline_chapters, chapterless)
+        make_media(media, tracks, args.inline_chapters, chapterless, args.short_final_chapter)
         live.run("docker", "run", "--rm", "--pull", "never", "-d", "--name", name, "-p", "127.0.0.1::8096",
                  "-v", f"{media}:/media:ro", args.image, capture=True)
         cleanup.callback(live.run, "docker", "stop", name, capture=True)

@@ -2396,6 +2396,8 @@ final class MoonfinUITests: XCTestCase {
             struct Book: Decodable {
                 let ordered: [String]
                 let viewer: String
+                let chapterStarts: [Int64]
+                let runtimeTicks: Int64
             }
             struct Event: Decodable {
                 let event: String
@@ -2408,7 +2410,12 @@ final class MoonfinUITests: XCTestCase {
                 let paused: Bool?
                 let receivedNS: Int64?
             }
+            struct Lookup: Decodable {
+                let viewer: String?
+                let authorizedSiblingCount: Int?
+            }
             let book: Book
+            let lookups: [Lookup]
             let transport: [Event]
         }
 
@@ -2620,6 +2627,142 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(stop.source, start.source)
         XCTAssertEqual(stop.session, start.session)
         XCTAssertEqual(stop.status, 204)
+    }
+
+    @MainActor
+    // Flutter's end-of-chapter timer uses the exact source chapter boundary and pauses the active file.
+    func testAppleTVJellyfinAudiobookFinalChapterSleepHoldsTheOriginalSourceAtItsEnd() async throws {
+        let fixture = try AppleTVAudiobookControlsFixture()
+        continueAfterFailure = false
+        let book = try await fixture.receipt().book
+        XCTAssertEqual(book.chapterStarts, [0, 120_000_000, 260_000_000])
+        XCTAssertEqual(book.runtimeTicks, 400_000_000)
+        XCTAssertGreaterThan(book.ordered.count, 1)
+        let item = try XCTUnwrap(book.ordered.first)
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        _ = searchAppleTVCatalog("Larkspur Part Two", in: app, remote: remote)
+        let result = element("catalog.item.\(item)", in: app)
+        XCTAssertTrue(result.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<9 where !result.hasFocus { remote.press(.down) }
+        XCTAssertTrue(result.hasFocus, app.debugDescription)
+        remote.press(.select)
+
+        let opening = app.buttons["Opening File"].firstMatch
+        let middle = app.buttons["The Chosen Chapter"].firstMatch
+        let last = app.buttons["The Final Chapter"].firstMatch
+        XCTAssertTrue(last.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<9 where !opening.hasFocus && !middle.hasFocus && !last.hasFocus { remote.press(.down) }
+        for _ in 0..<2 where !last.hasFocus { remote.press(.right) }
+        XCTAssertTrue(last.hasFocus, app.debugDescription)
+        remote.press(.select)
+
+        let title = app.staticTexts["playback.audio.title"].firstMatch
+        XCTAssertTrue(title.wait(for: \.label, toEqual: "Larkspur Part Two", timeout: 8), app.debugDescription)
+        let started = try await fixture.waitForReceipt {
+            $0.transport.contains { $0.event == "start" } && $0.lookups.first?.authorizedSiblingCount != nil
+        }
+        XCTAssertEqual(started.lookups.map(\.viewer), [book.viewer])
+        XCTAssertEqual(started.lookups.first?.authorizedSiblingCount, 5)
+        let start = try XCTUnwrap(started.transport.first { $0.event == "start" })
+        XCTAssertEqual(start.viewer, book.viewer)
+        XCTAssertEqual(start.item, item)
+        XCTAssertEqual(start.position, book.chapterStarts[2])
+        XCTAssertEqual(start.status, 204)
+        XCTAssertNotNil(start.session)
+        XCTAssertNotNil(start.source)
+        remote.press(.down)
+        remote.press(.playPause)
+        let paused = try await fixture.waitForReceipt {
+            $0.transport.contains { $0.event == "progress" && $0.paused == true }
+        }
+        let beforeTimer = try XCTUnwrap(paused.transport.last { $0.event == "progress" && $0.paused == true })
+        XCTAssertEqual(beforeTimer.session, start.session)
+        XCTAssertLessThan(try XCTUnwrap(beforeTimer.position), book.runtimeTicks - 10_000_000)
+
+        func focused(_ id: String) -> Bool {
+            let button = app.buttons[id].firstMatch
+            let row = app.cells.containing(.button, identifier: id).firstMatch
+            return (button.exists && button.hasFocus) || (row.exists && row.hasFocus)
+        }
+        let controlsID = "playback.audio.controls"
+        let rewindID = "playback.audio.transport.back"
+        let playID = "playback.audio.transport.toggle"
+        let forwardID = "playback.audio.transport.forward"
+        XCTAssertTrue(app.buttons[controlsID].waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<10 where !focused(controlsID) && !focused(rewindID) && !focused(playID) && !focused(forwardID) {
+            remote.press(.down)
+        }
+        if !focused(controlsID) {
+            for _ in 0..<3 where !focused(rewindID) { remote.press(.left) }
+            XCTAssertTrue(focused(rewindID), app.debugDescription)
+            remote.press(.down)
+        }
+        XCTAssertTrue(focused(controlsID), app.debugDescription)
+        remote.press(.select)
+
+        let endOfChapterID = "playback.audio.sleep.chapter"
+        let endOfChapter = app.buttons[endOfChapterID].firstMatch
+        XCTAssertTrue(endOfChapter.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(endOfChapter.isEnabled, app.debugDescription)
+        for _ in 0..<12 where !focused(endOfChapterID) { remote.press(.down) }
+        XCTAssertTrue(focused(endOfChapterID), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(app.buttons["Pause Timer"].waitForExistence(timeout: 6), app.debugDescription)
+
+        remote.press(.menu)
+        XCTAssertTrue(endOfChapter.waitForNonExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(title.exists, app.debugDescription)
+        XCTAssertTrue(app.buttons[playID].wait(for: \.label, toEqual: "Play", timeout: 6), app.debugDescription)
+        remote.press(.down)
+        remote.press(.playPause)
+        let resumed = try await fixture.waitForReceipt {
+            $0.transport.dropFirst(paused.transport.count).contains { $0.event == "progress" && $0.paused == false }
+        }
+        XCTAssertTrue(resumed.transport.dropFirst(paused.transport.count).contains {
+            $0.event == "progress" && $0.paused == false && $0.session == start.session
+        })
+
+        let expired = app.alerts["Sleep Timer Finished"].firstMatch
+        XCTAssertTrue(expired.waitForExistence(timeout: 18), app.debugDescription)
+        let boundary = try await fixture.waitForReceipt {
+            $0.transport.contains { $0.event == "progress" && $0.paused == true
+                && ($0.position ?? 0) >= book.runtimeTicks - 3_000_000 }
+        }
+        let atEnd = try XCTUnwrap(boundary.transport.last { $0.event == "progress" && $0.paused == true })
+        XCTAssertLessThanOrEqual(abs(try XCTUnwrap(atEnd.position) - book.runtimeTicks), 3_000_000)
+        XCTAssertEqual(atEnd.session, start.session)
+        XCTAssertEqual(atEnd.source, start.source)
+        XCTAssertEqual(atEnd.viewer, book.viewer)
+        XCTAssertTrue(boundary.transport.allSatisfy { $0.item == item })
+        XCTAssertFalse(boundary.transport.contains { $0.event == "stopRequested" })
+
+        let keepPaused = expired.buttons.matching(identifier: "Done")
+        func keepPausedFocused() -> Bool {
+            keepPaused.allElementsBoundByIndex.contains { $0.exists && $0.hasFocus }
+        }
+        XCTAssertTrue(keepPaused.firstMatch.exists, app.debugDescription)
+        for _ in 0..<5 where !keepPausedFocused() { remote.press(.down) }
+        for _ in 0..<5 where !keepPausedFocused() { remote.press(.right) }
+        XCTAssertTrue(keepPausedFocused(), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(expired.waitForNonExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(title.exists, app.debugDescription)
+        XCTAssertTrue(app.buttons[playID].wait(for: \.label, toEqual: "Play", timeout: 6), app.debugDescription)
+        let waiting = try await fixture.receipt()
+        XCTAssertEqual(waiting.transport.filter { $0.event == "start" }.map(\.item), [item])
+        XCTAssertFalse(waiting.transport.contains { $0.event == "stopRequested" })
+
+        remote.press(.menu)
+        XCTAssertTrue(element("playback-screen", in: app).waitForNonExistence(timeout: 6), app.debugDescription)
+        let exited = try await fixture.waitForReceipt { $0.transport.contains { $0.event == "stop" } }
+        let stopped = try XCTUnwrap(exited.transport.first { $0.event == "stop" })
+        XCTAssertEqual(stopped.item, item)
+        XCTAssertEqual(stopped.source, start.source)
+        XCTAssertEqual(stopped.session, start.session)
+        XCTAssertEqual(stopped.status, 204)
+        XCTAssertEqual(exited.transport.filter { $0.event == "start" }.map(\.item), [item])
+        XCTAssertEqual(exited.transport.filter { $0.event == "stop" }.map(\.item), [item])
     }
 
     @MainActor
