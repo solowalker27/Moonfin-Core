@@ -2,6 +2,129 @@ import XCTest
 
 #if os(iOS)
 final class SeerrRecentDiscoveryUITests: XCTestCase {
+    // test/data/viewmodels/seerr_issue_filter_test.dart and the issue row actions in seerr_requests_screen.dart.
+    @MainActor
+    func testViewerResolvesAndReopensOnlyTheirExactIssueFromTheFilteredList() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_SEERR_OWNED_ISSUE_STATUS_FIXTURE"] == "1",
+              let address = ProcessInfo.processInfo.environment["MOONFIN_SEERR_RECENT_DISCOVER_FIXTURE_URL"],
+              let fixture = URL(string: address), fixture.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the opt-in owned issue status fixture.")
+        }
+
+        struct Receipt: Decodable {
+            struct Read: Decodable { let user: String; let path: String; let query: [String: String] }
+            struct Event: Decodable {
+                let method: String
+                let id: Int
+                let viewer: Bool
+                let status: Int?
+                let change: String?
+            }
+
+            let reads: [Read]
+            let events: [Event]
+            let statuses: [String: Int]
+            let unexpectedMutations: [String]
+        }
+
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: fixture.appending(path: "fixture/owned-issue-state"))
+            request.setValue("MediaBrowser Token=\"fixture-viewer\"", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        let app = try openDiscover(username: "viewer")
+        let issues = app.buttons["seerr.issues"]
+        XCTAssertTrue(issues.waitForExistence(timeout: 8), app.debugDescription)
+        issues.tap()
+        let own = app.buttons["seerr.issue.81"]
+        let another = app.buttons["seerr.issue.82"]
+        let resolved = app.buttons["seerr.issue.83"]
+        let stale = app.buttons["seerr.issue.84"]
+        let ownAction = app.buttons["seerr.issue.row-status.81"]
+        let staleAction = app.buttons["seerr.issue.row-status.84"]
+        let filter = app.segmentedControls["seerr.issues.filter"]
+
+        func chooseFilter(_ title: String) {
+            let choice = filter.buttons[title]
+            XCTAssertTrue(choice.waitForExistence(timeout: 8), app.debugDescription)
+            choice.tap()
+        }
+
+        func waitForAction(_ control: XCUIElement, title: String) {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", title), object: control)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 8), .completed, app.debugDescription)
+        }
+
+        XCTAssertTrue(own.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(another.exists)
+        XCTAssertFalse(resolved.exists)
+        chooseFilter("All")
+        XCTAssertTrue(resolved.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(own.exists)
+        own.tap()
+        XCTAssertTrue(app.staticTexts["Originally reported picture judder."].waitForExistence(timeout: 8))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(resolved.waitForExistence(timeout: 8), "Returning from the exact thread keeps the All filter.")
+        let browsed = try await receipt()
+        XCTAssertTrue(browsed.events.filter { $0.method != "GET" }.isEmpty)
+
+        chooseFilter("Open")
+        XCTAssertTrue(resolved.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(ownAction.waitForExistence(timeout: 6), "The owned Open row offers Resolve Issue without opening the thread.")
+        XCTAssertEqual(ownAction.label, "Resolve")
+        XCTAssertFalse(app.buttons["seerr.issue.row-status.82"].exists)
+        let beforeResolve = try await receipt()
+        ownAction.tap()
+        waitForAction(ownAction, title: "Reopen")
+        XCTAssertTrue(own.exists, "The updated row stays in place in the active filter.")
+        XCTAssertTrue(another.exists)
+        XCTAssertFalse(app.navigationBars["Issue"].exists)
+        let afterResolve = try await receipt()
+        XCTAssertEqual(afterResolve.statuses["81"], 2)
+        XCTAssertEqual(afterResolve.statuses["82"], 1)
+        XCTAssertEqual(afterResolve.reads.filter { $0.path == "/issue" }.count,
+                       beforeResolve.reads.filter { $0.path == "/issue" }.count)
+
+        chooseFilter("Resolved")
+        XCTAssertTrue(resolved.waitForExistence(timeout: 8))
+        XCTAssertTrue(own.waitForExistence(timeout: 8))
+        XCTAssertFalse(another.exists)
+        XCTAssertEqual(ownAction.label, "Reopen")
+        ownAction.tap()
+        waitForAction(ownAction, title: "Resolve")
+        XCTAssertTrue(own.exists)
+        XCTAssertTrue(resolved.exists)
+
+        chooseFilter("Open")
+        XCTAssertTrue(another.waitForExistence(timeout: 8))
+        XCTAssertTrue(own.waitForExistence(timeout: 8))
+        XCTAssertTrue(stale.waitForExistence(timeout: 8))
+        XCTAssertTrue(staleAction.isHittable, app.debugDescription)
+        staleAction.tap()
+        waitForAction(staleAction, title: "Reopen")
+        XCTAssertTrue(own.exists)
+        XCTAssertTrue(another.exists)
+
+        let final = try await receipt()
+        let filters = final.reads.filter { $0.path == "/issue" }
+        XCTAssertEqual(Set(filters.compactMap { $0.query["filter"] }), ["open", "all", "resolved"])
+        XCTAssertTrue(filters.allSatisfy { $0.user == "viewer" && $0.query["skip"] == "0" && $0.query["take"] == "20" })
+        let writes = final.events.enumerated().filter { $0.element.method != "GET" }
+        XCTAssertEqual(writes.map { $0.element.id }, [81, 81])
+        XCTAssertEqual(writes.compactMap { $0.element.change }, ["resolved", "open"])
+        XCTAssertTrue(writes.allSatisfy { $0.element.viewer })
+        let preflight = writes.compactMap { index, _ in index > 0 ? final.events[index - 1] : nil }
+        XCTAssertEqual(preflight.map(\.method), ["GET", "GET"])
+        XCTAssertEqual(preflight.map(\.id), [81, 81])
+        XCTAssertEqual(preflight.compactMap(\.status), [1, 2])
+        XCTAssertTrue(final.events.contains { $0.method == "GET" && $0.id == 84 && $0.status == 2 })
+        XCTAssertEqual(final.statuses, ["81": 1, "82": 1, "83": 2, "84": 2])
+        XCTAssertTrue(final.unexpectedMutations.isEmpty)
+    }
+
     @MainActor
     func testDiscoverShortcutsOpenTheFourAuthorizedDestinations() async throws {
         let fixture = try shortcutsFixture()

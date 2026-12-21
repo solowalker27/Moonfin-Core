@@ -607,6 +607,8 @@ Pass `--inline-managed-shelves` and set `TEST_RUNNER_MOONFIN_SEERR_INLINE_MANAGE
 
 Pass `--discover-shortcuts` and set `TEST_RUNNER_MOONFIN_SEERR_SHORTCUTS_FIXTURE=1` alongside the Discover Shelves environment to verify Seerr Browse. The signed iPhone tests cover movie and series browsing, filter changes, paging, Requests, permission-gated Issues, shared Trending reads, and hiding the row.
 
+Pass `--owned-issue-status` to `native-apple/Integration/run-seerr-recent-discover-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_OWNED_ISSUE_STATUS_FIXTURE=1` alongside `TEST_RUNNER_MOONFIN_SEERR_RECENT_DISCOVER_FIXTURE_URL` for `SeerrRecentDiscoveryUITests/testViewerResolvesAndReopensOnlyTheirExactIssueFromTheFilteredList`. The signed ordinary Jellyfin viewer checks explicit Open, Resolved and All filters, exact thread and Back, inline Resolve and Reopen, and fresh status reconciliation without a stale write.
+
 Run `python3 native-apple/Integration/run-seerr-details-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_DETAILS_FIXTURE_URL` when running `MoonfinNativeUITests/SeerrDetailsUITests`. The signed-in fixture covers regional provider information, a cast member's filmography, and paged recommendations.
 
 Run `python3 native-apple/Integration/run-seerr-shelves-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_SHELVES_FIXTURE_URL` when running `MoonfinNativeUITests/SeerrManagedShelvesUITests`. The test browses an administrator-defined shelf over two pages, verifies the blocklist, and pins the shelf to Home.

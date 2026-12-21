@@ -65,9 +65,25 @@ REQUESTS = [
 ]
 
 
+def issue(identifier, owner, status, kind, title, message):
+    return {
+        "id": identifier, "createdBy": USERS[owner], "status": status, "issueType": 1,
+        "media": {"id": identifier + 100, "mediaType": kind, "tmdbId": identifier + 620, "title": title},
+        "comments": [{"id": identifier + 500, "message": message, "user": USERS[owner]}],
+    }
+
+
 class Fixture(BaseHTTPRequestHandler):
     discover_shelves = False
     shortcuts = False
+    owned_issue_status = False
+    issues = {
+        81: issue(81, "viewer", 1, "movie", "Exact Film Issue", "Originally reported picture judder."),
+        82: issue(82, "reviewer", 1, "tv", "Another Viewer's Issue", "Another viewer's report."),
+        83: issue(83, "viewer", 2, "movie", "Previously Resolved Issue", "Already resolved."),
+        84: issue(84, "viewer", 1, "tv", "Stale Issue Status", "An earlier open report."),
+    }
+    issue_events = []
     expanded_shelves = False
     category_shelves = False
     inline_managed_shelves = False
@@ -90,13 +106,13 @@ class Fixture(BaseHTTPRequestHandler):
                                "query": {key: values[0] for key, values in query.items() if len(values) == 1}})
 
     def do_PUT(self):
-        if self.discover_shelves:
+        if self.discover_shelves or self.owned_issue_status:
             with self.state_lock:
                 self.mutations.append(f"PUT {urlsplit(self.path).path}")
         self.respond({}, 404)
 
     def do_DELETE(self):
-        if self.discover_shelves:
+        if self.discover_shelves or self.owned_issue_status:
             with self.state_lock:
                 self.mutations.append(f"DELETE {urlsplit(self.path).path}")
         self.respond({}, 404)
@@ -110,8 +126,22 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        if urlsplit(self.path).path != "/Users/AuthenticateByName":
-            if self.discover_shelves:
+        path = urlsplit(self.path).path
+        if self.owned_issue_status and path.startswith(ROOT + "/issue/"):
+            owner = 'Token="fixture-viewer"' in self.headers.get("Authorization", "")
+            identifier, _, change = path.removeprefix(ROOT + "/issue/").partition("/")
+            item_id = int(identifier) if identifier.isdigit() else 0
+            with self.state_lock:
+                item = self.issues.get(item_id)
+                self.issue_events.append({"method": "POST", "id": item_id, "change": change, "viewer": owner})
+                if owner and item and item["createdBy"]["id"] == USERS["viewer"]["id"] and change in ("open", "resolved"):
+                    item["status"] = 1 if change == "open" else 2
+                    self.respond(item)
+                else:
+                    self.respond({}, 403)
+            return
+        if path != "/Users/AuthenticateByName":
+            if self.discover_shelves or self.owned_issue_status:
                 with self.state_lock:
                     self.mutations.append(f"POST {urlsplit(self.path).path}")
             self.respond({}, 404)
@@ -163,7 +193,19 @@ class Fixture(BaseHTTPRequestHandler):
                     self.unauthorized.append(path.removeprefix(ROOT))
             self.respond({}, 401)
             return
-        if self.discover_shelves and path.startswith(ROOT + "/"):
+        if self.owned_issue_status and path == "/fixture/owned-issue-state":
+            if username != "viewer":
+                self.respond({}, 403)
+                return
+            with self.state_lock:
+                self.respond({
+                    "reads": [read for read in self.reads if read["path"].startswith("/issue")],
+                    "events": self.issue_events,
+                    "unexpectedMutations": self.mutations,
+                    "statuses": {key: item["status"] for key, item in self.issues.items()},
+                })
+            return
+        if (self.discover_shelves or self.owned_issue_status) and path.startswith(ROOT + "/"):
             self.observe(username, path.removeprefix(ROOT), parse_qs(url.query))
         if path == "/Moonfin/Seerr/Status":
             self.respond({"enabled": True, "authenticated": True, "seerrUserId": USERS[username]["id"]})
@@ -176,7 +218,13 @@ class Fixture(BaseHTTPRequestHandler):
             user = USERS[username]
             if self.shortcuts and username == "reviewer":
                 user = dict(user, permissions=user["permissions"] | 2_097_152)
+            if self.owned_issue_status and username == "viewer":
+                user = dict(user, permissions=user["permissions"] | 2_097_152 | 4_194_304)
             self.respond(user)
+        elif self.owned_issue_status and (path == ROOT + "/issue" or path.startswith(ROOT + "/issue/")):
+            self.read_issue(username, path.removeprefix(ROOT), parse_qs(url.query))
+        elif self.owned_issue_status and path == ROOT + "/movie/701":
+            self.respond({"id": 701, "title": "Exact Film Issue"})
         elif self.inline_managed_shelves and path == ROOT + "/settings/discover":
             if url.query:
                 self.respond({}, 422)
@@ -291,6 +339,36 @@ class Fixture(BaseHTTPRequestHandler):
         else:
             self.respond({}, 404)
 
+    def read_issue(self, username, path, query):
+        if username != "viewer":
+            self.respond({}, 403)
+            return
+        with self.state_lock:
+            if path == "/issue":
+                requested = query.get("filter", [None])[0]
+                if requested not in ("open", "resolved", "all") or query != {
+                    "filter": [requested], "skip": ["0"], "take": ["20"],
+                }:
+                    self.respond({}, 422)
+                    return
+                statuses = {"open": 1, "resolved": 2}
+                matches = [item for item in self.issues.values() if requested == "all" or item["status"] == statuses[requested]]
+                self.respond({"results": matches, "pageInfo": {"results": len(matches)}})
+            elif path == "/issue/count":
+                open_count = sum(item["status"] == 1 for item in self.issues.values())
+                self.respond({"open": open_count, "closed": len(self.issues) - open_count})
+            else:
+                identifier = path.removeprefix("/issue/")
+                item_id = int(identifier) if identifier.isdigit() else 0
+                item = self.issues.get(item_id)
+                if not item:
+                    self.respond({}, 404)
+                    return
+                if item_id == 84:
+                    item["status"] = 2
+                self.issue_events.append({"method": "GET", "id": item_id, "viewer": True, "status": item["status"]})
+                self.respond(item)
+
     def category_page(self, path, query):
         for (route, parameter, value), (identifier, label, name_key, kind) in CATEGORY_FILTERS.items():
             if path != route or query.get(parameter) != [value]:
@@ -375,6 +453,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--discover-shelves", action="store_true")
     parser.add_argument("--discover-shortcuts", action="store_true")
+    parser.add_argument("--owned-issue-status", action="store_true")
     parser.add_argument("--popular-upcoming-shelves", action="store_true")
     parser.add_argument("--category-shelves", action="store_true")
     parser.add_argument("--inline-managed-shelves", action="store_true")
@@ -382,6 +461,7 @@ if __name__ == "__main__":
     Fixture.discover_shelves = (args.discover_shelves or args.popular_upcoming_shelves or args.category_shelves
                                 or args.inline_managed_shelves or args.discover_shortcuts)
     Fixture.shortcuts = args.discover_shortcuts
+    Fixture.owned_issue_status = args.owned_issue_status
     Fixture.expanded_shelves = args.popular_upcoming_shelves or args.category_shelves or args.inline_managed_shelves
     Fixture.category_shelves = args.category_shelves
     Fixture.inline_managed_shelves = args.inline_managed_shelves

@@ -12,6 +12,13 @@ struct SeerrIssuesView: View {
     @State private var selected: SeerrIssue?
     @State private var requestID: UUID?
     @State private var error: String?
+    @State private var statusChange: StatusChange?
+    @State private var statusError: String?
+
+    private struct StatusChange {
+        let id: Int
+        let status: SeerrIssueStatus
+    }
 
     var body: some View {
         List {
@@ -28,13 +35,8 @@ struct SeerrIssuesView: View {
             }
             Section {
                 ForEach(issues) { issue in
-                    Button {
-                        selected = issue
-                    } label: {
-                        issueRow(issue)
-                    }
-                    .accessibilityIdentifier("seerr.issue.\(issue.id)")
-                    .task(id: issue.media?.cacheKey) { await loadTitle(for: issue) }
+                    issueListRow(issue)
+                        .task(id: issue.media?.cacheKey) { await loadTitle(for: issue) }
                 }
                 if requestID != nil { ProgressView("Loading Issues") }
                 if let error {
@@ -54,6 +56,9 @@ struct SeerrIssuesView: View {
             await refresh()
         }
         .refreshable { await refresh() }
+        .task(id: statusChange?.id) {
+            if let statusChange { await changeStatus(statusChange) }
+        }
         .sheet(item: $selected) { issue in
             NavigationStack {
                 SeerrIssueThreadView(client: client, user: user, initial: issue, title: title(for: issue)) {
@@ -61,6 +66,92 @@ struct SeerrIssuesView: View {
                 }
             }
         }
+        .alert("Issue", isPresented: Binding(get: { statusError != nil }, set: { if !$0 { statusError = nil } })) {
+            Button("OK", role: .cancel) { statusError = nil }
+        } message: {
+            Text(statusError ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private func issueListRow(_ issue: SeerrIssue) -> some View {
+        if let status = inlineStatus(for: issue) {
+            HStack {
+                issueThreadButton(issue)
+                    .buttonStyle(.plain)
+                    .disabled(statusChange?.id == issue.id)
+                if statusChange?.id == issue.id {
+                    ProgressView().frame(width: 44, height: 44)
+                } else {
+                    Button {
+                        statusChange = StatusChange(id: issue.id, status: status)
+                    } label: {
+                        Group {
+                            if status == .open {
+                                Label("Resolve", systemImage: "checkmark.circle")
+                            } else {
+                                Label("Reopen", systemImage: "arrow.counterclockwise")
+                            }
+                        }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .labelStyle(.iconOnly)
+                    .disabled(statusChange != nil)
+                    .accessibilityIdentifier("seerr.issue.row-status.\(issue.id)")
+                }
+            }
+        } else {
+            issueThreadButton(issue)
+        }
+    }
+
+    private func issueThreadButton(_ issue: SeerrIssue) -> some View {
+        Button {
+            selected = issue
+        } label: {
+            issueRow(issue)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("seerr.issue.\(issue.id)")
+    }
+
+    private func inlineStatus(for issue: SeerrIssue) -> SeerrIssueStatus? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, client.server.session.kind == .jellyfin,
+              !user.canManageIssues, user.canChange(issue) else { return nil }
+        return issue.status
+        #else
+        return nil
+        #endif
+    }
+
+    private func changeStatus(_ change: StatusChange) async {
+        defer { statusChange = nil }
+        do {
+            let current = try await client.send(.issue(id: change.id), as: SeerrIssue.self)
+            try Task.checkCancellation()
+            guard current.id == change.id else { throw MediaServerError.invalidResponse }
+            guard user.canChange(current), current.status == change.status else {
+                replaceIssue(current)
+                await loadCounts()
+                return
+            }
+            let next: SeerrIssueStatus = change.status == .open ? .resolved : .open
+            let updated = try await client.send(.issueStatus(issueID: current.id, status: next), as: SeerrIssue.self)
+            try Task.checkCancellation()
+            guard updated.id == current.id else { throw MediaServerError.invalidResponse }
+            replaceIssue(updated)
+            await loadCounts()
+        } catch where !Task.isCancelled {
+            statusError = error.localizedDescription
+        } catch {}
+    }
+
+    private func replaceIssue(_ issue: SeerrIssue) {
+        if let index = issues.firstIndex(where: { $0.id == issue.id }) { issues[index] = issue }
     }
 
     private func issueRow(_ issue: SeerrIssue) -> some View {
