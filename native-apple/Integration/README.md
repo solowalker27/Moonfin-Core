@@ -1027,6 +1027,8 @@ Pass `--folders` with a new result bundle to test the plain-folder browser on iP
 
 Pass `--folder-view` with a new result bundle to verify the iPhone Folder View preference for stock Jellyfin mixed, home-video, and movie libraries. The signed test switches mixed browsing to a recursive flat list, keeps the home-video default, and switches a recursive Movie library to direct folder browsing. It checks the selection when each changed library reopens, then searches from the movie folder view and returns from the existing child-folder browser. Hosted tests verify the separate saved choice for each viewer and library.
 
+Pass `--clear-filters` with a new result bundle to verify the iPhone Clear Filters action. The stock catalog produces an empty result when the ordinary viewer combines Played, Subtitles, and the imax tag. The signed test clears the combination in one action, restores the items with the existing sort, and checks that the filters stay cleared when the same library reopens.
+
 ## iPhone video double-tap
 
 Run against a booted, dedicated iPhone simulator with no saved Moonfin account. Docker and FFmpeg must be available.

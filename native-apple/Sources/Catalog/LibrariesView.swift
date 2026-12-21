@@ -647,6 +647,15 @@ struct LibraryItemsView: View {
         searchScope.flatMap { LibraryBrowseTextQuery(text: searchText, scope: $0) }
     }
 
+    private var canClearLibraryFilters: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone && searchScope != nil &&
+            options.filters != LibraryBrowseFilters(legacy: initialFilter)
+        #else
+        false
+        #endif
+    }
+
     private var pendingSearch: LibraryBrowseTextQuery? {
         !refreshingFirstPage && loadedQuery == query && canLoadMore && error == nil ? activeSearch : nil
     }
@@ -775,6 +784,13 @@ struct LibraryItemsView: View {
                                           selection: option(\.filters.audioLanguages))
                 LibraryLanguageFilterMenu(title: "Subtitle Language", choices: facets.subtitleLanguages,
                                           selection: option(\.filters.subtitleLanguages))
+            }
+            if canClearLibraryFilters {
+                Button("Clear Filters", systemImage: "arrow.counterclockwise") {
+                    guard canClearLibraryFilters else { return }
+                    updateOptions { $0.filter = initialFilter }
+                }
+                .accessibilityIdentifier("catalog.clear-filters")
             }
         } label: {
             Label("View Options", systemImage: "line.3.horizontal.decrease")

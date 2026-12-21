@@ -289,6 +289,118 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertFalse(root("movie_folder").isEmpty)
     }
 
+    // test/data/viewmodels/library_browse_filters_test.dart
+    @MainActor
+    func testStockJellyfinClearFiltersRestoresOnlyTheSelectedLibrary() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let origin = environment["MOONFIN_BROWSE_SEARCH_URL"],
+              let url = URL(string: origin), url.host() == "127.0.0.1",
+              let key = environment["MOONFIN_BROWSE_SEARCH_KEY"],
+              let username = environment["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = environment["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let library = environment["MOONFIN_BROWSE_SEARCH_CLEAR_SELECTED"],
+              let watched = environment["MOONFIN_BROWSE_SEARCH_CLEAR_WATCHED"],
+              let tagged = environment["MOONFIN_BROWSE_SEARCH_CLEAR_TAGGED"],
+              let plain = environment["MOONFIN_BROWSE_SEARCH_CLEAR_PLAIN"],
+              let tag = environment["MOONFIN_BROWSE_SEARCH_CLEAR_TAG"] else {
+            throw XCTSkip("Run the owned stock Jellyfin Clear Filters fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> ClearFiltersReceipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(ClearFiltersReceipt.self, from: data)
+        }
+
+        let app = openStockBrowseLibraries(origin: origin, username: username, password: password)
+        let selectedLibrary = app.buttons["catalog.library." + library].firstMatch
+        let bar = app.navigationBars["Filter Archive"]
+        let options = app.buttons["catalog.view-options"]
+        let watchedTitle = app.buttons["catalog.item." + watched].firstMatch
+        let taggedTitle = app.buttons["catalog.item." + tagged].firstMatch
+        let plainTitle = app.buttons["catalog.item." + plain].firstMatch
+        tap(selectedLibrary)
+        XCTAssertTrue(bar.waitForExistence(timeout: 8))
+        XCTAssertTrue(plainTitle.waitForExistence(timeout: 8))
+        tap(options)
+        let date = app.buttons["Date Added"]
+        if !date.exists { tap(app.buttons["Sort By"]) }
+        tap(date)
+
+        tap(options)
+        let played = app.buttons["Played"]
+        if !played.exists { tap(app.buttons["Filter"]) }
+        tap(played)
+        XCTAssertTrue(taggedTitle.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(watchedTitle.waitForExistence(timeout: 8))
+
+        tap(options)
+        tap(app.buttons["Video"])
+        tap(app.buttons["Features"])
+        tap(app.buttons["Subtitles"])
+        XCTAssertTrue(watchedTitle.waitForExistence(timeout: 8))
+
+        tap(options)
+        tap(app.buttons["Tags"])
+        tap(app.buttons[tag])
+        XCTAssertTrue(app.staticTexts["No Titles"].waitForExistence(timeout: 8))
+        XCTAssertFalse(watchedTitle.exists)
+        let before = try await receipt()
+        let combined = try XCTUnwrap(before.pages.last)
+        XCTAssertEqual(combined.filters, "IsPlayed")
+        XCTAssertEqual(combined.hassubtitles, "true")
+        XCTAssertEqual(combined.tags, tag)
+
+        tap(options)
+        let clear = app.buttons["Clear Filters"].firstMatch
+        XCTAssertTrue(clear.waitForExistence(timeout: 5), "A single Clear Filters action is available for the empty combination.")
+        tap(clear)
+        XCTAssertTrue(watchedTitle.waitForExistence(timeout: 8))
+        XCTAssertTrue(taggedTitle.waitForExistence(timeout: 8))
+        XCTAssertTrue(plainTitle.waitForExistence(timeout: 8))
+        let after = try await receipt()
+        let reset = Array(after.pages.dropFirst(before.pages.count))
+        XCTAssertEqual(reset.count, 1, "One action issues one unfiltered page request.")
+        XCTAssertEqual(reset.first?.parent, "selected")
+        XCTAssertEqual(reset.first?.sortby, "DateCreated,SortName")
+        XCTAssertEqual(reset.first?.sortorder, "Descending")
+        XCTAssertEqual(reset.first?.recursive, "true")
+        XCTAssertTrue(reset.allSatisfy(\.isUnfiltered))
+
+        tap(bar.buttons["BackButton"])
+        tap(selectedLibrary)
+        XCTAssertTrue(watchedTitle.waitForExistence(timeout: 8))
+        XCTAssertTrue(plainTitle.waitForExistence(timeout: 8))
+        tap(options)
+        XCTAssertFalse(clear.exists, "The cleared filters stay cleared when the library reopens.")
+        let reopened = try await receipt()
+        XCTAssertTrue(reopened.pages.last?.isUnfiltered == true)
+        XCTAssertEqual(reopened.pages.last?.sortby, "DateCreated,SortName")
+        XCTAssertEqual(reopened.wrongViewer, 0)
+        XCTAssertEqual(reopened.serverSearches, 0)
+        XCTAssertTrue(reopened.pages.allSatisfy { $0.parent == "selected" })
+    }
+
+    private struct ClearFiltersReceipt: Decodable {
+        struct Page: Decodable {
+            let parent: String
+            let sortby: String
+            let sortorder: String
+            let recursive: String
+            let filters: String
+            let hassubtitles: String
+            let tags: String
+
+            var isUnfiltered: Bool { filters.isEmpty && hassubtitles.isEmpty && tags.isEmpty }
+        }
+
+        let pages: [Page]
+        let wrongViewer: Int
+        let serverSearches: Int
+    }
+
     @MainActor
     private func openStockBrowseLibraries(origin: String, username: String, password: String) -> XCUIApplication {
         let app = XCUIApplication()

@@ -71,6 +71,43 @@ final class LibraryCombinedFiltersTests: XCTestCase {
         XCTAssertEqual(restored.options(scope: other, initialFilter: .favorite).filters, .init(favoritesOnly: true))
     }
 
+    func testClearingEveryFilterPreservesFolderViewSortAndOtherSavedChoices() throws {
+        let selected = LibraryBrowsingPreferences.Scope(accountID: "viewer", libraryID: "movies", genreID: nil)
+        let otherLibrary = LibraryBrowsingPreferences.Scope(accountID: "viewer", libraryID: "other", genreID: nil)
+        let otherViewer = LibraryBrowsingPreferences.Scope(accountID: "other", libraryID: "movies", genreID: nil)
+        let active = LibraryBrowseFilters(playedStatus: .played, favoritesOnly: true, years: [2025],
+            contentRatings: ["PG"], audioLanguages: ["eng"], subtitleLanguages: ["jpn"], tags: ["imax"],
+            genres: ["Drama"], videoQuality: [.hd], videoFeatures: [.subtitles], videoSources: [.bluRay],
+            seriesStatus: .continuing, myRating: .like)
+        let choices = LibraryBrowsingPreferences.Options(sort: .released, filters: active, layout: .list,
+            showsAlphabet: true, folderView: true, folderOrder: .selectedSort)
+        var preferences = LibraryBrowsingPreferences()
+        for scope in [selected, otherLibrary, otherViewer] { preferences.save(choices, scope: scope) }
+        var cleared = preferences.options(scope: selected, initialFilter: .all)
+        cleared.filter = .all
+        preferences.save(cleared, scope: selected)
+        let reopened = LibraryBrowsingPreferences(data: preferences.data)
+        let saved = reopened.options(scope: selected, initialFilter: .all)
+        XCTAssertEqual(saved.filters, LibraryBrowseFilters())
+        XCTAssertEqual(saved.sort, choices.sort)
+        XCTAssertEqual(saved.layout, choices.layout)
+        XCTAssertEqual(saved.showsAlphabet, choices.showsAlphabet)
+        XCTAssertEqual(saved.folderView, choices.folderView)
+        XCTAssertEqual(saved.folderOrder, choices.folderOrder)
+        XCTAssertEqual(reopened.options(scope: otherLibrary, initialFilter: .all), choices)
+        XCTAssertEqual(reopened.options(scope: otherViewer, initialFilter: .all), choices)
+
+        let server = media(.jellyfin)
+        let library = JellyfinFolderBrowse.LibraryMode(kind: .movies, options: saved)
+        let request = try JellyfinFolderBrowse(server: server).request(folderID: "movies", group: .media(offset: 0),
+            library: .init(mode: library, sort: saved.sort, filters: saved.filters))
+        let query = try parameters(request)
+        XCTAssertEqual(query, ["ParentId": "movies", "Recursive": "false", "SortBy": "PremiereDate,SortName",
+                               "SortOrder": "Descending", "Fields": "Overview,Genres,SortName", "CollapseBoxSetItems": "false",
+                               "EnableTotalRecordCount": "true", "StartIndex": "0", "Limit": "60"])
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("Token=\"demo-token\"") == true)
+    }
+
     private func media(_ kind: ServerKind) -> MediaServer {
         MediaServer(session: .init(baseURL: URL(string: "https://media.example.test/\(kind.rawValue)")!,
                                    serverName: kind.name, kind: kind, userID: "viewer", userName: "Viewer",

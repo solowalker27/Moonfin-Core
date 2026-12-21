@@ -26,6 +26,8 @@ FOLDER_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                "testStockJellyfinFolderShowsDirectoriesBeforePagedMediaAndPreservesParentSearch")
 FOLDER_VIEW_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                     "testStockJellyfinFolderViewDefaultsAndRemembersTheExactLibrary")
+CLEAR_FILTERS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
+                      "testStockJellyfinClearFiltersRestoresOnlyTheSelectedLibrary")
 USERNAME = "library-viewer"
 OWNED = "Owned Archive"
 OUTSIDE = "Other Archive"
@@ -200,6 +202,63 @@ def arrange_folder_view(root, administrator, viewer, viewer_id):
     raise RuntimeError(f"Stock Jellyfin did not expose the expected Folder View roots: {status}")
 
 
+def arrange_clear_filters(root, administrator, viewer, viewer_id):
+    template = create_template(root)
+    captions = root / "caption.srt"
+    captions.write_text("1\n00:00:00,100 --> 00:00:02,000\nFixture caption\n")
+    subtitled = root / "subtitled.mp4"
+    subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(template), "-i", str(captions),
+        "-map", "0:v", "-map", "1:s", "-c:v", "copy", "-c:s", "mov_text",
+        "-metadata:s:s:0", "language=eng", str(subtitled),
+    ], check=True)
+    watched = "Watched Matinee"
+    tagged = "Tagged Matinee"
+    plain = "Plain Matinee"
+    selected_tag = "imax"
+    libraries = {
+        "selected": ("Filter Archive", [(watched, "vault", subtitled), (tagged, selected_tag, subtitled), (plain, "vault", template)]),
+        "outside": ("Other Filter Archive", [("Other Matinee", selected_tag, subtitled)]),
+    }
+    for location, (library, records) in libraries.items():
+        for title, tag, media in records:
+            directory = root / "media" / location / (title + " (2025)")
+            directory.mkdir(parents=True)
+            filename = directory / directory.name
+            os.link(media, filename.with_suffix(".mp4"))
+            filename.with_suffix(".nfo").write_text(f"<movie><title>{title}</title><tag>{tag}</tag><year>2025</year></movie>\n")
+        administrator.add_library(library, "movies", "/media/" + location)
+    administrator.request("/Library/Refresh", "POST")
+
+    def items(parent, **values):
+        query = urlencode({"ParentId": parent, "Recursive": "true", "IncludeItemTypes": "Movie",
+                           "ExcludeItemTypes": "BoxSet", "CollapseBoxSetItems": "false", **values})
+        return viewer.request(f"/Users/{viewer_id}/Items?" + query)["Items"]
+
+    status = {}
+    marked = False
+    for _ in range(55):
+        views = {item["Name"]: item["Id"] for item in viewer.request(f"/Users/{viewer_id}/Views")["Items"]}
+        if all(name in views for name, _ in libraries.values()):
+            selected = views["Filter Archive"]
+            titles = {item["Name"]: item["Id"] for item in items(selected)}
+            status = {"titles": sorted(titles)}
+            if {watched, tagged, plain}.issubset(titles):
+                if not marked:
+                    viewer.request("/UserPlayedItems/" + titles[watched], "POST")
+                    marked = True
+                facet_params = urlencode({"UserId": viewer_id, "ParentId": selected, "IncludeItemTypes": "Movie"})
+                tags = viewer.request("/Items/Filters?" + facet_params).get("Tags") or []
+                played_with_subtitles = items(selected, Filters="IsPlayed", HasSubtitles="true")
+                empty = items(selected, Filters="IsPlayed", HasSubtitles="true", Tags=selected_tag)
+                status.update(tags=tags, matched=[item["Name"] for item in played_with_subtitles], empty=not empty)
+                if selected_tag in tags and status["matched"] == [watched] and not empty:
+                    return dict(SELECTED=selected, OUTSIDE=views["Other Filter Archive"], WATCHED=titles[watched],
+                                TAGGED=titles[tagged], PLAIN=titles[plain], TAG=selected_tag)
+        time.sleep(1)
+    raise RuntimeError(f"Stock Jellyfin did not expose the three independently working filters: {status}")
+
+
 class LibraryRelay(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -288,6 +347,9 @@ class LibraryRelay(BaseHTTPRequestHandler):
 
 
 class FolderRelay(LibraryRelay):
+    captured_keys = ("recursive", "startindex", "limit", "sortby", "sortorder", "includeitemtypes",
+                     "excludeitemtypes", "collapseboxsetitems")
+
     def catalog_rejection(self, path, query):
         server = self.server
         parent = server.known_parents.get(query.get("parentid"))
@@ -300,11 +362,13 @@ class FolderRelay(LibraryRelay):
             if "searchterm" in query:
                 server.receipt["serverSearches"] += 1
             if parent:
-                keys = ("recursive", "startindex", "limit", "sortby", "sortorder", "includeitemtypes",
-                        "excludeitemtypes", "collapseboxsetitems")
-                values = {key: query.get(key, "") for key in keys}
+                values = {key: query.get(key, "") for key in self.captured_keys}
                 server.receipt["pages"].append(dict(parent=parent, **values))
         return None
+
+
+class FilterRelay(FolderRelay):
+    captured_keys = FolderRelay.captured_keys + ("filters", "hassubtitles", "tags")
 
 
 def main():
@@ -315,12 +379,20 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--folders", action="store_true", help="Exercise direct stock folder browsing.")
     mode.add_argument("--folder-view", action="store_true", help="Exercise the per-library stock Folder View preference.")
+    mode.add_argument("--clear-filters", action="store_true", help="Exercise clearing a stock library's combined filters.")
     options = parser.parse_args()
     result = options.result_bundle.resolve()
     if result.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
 
-    fixture = "folder-view" if options.folder_view else ("folder-browse" if options.folders else "library-browse-search")
+    if options.clear_filters:
+        fixture, test, handler = "library-clear-filters", CLEAR_FILTERS_TEST, FilterRelay
+    elif options.folder_view:
+        fixture, test, handler = "folder-view", FOLDER_VIEW_TEST, FolderRelay
+    elif options.folders:
+        fixture, test, handler = "folder-browse", FOLDER_TEST, FolderRelay
+    else:
+        fixture, test, handler = "library-browse-search", TEST, LibraryRelay
     with tempfile.TemporaryDirectory(prefix=f"moonfin-live-{fixture}-") as temporary:
         root = Path(temporary)
         for folder in ("media", "config", "cache"):
@@ -345,7 +417,10 @@ def main():
                 raise RuntimeError("This fixture requires an ordinary Jellyfin viewer.")
             viewer.authorization += ', Token="' + login["AccessToken"] + '"'
             viewer_id = login["User"]["Id"]
-            if options.folder_view:
+            if options.clear_filters:
+                filter_ids = arrange_clear_filters(root, administrator, viewer, viewer_id)
+                fixture_values = {"CLEAR_" + key: value for key, value in filter_ids.items()}
+            elif options.folder_view:
                 folder_ids = arrange_folder_view(root, administrator, viewer, viewer_id)
                 fixture_values = {"PREFERENCE_" + key: value for key, value in folder_ids.items()}
             elif options.folders:
@@ -355,7 +430,6 @@ def main():
                 owned, other, first, early, late, decoy = arrange_catalog(root, administrator, viewer, viewer_id)
                 fixture_values = dict(OWNED=owned, OTHER=other, FIRST=first, EARLY=early, LATE=late, DECOY=decoy)
 
-            handler = FolderRelay if options.folders or options.folder_view else LibraryRelay
             with ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay:
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
@@ -364,7 +438,9 @@ def main():
                 relay.released = Event()
                 relay.tokens = set()
                 relay.receipt = dict(pages=[], heldPages=0, outsidePages=0, serverSearches=0, wrongViewer=0)
-                if options.folder_view:
+                if options.clear_filters:
+                    relay.known_parents = {filter_ids[key]: key.lower() for key in ("SELECTED", "OUTSIDE")}
+                elif options.folder_view:
                     relay.known_parents = {folder_ids[key]: key.lower() for key in folder_ids if not key.endswith("_TITLE")}
                 elif options.folders:
                     relay.known_parents = {folder_ids[key]: key.lower() for key in ("LIBRARY", "TARGET", "NESTED", "OTHER")}
@@ -373,7 +449,9 @@ def main():
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
-                if options.folder_view:
+                if options.clear_filters:
+                    print("Stock ordinary-viewer browse proved the populated library and an empty Played + Subtitles + tag result.", flush=True)
+                elif options.folder_view:
                     print("Stock ordinary-viewer browse proved alternate direct and recursive results in mixed, home-video and movie libraries.", flush=True)
                 elif options.folders:
                     print("Stock ordinary-viewer browse proved the exact folder, real directory, and 60+1 direct media.", flush=True)
@@ -391,7 +469,7 @@ def main():
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
                         "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                        "-only-testing:" + (FOLDER_VIEW_TEST if options.folder_view else FOLDER_TEST if options.folders else TEST),
+                        "-only-testing:" + test,
                         "-resultBundlePath", str(result),
                     ], env=environment, check=True)
                     summary = json.loads(subprocess.check_output([
