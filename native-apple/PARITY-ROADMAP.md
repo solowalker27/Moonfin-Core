@@ -14,7 +14,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV skip interval | Translating the Siri Remote skip-time test | Verify the configured interval against the source clock and public AVKit support. |
 | Jellyfin iPhone in-progress DVR playback | Auditing the authorized recording route and translating the tests | Verify the recording’s active source, deliberate playback and completed-recording regression. |
-| Jellyfin Apple TV subtitle preferences | Auditing enablement and preferred-language ordering | Verify the exact default and gating, source ordering, explicit Off and access to primary subtitles. |
+| Jellyfin Apple TV subtitle restore | Auditing per-title behavior in the Flutter reference | Verify playback reopen, exact source matching, explicit Off and viewer isolation. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -51,6 +51,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV Skip Back Length Search, `e96333b07`. Signed tests focused the saved value, changed it explicitly, read it after relaunch, and returned one level. Top Shelf Search passed again. The dedicated simulator, fixture and build were retired.
 
 - Jellyfin iPhone embedded PGS, `01b5ba435`. Signed stock Jellyfin verified rendered bitmap pixels, explicit Off, the unchanged paused EDL clock, and Close. All 28 signed hosted cases passed and Apple TV compiled. The dedicated simulator, server, fixtures and build were retired.
+
+- Jellyfin Apple TV secondary subtitle preferences, `f58f2b3c2`. Signed default Off, preferred-language persistence and stable ordering, and turning an active track Off passed with the original EDL clock. Five signed hosted cases, two adjacent TV playback regressions, and localization passed. The dedicated simulator, fixtures and build were retired.
 
 ## Jellyfin iPhone and shared implementation
 
