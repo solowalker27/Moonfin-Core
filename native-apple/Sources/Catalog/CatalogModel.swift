@@ -122,7 +122,7 @@ final class CatalogModel {
                 }
             }
         }
-        async let resume = try? server.page(.resume(startIndex: nil))
+        async let resume = loadHomeResume(server)
         async let nextUp = try? server.page(.nextUp(startIndex: nil, cutoff: cutoff))
         async let latest = optionalPage(server, .latest(parentID: nil))
         async let latestConfiguration = try? server.latestConfiguration()
@@ -173,6 +173,32 @@ final class CatalogModel {
             ? (libraryError ?? "Moonfin couldn’t load the server’s home rows.") : nil
         loadedHome = homeError == nil
         homeRevision += 1
+    }
+
+    private func loadHomeResume(_ server: MediaServer) async -> MediaPage? {
+        do {
+            return try await server.page(.resume(startIndex: nil))
+        } catch {
+            guard !Task.isCancelled, server.session.kind == .jellyfin,
+                  let currentPage = homeResumePage, !currentPage.items.isEmpty else { return nil }
+            switch error {
+            case MediaServerError.http(let status) where status == 408 || status == 429 || (500..<600).contains(status):
+                return currentPage
+            case let connection as URLError where Self.isTemporaryHomeConnectionFailure(connection.code):
+                return currentPage
+            default:
+                return nil
+            }
+        }
+    }
+
+    private static func isTemporaryHomeConnectionFailure(_ code: URLError.Code) -> Bool {
+        switch code {
+        case .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .networkConnectionLost, .notConnectedToInternet:
+            true
+        default:
+            false
+        }
     }
 
     func recommendationShelves(_ options: HomeRecommendationOptions) async -> [HomeRecommendationShelf] {

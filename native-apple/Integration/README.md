@@ -989,6 +989,16 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-dvr.py SI
 
 The runner seeds a future XMLTV series and a local M3U tuner, signs in through the iPhone app’s DVR client, and compares the saved rule to its original server response. It shuts down Jellyfin before any scheduled program airs.
 
+## iPhone Jellyfin Home shelf recovery
+
+Use Docker, FFmpeg and a booted dedicated iPhone simulator with no saved Moonfin account.
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-home-recovery.py SIMULATOR_ID --result-bundle /private/tmp/MoonfinHomeRecovery.xcresult
+```
+
+Stock Jellyfin 12.4 supplies real library items and ordinary-viewer bookmarks. The fixture introduces a temporary failure only on the authorized video Continue Watching endpoint, while Recently Added remains available. The signed iPhone checks that Home Options → Refresh keeps the stale shelf and viewport during the failure, recovers the replacement bookmark, and clears the shelf after an authorized empty response. Pass `--hosted` with a new result path to verify the same stock read sequence at the model level, including an explicit access denial.
+
 ## iPhone video double-tap
 
 Run against a booted, dedicated iPhone simulator with no saved Moonfin account. Docker and FFmpeg must be available.

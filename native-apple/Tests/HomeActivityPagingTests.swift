@@ -204,3 +204,70 @@ final class HomeActivityPagingTests: XCTestCase {
     }
 
 }
+
+@MainActor
+final class HomeResumeShelfLiveTests: XCTestCase {
+    // test/ui/screens/home/home_row_failure_test.dart
+    func testStockJellyfinDistinguishesATransientShelfFailureFromAnEmptyOrDeniedRead() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_HOME_RECOVERY_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let username = environment["MOONFIN_HOME_RECOVERY_USER"],
+              let password = environment["MOONFIN_HOME_RECOVERY_PASSWORD"],
+              let key = environment["MOONFIN_HOME_RECOVERY_KEY"],
+              let oldTitle = environment["MOONFIN_HOME_RECOVERY_OLD_ITEM"],
+              let newTitle = environment["MOONFIN_HOME_RECOVERY_NEW_ITEM"],
+              let healthyTitle = environment["MOONFIN_HOME_RECOVERY_HEALTHY_ITEM"] else {
+            throw XCTSkip("Run the stock Jellyfin Home recovery model integration.")
+        }
+
+        func change(_ phase: String, method: String = "POST") async throws -> [String: Int] {
+            var request = URLRequest(url: url.appending(path: "fixture/" + phase))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode([String: Int].self, from: data)
+        }
+
+        let session = try await MediaServer.signIn(baseURL: url, kind: .jellyfin, username: username,
+                                                    password: password, deviceID: UUID().uuidString)
+        let catalog = CatalogModel(session: session)
+        func hasHealthyTile() -> Bool {
+            catalog.shelves.first { $0.id == HomeLayout.latest }?.items.contains { $0.id == healthyTitle } == true
+        }
+        await catalog.loadHome()
+        let order = catalog.shelves.map(\.id)
+        XCTAssertEqual(catalog.homeResumePage?.items.map(\.id), [oldTitle])
+        XCTAssertTrue(hasHealthyTile())
+        let initial = try await change("fail")
+        await catalog.loadHome(force: true)
+        let failed = try await change("state", method: "GET")
+        XCTAssertEqual(failed["resumeFailures"], (initial["resumeFailures"] ?? 0) + 1)
+        XCTAssertEqual(failed["wrongViewer"], 0)
+        XCTAssertTrue(hasHealthyTile())
+        XCTAssertEqual(catalog.homeResumePage?.items.map(\.id), [oldTitle], "A temporary stock failure must preserve the visible row.")
+        XCTAssertEqual(catalog.shelves.map(\.id), order)
+
+        _ = try await change("recover")
+        await catalog.loadHome(force: true)
+        XCTAssertEqual(catalog.homeResumePage?.items.map(\.id), [newTitle])
+        XCTAssertEqual(catalog.shelves.map(\.id), order)
+
+        _ = try await change("deny")
+        await catalog.loadHome(force: true)
+        XCTAssertNil(catalog.homeResumePage)
+        XCTAssertFalse(catalog.shelves.contains { $0.id == HomeLayout.resume })
+        XCTAssertTrue(hasHealthyTile())
+
+        _ = try await change("restore")
+        await catalog.loadHome(force: true)
+        XCTAssertEqual(catalog.homeResumePage?.items.map(\.id), [newTitle])
+
+        _ = try await change("empty")
+        await catalog.loadHome(force: true)
+        XCTAssertEqual(catalog.homeResumePage?.items, [])
+        XCTAssertFalse(catalog.shelves.contains { $0.id == HomeLayout.resume })
+        XCTAssertTrue(hasHealthyTile())
+    }
+}

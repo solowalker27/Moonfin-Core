@@ -155,6 +155,9 @@ struct HomeView: View {
     @State private var featuredReleases: (FeaturedReleaseLoad, [String: NativeMediaBarReleaseBadge])?
     @State private var featuredRatings: (FeaturedRatingsLoad, [MediaBarMDBListClient.Title: MediaBarMDBListClient.Scores])?
     @State private var editingLayout = false
+    #if os(iOS)
+    @State private var refreshingHome = false
+    #endif
     @State private var activityPaging: CombinedHomeActivityPaging?
     @State private var listeningResult: (ListeningLoad, HomeListeningPage)?
     @State private var sharedListeningResult: (ListeningLoad, FederatedHomeActivity.Snapshot)?
@@ -981,19 +984,7 @@ struct HomeView: View {
                     .padding(.vertical, 8)
                 }
                 #if os(iOS)
-                .refreshable {
-                    await catalog.loadHome(force: true)
-                    await loadSupplements(enabledSupplements)
-                    await loadSeerrHome(seerrHomeContext)
-                    await externalCharts.discover(context: discoverContext)
-                    await externalCharts.load(chartQuery, refresh: true)
-                    await checkCalendarAvailability(calendarContext)
-                    await loadCalendarReleases(request: releaseLoad)
-                    if let client = gamesClient(for: gameLibraryDiscovery) {
-                        await gamesHome.discover(client: client, force: true)
-                        if let load = gameLoad, load.context == gamesContext { await gamesHome.load(load.shelves, client: client, force: true) }
-                    }
-                }
+                .refreshable { await refreshHome() }
                 #endif
             }
         }
@@ -1396,8 +1387,39 @@ struct HomeView: View {
         }
     }
 
+    #if os(iOS)
+    private func refreshHome() async {
+        let owner = catalog.server?.session
+        guard !refreshingHome, owner == nil || owner == accounts.active else { return }
+        refreshingHome = true
+        defer { refreshingHome = false }
+
+        await catalog.loadHome(force: true)
+        guard !Task.isCancelled, owner == nil || owner == accounts.active else { return }
+        await loadSupplements(enabledSupplements)
+        await loadSeerrHome(seerrHomeContext)
+        await externalCharts.discover(context: discoverContext)
+        await externalCharts.load(chartQuery, refresh: true)
+        await checkCalendarAvailability(calendarContext)
+        await loadCalendarReleases(request: releaseLoad)
+        if let client = gamesClient(for: gameLibraryDiscovery) {
+            await gamesHome.discover(client: client, force: true)
+            if let load = gameLoad, load.context == gamesContext { await gamesHome.load(load.shelves, client: client, force: true) }
+        }
+    }
+    #endif
+
     private var homeOptions: some View {
         Menu("Home Options", systemImage: "ellipsis.circle") {
+            #if os(iOS)
+            if let owner = catalog.server?.session, owner.kind == .jellyfin, owner == accounts.active {
+                Button("Refresh", systemImage: "arrow.clockwise") {
+                    Task { await refreshHome() }
+                }
+                .disabled(refreshingHome || catalog.loadingHome)
+                .accessibilityIdentifier("home.refresh")
+            }
+            #endif
             Button("Edit Home", systemImage: "rectangle.grid.1x2") { editingLayout = true }
             if visibility.hasHidden(accountID: accountID) {
                 Button("Restore Hidden Titles", systemImage: "eye") {
