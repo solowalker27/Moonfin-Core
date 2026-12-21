@@ -401,6 +401,108 @@ final class FederatedSearchUITests: XCTestCase {
         let serverSearches: Int
     }
 
+    // The ordinary playlist track action in Flutter's item_detail_screen.dart.
+    @MainActor
+    func testStockJellyfinPlaylistDetailsRemovesOnlyTheConfirmedEntry() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let origin = environment["MOONFIN_PLAYLIST_REMOVAL_URL"],
+              let url = URL(string: origin), url.host() == "127.0.0.1",
+              let key = environment["MOONFIN_PLAYLIST_REMOVAL_KEY"],
+              let username = environment["MOONFIN_PLAYLIST_REMOVAL_USER"],
+              let password = environment["MOONFIN_PLAYLIST_REMOVAL_PASSWORD"],
+              let first = environment["MOONFIN_PLAYLIST_REMOVAL_FIRST"],
+              let second = environment["MOONFIN_PLAYLIST_REMOVAL_SECOND"],
+              let middle = environment["MOONFIN_PLAYLIST_REMOVAL_MIDDLE"],
+              let ambiguous = environment["MOONFIN_PLAYLIST_REMOVAL_AMBIGUOUS"],
+              let ambiguousMiddle = environment["MOONFIN_PLAYLIST_REMOVAL_AMBIGUOUS_MIDDLE"] else {
+            throw XCTSkip("Run the owned stock Jellyfin playlist-entry removal fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> PlaylistRemovalReceipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(PlaylistRemovalReceipt.self, from: data)
+        }
+
+        let app = openStockBrowseLibraries(origin: origin, username: username, password: password)
+        let playlists = app.buttons.matching(NSPredicate(
+            format: "label == %@ AND identifier BEGINSWITH %@", "Playlists", "catalog.library."
+        )).firstMatch
+        scrollTo(playlists, in: app)
+        tap(playlists)
+        tap(app.buttons["Evening Queue"].firstMatch)
+        XCTAssertTrue(app.navigationBars["Details"].waitForExistence(timeout: 8))
+        let repeated = app.buttons.matching(NSPredicate(format: "label == %@", "Twice Featured"))
+        scrollTo(repeated.firstMatch, in: app)
+        XCTAssertTrue(repeated.firstMatch.waitForExistence(timeout: 8))
+        XCTAssertEqual(repeated.count, 2, "Playlist Details shows both same-name entries.")
+        let browsed = try await receipt()
+        XCTAssertGreaterThanOrEqual(browsed.targetReads, 1)
+        XCTAssertTrue(browsed.confirmedEntries.isEmpty)
+        XCTAssertEqual(browsed.unexpectedWrites, 0)
+
+        let action = app.buttons["detail.playlist.entry.actions." + second].firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 6), "The exact playlist occurrence has its own management action in Details.")
+        func chooseRemoval() {
+            scrollTo(action, in: app)
+            tap(action)
+            tap(app.buttons["Remove from Playlist"].firstMatch)
+        }
+
+        chooseRemoval()
+        let confirmation = app.staticTexts["Remove Twice Featured from Evening Queue?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 6))
+        let cancel = app.buttons["Cancel"].firstMatch
+        if cancel.exists {
+            tap(cancel)
+        } else {
+            let dismissal = app.otherElements["PopoverDismissRegion"].firstMatch
+            XCTAssertTrue(dismissal.waitForExistence(timeout: 5))
+            dismissal.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.28)).tap()
+        }
+        XCTAssertTrue(confirmation.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(action.waitForExistence(timeout: 8))
+        let dismissed = try await receipt()
+        XCTAssertTrue(dismissed.confirmedEntries.isEmpty)
+        XCTAssertEqual(dismissed.unexpectedWrites, 0)
+        XCTAssertEqual(repeated.count, 2)
+
+        chooseRemoval()
+        tap(app.buttons["Remove"].firstMatch)
+        XCTAssertTrue(action.waitForNonExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["detail.playlist.entry.actions." + first].firstMatch.exists)
+        XCTAssertTrue(app.buttons["detail.playlist.entry.actions." + middle].firstMatch.exists)
+        XCTAssertEqual(repeated.count, 1)
+        tap(app.navigationBars["Details"].buttons["BackButton"])
+        let ambiguousPlaylist = app.buttons["Repeated Media Queue"].firstMatch
+        if !ambiguousPlaylist.isHittable {
+            let shelfCard = app.buttons["Keep This List"].firstMatch
+            scrollTo(shelfCard, in: app)
+            shelfCard.swipeLeft()
+        }
+        tap(ambiguousPlaylist)
+        scrollTo(repeated.firstMatch, in: app)
+        XCTAssertTrue(repeated.firstMatch.waitForExistence(timeout: 8))
+        XCTAssertEqual(repeated.count, 2)
+        XCTAssertFalse(app.buttons["detail.playlist.entry.actions." + ambiguous].exists)
+        XCTAssertTrue(app.buttons["detail.playlist.entry.actions." + ambiguousMiddle].firstMatch.exists)
+        let removed = try await receipt()
+        XCTAssertEqual(removed.confirmedEntries, [second])
+        XCTAssertGreaterThanOrEqual(removed.ambiguousReads, 1)
+        XCTAssertEqual(removed.unexpectedWrites, 0)
+        XCTAssertEqual(removed.wrongViewerReads, 0)
+    }
+
+    private struct PlaylistRemovalReceipt: Decodable {
+        let targetReads: Int
+        let ambiguousReads: Int
+        let confirmedEntries: [String]
+        let unexpectedWrites: Int
+        let wrongViewerReads: Int
+    }
+
     @MainActor
     private func openStockBrowseLibraries(origin: String, username: String, password: String) -> XCUIApplication {
         let app = XCUIApplication()

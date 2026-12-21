@@ -16,6 +16,50 @@ final class LibraryListsTests: XCTestCase {
         XCTAssertEqual(query(request)["EntryIds"], "entry-b")
     }
 
+    // item_detail_view_model.dart, removeTrackFromPlaylist
+    func testPlaylistDetailsRemovalMatchesOneOccurrenceAndRejectsAnAmbiguousStockKey() throws {
+        let playlist = MediaItem(id: "evening", name: "Evening Queue", type: "Playlist")
+        let first = MediaItem(id: "movie", name: "Same Title", type: "Movie", playlistEntryID: "entry-a")
+        let second = MediaItem(id: "movie", name: "Same Title", type: "Movie", playlistEntryID: "entry-b")
+        let separator = MediaItem(id: "interlude", name: "Interlude", type: "Movie", playlistEntryID: "entry-c")
+        let missing = MediaItem(id: "movie", name: "Same Title", type: "Movie")
+        let stock = MediaItem(id: "movie", name: "Same Title", type: "Movie", playlistEntryID: "movie")
+        let scope = PlaylistEntryRemoval.Scope(session: client(.jellyfin).server.session,
+                                              profileRevision: UUID(), playlistID: playlist.id)
+        let removal = try XCTUnwrap(PlaylistEntryRemoval(scope: scope, playlist: playlist, entry: second))
+        XCTAssertTrue(removal.isPresent(in: [first, separator, second]))
+        XCTAssertEqual([first, separator, second].filter { !removal.matches($0) }.map(\.playlistEntryID),
+                       ["entry-a", "entry-c"])
+        XCTAssertFalse(removal.isPresent(in: [first, separator]))
+        XCTAssertFalse(removal.isPresent(in: [first, separator, second, second]))
+        XCTAssertNil(PlaylistEntryRemoval(scope: scope, playlist: playlist, entry: missing))
+
+        XCTAssertEqual(PlaylistEntryRemoval.uniqueEntryIDs(in: [first, separator, second]),
+                       ["entry-a", "entry-b", "entry-c"])
+        XCTAssertEqual(PlaylistEntryRemoval.uniqueEntryIDs(in: [stock, separator, stock, missing]), ["entry-c"])
+        let ambiguous = try XCTUnwrap(PlaylistEntryRemoval(scope: scope, playlist: playlist, entry: stock))
+        XCTAssertFalse(ambiguous.isPresent(in: [stock, separator, stock]))
+        XCTAssertTrue(ambiguous.isPresent(in: [separator, stock]),
+                      "An explicit stock entry key may equal a media ID. It must still be unique in the playlist.")
+    }
+
+    func testPlaylistDetailsRemovalCapturesTheExactViewerProfileAndPlaylist() throws {
+        let playlist = MediaItem(id: "evening", name: "Evening Queue", type: "Playlist")
+        let entry = MediaItem(id: "movie", name: "Title", type: "Movie", playlistEntryID: "entry-b")
+        let viewer = client(.jellyfin).server.session
+        let revision = UUID()
+        let scope = PlaylistEntryRemoval.Scope(session: viewer, profileRevision: revision, playlistID: playlist.id)
+        let removal = try XCTUnwrap(PlaylistEntryRemoval(scope: scope, playlist: playlist, entry: entry))
+        XCTAssertEqual(removal.scope, scope)
+        XCTAssertNotEqual(removal.scope, .init(session: viewer, profileRevision: UUID(), playlistID: playlist.id))
+        XCTAssertNotEqual(removal.scope, .init(session: viewer, profileRevision: revision, playlistID: "different"))
+        let other = ServerSession(baseURL: viewer.baseURL, serverName: viewer.serverName, kind: .jellyfin,
+                                  userID: "other-viewer", userName: "Other", token: "other-token", deviceID: viewer.deviceID)
+        XCTAssertNotEqual(removal.scope, .init(session: other, profileRevision: revision, playlistID: playlist.id))
+        XCTAssertNil(PlaylistEntryRemoval(scope: .init(session: client(.emby).server.session,
+                     profileRevision: revision, playlistID: playlist.id), playlist: playlist, entry: entry))
+    }
+
     // packages/server_jellyfin/lib/src/api/jellyfin_items_api.dart
     func testJellyfinCreatesPrivatePlaylistAndScopesItToTheAccount() throws {
         let request = try client(.jellyfin).request(.createPlaylist(name: "   Favorites + friends   ", item: movie))

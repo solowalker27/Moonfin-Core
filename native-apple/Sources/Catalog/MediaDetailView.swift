@@ -27,6 +27,7 @@ struct MediaDetailView: View {
     @State private var choosingDownloadQuality = false
     @State private var addingToList: LibraryListKind?
     @State private var editingList = false
+    @State private var pendingPlaylistRemoval: PlaylistEntryRemoval?
     @State private var editingMetadata = false
     @State private var editingArtwork: ArtworkSelection?
     @State private var metadataAccountID: String?
@@ -82,6 +83,17 @@ struct MediaDetailView: View {
     }
 
     private var current: MediaItem { catalog.resolved(fetched ?? item) }
+
+    private var playlistRemovalScope: PlaylistEntryRemoval.Scope? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, current.type == "Playlist", !kidsModePolicy.enabled,
+              let session = catalog.server?.session, session.kind == .jellyfin,
+              let accounts, accounts.active == session else { return nil }
+        return .init(session: session, profileRevision: accounts.activeProfileRevision, playlistID: current.id)
+        #else
+        return nil
+        #endif
+    }
 
     private var studioItems: [MediaItem] {
         guard catalog.server != nil, !kidsModePolicy.enabled else { return [] }
@@ -1152,22 +1164,52 @@ struct MediaDetailView: View {
             }
             .padding(.horizontal, CatalogLayout.inset)
         } else if current.type == "Playlist" {
+            let scope = playlistRemovalScope
+            let uniqueEntryIDs = scope == nil ? [] : PlaylistEntryRemoval.uniqueEntryIDs(in: children)
             LazyVStack(alignment: .leading, spacing: 10) {
                 Text(heading).font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 ForEach(Array(children.enumerated()), id: \.offset) { _, child in
-                    Button {
-                        open(catalog.resolved(child))
-                    } label: {
-                        Label(child.name, systemImage: child.artworkSymbol)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    if let scope, let removal = PlaylistEntryRemoval(scope: scope, playlist: current, entry: child),
+                       uniqueEntryIDs.contains(removal.entryID) {
+                        HStack {
+                            playlistTitleButton(child)
+                            Menu("Manage \(child.name)", systemImage: "ellipsis.circle") {
+                                Button("Remove from Playlist", systemImage: "minus.circle", role: .destructive) {
+                                    pendingPlaylistRemoval = removal
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .labelStyle(.iconOnly)
+                            .disabled(updating)
+                            .accessibilityIdentifier("detail.playlist.entry.actions.\(removal.entryID)")
+                        }
+                    } else {
+                        playlistTitleButton(child)
                     }
-                    .buttonStyle(.bordered)
                 }
             }
             .padding(.horizontal, CatalogLayout.inset)
+            .confirmationDialog("Remove from Playlist", isPresented: Binding(
+                get: { pendingPlaylistRemoval != nil }, set: { if !$0 { pendingPlaylistRemoval = nil } }
+            ), titleVisibility: .visible, presenting: pendingPlaylistRemoval) { removal in
+                Button("Remove", role: .destructive) { removePlaylistEntry(removal) }
+                Button("Cancel", role: .cancel) {}
+            } message: { removal in
+                Text("Remove \(removal.entry.name) from \(removal.playlistName)?")
+            }
         } else {
             shelf(heading, items: children.map(withSeasonContext), wide: current.type == "Season")
         }
+    }
+
+    private func playlistTitleButton(_ child: MediaItem) -> some View {
+        Button {
+            open(catalog.resolved(child))
+        } label: {
+            Label(child.name, systemImage: child.artworkSymbol)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.bordered)
     }
 
     private func withSeasonContext(_ child: MediaItem) -> MediaItem {
@@ -1307,6 +1349,31 @@ struct MediaDetailView: View {
         var seen = Set<String>()
         trailers = (trailerItems + bonusItems.filter(\.isTrailer)).filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
         checkedTrailersFor = item.id
+    }
+
+    private func removePlaylistEntry(_ removal: PlaylistEntryRemoval) {
+        mutate {
+            guard playlistRemovalScope == removal.scope, removal.isPresent(in: children),
+                  let server = catalog.server else { return }
+            let playlist = current
+            let client = LibraryListsClient(server: server)
+            do {
+                let fresh = try await client.entries(in: playlist, kind: .playlist)
+                guard playlistRemovalScope == removal.scope else { return }
+                guard removal.isPresent(in: fresh) else {
+                    children = kidsModePolicy.visibleItems(fresh)
+                    return
+                }
+                try await client.remove(entryID: removal.entryID, itemID: removal.entry.id, from: playlist, kind: .playlist)
+                guard playlistRemovalScope == removal.scope else { return }
+                children.removeAll(where: removal.matches)
+                let updated = try await client.entries(in: playlist, kind: .playlist)
+                guard playlistRemovalScope == removal.scope else { return }
+                children = kidsModePolicy.visibleItems(updated)
+            } catch where playlistRemovalScope != removal.scope {
+                return
+            }
+        }
     }
 
     private func mutate(_ operation: @escaping @MainActor () async throws -> Void) {

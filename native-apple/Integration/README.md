@@ -20,6 +20,14 @@ Pass `--smart-downloads` to add a synthetic two-episode TV series. Its tests ver
 
 Pass `--library-lists` to create and edit a private playlist on the disposable server. The test checks ordering, removal of the selected entry, and continued access to its original media.
 
+For the signed iPhone Playlist Details row action, use a booted dedicated simulator with no saved Moonfin account.
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-playlist-entry-removal.py SIMULATOR_ID --result-bundle /private/tmp/MoonfinPlaylistEntryRemoval.xcresult
+```
+
+The fixture uses private stock Jellyfin playlists and an ordinary viewer. It checks that browsing and canceling send no writes, then confirms an exact entry’s removal and reads back both playlists and the original media. It also checks that the row action stays hidden when two entries share a stock playlist key.
+
 Pass `--sync-play` to use two authenticated device sessions to create and join a group, start shared AVPlayer playback, pause, seek, resume and stop on both sessions. The tests also cover queue edits, repeat and shuffle, correcting a forced playback gap, and reconnecting a client.
 
 Run `--native-remux` separately to verify HEVC stream copy with Dolby Digital Plus 5.1 and AAC 7.1, HEVC copy while converting DTS to AAC, and the MP4 Direct Play and H.264 conversion EDL regressions. Pass `--profile7-source /path/to/synthetic-profile7.mkv` to include a synthetic HEVC Main 10 MKV with a Profile 7 enhancement layer. The server verifies the media range and the fixture’s EDL export. A simulator without HDR may select Jellyfin’s SDR fallback. The physical iPhone test requires HEVC video and audio stream copy.

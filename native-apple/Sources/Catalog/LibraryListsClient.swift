@@ -41,6 +41,48 @@ struct PlaylistEntryMove {
     }
 }
 
+struct PlaylistEntryRemoval {
+    struct Scope: Equatable {
+        let session: ServerSession
+        let profileRevision: UUID
+        let playlistID: String
+    }
+
+    let scope: Scope
+    let playlistName: String
+    let entry: MediaItem
+    let entryID: String
+
+    init?(scope: Scope, playlist: MediaItem, entry: MediaItem) {
+        guard scope.session.kind == .jellyfin, playlist.type == "Playlist", !playlist.id.isEmpty,
+              scope.playlistID == playlist.id, !entry.id.isEmpty,
+              let entryID = entry.playlistEntryID, !entryID.isEmpty else { return nil }
+        self.scope = scope
+        playlistName = playlist.name
+        self.entry = entry
+        self.entryID = entryID
+    }
+
+    static func uniqueEntryIDs(in entries: [MediaItem]) -> Set<String> {
+        var seen: Set<String> = []
+        var ambiguous: Set<String> = []
+        for entry in entries {
+            guard let id = entry.playlistEntryID, !id.isEmpty else { continue }
+            if !seen.insert(id).inserted { ambiguous.insert(id) }
+        }
+        return seen.subtracting(ambiguous)
+    }
+
+    func matches(_ item: MediaItem) -> Bool {
+        item.id == entry.id && item.playlistEntryID == entryID
+    }
+
+    func isPresent(in entries: [MediaItem]) -> Bool {
+        let keyed = entries.filter { $0.playlistEntryID == entryID }
+        return keyed.count == 1 && keyed.first?.id == entry.id
+    }
+}
+
 struct LibraryListsClient {
     enum Operation {
         case createPlaylist(name: String, item: MediaItem)
