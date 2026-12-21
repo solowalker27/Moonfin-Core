@@ -7,7 +7,14 @@ private struct NotifiedLibraryItem: Equatable {
     let item: MediaItem
     let session: ServerSession
     let companion: PlexMoonbaseEndpoint?
+    var profileRevision: UUID? = nil
 }
+
+#if os(tvOS)
+private struct LinkedJellyfinTVTitle: Hashable {
+    let item: MediaItem
+}
+#endif
 
 struct MoonfinLibraryShell: View {
     private struct WatchPartySource: Equatable {
@@ -28,7 +35,11 @@ struct MoonfinLibraryShell: View {
     @State private var initialFederatedGenre: GenreCategory?
     @State private var initialFederatedPlayback: NativeMediaBarActivation.Intent?
     @State private var notifiedLibraryItem: NotifiedLibraryItem?
+    @State private var notifiedTab = DestinationTab.libraries
     @Environment(\.scenePhase) private var scenePhase
+    #if os(tvOS)
+    @Environment(\.jellyfinTVTitleDelivery) private var jellyfinTVTitleDelivery
+    #endif
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
     @State private var plexDownloadsAllowed = false
@@ -260,6 +271,9 @@ struct MoonfinLibraryShell: View {
             }
             .onDisappear { watchParties?.disconnect() }
             .task(id: jellyfinSessionSocket) { await listenForJellyfinSessionEvents(jellyfinSessionSocket) }
+            #if os(tvOS)
+            .task(id: jellyfinTVTitleDelivery.wrappedValue?.id) { await openDeliveredJellyfinTitle() }
+            #endif
             .onChange(of: selectedTab) { _, tab in
                 if tab != .search { remoteSearchInput = nil }
             }
@@ -535,7 +549,8 @@ struct MoonfinLibraryShell: View {
                 CatalogNavigation(initialItem: selectedTab == .home ? initialFederatedItem : nil,
                                   initialGenre: initialFederatedGenre, initialPlayback: initialFederatedPlayback, genreCatalog: catalog,
                                   initialDetailStyle: preferredDetailStyle,
-                                  detail: detail, remote: homeRemote, remoteEnabled: remoteControlActive) { open in
+                                  detail: detail, remote: homeRemote, remoteEnabled: remoteControlActive,
+                                  notifiedItem: notifiedItem(for: .home), canOpenNotifiedItem: canOpenNotificationLibraryItem) { open in
                     HomeView(catalog: catalog, accounts: accounts,
                              allowsFeaturedRotation: selectedTab == .home && playback == nil && quickLook == nil && !screensaverShowing,
                              open: open, playLiveTV: { item, origin, isLive, resumeTicks in
@@ -586,7 +601,7 @@ struct MoonfinLibraryShell: View {
                     CatalogNavigation(initialItem: selectedTab == .libraries ? initialFederatedItem : nil,
                                       initialDetailStyle: preferredDetailStyle,
                                       detail: detail, remote: librariesRemote, remoteEnabled: remoteControlActive,
-                                      notifiedItem: $notifiedLibraryItem, canOpenNotifiedItem: canOpenNotificationLibraryItem) { open in
+                                      notifiedItem: notifiedItem(for: .libraries), canOpenNotifiedItem: canOpenNotificationLibraryItem) { open in
                         LibrariesView(catalog: catalog, accounts: accounts, open: open)
                             .toolbar {
                                 if kidsModePolicy.allows(.liveTV), let session, session.kind != .plex {
@@ -646,7 +661,8 @@ struct MoonfinLibraryShell: View {
             Tab("Search", systemImage: "magnifyingglass", value: DestinationTab.search) {
                 CatalogNavigation(initialItem: selectedTab == .search ? initialFederatedItem : nil,
                                   initialDetailStyle: preferredDetailStyle,
-                                  detail: detail, remote: searchRemote, remoteEnabled: remoteControlActive) { open in
+                                  detail: detail, remote: searchRemote, remoteEnabled: remoteControlActive,
+                                  notifiedItem: notifiedItem(for: .search), canOpenNotifiedItem: canOpenNotificationLibraryItem) { open in
                     SearchView(catalog: catalog, accounts: accounts, open: open, remoteInput: remoteSearchInput)
                 }
                 .task { if selectedTab == .search { initialFederatedItem = nil } }
@@ -661,8 +677,15 @@ struct MoonfinLibraryShell: View {
 
     private func canOpenNotificationLibraryItem(_ request: NotifiedLibraryItem) -> Bool {
         accounts.active == request.session && session == request.session
+            && (request.profileRevision == nil || request.profileRevision == accounts.activeProfileRevision)
             && accounts.plexFeatureMoonbaseEndpoint(for: request.session) == request.companion
             && !kidsModePolicy.enabled && kidsModePolicy.allows(.libraries) && kidsModePolicy.allows(request.item)
+    }
+
+    private func notifiedItem(for tab: DestinationTab) -> Binding<NotifiedLibraryItem?> {
+        Binding(get: { notifiedTab == tab ? notifiedLibraryItem : nil }, set: { item in
+            if notifiedTab == tab { notifiedLibraryItem = item }
+        })
     }
 
     private func openNotificationLibraryItem(_ item: MediaItem, access: SeerrNotificationAccess) {
@@ -671,9 +694,31 @@ struct MoonfinLibraryShell: View {
 
     private func openLibraryItem(_ request: NotifiedLibraryItem) {
         guard canOpenNotificationLibraryItem(request) else { return }
+        notifiedTab = .libraries
         notifiedLibraryItem = request
         selectedTab = .libraries
     }
+
+    #if os(tvOS)
+    private func openDeliveredJellyfinTitle() async {
+        guard let delivery = jellyfinTVTitleDelivery.wrappedValue else { return }
+        defer {
+            if jellyfinTVTitleDelivery.wrappedValue?.id == delivery.id { jellyfinTVTitleDelivery.wrappedValue = nil }
+        }
+        let revision = accounts.activeProfileRevision
+        guard let session, accounts.active == session, !kidsModePolicy.enabled, playback == nil,
+              delivery.profileRevision == nil || delivery.profileRevision == revision,
+              let item = try? await delivery.link.resolve(on: session), !Task.isCancelled,
+              jellyfinTVTitleDelivery.wrappedValue?.id == delivery.id, playback == nil else { return }
+        let request = NotifiedLibraryItem(item: item, session: session, companion: nil, profileRevision: revision)
+        guard canOpenNotificationLibraryItem(request) else { return }
+        if quickLook != nil { closeQuickLook() }
+        let destination = [.home, .libraries, .search].contains(selectedTab) ? selectedTab : .home
+        notifiedTab = destination
+        notifiedLibraryItem = request
+        selectedTab = destination
+    }
+    #endif
 
     @ViewBuilder
     private func detail(_ item: MediaItem, open: @escaping (MediaItem) -> Void) -> some View {
@@ -1212,6 +1257,15 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
                 .environment(\.remoteCatalogFocus, remoteEnabled && path.isEmpty ? remote : nil)
                 .environment(\.catalogIsAtRoot, path.isEmpty)
                 .navigationDestination(for: MediaItem.self, destination: destination)
+                #if os(tvOS)
+                .navigationDestination(for: LinkedJellyfinTVTitle.self) { title in
+                    destination(title.item)
+                        .environment(\.opensJellyfinTVTitleLink, true)
+                        .onExitCommand {
+                            if !path.isEmpty { path.removeLast() }
+                        }
+                }
+                #endif
                 .navigationDestination(for: NativeMediaBarActivation.Intent.self) { intent in
                     destination(intent.item)
                         .environment(\.homePlaybackIntent, intent)
@@ -1236,7 +1290,14 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
         .onChange(of: notifiedItem, initial: true) { _, request in
             guard let request else { return }
             notifiedItem = nil
-            if canOpenNotifiedItem(request) { openPage(request.item) }
+            guard canOpenNotifiedItem(request) else { return }
+            #if os(tvOS)
+            if request.profileRevision != nil {
+                path.append(LinkedJellyfinTVTitle(item: request.item))
+                return
+            }
+            #endif
+            openPage(request.item)
         }
         .onAppear {
             remote?.install(reset: { path = NavigationPath() }, pop: {
@@ -1292,4 +1353,7 @@ extension EnvironmentValues {
     @Entry var catalogDetailDestination: (@MainActor (MediaItem) -> AnyView)? = nil
     @Entry var catalogOpenFullDetails: (@MainActor (MediaItem) -> Void)? = nil
     @Entry var catalogIsAtRoot: Bool = true
+    #if os(tvOS)
+    @Entry var opensJellyfinTVTitleLink = false
+    #endif
 }

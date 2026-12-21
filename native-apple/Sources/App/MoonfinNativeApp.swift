@@ -1,5 +1,93 @@
 import SwiftUI
 
+#if os(tvOS)
+struct JellyfinTVTitleLink: Equatable {
+    let itemID: String
+    let server: URL?
+    let viewerID: String?
+
+    init?(_ url: URL) {
+        guard url.absoluteString.utf8.count <= 1024,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "moonfin", components.host?.lowercased() == "item",
+              components.percentEncodedPath.isEmpty, components.fragment == nil,
+              components.user == nil, components.password == nil, components.port == nil,
+              let query = components.queryItems else { return nil }
+        var values: [String: String] = [:]
+        for field in query {
+            guard ["id", "serverId", "userId"].contains(field.name), values[field.name] == nil,
+                  let value = field.value, !value.isEmpty else { return nil }
+            values[field.name] = value
+        }
+        guard let id = values["id"].flatMap(Self.identifier) else { return nil }
+        itemID = id
+        if let address = values["serverId"] {
+            guard address == address.trimmingCharacters(in: .whitespacesAndNewlines),
+                  address.contains("://"), let url = try? ServerAddress.parse(address) else { return nil }
+            server = url
+        } else {
+            server = nil
+        }
+        if let viewer = values["userId"] {
+            guard let id = Self.identifier(viewer) else { return nil }
+            viewerID = id
+        } else {
+            viewerID = nil
+        }
+    }
+
+    private static func identifier(_ raw: String) -> String? {
+        if raw.utf8.count == 32, raw.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) {
+            return raw.lowercased()
+        }
+        return UUID(uuidString: raw)?.uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    }
+
+    func permits(_ session: ServerSession) -> Bool {
+        guard session.kind == .jellyfin, !session.token.isEmpty, !session.userID.isEmpty,
+              viewerID == nil || Self.identifier(session.userID) == viewerID else { return false }
+        guard let server else { return true }
+        guard let savedURL = try? ServerAddress.parse(session.baseURL.absoluteString) else { return false }
+        return PlaybackHTTP.sameOrigin(server, savedURL)
+            && URLComponents(url: server, resolvingAgainstBaseURL: false)?.percentEncodedPath
+                == URLComponents(url: savedURL, resolvingAgainstBaseURL: false)?.percentEncodedPath
+    }
+
+    func resolve(on session: ServerSession) async throws -> MediaItem {
+        guard permits(session) else { throw MediaServerError.invalidURL }
+        var request = try MediaServer(session: session).request(for: .detail(itemID))
+        guard let url = request.url, PlaybackHTTP.sameOrigin(url, session.baseURL) else {
+            throw MediaServerError.invalidURL
+        }
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.httpShouldHandleCookies = false
+        let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+        defer { bytes.task.cancel() }
+        guard response.url == url else { throw MediaServerError.invalidResponse }
+        guard response.statusCode == 200 else { throw MediaServerError.http(response.statusCode) }
+        let data = try await withTaskCancellationHandler {
+            try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
+                                                  limit: 4 * 1024 * 1024, oversizedError: MediaServerError.invalidResponse)
+        } onCancel: {
+            bytes.task.cancel()
+        }
+        let item = try JSONDecoder().decode(MediaItem.self, from: data)
+        guard Self.identifier(item.id) == itemID else { throw MediaServerError.invalidResponse }
+        return item
+    }
+}
+
+struct JellyfinTVTitleDelivery: Equatable, Identifiable {
+    let id = UUID()
+    let link: JellyfinTVTitleLink
+    let profileRevision: UUID?
+}
+
+extension EnvironmentValues {
+    @Entry var jellyfinTVTitleDelivery: Binding<JellyfinTVTitleDelivery?> = .constant(nil)
+}
+#endif
+
 @main
 struct MoonfinNativeApp: App {
     @State private var accounts: Accounts
@@ -51,6 +139,9 @@ private struct MoonfinRootView: View {
     @AppStorage(NativeDetailStylePreferences.storageKey) private var detailStyleData = Data()
     @AppStorage(NativeMediaBarPreferences.storageKey) private var mediaBarData = Data()
     @State private var finishedDemoWelcome = false
+    #if os(tvOS)
+    @State private var jellyfinTVTitleDelivery: JellyfinTVTitleDelivery?
+    #endif
 
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
@@ -162,6 +253,9 @@ private struct MoonfinRootView: View {
         }
         #endif
         .onChange(of: accounts.active?.accountID, initial: true) { previous, id in
+            #if os(tvOS)
+            if previous != nil && previous != id { jellyfinTVTitleDelivery = nil }
+            #endif
             #if os(iOS)
             if !demo, let previous, previous != id {
                 DownloadStorageAlerts.shared.closeProfile(previous)
@@ -186,6 +280,18 @@ private struct MoonfinRootView: View {
         } message: {
             Text(accounts.error ?? "")
         }
+        #if os(tvOS)
+        .environment(\.jellyfinTVTitleDelivery, $jellyfinTVTitleDelivery)
+        .onOpenURL { url in
+            guard !demo, !accounts.kidsMode.isEnabled,
+                  accounts.isRestoring || accounts.active?.kind == .jellyfin,
+                  let link = JellyfinTVTitleLink(url) else { return }
+            jellyfinTVTitleDelivery = .init(link: link, profileRevision: accounts.active.map { _ in accounts.activeProfileRevision })
+        }
+        .onChange(of: accounts.isRestoring) { _, restoring in
+            if !restoring && accounts.active == nil { jellyfinTVTitleDelivery = nil }
+        }
+        #endif
     }
 
     private func finishDemoWelcome() {

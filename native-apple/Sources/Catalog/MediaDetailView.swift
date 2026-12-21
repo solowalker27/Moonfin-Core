@@ -39,6 +39,10 @@ struct MediaDetailView: View {
     @State private var spotlightChapter: TitleChapter?
     @State private var lastSpotlightCard: NativeTitleSection?
     @FocusState private var focusedSpotlightCard: NativeTitleSection?
+    #if os(tvOS)
+    @Environment(\.opensJellyfinTVTitleLink) private var opensJellyfinTVTitleLink
+    @FocusState private var linkedTitlePlaybackFocused: Bool
+    #endif
     @AppStorage("resumePlayback") private var resumePlayback = true
     @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
     @AppStorage(NativeDetailStylePreferences.storageKey) private var detailStyleData = Data()
@@ -158,6 +162,13 @@ struct MediaDetailView: View {
         .navigationTitle("Details")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        #elseif os(tvOS)
+        .task {
+            if opensJellyfinTVTitleLink {
+                await Task.yield()
+                linkedTitlePlaybackFocused = true
+            }
+        }
         #endif
         .task(id: item.id) { await load() }
         .onChange(of: item.id) { resetTrackSelection() }
@@ -921,6 +932,9 @@ struct MediaDetailView: View {
             }
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier("detail.play")
+            #if os(tvOS)
+            .focused($linkedTitlePlaybackFocused)
+            #endif
         } else if playContainer != nil, let kind = ContainerPlaybackPlan.Kind(current) {
             Button(action: startPrimaryPlayback) {
                 if playbackPreparation != nil {
@@ -932,6 +946,9 @@ struct MediaDetailView: View {
             .buttonStyle(.borderedProminent)
             .disabled(playbackPreparation != nil)
             .accessibilityIdentifier("detail.play-container")
+            #if os(tvOS)
+            .focused($linkedTitlePlaybackFocused)
+            #endif
         }
     }
 

@@ -1063,6 +1063,12 @@ The fixtures serve rolling HLS and require authenticated favorite mutations. The
 
 For signed player ordering, start a fresh Jellyfin fixture with `--player-order iphone` and use its printed address as `TEST_RUNNER_MOONFIN_LIVE_TV_PLAYER_ORDER_IPHONE_URL` for `LiveTVChannelPickerUITests/testPlayerPickerReordersConfirmedFavoritesAndKeepsTheCurrentChannel`. For Apple TV, use a separate `--player-order tvos` fixture with `TEST_RUNNER_MOONFIN_LIVE_TV_PLAYER_ORDER_TV_URL` and set `TEST_RUNNER_MOONFIN_LIVE_TV_PLAYER_ORDER_SEED=1`. Run the hosted `testSeedAppleTVPlayerChannelOrderAccount` followed by the UI test `testSiriRemoteUsesGuideOrderAndFocusesTheCurrentChannelAcrossThePicker` in the same signed run.
 
+## Jellyfin title links on Apple TV
+
+Run `python3 native-apple/Integration/run-tvos-title-links-fixture.py <dedicated-simulator-id>` and set `TEST_RUNNER_MOONFIN_TV_TITLE_LINK_FIXTURE` to its printed address. On the same signed Apple TV simulator, run `LiveTVChannelPickerTests/testSeedAppleTVTitleLinkViewers`, `LiveTVChannelPickerTests/testAppleTVTitleLinkDecodesOnlyExactJellyfinDisplayRoutes`, and `MoonfinUITests/testAppleTVTitleLinksOpenExactDetailsColdAndWarmForTheSelectedViewer` with parallel testing disabled. The fixture delivers fixed synthetic URLs through `simctl openurl`. The test checks real cold and warm launch, Siri Remote return and focus, invalid or mismatched scope, denied and mismatched details, and ordinary launch without a title link.
+
+The `moonfin://item?id=<id>` Display route can carry a `serverId` matching the current Jellyfin base URL and a `userId` matching the selected viewer. Only the existing profile startup policy may restore a viewer on cold launch. This route opens title details for display. Top Shelf publishing and its separate playback action are future work.
+
 ## Apple TV channel carousel
 
 Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and set `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_URL` to its printed address. With `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_SEED=1`, run `MoonfinNativeTVTests/LiveTVChannelPickerTests` and `MoonfinNativeTVUITests/LiveTVChannelPickerUITests` on the same signed Apple TV simulator with parallel testing disabled. The Siri Remote test uses the current and upcoming programs and authenticated logo artwork, opens the full channel list, and checks that browsing, Back, and selecting the current channel leave the tuner alone. Selecting a different channel must close the old tuner before opening the new one.

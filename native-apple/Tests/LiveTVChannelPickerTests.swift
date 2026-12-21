@@ -5,6 +5,57 @@ import XCTest
 final class LiveTVChannelPickerTests: XCTestCase {
     #if os(tvOS) && targetEnvironment(simulator)
     @MainActor
+    func testAppleTVTitleLinkDecodesOnlyExactJellyfinDisplayRoutes() throws {
+        let id = "11111111111111111111111111111111"
+        let viewer = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let baseURL = try XCTUnwrap(URL(string: "https://fixture.example/jellyfin"))
+        let session = ServerSession(baseURL: baseURL, serverName: "Title Fixture", kind: .jellyfin,
+                                    userID: viewer, userName: "Viewer", token: "fixture-token", deviceID: "fixture")
+        func decode(_ address: String) throws -> JellyfinTVTitleLink? {
+            JellyfinTVTitleLink(try XCTUnwrap(URL(string: address)))
+        }
+        let display = try XCTUnwrap(decode("moonfin://item?id=11111111-1111-1111-1111-111111111111&serverId=https%3A%2F%2Ffixture.example%3A443%2Fjellyfin%2F"))
+        XCTAssertEqual(display.itemID, id)
+        XCTAssertNil(display.viewerID)
+        XCTAssertTrue(display.permits(session))
+        XCTAssertTrue(try XCTUnwrap(decode("moonfin://item?id=\(id)&userId=\(viewer.uppercased())")).permits(session))
+        XCTAssertFalse(try XCTUnwrap(decode("moonfin://item?id=\(id)&userId=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")).permits(session))
+        XCTAssertFalse(try XCTUnwrap(decode("moonfin://item?id=\(id)&serverId=https%3A%2F%2Ffixture.example%2Fother")).permits(session))
+        XCTAssertFalse(try XCTUnwrap(decode("moonfin://item?id=\(id)&serverId=https%3A%2F%2Fother.example%2Fjellyfin")).permits(session))
+        for invalid in [
+            "https://item?id=\(id)", "moonfin://play?id=\(id)", "moonfin://item/extra?id=\(id)",
+            "moonfin://viewer@item?id=\(id)", "moonfin://item?id=\(id)#fragment", "moonfin://item?id=\(id)&id=\(id)",
+            "moonfin://item?id=%2E%2E%2F\(id)", "moonfin://item?id=\(id)&autoPlay=true", "moonfin://item?id=\(id)&userId=",
+            "moonfin://item?id=\(id)&serverId=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            "moonfin://item?id=\(id)&serverId=https%3A%2F%2Fuser%40fixture.example%2Fjellyfin",
+        ] {
+            XCTAssertNil(try decode(invalid), invalid)
+        }
+    }
+
+    @MainActor
+    func testSeedAppleTVTitleLinkViewers() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_TITLE_LINK_FIXTURE"],
+              let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Seed only the disposable Jellyfin title-link fixtures.")
+        }
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let other = ServerSession(baseURL: baseURL, serverName: "Title Fixture", kind: .jellyfin,
+                                  userID: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", userName: "Other Viewer",
+                                  token: "synthetic-tvos-other-viewer-token", deviceID: "fixture-title-links")
+        let viewer = ServerSession(baseURL: baseURL, serverName: "Title Fixture", kind: .jellyfin,
+                                   userID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", userName: "Selected Viewer",
+                                   token: "synthetic-tvos-title-viewer-token", deviceID: "fixture-title-links")
+        try accounts.add(other)
+        try accounts.add(viewer)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, viewer)
+    }
+
+    @MainActor
     func testSeedAppleTVChannelCarouselAccount() throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["MOONFIN_LIVE_TV_CAROUSEL_SEED"] == "1",

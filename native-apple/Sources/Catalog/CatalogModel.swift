@@ -245,7 +245,11 @@ final class CatalogModel {
 
     func details(for item: MediaItem) async throws -> MediaItem {
         guard let server, !(server.session.kind == .plex && item.type == "Person") else { return resolved(item) }
-        return resolved(try await server.item(item.id))
+        let detail = try await server.item(item.id)
+        if server.session.kind == .jellyfin, detail.id.caseInsensitiveCompare(item.id) != .orderedSame {
+            throw MediaServerError.invalidResponse
+        }
+        return resolved(detail)
     }
 
     func photos(album: MediaItem?, alongside photo: MediaItem?) async throws -> [MediaItem] {

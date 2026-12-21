@@ -928,6 +928,103 @@ final class MoonfinUITests: XCTestCase {
         return code
     }
     #elseif os(tvOS)
+    @MainActor
+    func testAppleTVTitleLinksOpenExactDetailsColdAndWarmForTheSelectedViewer() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_TITLE_LINK_FIXTURE"],
+              let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run on the Apple TV simulator seeded with the Jellyfin title-link fixture.")
+        }
+        struct Receipt: Decodable {
+            let links: [String]
+            let details: [String]
+            let invalid: [String]
+            let writes: [String]
+        }
+        let remote = XCUIRemote.shared
+        let system = XCUIApplication(bundleIdentifier: "com.apple.PineBoard")
+        let openPrompt = system.buttons["Open"].firstMatch
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/title-link-state"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func open(_ name: String) async throws {
+            var request = URLRequest(url: baseURL.appending(path: "fixture/open/" + name))
+            request.httpMethod = "POST"
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200,
+                           "The Apple TV system should deliver the registered title link. " + String(decoding: data, as: UTF8.self))
+            if openPrompt.waitForExistence(timeout: 3) {
+                if !openPrompt.hasFocus { remote.press(.left) }
+                XCTAssertTrue(openPrompt.hasFocus, system.debugDescription)
+                remote.press(.select)
+            }
+        }
+
+        let app = XCUIApplication()
+        let cold = app.staticTexts["Fixture Cold Arrival verified synopsis"]
+        let warm = app.staticTexts["Fixture Warm Arrival verified synopsis"]
+        let library = app.cells["Title Link Library"].firstMatch
+        let details = app.navigationBars["Details"]
+        let play = app.buttons["detail.play"].firstMatch
+        let coldID = "11111111111111111111111111111111"
+        let warmID = "22222222222222222222222222222222"
+        let deniedID = "33333333333333333333333333333333"
+        let wrongID = "44444444444444444444444444444444"
+        app.terminate()
+        XCTAssertEqual(app.state, .notRunning)
+        try await open("cold")
+        XCTAssertTrue(cold.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(details.exists)
+        XCTAssertTrue(play.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(app.state, .runningForeground)
+
+        let home = element("Home", in: app)
+        let libraries = element("Libraries", in: app)
+        for _ in 0..<6 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        XCTAssertTrue(libraries.hasFocus, app.debugDescription)
+        if !library.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(library.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<5 where !library.hasFocus { remote.press(.down) }
+        XCTAssertTrue(library.hasFocus, app.debugDescription)
+        XCTAssertEqual(app.state, .runningForeground)
+
+        try await open("warm")
+        XCTAssertTrue(warm.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(details.exists)
+        XCTAssertTrue(play.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(app.state, .runningForeground)
+        XCTAssertTrue(library.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let accepted = try await receipt()
+        XCTAssertEqual(Set(accepted.details), [coldID, warmID])
+
+        for name in ["wrong-viewer", "wrong-server", "invalid", "denied", "wrong-item"] {
+            try await open(name)
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertFalse(details.exists, app.debugDescription)
+            XCTAssertTrue(library.hasFocus, app.debugDescription)
+        }
+        for _ in 0..<16 {
+            if try await receipt().details.contains(wrongID) { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let refused = try await receipt()
+        XCTAssertEqual(Array(refused.details.dropFirst(accepted.details.count)), [deniedID, wrongID])
+        XCTAssertTrue(refused.invalid.isEmpty)
+        XCTAssertTrue(refused.writes.isEmpty)
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(home.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(details.exists)
+        let ordinary = try await receipt()
+        XCTAssertEqual(ordinary.details, refused.details)
+    }
+
     func testAppleTVRemoteCanJumpToFirstLibraryTitle() {
         let app = launchDemo()
         let remote = XCUIRemote.shared
