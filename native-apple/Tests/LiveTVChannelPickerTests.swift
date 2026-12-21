@@ -83,7 +83,20 @@ final class LiveTVChannelPickerTests: XCTestCase {
         let emby = ServerSession(baseURL: baseURL.appending(path: "unrelated"), serverName: "Unrelated Saved Server",
                                  kind: .emby, userID: "unused", userName: "Unrelated Saved Viewer",
                                  token: "fixture-unrelated-token", deviceID: "fixture-server-recall")
-        for session in [west, duplicate, emby, east] { try accounts.add(session) }
+        var sessions = [west, duplicate, emby]
+        if ProcessInfo.processInfo.environment["MOONFIN_TV_REMEMBERED_JELLYFIN_USER_FIXTURE"] == "1" {
+            let remembered = ServerSession(baseURL: west.baseURL, serverName: west.serverName, kind: .jellyfin,
+                                           userID: String(repeating: "c", count: 32), userName: "Remote Fixture Viewer",
+                                           token: "fixture-west-fresh-token", deviceID: "fixture-server-recall")
+            let duplicateName = ServerSession(baseURL: west.baseURL, serverName: west.serverName, kind: .jellyfin,
+                                              userID: String(repeating: "e", count: 32), userName: remembered.userName,
+                                              token: "fixture-west-other-token", deviceID: "fixture-server-recall")
+            let otherProvider = ServerSession(baseURL: west.baseURL, serverName: west.serverName, kind: .emby,
+                                              userID: "other-provider", userName: "Other Provider Username",
+                                              token: "fixture-west-emby-token", deviceID: "fixture-server-recall")
+            sessions += [remembered, duplicateName, otherProvider]
+        }
+        for session in sessions + [east] { try accounts.add(session) }
         accounts.setStartupBehavior(.useThisProfile)
         XCTAssertEqual(accounts.active, east)
     }

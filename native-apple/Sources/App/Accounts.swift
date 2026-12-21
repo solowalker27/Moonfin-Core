@@ -697,6 +697,13 @@ struct SignInView: View {
     @State private var savedSiloAccounts: [SiloSavedAccount] = []
     private var siloStore: SiloCredentialStore { accounts.siloStore }
     #if os(tvOS)
+    @State private var appliedJellyfinUsername: (server: URL, name: String)?
+
+    private var jellyfinSignInAddress: URL? {
+        guard kind == .jellyfin else { return nil }
+        return try? ServerAddress.parse(address)
+    }
+
     private var recentJellyfinAddresses: [String] {
         var seen = Set<URL>()
         let addresses = accounts.saved.reversed().compactMap { account -> String? in
@@ -705,6 +712,33 @@ struct SignInView: View {
             return url.absoluteString
         }
         return Array(addresses.prefix(5))
+    }
+
+    private func rememberedJellyfinUsernames(at server: URL) -> [String] {
+        var seen = Set<String>()
+        let names = accounts.saved.reversed().compactMap { account -> String? in
+            guard account.kind == .jellyfin,
+                  (try? ServerAddress.parse(account.baseURL.absoluteString)) == server else { return nil }
+            let name = account.userName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, seen.insert(name.lowercased()).inserted else { return nil }
+            return name
+        }
+        return Array(names.prefix(5))
+    }
+
+    private func applyJellyfinUsername(_ name: String, at server: URL) {
+        guard jellyfinSignInAddress == server, rememberedJellyfinUsernames(at: server).contains(name) else { return }
+        username = name
+        appliedJellyfinUsername = (server, name)
+        error = nil
+    }
+
+    private func clearJellyfinUsernameAfterAddressChange(to server: URL?) {
+        guard let appliedJellyfinUsername, appliedJellyfinUsername.server != server else { return }
+        self.appliedJellyfinUsername = nil
+        if username == appliedJellyfinUsername.name {
+            username = ""
+        }
     }
     #endif
 
@@ -846,6 +880,21 @@ struct SignInView: View {
                     .autocorrectionDisabled()
                     .textContentType(.username)
                     .accessibilityIdentifier("login.username")
+                #if os(tvOS)
+                if let server = jellyfinSignInAddress {
+                    let names = rememberedJellyfinUsernames(at: server)
+                    if !names.isEmpty {
+                        Menu("Remembered Usernames", systemImage: "person.crop.circle") {
+                            ForEach(names, id: \.self) { name in
+                                Button(name) { applyJellyfinUsername(name, at: server) }
+                            }
+                        }
+                        .disabled(operation != nil)
+                        .accessibilityLabel("Remembered Usernames")
+                        .accessibilityIdentifier("login.rememberedJellyfinUsers")
+                    }
+                }
+                #endif
                 SecureField("Password", text: $password)
                     .textContentType(.password)
                     .focused($passwordFocused)
@@ -913,6 +962,11 @@ struct SignInView: View {
         }
         .onChange(of: address) { resetPublicProfiles() }
         .onChange(of: kind) { resetPublicProfiles() }
+        #if os(tvOS)
+        .onChange(of: jellyfinSignInAddress) { _, server in
+            clearJellyfinUsernameAfterAddressChange(to: server)
+        }
+        #endif
         .sheet(item: $pinRequest) { request in
             AccountPINUnlockView(account: request.account, accounts: accounts, credentialsAreFresh: request.credentialsAreFresh) {
                 pinRequest = nil

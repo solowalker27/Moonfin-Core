@@ -1497,6 +1497,19 @@ final class MoonfinUITests: XCTestCase {
 
     @MainActor
     func testAppleTVRecallsAnExactJellyfinServerWithoutSigningInUntilRequested() async throws {
+        try await exerciseAppleTVJellyfinSignIn(recallUsername: false)
+    }
+
+    @MainActor
+    func testAppleTVRecallsJellyfinUsernameOnlyForTheExactServer() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_TV_REMEMBERED_JELLYFIN_USER_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the disposable saved Jellyfin username fixture.")
+        }
+        try await exerciseAppleTVJellyfinSignIn(recallUsername: true)
+    }
+
+    @MainActor
+    private func exerciseAppleTVJellyfinSignIn(recallUsername: Bool) async throws {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_RECENT_SERVER_FIXTURE"],
               let baseURL = URL(string: value), baseURL.host == "127.0.0.1" else {
             throw XCTSkip("Run with the disposable Jellyfin server recall fixture.")
@@ -1529,6 +1542,7 @@ final class MoonfinUITests: XCTestCase {
         let signInForm = app.navigationBars["Connect to a Server"].firstMatch
         let address = app.textFields["login.address"].firstMatch
         let recent = element("login.recentJellyfinServers", in: app)
+        let rememberedUsers = element("login.rememberedJellyfinUsers", in: app)
 
         func focused(_ control: XCUIElement) -> Bool {
             guard control.exists else { return false }
@@ -1545,6 +1559,19 @@ final class MoonfinUITests: XCTestCase {
         func focusDown(_ control: XCUIElement, limit: Int = 12) {
             for _ in 0..<limit where !focused(control) { remote.press(.down) }
             XCTAssertTrue(focused(control), app.debugDescription)
+        }
+        func focusUp(_ control: XCUIElement, limit: Int = 12) {
+            for _ in 0..<limit where !focused(control) { remote.press(.up) }
+            XCTAssertTrue(focused(control), app.debugDescription)
+        }
+        func chooseMenuItem(_ title: String) {
+            let item = app.otherElements[title].firstMatch
+            let rows = app.cells.containing(.other, identifier: title)
+            XCTAssertTrue(item.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<5 where !rows.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(.down) }
+            XCTAssertTrue(rows.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(item.waitForNonExistence(timeout: 8), app.debugDescription)
         }
         func openKeyboard(for control: XCUIElement) {
             focusDown(control)
@@ -1572,6 +1599,7 @@ final class MoonfinUITests: XCTestCase {
         app.launch()
         openSignIn()
         XCTAssertTrue(address.exists, app.debugDescription)
+        if recallUsername { XCTAssertFalse(rememberedUsers.exists, app.debugDescription) }
         openKeyboard(for: address)
         returnFromKeyboard()
 
@@ -1608,12 +1636,76 @@ final class MoonfinUITests: XCTestCase {
 
         let username = app.textFields["login.username"].firstMatch
         let password = app.secureTextFields["login.password"].firstMatch
-        openKeyboard(for: username)
-        username.typeText("Remote Fixture Viewer")
-        returnFromKeyboard()
-        openKeyboard(for: password)
-        password.typeText("fixture-only-password")
-        returnFromKeyboard()
+        let westUser = "Remote Fixture Viewer"
+        let eastUser = "East Saved Viewer"
+        if recallUsername {
+            XCTAssertTrue(rememberedUsers.waitForExistence(timeout: 8), app.debugDescription)
+            openKeyboard(for: password)
+            password.typeText("fixture-only-password")
+            returnFromKeyboard()
+            let typedPassword = try XCTUnwrap(password.value as? String)
+            XCTAssertFalse(typedPassword.isEmpty)
+
+            focusUp(rememberedUsers)
+            remote.press(.select)
+            let westChoice = app.otherElements[westUser].firstMatch
+            XCTAssertTrue(westChoice.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(app.otherElements.matching(NSPredicate(format: "label == %@", westUser)).count, 1)
+            XCTAssertTrue(app.otherElements["West Saved Viewer"].exists, app.debugDescription)
+            XCTAssertFalse(app.otherElements[eastUser].exists, app.debugDescription)
+            XCTAssertFalse(app.otherElements["Other Provider Username"].exists, app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(westChoice.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(focused(rememberedUsers), app.debugDescription)
+            XCTAssertNotEqual(username.value as? String, westUser)
+            remote.press(.select)
+            chooseMenuItem(westUser)
+            XCTAssertEqual(username.value as? String, westUser)
+            XCTAssertEqual(password.value as? String, typedPassword)
+
+            focusUp(recent)
+            remote.press(.select)
+            chooseMenuItem(east)
+            XCTAssertEqual(address.value as? String, east)
+            XCTAssertNotEqual(username.value as? String, westUser)
+            focusDown(rememberedUsers)
+            remote.press(.select)
+            let eastChoice = app.otherElements[eastUser].firstMatch
+            XCTAssertTrue(eastChoice.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(app.otherElements[westUser].exists, app.debugDescription)
+            chooseMenuItem(eastUser)
+            XCTAssertEqual(username.value as? String, eastUser)
+            XCTAssertEqual(password.value as? String, typedPassword)
+
+            focusUp(address)
+            openKeyboard(for: address)
+            address.typeText("x")
+            returnFromKeyboard()
+            XCTAssertEqual(address.value as? String, east + "x")
+            XCTAssertNotEqual(username.value as? String, eastUser)
+            XCTAssertFalse(rememberedUsers.exists, app.debugDescription)
+            focusDown(recent)
+            remote.press(.select)
+            chooseMenuItem(west)
+            focusDown(rememberedUsers)
+            remote.press(.select)
+            chooseMenuItem(westUser)
+            focusUp(username)
+            openKeyboard(for: username)
+            username.typeText("!\u{8}")
+            returnFromKeyboard()
+            XCTAssertEqual(username.value as? String, westUser)
+            XCTAssertEqual(password.value as? String, typedPassword)
+            let beforeSignIn = try await receipt()
+            XCTAssertTrue(beforeSignIn.authentication.isEmpty)
+        } else {
+            openKeyboard(for: username)
+            username.typeText(westUser)
+            returnFromKeyboard()
+            openKeyboard(for: password)
+            password.typeText("fixture-only-password")
+            returnFromKeyboard()
+        }
         let button = element("login.signIn", in: app)
         focusDown(button)
         remote.press(.select)
