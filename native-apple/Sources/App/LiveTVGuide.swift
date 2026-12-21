@@ -705,6 +705,8 @@ struct LiveTVGuideView: View {
     #if os(tvOS)
     var onFocusedDetailsChanged: ((LiveTVGuideFocusDetails?) -> Void)? = nil
     @FocusState private var focusedTarget: LiveTVGuideFocusDetails.Target?
+    @State private var positionedPlaybackChannelID: String?
+    @Namespace private var playbackGuideScheduleFocus
     #endif
     let tune: (LiveTVItem) -> Void
 
@@ -1219,6 +1221,9 @@ struct LiveTVGuideView: View {
         let rows = Group {
             ForEach(channels) { channel in
                 channelRow(channel, cells: page.cells[channel.id] ?? [], rail: rail)
+                    #if os(tvOS)
+                    .id(channel.id)
+                    #endif
                     .onScrollVisibilityChange(threshold: 0.25) { visible in
                         if visible && prefetchIDs.contains(channel.id) { requestNextBatch(page, near: channel.id) }
                     }
@@ -1258,7 +1263,23 @@ struct LiveTVGuideView: View {
             grid
         }
         #else
-        grid
+        if let currentChannelID {
+            let playingRow = channels.first { $0.id == currentChannelID }?.id
+            ScrollViewReader { proxy in
+                grid
+                    .defaultFocus($focusedTarget, playingRow.map { .channel($0) }, priority: .userInitiated)
+                    .focusScope(playbackGuideScheduleFocus)
+                    .task(id: playingRow) {
+                        guard let playingRow, positionedPlaybackChannelID != playingRow else { return }
+                        await Task.yield()
+                        guard !Task.isCancelled, allowsGuideRead else { return }
+                        if playingRow != channels.first?.id { proxy.scrollTo(playingRow, anchor: .topLeading) }
+                        positionedPlaybackChannelID = playingRow
+                    }
+            }
+        } else {
+            grid
+        }
         #endif
     }
 

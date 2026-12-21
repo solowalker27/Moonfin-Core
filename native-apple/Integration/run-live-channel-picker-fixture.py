@@ -747,6 +747,7 @@ def main():
     parser.add_argument("--guide-now-next-profile", choices=["first", "second"])
     parser.add_argument("--guide-date", action="store_true")
     parser.add_argument("--guide-paging", action="store_true")
+    parser.add_argument("--guide-in-player-anchor", action="store_true")
     parser.add_argument("--guide-favorites-paging", action="store_true")
     parser.add_argument("--guide-premiere-paging", action="store_true")
     args = parser.parse_args()
@@ -775,7 +776,7 @@ def main():
             server.release_program_artwork = Event()
             server.guide_now_next_profile = args.guide_now_next_profile
             server.guide_date = args.guide_date
-            server.guide_paging = args.guide_paging or args.guide_favorites_paging
+            server.guide_paging = args.guide_paging or args.guide_favorites_paging or args.guide_in_player_anchor
             server.guide_premiere_paging = args.guide_premiere_paging
             server.gap_beta_replaced = False
             server.arm_favorite_readback_hold = False
@@ -789,6 +790,11 @@ def main():
                 server.channels = tuple({
                     "Id": f"guide-{number:03d}", "Name": f"Guide Channel {number:03d}", "ChannelNumber": str(number),
                 } for number in range(1, 106))
+            if args.guide_in_player_anchor:
+                # The Live TV library uses server order. Number sorting places the playing channel at row 61 in Guide.
+                server.channels = (dict(CHANNELS[0], ChannelNumber="61"), *(
+                    channel for channel in server.channels if channel["Id"] != "guide-061"
+                ))
             if server.guide_premiere_paging:
                 server.channels = tuple(
                     dict(CHANNELS[0], ChannelNumber="61") if number == 61 else

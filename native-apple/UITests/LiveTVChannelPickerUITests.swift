@@ -3730,6 +3730,69 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(final.recordingWrites, 0)
     }
 
+    func testSiriRemoteGuideReachesThePlayingChannelInALongLineup() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_LIVE_PLAYER_GUIDE_TV_ANCHOR"] == "1",
+              let address = environment["MOONFIN_LIVE_PLAYER_GUIDE_TV_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the seeded Apple TV in-player guide anchor fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        openAlpha(in: app, with: remote)
+        openProgramGuide(in: app, with: remote)
+
+        let preview = app.buttons["playback.guide.preview"]
+        XCTAssertTrue(preview.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let schedule = app.scrollViews["liveGuide.schedule"]
+        XCTAssertTrue(schedule.waitForExistence(timeout: 10), app.debugDescription)
+        let current = schedule.buttons["liveGuide.channel.alpha"]
+        let before = try await state(url)
+        XCTAssertEqual(before.lifecycle, ["prepare:alpha", "start:alpha"])
+        let channelIDs = try XCTUnwrap(before.guideWindows).flatMap(\.channels)
+        XCTAssertEqual(Set(channelIDs).count, 105)
+        XCTAssertTrue(channelIDs.contains("alpha"))
+
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Apple TV in-player Guide anchored at channel 61"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        XCTAssertTrue(current.waitForExistence(timeout: 4), app.debugDescription)
+        XCTAssertTrue(current.isHittable, "Entering Guide should bring the playing row into the viewport.")
+        XCTAssertTrue(current.label.contains("61"))
+        XCTAssertTrue(current.isSelected)
+        for _ in 0..<5 where !hasFocus(current) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(current), app.debugDescription)
+        let nextChannel = schedule.buttons["liveGuide.channel.guide-062"]
+        remote.press(.down)
+        XCTAssertTrue(hasFocus(nextChannel), app.debugDescription)
+        remote.press(.up)
+        XCTAssertTrue(hasFocus(current), app.debugDescription)
+        let focusedRow = XCTAttachment(screenshot: app.screenshot())
+        focusedRow.name = "Siri Remote focus on the playing channel's guide row"
+        focusedRow.lifetime = .keepAlways
+        add(focusedRow)
+
+        remote.press(.down)
+        XCTAssertTrue(hasFocus(nextChannel), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+        openProgramGuide(in: app, with: remote)
+        XCTAssertTrue(preview.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(current.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(current.isHittable)
+        XCTAssertTrue(current.isSelected)
+        remote.press(.menu)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+        let returned = try await state(url)
+        XCTAssertEqual(returned.lifecycle, before.lifecycle)
+        XCTAssertGreaterThan(returned.media["alpha"] ?? 0, 0)
+        XCTAssertEqual(returned.invalidRequests, 0)
+        XCTAssertEqual(returned.recordingWrites, 0)
+    }
+
     func testSiriRemoteGuideFiltersConfirmedFavoritesAndKeepsThePlayingChannel() async throws {
         let url = try seededGuideFixture()
         continueAfterFailure = false
