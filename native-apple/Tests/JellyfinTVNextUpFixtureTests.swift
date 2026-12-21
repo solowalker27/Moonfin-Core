@@ -6,6 +6,39 @@ import XCTest
 final class JellyfinTVNextUpFixtureTests: XCTestCase {
     @MainActor
     func testSeedAppleTVJellyfinPlaylistViewer() async throws {
+        try seedAccount(try await signInToTVPlaylistFixture())
+    }
+
+    @MainActor
+    func testAppleTVJellyfinPlaylistShufflePlanKeepsExactAuthorizedEntries() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_PLAYLIST_WATCHED_PREFIX"] == "1" else {
+            throw XCTSkip("Run with the Jellyfin playlist fixture in watched-prefix mode.")
+        }
+        let viewer = try await signInToTVPlaylistFixture()
+        let catalog = CatalogModel(session: viewer)
+        let lists = try await LibraryListsClient(server: MediaServer(session: viewer)).lists(.playlist)
+        let selected = try XCTUnwrap(lists.first { $0.id == "road-trip" })
+        let entries = try await catalog.children(of: selected)
+        let opening = "11111111111111111111111111111111"
+        let watched = "22222222222222222222222222222222"
+        XCTAssertEqual(entries.map(\.id), [watched, opening])
+        XCTAssertEqual(entries.first?.userData?.played, true)
+
+        let complete = try await catalog.containerPlayback(for: selected, resume: false, loadedChildren: entries,
+                                                          startsAtFirstEntry: true)
+        let shuffledCandidates = try XCTUnwrap(complete)
+        XCTAssertEqual(shuffledCandidates.kind, .playlist)
+        XCTAssertEqual([shuffledCandidates.first.id] + shuffledCandidates.upcoming.map(\.id), [watched, opening])
+        XCTAssertEqual(shuffledCandidates.resumeTicks, 0)
+
+        let defaultPlan = try await catalog.containerPlayback(for: selected, resume: true, loadedChildren: entries)
+        let ordered = try XCTUnwrap(defaultPlan)
+        XCTAssertEqual(ordered.first.id, opening)
+        XCTAssertTrue(ordered.upcoming.isEmpty)
+    }
+
+    @MainActor
+    private func signInToTVPlaylistFixture() async throws -> ServerSession {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_PLAYLIST_FIXTURE"],
               let address = URL(string: value), address.host == "127.0.0.1" else {
             throw XCTSkip("Seed only the disposable Apple TV Jellyfin playlist fixture.")
@@ -15,7 +48,7 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
         let viewer = try await MediaServer.signIn(baseURL: address.appending(path: "scope"), kind: .jellyfin,
                                                   username: "fixture-viewer", password: "", deviceID: accounts.deviceID)
         XCTAssertEqual(viewer.userID, "fixture")
-        try seedAccount(viewer)
+        return viewer
     }
 
     @MainActor

@@ -338,7 +338,7 @@ final class CatalogModel {
     }
 
     func containerPlayback(
-        for container: MediaItem, resume: Bool, loadedChildren: [MediaItem]
+        for container: MediaItem, resume: Bool, loadedChildren: [MediaItem], startsAtFirstEntry: Bool = false
     ) async throws -> ContainerPlaybackPlan? {
         let entries: [MediaItem]
         if container.type == "Series" {
@@ -348,7 +348,8 @@ final class CatalogModel {
         } else {
             entries = try await children(of: container)
         }
-        return ContainerPlaybackPlanner.plan(for: container, entries: entries.map(resolved), resume: resume)
+        return ContainerPlaybackPlanner.plan(for: container, entries: entries.map(resolved), resume: resume,
+                                             startsAtFirstEntry: startsAtFirstEntry)
     }
 
     func episodeQueue(after episode: MediaItem) async -> [MediaItem] {

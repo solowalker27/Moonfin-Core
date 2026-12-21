@@ -42,7 +42,9 @@ struct MediaDetailView: View {
     #if os(tvOS)
     @Environment(\.opensJellyfinTVTitleLink) private var opensJellyfinTVTitleLink
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
-    @FocusState private var tvPlaybackActionFocused: Bool
+    private enum TVPlaybackAction: Hashable { case primary, shuffle }
+    @FocusState private var tvPlaybackActionFocus: TVPlaybackAction?
+    @State private var lastTVPlaylistPlaybackAction = TVPlaybackAction.primary
     #endif
     @AppStorage("resumePlayback") private var resumePlayback = true
     @AppStorage(TrailerPlaybackPreferences.storageKey) private var trailerPreferencesData = Data()
@@ -165,13 +167,12 @@ struct MediaDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #elseif os(tvOS)
         .task(id: tvPlaybackIsPresented) {
-            let isJellyfinPlaylist = item.type == "Playlist" && catalog.server?.session.kind == .jellyfin
-            guard opensJellyfinTVTitleLink || isJellyfinPlaylist else { return }
-            tvPlaybackActionFocused = false
+            guard opensJellyfinTVTitleLink || isJellyfinTVPlaylist else { return }
+            tvPlaybackActionFocus = nil
             guard !tvPlaybackIsPresented else { return }
             await Task.yield()
             guard !Task.isCancelled else { return }
-            tvPlaybackActionFocused = true
+            tvPlaybackActionFocus = isJellyfinTVPlaylist ? lastTVPlaylistPlaybackAction : .primary
         }
         #endif
         .task(id: item.id) { await load() }
@@ -944,7 +945,7 @@ struct MediaDetailView: View {
             .buttonStyle(.borderedProminent)
             .accessibilityIdentifier("detail.play")
             #if os(tvOS)
-            .focused($tvPlaybackActionFocused)
+            .focused($tvPlaybackActionFocus, equals: .primary)
             #endif
         } else if playContainer != nil, let kind = ContainerPlaybackPlan.Kind(current) {
             Button(action: startPrimaryPlayback) {
@@ -958,7 +959,7 @@ struct MediaDetailView: View {
             .disabled(playbackPreparation != nil)
             .accessibilityIdentifier("detail.play-container")
             #if os(tvOS)
-            .focused($tvPlaybackActionFocused)
+            .focused($tvPlaybackActionFocus, equals: .primary)
             #endif
         }
     }
@@ -1001,16 +1002,33 @@ struct MediaDetailView: View {
         return selected
     }
 
+    #if os(tvOS)
+    private var isJellyfinTVPlaylist: Bool {
+        item.type == "Playlist" && catalog.server?.session.kind == .jellyfin
+    }
+    #endif
+
+    private var offersJellyfinTVPlaylistShuffle: Bool {
+        #if os(tvOS)
+        isJellyfinTVPlaylist && !kidsModePolicy.enabled
+        #else
+        false
+        #endif
+    }
+
     @ViewBuilder private var secondaryActionButtons: some View {
         if kidsModePolicy.enabled, current.isPlayable, current.progress > 0, kidsModePolicy.allows(.restart) {
             Button("Restart", systemImage: "restart", action: restart)
                 .buttonStyle(.bordered)
         }
-        if kidsModePolicy.enabled, kidsModePolicy.allows(.shuffle), let playContainer,
-           let kind = ContainerPlaybackPlan.Kind(current), kind != .episodic, children.count > 1 {
+        if kidsModePolicy.enabled || offersJellyfinTVPlaylistShuffle, kidsModePolicy.allows(.shuffle),
+           let playContainer, let kind = ContainerPlaybackPlan.Kind(current), kind != .episodic, children.count > 1 {
             Button("Shuffle", systemImage: "shuffle") { prepareContainerPlayback(shuffle: true, onReady: playContainer) }
                 .buttonStyle(.bordered)
                 .disabled(playbackPreparation != nil)
+                #if os(tvOS)
+                .focused($tvPlaybackActionFocus, equals: .shuffle)
+                #endif
         }
         let favorite = current.userData?.isFavorite == true
         Button {
@@ -1169,13 +1187,18 @@ struct MediaDetailView: View {
 
     private func prepareContainerPlayback(shuffle: Bool = false, onReady: @escaping (ContainerPlaybackPlan) -> Void) {
         guard playbackPreparation == nil else { return }
+        #if os(tvOS)
+        if isJellyfinTVPlaylist { lastTVPlaylistPlaybackAction = shuffle ? .shuffle : .primary }
+        #endif
+        let startsAtFirstEntry = shuffle && offersJellyfinTVPlaylistShuffle
         let container = current
         let loadedChildren = children
         playbackPreparation = Task {
             defer { playbackPreparation = nil }
             do {
                 let plan = try await catalog.containerPlayback(
-                    for: container, resume: resumePlayback && !shuffle, loadedChildren: loadedChildren
+                    for: container, resume: resumePlayback && !shuffle, loadedChildren: loadedChildren,
+                    startsAtFirstEntry: startsAtFirstEntry
                 )
                 try Task.checkCancellation()
                 if let plan {

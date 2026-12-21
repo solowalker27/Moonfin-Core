@@ -54,7 +54,7 @@ class PlaylistFixture(NEXT_UP["NextUpFixture"]):
             if query.get("UserId") != [USER] or selected not in PLAYLISTS:
                 return self.send_error(422)
             self.record("playlist", selected)
-            ids = (FIRST, SECOND) if selected == "road-trip" else (THIRD,)
+            ids = self.server.road_trip_order if selected == "road-trip" else (THIRD,)
             return self.page([self.server.rows[item] for item in ids])
         return super().do_GET()
 
@@ -74,12 +74,14 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--watched-prefix", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="moonfin-tv-playlist-media-") as scratch:
         movie = SHARED["generate_movie"](Path(scratch) / "playlist.mp4", duration=RUN_SECONDS)
         with ThreadingHTTPServer(("127.0.0.1", args.port), PlaylistFixture) as server:
             server.video = movie
             server.runtime = RUN_SECONDS * 10_000_000
+            server.road_trip_order = (SECOND, FIRST) if args.watched_prefix else (FIRST, SECOND)
             server.rows = {
                 FIRST: film(FIRST, "Opening Film"),
                 SECOND: film(SECOND, "Coast Film", played=True),

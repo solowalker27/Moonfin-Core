@@ -23,7 +23,7 @@ struct ContainerPlaybackPlan {
 enum ContainerPlaybackPlanner {
     static func plan(
         for container: MediaItem, entries: [MediaItem], resume: Bool,
-        startingAt itemID: String? = nil, now: Date = .now
+        startingAt itemID: String? = nil, startsAtFirstEntry: Bool = false, now: Date = .now
     ) -> ContainerPlaybackPlan? {
         guard let kind = ContainerPlaybackPlan.Kind(container) else { return nil }
         let playable: [MediaItem]
@@ -50,6 +50,8 @@ enum ContainerPlaybackPlanner {
         if let itemID {
             guard let selected = playable.firstIndex(where: { $0.id == itemID }) else { return nil }
             index = selected
+        } else if startsAtFirstEntry {
+            index = 0
         } else if resume, let inProgress = playable.firstIndex(where: {
             $0.userData?.played != true && ($0.userData?.positionTicks ?? 0) > 0
         }) {
