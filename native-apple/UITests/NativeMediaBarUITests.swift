@@ -1355,4 +1355,108 @@ final class NativeMediaBarUITests: XCTestCase {
         element.tap()
     }
 }
+
+#elseif os(tvOS)
+final class NativeMediaBarUITests: XCTestCase {
+    @MainActor
+    // The Flutter Banner handles the D-pad on the focused artwork without activating a title.
+    func testJellyfinHomeBannerKeepsArtworkFocusWhileBrowsingTitles() throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_TV_HOME_BANNER_FIXTURE"] != nil else {
+            throw XCTSkip("Run with the disposable Jellyfin Home Banner fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        let artwork = app.buttons["catalog.featured"].firstMatch
+        XCTAssertTrue(artwork.waitForExistence(timeout: 12), app.debugDescription)
+        let position = app.staticTexts["home.mediaBar.position"].firstMatch
+        XCTAssertEqual(position.label, "1 of 2")
+        for _ in 0..<3 where !artwork.hasFocus { remote.press(.down) }
+        XCTAssertTrue(artwork.hasFocus, app.debugDescription)
+        XCTAssertEqual(artwork.label, "Fixture Top Shelf Movie")
+
+        remote.press(.right)
+        XCTAssertTrue(artwork.wait(for: \.label, toEqual: "Fixture Warm Arrival", timeout: 5), app.debugDescription)
+        XCTAssertTrue(artwork.hasFocus, app.debugDescription)
+        XCTAssertEqual(position.label, "2 of 2")
+        XCTAssertFalse(app.buttons["detail.play"].exists)
+        remote.press(.left)
+        XCTAssertTrue(artwork.wait(for: \.label, toEqual: "Fixture Top Shelf Movie", timeout: 5), app.debugDescription)
+        XCTAssertTrue(artwork.hasFocus, app.debugDescription)
+        XCTAssertEqual(position.label, "1 of 2")
+        remote.press(.right)
+        remote.press(.select)
+        let detail = app.staticTexts["Fixture Warm Arrival verified synopsis"].firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(detail.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(artwork.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(artwork.label, "Fixture Warm Arrival")
+        remote.press(.down)
+        XCTAssertFalse(artwork.hasFocus, app.debugDescription)
+        remote.press(.up)
+        XCTAssertTrue(artwork.hasFocus, app.debugDescription)
+    }
+
+    @MainActor
+    func testJellyfinHomeBannerPlayPauseStartsTheFocusedTitle() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_HOME_BANNER_FIXTURE"],
+              let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the disposable Jellyfin Home Banner fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Event: Decodable, Equatable {
+                let event: String
+                let item: String
+                let source: String
+            }
+
+            let playback: [Event]
+            let streams: [String]
+        }
+        func receipt() async throws -> Receipt {
+            let (data, _) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/title-link-state"))
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func until(_ condition: (Receipt) -> Bool) async throws -> Receipt {
+            var state = try await receipt()
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !condition(state), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                state = try await receipt()
+            }
+            XCTAssertTrue(condition(state), "Unexpected Jellyfin playback: \(state.playback)")
+            return state
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let item = "22222222222222222222222222222222"
+        let source = "source-" + item
+        app.launch()
+        let artwork = app.buttons["catalog.featured"].firstMatch
+        XCTAssertTrue(artwork.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<3 where !artwork.hasFocus { remote.press(.down) }
+        XCTAssertTrue(artwork.hasFocus, app.debugDescription)
+        remote.press(.right)
+        XCTAssertTrue(artwork.wait(for: \.label, toEqual: "Fixture Warm Arrival", timeout: 5), app.debugDescription)
+        let before = try await receipt()
+        remote.press(.playPause)
+        XCTAssertTrue(app.playerCloseControl.waitForExistence(timeout: 10), app.debugDescription)
+        _ = try await until { state in
+            state.playback.dropFirst(before.playback.count).contains(.init(event: "start", item: item, source: source))
+                && state.streams.dropFirst(before.streams.count).contains(item)
+        }
+        for _ in 0..<3 where app.playerCloseControl.exists { remote.press(.menu) }
+        XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8), app.debugDescription)
+        let stopped = try await until {
+            $0.playback.dropFirst(before.playback.count).contains(.init(event: "stop", item: item, source: source))
+        }
+        XCTAssertEqual(Array(stopped.playback.dropFirst(before.playback.count)),
+                       ["negotiate", "start", "stop"].map { .init(event: $0, item: item, source: source) })
+        XCTAssertTrue(app.staticTexts["Fixture Warm Arrival verified synopsis"].waitForExistence(timeout: 8), app.debugDescription)
+    }
+}
 #endif

@@ -192,4 +192,32 @@ private actor ShelfArtworkGate {
         response = nil
     }
 }
+
+@MainActor
+final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
+    func testSeedSignedHomeBannerViewer() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_HOME_BANNER_FIXTURE"],
+              let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {
+            throw XCTSkip("Seed only the disposable Jellyfin Home Banner fixture.")
+        }
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let viewer = ServerSession(baseURL: baseURL, serverName: "Home Banner Fixture", kind: .jellyfin,
+                                   userID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", userName: "Selected Viewer",
+                                   token: "synthetic-tvos-title-viewer-token", deviceID: "fixture-home-banner")
+        var bar = NativeMediaBarPreferences(data: Data())
+        bar.set(.banner, for: viewer.accountID)
+        bar.setRotation(.init(autoAdvance: false), for: viewer.accountID)
+        bar.setSourceSettings(.init(source: .recentlyAdded, content: .movies), for: viewer.accountID)
+        defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
+        var details = NativeDetailStylePreferences(data: Data())
+        details.set(.nouveau, for: viewer.accountID)
+        defaults.set(details.data, forKey: NativeDetailStylePreferences.storageKey)
+        try accounts.add(viewer)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, viewer)
+    }
+}
 #endif

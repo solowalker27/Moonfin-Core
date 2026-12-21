@@ -42,6 +42,7 @@ struct NativeHomeMediaBar: View {
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearance = Data()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.catalogIsAtRoot) private var atCatalogRoot
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -53,7 +54,6 @@ struct NativeHomeMediaBar: View {
     @State private var manuallyPaused = false
     @State private var preview = NativeMediaBarPreviewPlayback()
     #if os(iOS)
-    @Environment(\.layoutDirection) private var layoutDirection
     @GestureState private var swiping = false
     @State private var lastArtworkSwipe: ContinuousClock.Instant?
     #endif
@@ -170,6 +170,7 @@ struct NativeHomeMediaBar: View {
         }
         #if os(tvOS)
         .buttonStyle(.card)
+        .onMoveCommand(perform: mode == .banner && titles.count > 1 ? moveBannerArtwork : nil)
         #else
         .buttonStyle(.plain)
         .simultaneousGesture(sidewaysSwipe, including: titles.count > 1 ? .all : .none)
@@ -256,6 +257,16 @@ struct NativeHomeMediaBar: View {
             _ = selection.move(movement, in: titles, mode: mode)
         }
     }
+
+    #if os(tvOS)
+    private func moveBannerArtwork(_ direction: MoveCommandDirection) {
+        switch direction {
+        case .left: move(layoutDirection == .rightToLeft ? .next : .previous)
+        case .right: move(layoutDirection == .rightToLeft ? .previous : .next)
+        default: break
+        }
+    }
+    #endif
 
     #if os(iOS)
     private var sidewaysSwipe: some Gesture {

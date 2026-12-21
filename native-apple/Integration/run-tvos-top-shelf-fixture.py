@@ -20,9 +20,11 @@ TOKEN = TITLE["TOKEN"]
 MOVIE = {**TITLE["item"](IDENTIFIER, "Fixture Top Shelf Movie"), "BackdropImageTags": ["fixture-top-shelf-art"]}
 TITLE["TITLES"][IDENTIFIER] = MOVIE
 WARM = TITLE["WARM"]
+SECOND = {**TITLE["TITLES"][WARM], "BackdropImageTags": ["fixture-home-second-art"]}
 SERIES = "66666666666666666666666666666666"
 TITLE["TITLES"][SERIES] = {**TITLE["item"](SERIES, "Fixture Top Shelf Series"), "Type": "Series"}
 IMAGE = SHELVES["primary_png"]((30, 160, 122))
+SECOND_IMAGE = SHELVES["primary_png"]((41, 99, 198))
 
 
 class TopShelfFixture(TITLE["Fixture"]):
@@ -30,6 +32,12 @@ class TopShelfFixture(TITLE["Fixture"]):
         url = urlsplit(self.path)
         if url.path.startswith("/Videos/"):
             return self.serve_video(url, headers_only=False)
+        if self.server.home_media_bar and url.path == f"/Items/{WARM}/Images/Backdrop/0":
+            query = parse_qs(url.query)
+            if query.get("ApiKey") != [TOKEN] or query.get("tag") != ["fixture-home-second-art"]:
+                self.track("invalid", url.path)
+                return self.data({}, 401)
+            return self.send_artwork(SECOND_IMAGE)
         if url.path == f"/Items/{IDENTIFIER}/Images/Backdrop/0":
             query = parse_qs(url.query)
             image_url = {"tag": ["fixture-top-shelf-art"], "maxWidth": ["1280"], "maxHeight": ["720"]}
@@ -39,17 +47,21 @@ class TopShelfFixture(TITLE["Fixture"]):
             elif query != {"maxWidth": ["1200"], "quality": ["88"], "ApiKey": [TOKEN], "tag": ["fixture-top-shelf-art"]}:
                 self.track("invalid", url.path)
                 return self.data({}, 401)
-            self.send_response(200)
-            self.send_header("Content-Type", "image/png")
-            self.send_header("Content-Length", str(len(IMAGE)))
-            self.end_headers()
-            self.wfile.write(IMAGE)
-            return
+            return self.send_artwork(IMAGE)
         if url.path.endswith("/Items/Latest") and f'Token="{TOKEN}"' in self.headers.get("Authorization", ""):
+            if self.server.home_media_bar and parse_qs(url.query).get("Fields") == ["Overview,Genres,UserData,ProviderIds"]:
+                return self.data([MOVIE, SECOND])
             return self.data([MOVIE])
         if url.path == f"/Users/{TITLE['VIEWER']}/Items/Resume" or url.path == "/UserItems/Resume":
             return self.page([TITLE["TITLES"][TITLE["ANCHOR"]]])
         super().do_GET()
+
+    def send_artwork(self, image):
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(image)))
+        self.end_headers()
+        self.wfile.write(image)
 
 
     def do_HEAD(self):
@@ -145,6 +157,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", type=UUID, help="Run Play tests on a dedicated simulator.")
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--home-media-bar", action="store_true", help="Supply two authorized Home Banner titles.")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-topshelf-video-") as scratch:
         video = None
@@ -155,6 +168,7 @@ def main():
             server.lock = Lock()
             server.device = str(args.device).upper() if args.device else None
             server.video = video
+            server.home_media_bar = args.home_media_bar
             address = f"http://127.0.0.1:{server.server_port}"
             server.links = play_links(address) if server.device else {}
             server.receipt = {key: [] for key in ("links", "details", "invalid", "writes", "topShelfArtwork", "playback", "streams")}
