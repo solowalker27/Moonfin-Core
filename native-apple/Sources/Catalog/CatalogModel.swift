@@ -440,6 +440,24 @@ final class CatalogModel {
         return playable.sorted { rankedIDs[$0.id.lowercased(), default: Int.max] < rankedIDs[$1.id.lowercased(), default: Int.max] }
     }
 
+    private func jellyfinCollectionShuffle(_ item: MediaItem, displayedMembers: [MediaItem], server: MediaServer,
+                                           policy: KidsModePolicy) async throws -> [MediaItem] {
+        let collection = try await details(for: item)
+        guard collection.type == "BoxSet", policy.allows(collection) else { return [] }
+        let candidates: [MediaItem]
+        if displayedMembers.count > 1 {
+            let displayedIDs = Set(displayedMembers.map { $0.id.lowercased() })
+            let currentMembers = try await jellyfinCollectionItems(collection.id, server: server)
+            candidates = currentMembers.filter { displayedIDs.contains($0.id.lowercased()) }
+        } else {
+            candidates = try await jellyfinCollectionPlayable(collection.id, server: server, policy: policy)
+        }
+        let now = Date.now
+        return policy.visibleItems(candidates).filter {
+            $0.isPlayable && !$0.hasChildren && EpisodeQueuePlanner.hasAvailableMedia($0, now: now)
+        }
+    }
+
     private static func collectionReleaseDate(_ item: MediaItem) -> Date? {
         if let premiere = item.premiereDate {
             let timestamp = premiere.count == 10 ? premiere + "T00:00:00Z" : premiere
@@ -464,7 +482,12 @@ final class CatalogModel {
     ) async throws -> ContainerPlaybackPlan? {
         #if os(tvOS)
         if let server, ContainerPlaybackPlan.Kind(container, serverKind: server.session.kind) == .collection {
-            let entries = try await jellyfinCollectionPlayback(container, server: server, policy: policy)
+            // Shuffle prepares the entire candidate list at index zero before the view shuffles it.
+            let entries = if startsAtFirstEntry {
+                try await jellyfinCollectionShuffle(container, displayedMembers: loadedChildren, server: server, policy: policy)
+            } else {
+                try await jellyfinCollectionPlayback(container, server: server, policy: policy)
+            }
             return ContainerPlaybackPlanner.plan(for: container, entries: entries.map(resolved), resume: resume,
                                                  startsAtFirstEntry: startsAtFirstEntry, serverKind: server.session.kind)
         }

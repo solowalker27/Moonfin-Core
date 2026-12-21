@@ -2744,6 +2744,91 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(Set(events.filter { $0.event == "collection-series" }.map(\.item)), ["44444444444444444444444444444444"])
     }
 
+    // Translate pinned BoxSet Shuffle's top-level and single-loaded-row recursive membership rules.
+    @MainActor
+    func testAppleTVJellyfinCollectionShufflesOnlyItsAuthorizedPlayableCandidates() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let value = environment["MOONFIN_TV_JELLYFIN_PLAYLIST_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1",
+              let mode = environment["MOONFIN_TV_JELLYFIN_COLLECTION_SHUFFLE_MODE"] else {
+            throw XCTSkip("Run with the disposable Apple TV Jellyfin Collection Shuffle fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let selected = openTVSavedTitleList("Collections", named: "Cinema Duology", in: app, remote: remote)
+        let fallback = mode == "recursive-fallback"
+        let visibleMember = fallback ? "44444444444444444444444444444444" : "11111111111111111111111111111111"
+        XCTAssertTrue(app.buttons["catalog.item." + visibleMember].waitForExistence(timeout: 8), app.debugDescription)
+        let play = app.buttons["detail.play-container"].firstMatch
+        let shuffle = app.buttons["Shuffle"].firstMatch
+        XCTAssertTrue(shuffle.waitForExistence(timeout: 8), "The selected Box Set should offer Shuffle.")
+        for _ in 0..<4 where !hasTVPlaylistFocus(play) && !hasTVPlaylistFocus(shuffle) { remote.press(.down) }
+        for _ in 0..<4 where !hasTVPlaylistFocus(shuffle) { remote.press(.right) }
+        XCTAssertTrue(hasTVPlaylistFocus(shuffle), app.debugDescription)
+        let before = try await tvPlaylistReceipt(baseURL)
+        XCTAssertFalse(before.contains { ["negotiate", "stream", "start", "stop"].contains($0.event) })
+        remote.press(.select)
+
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        func until(_ predicate: ([TVPlaylistEvent]) -> Bool) async throws -> [TVPlaylistEvent] {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var events = try await tvPlaylistReceipt(baseURL)
+            while !predicate(events) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(250))
+                events = try await tvPlaylistReceipt(baseURL)
+            }
+            return events
+        }
+        let playing = try await until { $0.contains { $0.event == "progress" && ($0.ticks ?? 0) > 0 } }
+        let start = try XCTUnwrap(playing.first { $0.event == "start" })
+        let opening = "11111111111111111111111111111111"
+        let episode = "22222222222222222222222222222222"
+        let closing = "33333333333333333333333333333333"
+        let titles = fallback ? [episode: "Nested Episode", closing: "Second Nested Episode"]
+                              : [opening: "Zulu Opening Movie", closing: "Alpha Closing Video"]
+        let title = try XCTUnwrap(titles[start.item], "Shuffle must start an authorized playable member.")
+        let pending = try XCTUnwrap(titles.keys.first { $0 != start.item })
+        XCTAssertEqual(start.ticks, 0)
+        XCTAssertTrue(playing.contains { $0.event == "progress" && $0.item == start.item && ($0.ticks ?? 0) > 0 })
+        let stream = try XCTUnwrap(playing.first { $0.event == "stream" })
+        let sourceCharacter = try XCTUnwrap([opening: "a", episode: "b", closing: "c"][start.item])
+        XCTAssertEqual(stream.source, String(repeating: sourceCharacter, count: 32))
+        XCTAssertEqual(stream.session, "session-" + start.item)
+
+        let queue = openTVPlaylistPlaybackQueue(app, remote: remote)
+        XCTAssertTrue(app.staticTexts[title].exists, app.debugDescription)
+        XCTAssertTrue(app.buttons["playback.queue.item." + pending].exists, app.debugDescription)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "playback.queue.item.")).count, 1)
+        let inspected = try await tvPlaylistReceipt(baseURL)
+        let shuffleRequests = Array(inspected.dropFirst(before.count))
+        XCTAssertEqual(shuffleRequests.filter { $0.event == "collection-server-order" }.map(\.item),
+                       fallback ? [] : ["cinema-duology"])
+        XCTAssertEqual(shuffleRequests.filter { $0.event == "collection-playable" }.map(\.item),
+                       fallback ? ["cinema-duology"] : [])
+        XCTAssertFalse(shuffleRequests.contains { $0.event == "collection-series" })
+        XCTAssertFalse(inspected.contains { ["stopping", "stop"].contains($0.event) })
+        XCTAssertEqual(inspected.filter { $0.event == "negotiate" }.map(\.item), [start.item])
+
+        remote.press(.menu)
+        XCTAssertTrue(queue.waitForNonExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<3 {
+            if close.waitForNonExistence(timeout: 2) { break }
+            remote.press(.menu)
+        }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(shuffle.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(app.navigationBars["Collections"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(hasTVPlaylistFocus(selected), app.debugDescription)
+        let events = try await until { $0.contains { $0.event == "stop" } }
+        XCTAssertEqual(events.filter { $0.event == "negotiate" }.map(\.item), [start.item])
+        XCTAssertEqual(events.filter { $0.event == "start" }.map(\.item), [start.item])
+        XCTAssertEqual(events.filter { $0.event == "stop" }.map(\.item), [start.item])
+        XCTAssertEqual(Set(events.filter { $0.event == "stream" }.map(\.item)), [start.item])
+    }
+
     // Pinned item_detail_screen.dart _AlbumActions and playlist_sort_filter_test.dart.
     @MainActor
     func testAppleTVJellyfinPlaylistKeepsDetailsAndPlaysItsFirstTitle() async throws {

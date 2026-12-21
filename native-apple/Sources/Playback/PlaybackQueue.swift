@@ -506,7 +506,11 @@ enum EpisodeQueuePlanner {
     }
 
     static func isEligible(_ item: MediaItem, now: Date = .now) -> Bool {
-        guard item.type == "Episode", item.locationType?.lowercased() != "virtual",
+        item.type == "Episode" && hasAvailableMedia(item, now: now)
+    }
+
+    static func hasAvailableMedia(_ item: MediaItem, now: Date = .now) -> Bool {
+        guard item.locationType?.lowercased() != "virtual",
               item.isVirtualItem != true, item.isMissing != true, item.isPlaceholder != true else { return false }
         if let premiere = item.premiereDate.flatMap(serverDate), premiere > now.addingTimeInterval(300) {
             return false

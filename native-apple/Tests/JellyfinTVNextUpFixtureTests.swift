@@ -80,6 +80,32 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
         XCTAssertEqual(plan.upcoming.last?.type, "Audio")
     }
 
+    // Pinned Shuffle chooses loaded top-level titles before filtering, with a recursive fallback for one row.
+    @MainActor
+    func testAppleTVJellyfinCollectionShufflePreparesTheExactCandidateSet() async throws {
+        guard let mode = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_COLLECTION_SHUFFLE_MODE"] else {
+            throw XCTSkip("Run with the Jellyfin Collection Shuffle fixture.")
+        }
+        let viewer = try await signInToTVPlaylistFixture()
+        let catalog = CatalogModel(session: viewer)
+        let lists = try await LibraryListsClient(server: MediaServer(session: viewer)).lists(.collection)
+        let listed = try XCTUnwrap(lists.first { $0.id == "cinema-duology" })
+        let collection = try await catalog.details(for: listed)
+        let detailsRail = try await catalog.children(of: collection)
+        let fallback = mode == "recursive-fallback"
+        XCTAssertEqual(detailsRail.count, fallback ? 1 : 4)
+        XCTAssertEqual(collection.childCount, fallback ? 2 : 4)
+
+        let prepared = try await catalog.containerPlayback(for: collection, resume: false, loadedChildren: detailsRail,
+                                                           startsAtFirstEntry: true)
+        let plan = try XCTUnwrap(prepared)
+        let expectedFirstCandidate = fallback ? "22222222222222222222222222222222" : "11111111111111111111111111111111"
+        let expected = Set([expectedFirstCandidate, "33333333333333333333333333333333"])
+        XCTAssertEqual(plan.resumeTicks, 0)
+        XCTAssertEqual(plan.upcoming.count, 1)
+        XCTAssertEqual(Set([plan.first.id] + plan.upcoming.map(\.id)), expected)
+    }
+
     @MainActor
     private func signInToTVPlaylistFixture() async throws -> ServerSession {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_PLAYLIST_FIXTURE"],

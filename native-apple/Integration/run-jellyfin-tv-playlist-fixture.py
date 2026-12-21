@@ -18,6 +18,7 @@ FIRST, SECOND, THIRD = (NEXT_UP[key] for key in ("FIRST", "SECOND", "THIRD"))
 COLLECTION_SERIES = "44444444444444444444444444444444"
 COLLECTION_AUDIO = "55555555555555555555555555555555"
 OUTSIDE = "66666666666666666666666666666666"
+UNRELEASED = "77777777777777777777777777777777"
 USER = SHARED["USER"]
 RUN_SECONDS = 45
 PLAYLISTS = {
@@ -79,7 +80,7 @@ class PlaylistFixture(NEXT_UP["NextUpFixture"]):
                 if series[1] != COLLECTION_SERIES or query.get("UserId") != [USER]:
                     return self.send_error(422)
                 self.record("collection-series", COLLECTION_SERIES)
-                return self.page([self.server.rows[SECOND]])
+                return self.page([self.server.rows[item] for item in self.server.collection_episodes])
         if self.server.collection_details:
             if path == viewer_items and query.get("IncludeItemTypes") == ["BoxSet"]:
                 if self.authorized("scope"):
@@ -89,7 +90,7 @@ class PlaylistFixture(NEXT_UP["NextUpFixture"]):
                 if self.authorized("scope"):
                     selected = path.rsplit("/", 1)[-1]
                     self.record("collection-details", selected)
-                    self.reply({**COLLECTIONS[selected], "ChildCount": len(self.server.collection_members[selected])})
+                    self.reply({**COLLECTIONS[selected], "ChildCount": self.server.collection_child_counts[selected]})
                 return
             if path == viewer_items and query.get("ParentId", [None])[0] in COLLECTIONS:
                 if not self.authorized("scope"):
@@ -105,7 +106,7 @@ class PlaylistFixture(NEXT_UP["NextUpFixture"]):
                     if query.get("Limit") != ["60"]:
                         return self.send_error(422)
                     if recursive:
-                        rows = [self.server.rows[item] for item in (THIRD, COLLECTION_AUDIO, SECOND, FIRST)]
+                        rows = [self.server.rows[item] for item in self.server.collection_playable]
                         event = "collection-playable"
                     elif not query.get("SortBy"):
                         event = "collection-server-order"
@@ -173,6 +174,7 @@ def main():
     parser.add_argument("--collection-details", action="store_true")
     parser.add_argument("--collection-chronology", action="store_true")
     parser.add_argument("--collection-playback", choices=("fresh", "resume"))
+    parser.add_argument("--collection-shuffle", choices=("top-level", "recursive-fallback"))
     parser.add_argument("--queue-stop", choices=("hold", "reject"))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="moonfin-tv-playlist-media-") as scratch:
@@ -186,9 +188,9 @@ def main():
                 SECOND: film(SECOND, "Coast Film", played=True),
                 THIRD: film(THIRD, "Unrelated Film"),
             }
-            server.collection_details = args.collection_details or args.collection_chronology or args.collection_playback
+            server.collection_playback = args.collection_playback or args.collection_shuffle
+            server.collection_details = args.collection_details or args.collection_chronology or server.collection_playback
             server.collection_chronology = args.collection_chronology
-            server.collection_playback = args.collection_playback
             server.collection_members = {"cinema-duology": (FIRST, SECOND), "archive-collection": (THIRD,)}
             if args.collection_details:
                 server.rows[FIRST] = {**film(FIRST, "First Voyage"), "PremiereDate": "2019-03-15T00:00:00Z",
@@ -199,7 +201,7 @@ def main():
                 rows = chronological_collection_rows()
                 server.rows.update(rows)
                 server.collection_members["cinema-duology"] = tuple(rows)
-            if args.collection_playback:
+            if server.collection_playback:
                 resumes = args.collection_playback == "resume"
                 server.rows.update({
                     FIRST: {**film(FIRST, "Zulu Opening Movie", played=resumes), "ProductionYear": 2020},
@@ -214,6 +216,22 @@ def main():
                 })
                 server.collection_members = {"cinema-duology": (FIRST, COLLECTION_SERIES, THIRD),
                                              "archive-collection": (OUTSIDE,)}
+                server.collection_playable = (THIRD, COLLECTION_AUDIO, SECOND, FIRST)
+                server.collection_episodes = (SECOND,)
+            if args.collection_shuffle == "top-level":
+                server.rows[FIRST]["UserData"] = {"Played": False, "PlaybackPositionTicks": 60_000_000}
+                server.rows[THIRD]["UserData"] = {"Played": True, "PlaybackPositionTicks": 0}
+                server.rows[UNRELEASED] = {**film(UNRELEASED, "An Unreleased Movie"),
+                                          "PremiereDate": "2099-01-01T00:00:00Z"}
+                server.collection_members["cinema-duology"] += (UNRELEASED,)
+            elif args.collection_shuffle == "recursive-fallback":
+                server.rows[SECOND]["UserData"] = {"Played": False, "PlaybackPositionTicks": 60_000_000}
+                server.rows[THIRD] = {**server.rows[SECOND], "Id": THIRD, "Name": "Second Nested Episode", "IndexNumber": 2}
+                server.collection_members["cinema-duology"] = (COLLECTION_SERIES,)
+                server.collection_playable = server.collection_episodes = (SECOND, THIRD)
+            server.collection_child_counts = {key: len(items) for key, items in server.collection_members.items()}
+            if args.collection_shuffle == "recursive-fallback":
+                server.collection_child_counts["cinema-duology"] = 2
             server.events, server.event_lock = [], Lock()
             server.edl = None
             server.preview_windows = server.tv_secondary_captions = False
