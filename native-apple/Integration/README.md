@@ -154,6 +154,10 @@ The server and tuner determine how much history is available. Streams without a 
 
 Run `python3 native-apple/Integration/run-live-hls-fixture.py` to serve generated 80-second and 10-second rolling HLS windows on loopback. Set `TEST_RUNNER_MOONFIN_LIVE_HLS_FIXTURE_URL` to the printed address when running `MoonfinNativeTests/LiveHLSRewindTests`. The tests exercise actual AVPlayer seeking and resumption without requiring a physical tuner.
 
+For the iPhone Timeline buttons, run `run-live-player-dvr-fixture.py jellyfin` and set `TEST_RUNNER_MOONFIN_JELLYFIN_PLAYER_DVR_URL` to its loopback URL. Run `LiveTVPlaybackRecordingUITests/testJellyfinTimelineBatchesRewindWhilePausedAndJumpsLiveWithTheSameTuner`. It checks one accumulated rewind, pausing, Go Live and closing the same tuner.
+
+`run-live-jellyfin-live-rewind.py SIMULATOR_ID --result-bundle PATH` runs the native player against a disposable stock Jellyfin tuner. It checks that replay starts unavailable, appears once the real HLS playlist retains a minute, and allows rewind and resumption on the same session.
+
 Run `MoonfinNativeTests/LiveHLSRecoveryTests` with the same fixture to exercise 503 segment failures, retained DVR delay after retuning, and tuner release when the retry budget runs out or the viewer closes playback. The player waits for a live stream to advance, tries to resume inside the existing window, then retunes with fresh provider sessions as needed.
 
 ## Episodes during playback

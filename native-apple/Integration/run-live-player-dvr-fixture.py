@@ -107,6 +107,7 @@ class Fixture(DVR["Fixture"]):
             if route.path == f"/Items/{CHANNEL}/PlaybackInfo":
                 if payload.get("AutoOpenLiveStream") is not True or payload.get("UserId") != "viewer":
                     return self.reply(422)
+                state["negotiations"] += 1
                 return self.reply(200, {"PlaySessionId": SESSION, "MediaSources": [{
                     "Id": SOURCE, "LiveStreamId": TUNER, "DirectStreamUrl": "/live/index.m3u8",
                     "SupportsDirectStream": True, "Container": "ts",
@@ -117,6 +118,7 @@ class Fixture(DVR["Fixture"]):
                     ("ItemId", CHANNEL), ("PlaySessionId", SESSION), ("LiveStreamId", reported_tuner), ("MediaSourceId", SOURCE)
                 )):
                     return self.reply(422)
+                state["reports"].append({"position": payload["PositionTicks"], "paused": payload["IsPaused"]})
                 if route.path == "/Sessions/Playing":
                     state["started"] += 1
                 if route.path == "/Sessions/Playing/Stopped":
@@ -172,7 +174,8 @@ def main():
             server.begin = None
             server.lock = Lock()
             server.new_airing = False
-            server.state = dict(actions=[], rejectedWrites=0, started=0, stopped=0, mediaReads=0, tunersClosed=0)
+            server.state = dict(actions=[], rejectedWrites=0, started=0, stopped=0, mediaReads=0, tunersClosed=0,
+                                negotiations=0, reports=[])
             now = datetime.now(timezone.utc)
             server.program = {
                 "Id": "original", "ChannelId": CHANNEL, "Name": "Original Airing", "IsSeries": True,

@@ -14,6 +14,88 @@ final class LiveTVPlaybackRecordingUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinTimelineBatchesRewindWhilePausedAndJumpsLiveWithTheSameTuner() async throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_JELLYFIN_PLAYER_DVR_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run with the authenticated loopback Live TV fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-playback.skipBackSeconds", "10"]
+        app.launch()
+        let server = app.textFields["login.address"]
+        reveal(server, in: app)
+        tap(server)
+        server.typeText(address)
+        let login = app.textFields["login.username"]
+        reveal(login, in: app)
+        tap(login)
+        login.typeText("viewer")
+        let signIn = app.buttons["login.signIn"]
+        reveal(signIn, in: app)
+        tap(signIn)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15))
+        let libraries = app.tabBars.buttons["Libraries"]
+        let liveTV = app.navigationBars["Libraries"].buttons["Live TV"]
+        for _ in 0..<3 where !liveTV.exists {
+            tap(libraries)
+            if liveTV.waitForExistence(timeout: 2) { break }
+        }
+        tap(liveTV)
+        tap(app.buttons["Fixture Channel"])
+        tap(app.buttons["Watch Live"])
+
+        let timeline = app.buttons["playback.liveTVTimeline"]
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.42))
+        let pause = app.buttons["Pause"].firstMatch
+        if !pause.isHittable { picture.tap() }
+        tap(pause)
+        let paused = try await waitForState(at: url) { $0.reports.last?.paused == true }
+        let anchor = try XCTUnwrap(paused.reports.last)
+        if !timeline.isHittable { picture.tap() }
+        tap(timeline)
+        let rewind = app.buttons["playback.liveTVRewind"]
+        XCTAssertTrue(rewind.waitForExistence(timeout: 8))
+        rewind.doubleTap()
+
+        let shifted = try await waitForState(at: url) { state in
+            state.reports.dropFirst(paused.reports.count).contains { $0.paused && $0.position < anchor.position }
+        }
+        let seeks = shifted.reports.dropFirst(paused.reports.count).filter { $0.position < anchor.position }
+        XCTAssertEqual(seeks.count, 1)
+        let rewindPosition = try XCTUnwrap(seeks.first?.position)
+        XCTAssertLessThanOrEqual(abs(rewindPosition - anchor.position + 200_000_000), 5_000_000)
+        XCTAssertTrue(try XCTUnwrap(shifted.reports.last).paused)
+
+        tap(app.buttons["playback.liveTVGoLive"])
+        let live = try await waitForState(at: url) { state in
+            state.reports.dropFirst(shifted.reports.count).contains { !$0.paused && $0.position >= anchor.position }
+        }
+        XCTAssertEqual(live.started, 1)
+        XCTAssertEqual(live.negotiations, 1)
+        XCTAssertEqual(live.stopped, 0)
+        XCTAssertEqual(live.tunersClosed, 0)
+
+        picture.tap()
+        tap(app.revealPlayerCloseControl())
+        let closed = try await waitForState(at: url) { $0.tunersClosed == 1 }
+        XCTAssertEqual(closed.stopped, 1)
+        XCTAssertEqual(closed.negotiations, 1)
+        XCTAssertTrue(app.navigationBars["Fixture Channel"].waitForExistence(timeout: 8))
+    }
+
+    private func waitForState(at url: URL, until condition: (FixtureState) -> Bool) async throws -> FixtureState {
+        let deadline = ContinuousClock.now + .seconds(16)
+        repeat {
+            let current = try await state(url)
+            if condition(current) { return current }
+            try await Task.sleep(for: .milliseconds(100))
+        } while ContinuousClock.now < deadline
+        return try XCTUnwrap(nil, "The expected live playback report did not arrive.")
+    }
+
+    @MainActor
     private func exercise(provider: String, variable: String) async throws {
         guard let address = ProcessInfo.processInfo.environment[variable],
               let url = URL(string: address), url.host() == "127.0.0.1" else {
@@ -101,6 +183,13 @@ final class LiveTVPlaybackRecordingUITests: XCTestCase {
         let stopped: Int
         let mediaReads: Int
         let tunersClosed: Int
+        let negotiations: Int
+        let reports: [Report]
+
+        struct Report: Decodable {
+            let position: Int64
+            let paused: Bool
+        }
     }
 
     private func state(_ url: URL) async throws -> FixtureState {

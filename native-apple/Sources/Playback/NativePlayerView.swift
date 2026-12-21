@@ -330,7 +330,7 @@ struct NativePlayerView: View {
                         .accessibilityIdentifier("playback.timeline.open")
                 }
                 if !synchronized && session.liveTVTimeShift != nil {
-                    LiveTVTimeShiftButton(session: session)
+                    LiveTVTimeShiftButton(session: session, onInteraction: revealPlayerActions)
                 }
                 if !synchronized, !session.isLoading, !session.isFinished, session.prompt == nil,
                    let liveTVSession, liveTVSession.kind != .plex {

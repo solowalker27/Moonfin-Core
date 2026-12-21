@@ -44,6 +44,47 @@ final class LiveHLSRewindTests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinGrowsASeekWindowOnTheSameTunerAndReturnsToLiveFromPause() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_STOCK_LIVE_REWIND_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let item = environment["MOONFIN_STOCK_LIVE_REWIND_ITEM"],
+              let user = environment["MOONFIN_STOCK_LIVE_REWIND_USER"],
+              let token = environment["MOONFIN_STOCK_LIVE_REWIND_TOKEN"] else {
+            throw XCTSkip("Run the disposable stock Jellyfin live rewind fixture.")
+        }
+
+        let account = ServerSession(baseURL: url, serverName: "Stock Jellyfin", kind: .jellyfin, userID: user,
+                                    userName: "DVR Viewer", token: token, deviceID: "moonfin-stock-rewind-iphone")
+        let request = PlaybackRequest(title: "Synthetic DVR Channel", itemID: item, serverURL: url, userID: user,
+                                      authorization: account.authorization, accessToken: token, usesJellyfinEDL: false,
+                                      isLive: true, deviceID: account.deviceID, serverKind: .jellyfin, accountID: account.accountID)
+        let session = NativePlayerSession(request: request)
+        defer { session.stop() }
+        await session.start()
+        try await wait(in: session) { session.player.currentItem?.status == .readyToPlay && session.player.rate > 0 }
+        XCTAssertNil(session.liveTVTimeShift)
+        let original = try XCTUnwrap(session.player.currentItem)
+        let playbackSession = try XCTUnwrap(session.resolvedPlaySessionID)
+
+        try await wait(in: session, timeout: .seconds(90)) { session.liveTVTimeShift != nil }
+        let retained = try XCTUnwrap(session.liveTVTimeShift)
+        XCTAssertGreaterThanOrEqual(retained.window.edge - retained.window.start, 60)
+        session.player.pause()
+        let before = session.player.currentTime().seconds
+        await session.seekLiveTV(.skip(-20))
+        XCTAssertLessThan(session.player.currentTime().seconds, before - 19)
+        XCTAssertEqual(session.player.rate, 0)
+
+        await session.seekLiveTV(.live)
+        try await wait(in: session) { session.liveTVTimeShift?.isAtLive == true && session.player.rate > 0 }
+        XCTAssertTrue(session.player.currentItem === original)
+        XCTAssertEqual(session.resolvedPlaySessionID, playbackSession)
+        await session.stopAndWaitForReporting()
+        XCTAssertNil(session.liveTVTimeShift)
+    }
+
+    @MainActor
     private func fixture(window: String, isLive: Bool) throws -> NativePlayerSession {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_LIVE_HLS_FIXTURE_URL"],
               let address = URL(string: input), address.host() == "127.0.0.1" else {
@@ -69,9 +110,10 @@ final class LiveHLSRewindTests: XCTestCase {
     }
 
     @MainActor
-    private func wait(in session: NativePlayerSession, until condition: () -> Bool) async throws {
+    private func wait(in session: NativePlayerSession, timeout: Duration = .seconds(15),
+                      until condition: () -> Bool) async throws {
         let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(15)
+        let deadline = clock.now + timeout
         while clock.now < deadline {
             if let prompt = session.prompt { throw PlaybackFailure(prompt.message) }
             if condition() { return }

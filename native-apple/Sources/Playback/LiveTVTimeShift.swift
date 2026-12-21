@@ -68,6 +68,24 @@ struct LiveTVSeekWindow: Equatable {
     }
 }
 
+struct LiveTVSkipBurst {
+    private(set) var target: Double?
+
+    mutating func append(_ seconds: Double, from position: Double, in window: LiveTVSeekWindow) {
+        guard let next = window.target(for: .skip(seconds), from: target ?? position) else { return }
+        target = next
+    }
+
+    func destination(in window: LiveTVSeekWindow) -> Double? {
+        guard let target else { return nil }
+        return window.target(for: .position(target), from: target)
+    }
+
+    mutating func cancel() {
+        target = nil
+    }
+}
+
 struct LiveTVTimeShiftState: Equatable {
     let window: LiveTVSeekWindow
     let position: Double
