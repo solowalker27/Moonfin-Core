@@ -14,7 +14,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV terminal audiobook Next | Translating the pinned final-chapter behavior | Verify explicit handoff after accepted Stop and preserve refusal behavior. |
 | Jellyfin iPhone ordinary Calendar preferences | Auditing the pinned layout and Settings tests | Verify an exact scoped viewer preference without changing Home See All or Countdown. |
-| Jellyfin Apple TV collection navigation | Auditing pinned Box Set Details and membership | Verify exact collection member, authorized scope and one-level Back. |
+| Jellyfin Apple TV collection release order | Translating the pinned Box Set rail ordering | Verify chronological order, tie and missing-date behavior, and exact authorized member Back. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -155,6 +155,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV focused episode Play, `5fb7dd29b`. Eight signed checks verified exact saved resume, focus back to the card, Select continuing to open Details, and existing Series, Episodes, Timeline and Next Up. Dedicated resources were retired.
 
 - Jellyfin iPhone Calendar terminal card and visibility, `03ed2fb9c`. Signed split and merged placement, independent toggle, Month, empty shelf and Countdown passed along with seventeen hosted checks and a signed Apple TV build. Dedicated resources were retired.
+
+- Jellyfin Apple TV Collection Details, `d0e8e218d`. Six signed tests verified stable exact collection navigation, selected member and both Back steps, along with Playlist and Series regression coverage. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
