@@ -12,9 +12,9 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV title links | Next everyday navigation slice | Verify exact current-viewer recording or title links and cold and warm navigation before publishing Top Shelf entries. |
+| Jellyfin Apple TV title links | Implementing the exact title route | Verify exact current-viewer recording or title links and cold and warm navigation before publishing Top Shelf entries. |
 | Jellyfin iPhone playback presentation | Translating playback and Settings tests | Translate the paused-description and reveal tests. Verify on the real Jellyfin playback path with an unchanged source clock, EDL and Close. |
-| Jellyfin Apple TV playback and navigation | Starting signed focus and queue coverage | Audit the native queue and Siri Remote focus, prove the next missing Next Up or Still Watching behavior with stock Jellyfin and signed tvOS. |
+| Jellyfin Apple TV Still Watching | Next playback slice | Verify threshold, focus, Continue, Stop and Back through an authorized Jellyfin playback flow. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -27,6 +27,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Plex manual Subtitle Off into a split episode, `f2db09249`. Finished the previously active slice with three signed iPhone cases and 58 hosted passes. The dedicated simulator, stock fixtures and build were retired.
 
 - Jellyfin Saved Recording Favorites, `85173a2dd`. Stock Jellyfin verified viewer isolation. Signed iPhone and Apple TV verified both actions, exact scope, and Back. The shared Emby fixture and all 16 hosted DVR checks passed. Both owned devices, fixtures and builds were retired.
+
+- Jellyfin Apple TV Next Up focus and Back, `31e296128`. Three signed playback cases and the existing Siri Remote Speed and Close checks passed. The dedicated simulator, fixtures and build were retired.
 
 ## Jellyfin iPhone and shared implementation
 
@@ -69,7 +71,7 @@ Exit with feature-specific acceptance records, existing data migration checks an
 **Weeks 2–7.** Schedule Jellyfin Siri Remote navigation and playback ahead of dedicated iPad work. Begin signed tvOS focus tests in parallel with the Jellyfin iPhone work when the shared playback path is ready.
 
 - [ ] Complete Siri Remote focus and Back on Home styles, Media Bar, Search and keyboard suggestions, collections, title details, guide, recordings, queue and Settings. Cover long lists, repeated navigation, initial and restored focus, directional remote input and release, selection while scrolling and interrupted playback. Exercise remembered-user and recent-server suggestions, locale keyboard input, caret movement, paste and one-level Back.
-- [ ] Verify native remote player controls, channel preview and DVR navigation, Next Up, Still Watching and marker priority, queues, secondary subtitle choices and spacing, speed, EDL, resume and system overlays on the supported receiver paths. Verify on physical Apple TV where required, including HDMI surround formats, HDR and frame cadence.
+- [ ] Verify native remote player controls, directional access to the SwiftUI Timeline from AVKit, channel preview and DVR navigation, Next Up, Still Watching and marker priority, queues, secondary subtitle choices and spacing, speed, EDL, resume and system overlays on the supported receiver paths. Verify on physical Apple TV where required, including HDMI surround formats, HDR and frame cadence.
 - [ ] Port the signed Top Shelf extension, the account-aware cache publisher and cold/warm deep links. Verify that a tile opens its exact authorized title or library after profile switches and stale cache updates. Audit Now Playing and remote media commands across supported player routes.
 - [ ] Cover profile setup, device links and phone-to-TV certificate import scoped to the exact HTTPS origin. Cover parties, remote messaging and games/controller interaction. Verify Apple TV reader availability for EPUB, comics and PDF with remote page controls, saved progress and one-level Back. Ordinary offline downloads are outside the pinned tvOS behavior.
 - [ ] Verify Aerial handoff, sleep, wake, paused playback, resume and Siri Remote/controller input on actual hardware. Retain signed tvOS guide navigation and playback regressions alongside the hardware evidence.
