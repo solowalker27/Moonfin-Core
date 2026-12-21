@@ -204,20 +204,17 @@ struct LibrariesView: View {
             }
         }
         .navigationDestination(for: LibriVoxRoute.self) { LibriVoxDestinationView(route: $0) }
-        #if os(tvOS)
         .navigationDestination(for: LibraryListKind.self) { kind in
-            if kind == .playlist, let server = catalog.server, server.session.kind == .jellyfin,
+            if let server = catalog.server, usesTypedSavedList(kind, server: server),
                accounts.active == server.session, kidsModePolicy.allows(.libraries) {
                 LibraryListsView(client: LibraryListsClient(server: server), kind: kind)
             }
         }
-        #endif
     }
 
     @ViewBuilder
     private func savedListLink(_ kind: LibraryListKind, server: MediaServer) -> some View {
-        #if os(tvOS)
-        if kind == .playlist, server.session.kind == .jellyfin {
+        if usesTypedSavedList(kind, server: server) {
             // Keep the list and the playlist Details on the same value-based navigation path.
             NavigationLink(value: kind) {
                 Label(kind.title, systemImage: kind.icon)
@@ -225,8 +222,16 @@ struct LibrariesView: View {
         } else {
             savedListDestinationLink(kind, server: server)
         }
+    }
+
+    private func usesTypedSavedList(_ kind: LibraryListKind, server: MediaServer) -> Bool {
+        guard kind == .playlist, server.session.kind == .jellyfin else { return false }
+        #if os(iOS)
+        return UIDevice.current.userInterfaceIdiom == .phone
+        #elseif os(tvOS)
+        return true
         #else
-        savedListDestinationLink(kind, server: server)
+        return false
         #endif
     }
 

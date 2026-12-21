@@ -21,6 +21,8 @@ BROWSE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-brow
 DVR = BROWSE["DVR"]
 TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
         "testStockJellyfinPlaylistDetailsRemovesOnlyTheConfirmedEntry")
+PERSONAL_DIRECTORY_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
+                           "testStockJellyfinPersonalPlaylistsOpenDetailsAndReturnToTheDirectory")
 USERNAME = "playlist-viewer"
 TARGET = "Evening Queue"
 OTHER = "Keep This List"
@@ -91,7 +93,18 @@ class PlaylistRelay(BROWSE["LibraryRelay"]):
     def catalog_rejection(self, path, query):
         server = self.server
         token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
-        if self.command not in {"GET", "HEAD"} and path.startswith("/Playlists"):
+        if (path == "/Sessions/Playing" or path.startswith("/Sessions/Playing/")
+                or path.startswith(("/Videos/", "/Audio/")) and ("stream" in path.lower() or path.endswith(".m3u8"))):
+            with server.lock:
+                server.receipt["playbackRequests"] += 1
+            return 403
+        if self.command == "GET" and path.endswith("/Items") and query.get("includeitemtypes") == "Playlist":
+            with server.lock:
+                if not self.is_viewer(path):
+                    server.receipt["wrongViewerReads"] += 1
+                    return 403
+                server.receipt["directoryReads"] += 1
+        elif self.command not in {"GET", "HEAD"} and path.startswith("/Playlists"):
             with server.lock:
                 allowed = (self.command == "DELETE" and path == f"/Playlists/{server.target}/Items"
                            and query.get("entryids") == server.expected and token and token[1] in server.tokens
@@ -120,6 +133,7 @@ def main():
     parser.add_argument("device", help="A dedicated booted iPhone simulator identifier.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
+    parser.add_argument("--personal-directory", action="store_true", help="Open Playlist Details through the personal directory.")
     options = parser.parse_args()
     result = options.result_bundle.resolve()
     if result.exists():
@@ -161,7 +175,8 @@ def main():
                 relay.lock = Lock()
                 relay.released = Event()
                 relay.tokens = set()
-                relay.receipt = dict(targetReads=0, ambiguousReads=0, confirmedEntries=[], unexpectedWrites=0, wrongViewerReads=0)
+                relay.receipt = dict(directoryReads=0, targetReads=0, ambiguousReads=0, confirmedEntries=[],
+                                     unexpectedWrites=0, wrongViewerReads=0, playbackRequests=0)
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
@@ -183,7 +198,8 @@ def main():
                         "-scheme", "MoonfinNative", "-destination", "id=" + options.device,
                         "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                        "-only-testing:" + TEST, "-resultBundlePath", str(result),
+                        "-only-testing:" + (PERSONAL_DIRECTORY_TEST if options.personal_directory else TEST),
+                        "-resultBundlePath", str(result),
                     ], env=environment, check=True)
                     summary = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result),

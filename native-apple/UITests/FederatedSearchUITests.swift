@@ -404,6 +404,16 @@ final class FederatedSearchUITests: XCTestCase {
     // The ordinary playlist track action in Flutter's item_detail_screen.dart.
     @MainActor
     func testStockJellyfinPlaylistDetailsRemovesOnlyTheConfirmedEntry() async throws {
+        try await verifyStockPlaylistRemoval(fromPersonalDirectory: false)
+    }
+
+    @MainActor
+    func testStockJellyfinPersonalPlaylistsOpenDetailsAndReturnToTheDirectory() async throws {
+        try await verifyStockPlaylistRemoval(fromPersonalDirectory: true)
+    }
+
+    @MainActor
+    private func verifyStockPlaylistRemoval(fromPersonalDirectory: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let origin = environment["MOONFIN_PLAYLIST_REMOVAL_URL"],
               let url = URL(string: origin), url.host() == "127.0.0.1",
@@ -427,13 +437,26 @@ final class FederatedSearchUITests: XCTestCase {
         }
 
         let app = openStockBrowseLibraries(origin: origin, username: username, password: password)
+        let directoryPredicate = fromPersonalDirectory ? "NOT (identifier BEGINSWITH %@)" : "identifier BEGINSWITH %@"
         let playlists = app.buttons.matching(NSPredicate(
-            format: "label == %@ AND identifier BEGINSWITH %@", "Playlists", "catalog.library."
+            format: "label == %@ AND " + directoryPredicate, "Playlists", "catalog.library."
         )).firstMatch
         scrollTo(playlists, in: app)
         tap(playlists)
-        tap(app.buttons["Evening Queue"].firstMatch)
-        XCTAssertTrue(app.navigationBars["Details"].waitForExistence(timeout: 8))
+        let directory = app.navigationBars["Playlists"]
+        let eveningQueue = app.buttons["Evening Queue"].firstMatch
+        if fromPersonalDirectory {
+            XCTAssertTrue(directory.waitForExistence(timeout: 8))
+            XCTAssertTrue(eveningQueue.waitForExistence(timeout: 8))
+            let listed = try await receipt()
+            XCTAssertGreaterThanOrEqual(listed.directoryReads, 1)
+            XCTAssertEqual(listed.targetReads, 0)
+            XCTAssertTrue(listed.confirmedEntries.isEmpty)
+            XCTAssertEqual(listed.playbackRequests, 0)
+        }
+        tap(eveningQueue)
+        let details = app.navigationBars["Details"]
+        XCTAssertTrue(details.waitForExistence(timeout: 8), "Playlist Details opens above its directory.")
         let repeated = app.buttons.matching(NSPredicate(format: "label == %@", "Twice Featured"))
         scrollTo(repeated.firstMatch, in: app)
         XCTAssertTrue(repeated.firstMatch.waitForExistence(timeout: 8))
@@ -442,6 +465,22 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(browsed.targetReads, 1)
         XCTAssertTrue(browsed.confirmedEntries.isEmpty)
         XCTAssertEqual(browsed.unexpectedWrites, 0)
+        XCTAssertEqual(browsed.playbackRequests, 0)
+
+        if fromPersonalDirectory {
+            tap(details.buttons["BackButton"])
+            XCTAssertTrue(directory.waitForExistence(timeout: 8), "One Back returns to the same personal Playlists directory.")
+            XCTAssertTrue(eveningQueue.waitForExistence(timeout: 8))
+            XCTAssertTrue(app.buttons["Keep This List"].firstMatch.exists)
+            XCTAssertFalse(repeated.firstMatch.exists)
+            let returned = try await receipt()
+            XCTAssertTrue(returned.confirmedEntries.isEmpty)
+            XCTAssertEqual(returned.unexpectedWrites, 0)
+            XCTAssertEqual(returned.playbackRequests, 0)
+            tap(eveningQueue)
+            XCTAssertTrue(details.waitForExistence(timeout: 8))
+            XCTAssertTrue(repeated.firstMatch.waitForExistence(timeout: 8))
+        }
 
         let action = app.buttons["detail.playlist.entry.actions." + second].firstMatch
         XCTAssertTrue(action.waitForExistence(timeout: 6), "The exact playlist occurrence has its own management action in Details.")
@@ -475,9 +514,12 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertTrue(app.buttons["detail.playlist.entry.actions." + first].firstMatch.exists)
         XCTAssertTrue(app.buttons["detail.playlist.entry.actions." + middle].firstMatch.exists)
         XCTAssertEqual(repeated.count, 1)
-        tap(app.navigationBars["Details"].buttons["BackButton"])
+        tap(details.buttons["BackButton"])
         let ambiguousPlaylist = app.buttons["Repeated Media Queue"].firstMatch
-        if !ambiguousPlaylist.isHittable {
+        if fromPersonalDirectory {
+            XCTAssertTrue(directory.waitForExistence(timeout: 8))
+            scrollTo(ambiguousPlaylist, in: app)
+        } else if !ambiguousPlaylist.isHittable {
             let shelfCard = app.buttons["Keep This List"].firstMatch
             scrollTo(shelfCard, in: app)
             shelfCard.swipeLeft()
@@ -493,14 +535,17 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(removed.ambiguousReads, 1)
         XCTAssertEqual(removed.unexpectedWrites, 0)
         XCTAssertEqual(removed.wrongViewerReads, 0)
+        XCTAssertEqual(removed.playbackRequests, 0)
     }
 
     private struct PlaylistRemovalReceipt: Decodable {
+        let directoryReads: Int
         let targetReads: Int
         let ambiguousReads: Int
         let confirmedEntries: [String]
         let unexpectedWrites: Int
         let wrongViewerReads: Int
+        let playbackRequests: Int
     }
 
     @MainActor
