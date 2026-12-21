@@ -12,9 +12,9 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV audio follow-up | Auditing inline chapter stepping and music metadata | Verify an exact signed step or authorized artist and album while preserving native playback. |
-| Jellyfin iPhone Edit Playlist occurrence handling | Auditing repeated provider entry IDs in the existing sheet | Verify exact selected-entry changes and no mutation when the provider identity is ambiguous. |
-| Jellyfin Apple TV playlist Queue selection | Translating the explicit handoff and existing Stop behavior | Verify the selected authorized entry waits for the accepted previous Stop. |
+| Jellyfin Apple TV foreground Lyrics | Translating the pinned active-track Lyrics route | Verify authorized lyrics for the current source, Back and uninterrupted playback. |
+| Jellyfin iPhone Home and Calendar navigation | Auditing the pinned Home See All and ordinary Calendar path | Verify exact day and authorized title, one-level Back and retained Home state. |
+| Jellyfin Apple TV Cast and Crew navigation | Translating the pinned exact Person and Crew route | Verify authorized credits beyond the actor rows and exact Back focus. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -137,6 +137,12 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV in-player audiobook Chapters, `7ffa901ea`. Signed Select, one Back returning focus, exact 26-second seek and one Stop passed, along with Music, video and stock automatic audiobook continuation. Dedicated resources were retired.
 
 - Jellyfin iPhone personal Playlists navigation, `58badab10`. Signed stock exact Details, one Back, no premature mutation, existing removal and original library route passed. Twenty-one hosted checks and the Apple TV build passed. Dedicated resources were retired.
+
+- Jellyfin Apple TV playlist Queue selection, `045d5c3f4`. Six signed tests verified wait for accepted Stop, refusal preserving the old source and read-only Queue inspection. Dedicated resources were retired.
+
+- Jellyfin Apple TV music artist and album, `f9fcb73ba`. Signed stock test showed exact credits for two different tracks, with ordinary playback, artwork and automatic audiobook regressions. Six signed cases passed and dedicated resources were retired.
+
+- Jellyfin iPhone Edit Playlist occurrence handling, `a3cf5e272`. Signed stock tests blocked duplicate or changed entry IDs, preserved cancellation, and verified one exact readback-confirmed DELETE. Twenty-one hosted checks and signed Apple TV build passed. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
