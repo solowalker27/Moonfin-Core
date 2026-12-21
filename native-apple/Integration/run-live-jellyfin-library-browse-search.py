@@ -24,6 +24,8 @@ TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
         "testStockJellyfinBrowseSearchKeepsTheExactLibraryPagesAndQueryOnBack")
 FOLDER_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                "testStockJellyfinFolderShowsDirectoriesBeforePagedMediaAndPreservesParentSearch")
+FOLDER_VIEW_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
+                    "testStockJellyfinFolderViewDefaultsAndRemembersTheExactLibrary")
 USERNAME = "library-viewer"
 OWNED = "Owned Archive"
 OUTSIDE = "Other Archive"
@@ -139,6 +141,65 @@ def arrange_folders(root, administrator, viewer, viewer_id):
     raise RuntimeError(f"Stock Jellyfin did not expose the expected direct folder pages: {status}")
 
 
+def arrange_folder_view(root, administrator, viewer, viewer_id):
+    template = create_template(root)
+    media_root = root / "media"
+    for kind, library, title, folder in (
+        ("", "Mixed Archive", "A Mixed Reel", "Zulu Mixed Folder"),
+        ("homevideos", "Home Archive", "A Home Reel", "Zulu Home Folder"),
+    ):
+        key = "home" if kind else "mixed"
+        path = media_root / key
+        (path / folder).mkdir(parents=True)
+        os.link(template, path / (title + ".mp4"))
+        for index in (1, 2):
+            os.link(template, path / folder / f"Inside {key} {index}.mp4")
+        administrator.add_library(library, kind, "/media/" + key)
+
+    for title in ("A Root Matinee", "A Film Study", "B Film Study"):
+        parent = media_root / "movies"
+        if title.endswith("Study"):
+            parent /= "Zulu Workprints"
+        directory = parent / (title + " (2025)")
+        directory.mkdir(parents=True)
+        filename = directory / directory.name
+        os.link(template, filename.with_suffix(".mp4"))
+        filename.with_suffix(".nfo").write_text(f"<movie><title>{title}</title><year>2025</year></movie>\n")
+    administrator.add_library("Movie Archive", "movies", "/media/movies")
+    administrator.request("/Library/Refresh", "POST")
+
+    def items(parent, **options):
+        query = urlencode({"ParentId": parent, "SortBy": "SortName", "SortOrder": "Ascending", **options})
+        return viewer.request(f"/Users/{viewer_id}/Items?" + query)["Items"]
+
+    status = {}
+    for _ in range(55):
+        views = {item["Name"]: item for item in viewer.request(f"/Users/{viewer_id}/Views")["Items"]}
+        ids = {}
+        for key, library, title, folder in (
+            ("MIXED", "Mixed Archive", "A Mixed Reel", "Zulu Mixed Folder"),
+            ("HOME", "Home Archive", "A Home Reel", "Zulu Home Folder"),
+            ("MOVIE", "Movie Archive", "A Film Study", "Zulu Workprints"),
+        ):
+            if library not in views:
+                continue
+            parent = views[library]["Id"]
+            options = {"IncludeItemTypes": "Movie", "ExcludeItemTypes": "BoxSet"} if key == "MOVIE" else {
+                "ExcludeItemTypes": DIRECTORIES,
+            }
+            dirs = items(parent, Recursive="false", IncludeItemTypes=DIRECTORIES)
+            flat = items(parent, Recursive="true", **options)
+            status[key] = ([entry["Name"] for entry in dirs], [(entry["Name"], entry["Type"]) for entry in flat])
+            picked_folder = next((entry for entry in dirs if entry["Name"] == folder), None)
+            picked_title = next((entry for entry in flat if entry["Name"] == title), None)
+            if picked_folder and picked_title and len(flat) == 3:
+                ids.update({key + "_LIBRARY": parent, key + "_FOLDER": picked_folder["Id"], key + "_TITLE": picked_title["Id"]})
+        if len(ids) == 9:
+            return ids
+        time.sleep(1)
+    raise RuntimeError(f"Stock Jellyfin did not expose the expected Folder View roots: {status}")
+
+
 class LibraryRelay(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -239,7 +300,8 @@ class FolderRelay(LibraryRelay):
             if "searchterm" in query:
                 server.receipt["serverSearches"] += 1
             if parent:
-                keys = ("recursive", "startindex", "limit", "sortby", "sortorder", "includeitemtypes", "excludeitemtypes")
+                keys = ("recursive", "startindex", "limit", "sortby", "sortorder", "includeitemtypes",
+                        "excludeitemtypes", "collapseboxsetitems")
                 values = {key: query.get(key, "") for key in keys}
                 server.receipt["pages"].append(dict(parent=parent, **values))
         return None
@@ -250,13 +312,15 @@ def main():
     parser.add_argument("device", help="A dedicated booted iPhone simulator identifier.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
-    parser.add_argument("--folders", action="store_true", help="Exercise direct stock folder browsing.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--folders", action="store_true", help="Exercise direct stock folder browsing.")
+    mode.add_argument("--folder-view", action="store_true", help="Exercise the per-library stock Folder View preference.")
     options = parser.parse_args()
     result = options.result_bundle.resolve()
     if result.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
 
-    fixture = "folder-browse" if options.folders else "library-browse-search"
+    fixture = "folder-view" if options.folder_view else ("folder-browse" if options.folders else "library-browse-search")
     with tempfile.TemporaryDirectory(prefix=f"moonfin-live-{fixture}-") as temporary:
         root = Path(temporary)
         for folder in ("media", "config", "cache"):
@@ -281,14 +345,17 @@ def main():
                 raise RuntimeError("This fixture requires an ordinary Jellyfin viewer.")
             viewer.authorization += ', Token="' + login["AccessToken"] + '"'
             viewer_id = login["User"]["Id"]
-            if options.folders:
+            if options.folder_view:
+                folder_ids = arrange_folder_view(root, administrator, viewer, viewer_id)
+                fixture_values = {"PREFERENCE_" + key: value for key, value in folder_ids.items()}
+            elif options.folders:
                 folder_ids = arrange_folders(root, administrator, viewer, viewer_id)
                 fixture_values = {"FOLDER_" + key: value for key, value in folder_ids.items()}
             else:
                 owned, other, first, early, late, decoy = arrange_catalog(root, administrator, viewer, viewer_id)
                 fixture_values = dict(OWNED=owned, OTHER=other, FIRST=first, EARLY=early, LATE=late, DECOY=decoy)
 
-            handler = FolderRelay if options.folders else LibraryRelay
+            handler = FolderRelay if options.folders or options.folder_view else LibraryRelay
             with ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay:
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
@@ -297,14 +364,18 @@ def main():
                 relay.released = Event()
                 relay.tokens = set()
                 relay.receipt = dict(pages=[], heldPages=0, outsidePages=0, serverSearches=0, wrongViewer=0)
-                if options.folders:
+                if options.folder_view:
+                    relay.known_parents = {folder_ids[key]: key.lower() for key in folder_ids if not key.endswith("_TITLE")}
+                elif options.folders:
                     relay.known_parents = {folder_ids[key]: key.lower() for key in ("LIBRARY", "TARGET", "NESTED", "OTHER")}
                 else:
                     relay.owned, relay.other = owned, other
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
-                if options.folders:
+                if options.folder_view:
+                    print("Stock ordinary-viewer browse proved alternate direct and recursive results in mixed, home-video and movie libraries.", flush=True)
+                elif options.folders:
                     print("Stock ordinary-viewer browse proved the exact folder, real directory, and 60+1 direct media.", flush=True)
                 else:
                     print("Stock ordinary-viewer browse proved the first 60 records and the exact SortName match at offset 60.", flush=True)
@@ -320,7 +391,8 @@ def main():
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
                         "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                        "-only-testing:" + (FOLDER_TEST if options.folders else TEST), "-resultBundlePath", str(result),
+                        "-only-testing:" + (FOLDER_VIEW_TEST if options.folder_view else FOLDER_TEST if options.folders else TEST),
+                        "-resultBundlePath", str(result),
                     ], env=environment, check=True)
                     summary = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result),

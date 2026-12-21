@@ -232,6 +232,110 @@ final class LibraryAlphabetTests: XCTestCase {
         XCTAssertFalse(scope.permits(active: owner, revision: revision, restricted: true))
     }
 
+    func testFolderViewDefaultsAndKeepsTheLatestExplicitSort() {
+        let defaults = LibraryBrowsingPreferences.Options(sort: .title, filters: .init(), layout: .grid)
+        let defaultsByCollection: [(String?, Bool)] = [(nil, true), ("", true), ("mixed", true), ("homevideos", true), ("movies", false)]
+        for (collectionType, expected) in defaultsByCollection {
+            let collection = JellyfinFolderBrowse.LibraryKind(collectionType: collectionType)
+            let mode = collection.map { JellyfinFolderBrowse.LibraryMode(kind: $0, options: defaults) }
+            XCTAssertEqual(mode?.folderView, expected)
+            XCTAssertEqual(mode?.directoriesFirst, expected)
+        }
+        XCTAssertNil(JellyfinFolderBrowse.LibraryKind(collectionType: "music"))
+        var edited = defaults
+        edited.folderView = true
+        XCTAssertTrue(JellyfinFolderBrowse.LibraryMode(kind: .movies, options: edited).directoriesFirst)
+        edited.sort = .released
+        XCTAssertFalse(JellyfinFolderBrowse.LibraryMode(kind: .movies, options: edited).directoriesFirst)
+        edited.sort = .title
+        edited.folderOrder = .selectedSort
+        XCTAssertFalse(JellyfinFolderBrowse.LibraryMode(kind: .movies, options: edited).directoriesFirst)
+    }
+
+    func testFolderViewChoiceIsStoredPerViewerAndLibrary() {
+        let owner = LibraryBrowsingPreferences.Scope(accountID: "viewer-a", libraryID: "mixed", genreID: nil)
+        let otherViewer = LibraryBrowsingPreferences.Scope(accountID: "viewer-b", libraryID: "mixed", genreID: nil)
+        let otherLibrary = LibraryBrowsingPreferences.Scope(accountID: "viewer-a", libraryID: "home", genreID: nil)
+        var preferences = LibraryBrowsingPreferences()
+        var selected = preferences.options(scope: owner, initialFilter: .all)
+        selected.folderView = false
+        selected.folderOrder = .directoriesFirst
+        preferences.save(selected, scope: owner)
+        let reopened = LibraryBrowsingPreferences(data: preferences.data)
+        let choice = reopened.options(scope: owner, initialFilter: .all)
+        XCTAssertEqual(choice.folderView, false)
+        XCTAssertEqual(choice.folderOrder, .directoriesFirst)
+        for scope in [otherViewer, otherLibrary] {
+            let unaffected = reopened.options(scope: scope, initialFilter: .all)
+            XCTAssertNil(unaffected.folderView)
+            XCTAssertNil(unaffected.folderOrder)
+        }
+    }
+
+    func testFolderViewEncodesTheSelectedLibraryModeAndLeavesChildQueriesFixed() throws {
+        let browser = JellyfinFolderBrowse(server: .init(session: session("folder-owner")))
+        let types = "Folder,CollectionFolder,UserView,PhotoAlbum"
+        func query(_ kind: JellyfinFolderBrowse.LibraryKind, folderView: Bool, folderOrder: LibraryBrowsingPreferences.FolderOrder?,
+                   sort: LibrarySort, group: JellyfinFolderBrowse.Group) throws -> [String: String] {
+            let options = LibraryBrowsingPreferences.Options(sort: sort,
+                filters: .init(favoritesOnly: true, years: [2025]), layout: .grid,
+                folderView: folderView, folderOrder: folderOrder)
+            let mode = JellyfinFolderBrowse.LibraryMode(kind: kind, options: options)
+            let request = try browser.request(folderID: "exact-library", group: group,
+                                              library: .init(mode: mode, sort: sort, filters: options.filters))
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.path, "/media/Users/owner/Items")
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("folder-owner") == true)
+            let queryItems = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            let values = Dictionary(uniqueKeysWithValues: queryItems.map { ($0.name, $0.value ?? "") })
+            XCTAssertEqual(values["ParentId"], "exact-library")
+            XCTAssertEqual(values["IsFavorite"], "true")
+            XCTAssertEqual(values["CollapseBoxSetItems"], "false")
+            XCTAssertNil(values["SearchTerm"])
+            return values
+        }
+        let directories = try query(.mixed, folderView: true, folderOrder: nil, sort: .title, group: .directories)
+        XCTAssertEqual(directories["IncludeItemTypes"], types)
+        XCTAssertEqual(directories["Recursive"], "false")
+        XCTAssertEqual(directories["SortBy"], "SortName")
+        XCTAssertNil(directories["Years"])
+        let media = try query(.mixed, folderView: true, folderOrder: nil, sort: .title, group: .media(offset: 60))
+        XCTAssertEqual(media["ExcludeItemTypes"], types)
+        XCTAssertEqual(media["StartIndex"], "60")
+        XCTAssertEqual(media["Limit"], "60")
+        XCTAssertEqual(media["Years"], "2025")
+        let flat = try query(.homeVideos, folderView: false, folderOrder: nil, sort: .title, group: .media(offset: 0))
+        XCTAssertEqual(flat["Recursive"], "true")
+        XCTAssertEqual(flat["ExcludeItemTypes"], types)
+        let movies = try query(.movies, folderView: false, folderOrder: nil, sort: .title, group: .media(offset: 0))
+        XCTAssertEqual(movies["Recursive"], "true")
+        XCTAssertEqual(movies["IncludeItemTypes"], "Movie")
+        XCTAssertEqual(movies["ExcludeItemTypes"], "BoxSet")
+        let release = try query(.movies, folderView: true, folderOrder: .selectedSort, sort: .released, group: .media(offset: 0))
+        XCTAssertEqual(release["Recursive"], "false")
+        XCTAssertEqual(release["SortBy"], "PremiereDate,SortName")
+        XCTAssertTrue(release["Fields"]?.split(separator: ",").contains("SortName") == true)
+        XCTAssertNil(release["ExcludeItemTypes"])
+        let child = try browser.request(folderID: "exact-folder", group: .media(offset: 60))
+        XCTAssertTrue(child.url?.query?.contains("ParentId=exact-folder") == true)
+        XCTAssertTrue(child.url?.query?.contains("Recursive=false") == true)
+        XCTAssertTrue(child.url?.query?.contains("SortBy=SortName") == true)
+    }
+
+    func testChangingFolderViewRetiresADeferredLibrarySearchPage() throws {
+        let revision = UUID()
+        var initial = query(session: session("current"))
+        let source = LibraryBrowsingPreferences.Options(sort: .title, filters: .init(), layout: .grid)
+        initial.folderMode = .init(kind: .mixed, options: source)
+        let current = try XCTUnwrap(LibraryBrowseTextQuery(text: "Reel", scope: .init(query: initial, profileRevision: revision)))
+        var updated = initial
+        var flat = source
+        flat.folderView = false
+        updated.folderMode = .init(kind: .mixed, options: flat)
+        let changed = LibraryBrowseTextQuery(text: "Reel", scope: .init(query: updated, profileRevision: revision))
+        XCTAssertFalse(current.canApplyPage(to: changed))
+    }
+
     private func query(sort: LibrarySort = .title, filters: LibraryBrowseFilters = .init(legacy: .all),
                        session: ServerSession, libraryID: String = "movies") -> LibraryItemsView.Query {
         .init(sort: sort, filters: filters, session: session, libraryID: libraryID)

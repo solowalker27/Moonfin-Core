@@ -9,6 +9,11 @@ struct LibraryBrowsingPreferences {
         var id: Self { self }
     }
 
+    enum FolderOrder: String, Codable {
+        case directoriesFirst
+        case selectedSort
+    }
+
     struct Scope: Codable, Hashable {
         let accountID: String
         let libraryID: String?
@@ -23,6 +28,8 @@ struct LibraryBrowsingPreferences {
         var layout: Layout
         var showsAlphabet = false
         var siloFacets = SiloLibraryFacetSelection()
+        var folderView: Bool?
+        var folderOrder: FolderOrder?
 
         var filter: LibraryFilter {
             get { filters.legacy }
@@ -37,6 +44,8 @@ struct LibraryBrowsingPreferences {
         let filters: LibraryBrowseFilters?
         let showsAlphabet: Bool?
         let siloFacets: SiloLibraryFacetSelection?
+        let folderView: Bool?
+        let folderOrder: FolderOrder?
     }
 
     private var libraryOptions: [String: Saved]
@@ -54,7 +63,8 @@ struct LibraryBrowsingPreferences {
         var filters = saved?.filters ?? LibraryBrowseFilters(legacy: filter)
         if initialFilter == .favorite { filters.favoritesOnly = true }
         return Options(sort: sort, filters: filters, layout: saved?.layout ?? .grid,
-                       showsAlphabet: saved?.showsAlphabet ?? false, siloFacets: saved?.siloFacets ?? .init())
+                       showsAlphabet: saved?.showsAlphabet ?? false, siloFacets: saved?.siloFacets ?? .init(),
+                       folderView: saved?.folderView, folderOrder: saved?.folderOrder)
     }
 
     mutating func save(_ options: Options, scope: Scope) {
@@ -62,7 +72,8 @@ struct LibraryBrowsingPreferences {
         libraryOptions[name] = Saved(sort: options.sort.rawValue, filter: options.filter.rawValue,
                                      layout: options.layout, filters: options.filters,
                                      showsAlphabet: options.showsAlphabet,
-                                     siloFacets: options.siloFacets.isEmpty ? nil : options.siloFacets)
+                                     siloFacets: options.siloFacets.isEmpty ? nil : options.siloFacets,
+                                     folderView: options.folderView, folderOrder: options.folderOrder)
     }
 
     private func key(_ scope: Scope) -> String? {

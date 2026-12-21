@@ -3,11 +3,21 @@ import SwiftUI
 struct LibrarySortMenu: View {
     @Binding var selection: LibrarySort
     let supportsCriticRating: Bool
+    var folderOrdering: (selected: Bool, select: () -> Void)?
 
-    private var effectiveSelection: LibrarySort { selection.limitingCriticRating(to: supportsCriticRating) }
+    private var effectiveSelection: LibrarySort? {
+        folderOrdering?.selected == true ? nil : selection.limitingCriticRating(to: supportsCriticRating)
+    }
 
     var body: some View {
         Menu("Sort By") {
+            if let folderOrdering {
+                Button(action: folderOrdering.select) {
+                    if folderOrdering.selected { Label("Folders First", systemImage: "checkmark") }
+                    else { Text("Folders First") }
+                }
+                .accessibilityAddTraits(folderOrdering.selected ? .isSelected : [])
+            }
             ForEach(LibrarySort.allCases.filter { !$0.isDirectional }) { sort in
                 choice(sort, title: sort.title)
             }

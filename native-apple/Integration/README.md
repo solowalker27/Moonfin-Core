@@ -1025,6 +1025,8 @@ The signed test uses an ordinary Jellyfin viewer and two stock libraries. It che
 
 Pass `--folders` with a new result bundle to test the plain-folder browser on iPhone. The ordinary viewer finds a real mixed-library folder through the existing library search, opens its nested directory, and loads a second page of direct media. Stock Jellyfin supplies separate name-sorted directories and media for the exact parent. The test verifies that the library’s Date Added sort and search text are preserved when returning.
 
+Pass `--folder-view` with a new result bundle to verify the iPhone Folder View preference for stock Jellyfin mixed, home-video, and movie libraries. The signed test switches mixed browsing to a recursive flat list, keeps the home-video default, and switches a recursive Movie library to direct folder browsing. It checks the selection when each changed library reopens, then searches from the movie folder view and returns from the existing child-folder browser. Hosted tests verify the separate saved choice for each viewer and library.
+
 ## iPhone video double-tap
 
 Run against a booted, dedicated iPhone simulator with no saved Moonfin account. Docker and FFmpeg must be available.

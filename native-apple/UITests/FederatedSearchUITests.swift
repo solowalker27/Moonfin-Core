@@ -157,7 +157,7 @@ final class FederatedSearchUITests: XCTestCase {
         let final = try await receipt()
         XCTAssertEqual(final.wrongViewer, 0)
         XCTAssertEqual(final.serverSearches, 0)
-        XCTAssertTrue(final.pages.contains { $0.parent == "library" && $0.sortby == "DateCreated" && $0.sortorder == "Descending" })
+        XCTAssertTrue(final.pages.contains { $0.parent == "library" && $0.sortby == "DateCreated,SortName" && $0.sortorder == "Descending" })
         XCTAssertFalse(final.pages.contains { $0.parent == "other" })
         let folderPages = final.pages.filter { ["target", "nested"].contains($0.parent) }
         let directoryTypes = Set(["Folder", "CollectionFolder", "UserView", "PhotoAlbum"])
@@ -171,6 +171,122 @@ final class FederatedSearchUITests: XCTestCase {
         let nestedMedia = folderPages.filter { $0.parent == "nested" && !$0.excludeitemtypes.isEmpty }
         XCTAssertEqual(nestedMedia.map(\.startindex), ["0"])
         XCTAssertEqual(folderPages.filter { $0.parent == "nested" && !$0.includeitemtypes.isEmpty }.count, 1)
+    }
+
+    // test/data/viewmodels/library_browse_folder_sort_test.dart
+    @MainActor
+    func testStockJellyfinFolderViewDefaultsAndRemembersTheExactLibrary() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let origin = environment["MOONFIN_BROWSE_SEARCH_URL"],
+              let url = URL(string: origin), url.host() == "127.0.0.1",
+              let key = environment["MOONFIN_BROWSE_SEARCH_KEY"],
+              let username = environment["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = environment["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let mixed = environment["MOONFIN_BROWSE_SEARCH_PREFERENCE_MIXED_LIBRARY"],
+              let mixedFolder = environment["MOONFIN_BROWSE_SEARCH_PREFERENCE_MIXED_FOLDER"],
+              let mixedTitle = environment["MOONFIN_BROWSE_SEARCH_PREFERENCE_MIXED_TITLE"],
+              let home = environment["MOONFIN_BROWSE_SEARCH_PREFERENCE_HOME_LIBRARY"],
+              let homeFolder = environment["MOONFIN_BROWSE_SEARCH_PREFERENCE_HOME_FOLDER"],
+              let homeTitle = environment["MOONFIN_BROWSE_SEARCH_PREFERENCE_HOME_TITLE"],
+              let movie = environment["MOONFIN_BROWSE_SEARCH_PREFERENCE_MOVIE_LIBRARY"],
+              let movieFolder = environment["MOONFIN_BROWSE_SEARCH_PREFERENCE_MOVIE_FOLDER"],
+              let movieTitle = environment["MOONFIN_BROWSE_SEARCH_PREFERENCE_MOVIE_TITLE"] else {
+            throw XCTSkip("Run the owned stock Jellyfin Folder View fixture.")
+        }
+        continueAfterFailure = false
+        func receipt() async throws -> FolderBrowseReceipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(FolderBrowseReceipt.self, from: data)
+        }
+
+        let app = openStockBrowseLibraries(origin: origin, username: username, password: password)
+        func card(_ id: String) -> XCUIElement { app.buttons["catalog.item." + id].firstMatch }
+        func enter(_ id: String, _ title: String) -> XCUIElement {
+            tap(app.buttons["catalog.library." + id].firstMatch)
+            let bar = app.navigationBars[title]
+            XCTAssertTrue(bar.waitForExistence(timeout: 8))
+            return bar
+        }
+        func toggleFolders() {
+            tap(app.buttons["catalog.view-options"])
+            tap(app.buttons["Folder View"].firstMatch)
+        }
+        func assertFolderFirst(_ folder: String, before title: String) {
+            let ids = ["catalog.item." + folder, "catalog.item." + title]
+            XCTAssertTrue(card(folder).waitForExistence(timeout: 8))
+            XCTAssertTrue(card(title).waitForExistence(timeout: 8))
+            let rows = app.buttons.matching(NSPredicate(format: "identifier IN %@", ids))
+            XCTAssertEqual(rows.allElementsBoundByIndex.map(\.identifier), ids, "A new folder view places directories before alphabetic media.")
+        }
+
+        let mixedBar = enter(mixed, "Mixed Archive")
+        assertFolderFirst(mixedFolder, before: mixedTitle)
+        toggleFolders()
+        XCTAssertTrue(card(mixedTitle).waitForExistence(timeout: 8))
+        XCTAssertTrue(card(mixedFolder).waitForNonExistence(timeout: 8))
+        tap(mixedBar.buttons["BackButton"])
+        _ = enter(mixed, "Mixed Archive")
+        XCTAssertTrue(card(mixedTitle).waitForExistence(timeout: 8))
+        XCTAssertFalse(card(mixedFolder).exists, "Reopening the selected mixed library restores its flat choice.")
+        tap(mixedBar.buttons["BackButton"])
+
+        let homeBar = enter(home, "Home Archive")
+        assertFolderFirst(homeFolder, before: homeTitle)
+        tap(homeBar.buttons["BackButton"])
+
+        let movieBar = enter(movie, "Movie Archive")
+        XCTAssertTrue(card(movieTitle).waitForExistence(timeout: 8), "Flat movies include titles within folders.")
+        XCTAssertFalse(card(movieFolder).exists)
+        toggleFolders()
+        XCTAssertTrue(card(movieFolder).waitForExistence(timeout: 8))
+        XCTAssertFalse(card(movieTitle).exists)
+
+        tap(app.buttons["catalog.view-options"])
+        let date = app.buttons["Date Added"]
+        if !date.exists { tap(app.buttons["Sort By"]) }
+        tap(date)
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText("Workprints")
+        tap(card(movieFolder))
+        let child = app.navigationBars["Zulu Workprints"]
+        XCTAssertTrue(child.waitForExistence(timeout: 8))
+        XCTAssertTrue(card(movieTitle).waitForExistence(timeout: 8))
+        tap(child.buttons["BackButton"])
+        XCTAssertTrue(movieBar.waitForExistence(timeout: 8))
+        XCTAssertEqual(search.value as? String, "Workprints")
+        XCTAssertTrue(card(movieFolder).exists)
+        if movieBar.buttons["Close"].exists { tap(movieBar.buttons["Close"]) }
+        tap(movieBar.buttons["BackButton"])
+        _ = enter(movie, "Movie Archive")
+        XCTAssertTrue(card(movieFolder).waitForExistence(timeout: 8), "The movie choice survives closing the library.")
+
+        let final = try await receipt()
+        let directories = "Folder,CollectionFolder,UserView,PhotoAlbum"
+        XCTAssertEqual(final.serverSearches, 0)
+        XCTAssertEqual(final.wrongViewer, 0)
+        func root(_ key: String) -> [FolderBrowseReceipt.Page] { final.pages.filter { $0.parent == key } }
+        for key in ["mixed_library", "home_library", "movie_library"] {
+            let pages = root(key)
+            XCTAssertTrue(pages.contains { $0.recursive == "false" && $0.includeitemtypes == directories && $0.sortby == "SortName" })
+            XCTAssertTrue(pages.contains { $0.recursive == "false" && $0.excludeitemtypes == directories && $0.limit == "60" })
+            XCTAssertTrue(pages.allSatisfy { $0.collapseboxsetitems == "false" })
+        }
+        let mixedFlat = root("mixed_library").filter { $0.recursive == "true" }
+        XCTAssertGreaterThanOrEqual(mixedFlat.count, 2)
+        XCTAssertTrue(mixedFlat.allSatisfy { $0.excludeitemtypes == directories && $0.includeitemtypes.isEmpty })
+        XCTAssertTrue(root("home_library").allSatisfy { $0.recursive == "false" })
+        XCTAssertTrue(root("movie_library").contains {
+            $0.recursive == "true" && $0.includeitemtypes == "Movie" && $0.excludeitemtypes == "BoxSet"
+        })
+        XCTAssertTrue(root("movie_library").contains {
+            $0.recursive == "false" && $0.sortby == "DateCreated,SortName" && $0.sortorder == "Descending"
+                && $0.includeitemtypes.isEmpty && $0.excludeitemtypes.isEmpty
+        })
+        XCTAssertFalse(root("movie_folder").isEmpty)
     }
 
     @MainActor
@@ -192,7 +308,10 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
         let skipPasswordSave = app.buttons["Not Now"]
         if skipPasswordSave.waitForExistence(timeout: 2) {
-            skipPasswordSave.tap()
+            for _ in 0..<3 where skipPasswordSave.exists {
+                skipPasswordSave.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                if skipPasswordSave.waitForNonExistence(timeout: 2) { break }
+            }
             XCTAssertTrue(skipPasswordSave.waitForNonExistence(timeout: 5))
         }
         let libraries = app.tabBars.buttons["Libraries"].firstMatch
@@ -216,6 +335,7 @@ final class FederatedSearchUITests: XCTestCase {
             let sortorder: String
             let includeitemtypes: String
             let excludeitemtypes: String
+            let collapseboxsetitems: String
         }
 
         let pages: [Page]

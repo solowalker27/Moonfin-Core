@@ -263,6 +263,39 @@ struct JellyfinFolderBrowse {
         case media(offset: Int)
     }
 
+    enum LibraryKind: Equatable {
+        case mixed
+        case homeVideos
+        case movies
+
+        init?(collectionType: String?) {
+            switch collectionType?.lowercased() ?? "" {
+            case "", "mixed": self = .mixed
+            case "homevideos": self = .homeVideos
+            case "movies": self = .movies
+            default: return nil
+            }
+        }
+    }
+
+    struct LibraryMode: Equatable {
+        let kind: LibraryKind
+        let folderView: Bool
+        let directoriesFirst: Bool
+
+        init(kind: LibraryKind, options: LibraryBrowsingPreferences.Options) {
+            self.kind = kind
+            folderView = options.folderView ?? (kind != .movies)
+            directoriesFirst = folderView && (options.folderOrder.map { $0 == .directoriesFirst } ?? (options.sort == .title))
+        }
+    }
+
+    struct LibraryRequest {
+        let mode: LibraryMode
+        let sort: LibrarySort
+        let filters: LibraryBrowseFilters
+    }
+
     struct Scope {
         let session: ServerSession
         let profileRevision: UUID
@@ -288,34 +321,54 @@ struct JellyfinFolderBrowse {
         }
     }
 
-    func request(folderID: String, group: Group) throws -> URLRequest {
+    func request(folderID: String, group: Group, library: LibraryRequest? = nil) throws -> URLRequest {
         guard server.session.kind == .jellyfin, !folderID.isEmpty else { throw MediaServerError.invalidURL }
         guard !server.session.userID.isEmpty, !server.session.token.isEmpty else { throw MediaServerError.http(401) }
         let directoryTypes = "Folder,CollectionFolder,UserView,PhotoAlbum"
+        let sort: LibrarySort = library.map { $0.mode.directoriesFirst ? .title : $0.sort } ?? .title
+        let sortKey = sort.mediaSortKey
+        let sortBy = sortKey.contains("SortName") ? sortKey : sortKey + ",SortName"
+        let cardFields = sort.browseCardFields
+        let fields = cardFields.contains("SortName") ? cardFields : cardFields + ",SortName"
         var parameters = [
-            ("ParentId", folderID), ("Recursive", "false"), ("SortBy", "SortName"), ("SortOrder", "Ascending"),
-            ("Fields", "Overview,Genres,SortName"),
+            ("ParentId", folderID), ("Recursive", library?.mode.folderView == false ? "true" : "false"),
+            ("SortBy", sortBy), ("SortOrder", sort.mediaSortOrder), ("Fields", fields),
         ]
+        if library != nil { parameters.append(("CollapseBoxSetItems", "false")) }
+        let filters: LibraryBrowseFilters?
         switch group {
         case .directories:
             parameters += [("IncludeItemTypes", directoryTypes), ("EnableTotalRecordCount", "false")]
+            filters = library.map {
+                LibraryBrowseFilters(playedStatus: $0.filters.playedStatus, favoritesOnly: $0.filters.favoritesOnly,
+                                     myRating: $0.filters.myRating)
+            }
         case .media(let offset):
-            parameters += [("ExcludeItemTypes", directoryTypes), ("EnableTotalRecordCount", "true"),
-                           ("StartIndex", String(offset)), ("Limit", String(MediaServer.pageSize))]
+            parameters += [("EnableTotalRecordCount", "true"), ("StartIndex", String(offset)),
+                           ("Limit", String(MediaServer.pageSize))]
+            if library?.mode.folderView == false, library?.mode.kind == .movies {
+                parameters += [("IncludeItemTypes", "Movie"), ("ExcludeItemTypes", "BoxSet")]
+            } else if library?.mode.folderView != true || library?.mode.directoriesFirst == true {
+                parameters.append(("ExcludeItemTypes", directoryTypes))
+            }
+            filters = library?.filters
         }
-        return try server.request(path: ["Users", server.session.userID, "Items"],
-                                  query: parameters.map { URLQueryItem(name: $0.0, value: $0.1) })
+        let query = parameters.map { URLQueryItem(name: $0.0, value: $0.1) }
+            + (filters?.requests(for: .jellyfin) ?? [])
+        return try server.request(path: ["Users", server.session.userID, "Items"], query: query)
     }
 
-    func page(folderID: String, offset: Int) async throws -> (directories: [MediaItem], media: MediaPage) {
-        if offset > 0 { return try await ([], fetch(folderID: folderID, group: .media(offset: offset))) }
-        async let directories = fetch(folderID: folderID, group: .directories)
-        async let media = fetch(folderID: folderID, group: .media(offset: 0))
+    func page(folderID: String, offset: Int, library: LibraryRequest? = nil) async throws -> (directories: [MediaItem], media: MediaPage) {
+        if offset > 0 || library?.mode.directoriesFirst == false {
+            return try await ([], fetch(folderID: folderID, group: .media(offset: offset), library: library))
+        }
+        async let directories = fetch(folderID: folderID, group: .directories, library: library)
+        async let media = fetch(folderID: folderID, group: .media(offset: 0), library: library)
         return try await (directories.items, media)
     }
 
-    private func fetch(folderID: String, group: Group) async throws -> MediaPage {
-        let data = try await server.send(request(folderID: folderID, group: group))
+    private func fetch(folderID: String, group: Group, library: LibraryRequest?) async throws -> MediaPage {
+        let data = try await server.send(request(folderID: folderID, group: group, library: library))
         return try JSONDecoder().decode(MediaPage.self, from: data)
     }
 }
@@ -475,6 +528,8 @@ struct LibraryItemsView: View {
         var genreScope: GenreScope?
         var studioName: String?
         var restricted = false
+        var folderMode: JellyfinFolderBrowse.LibraryMode?
+        var folderProfileRevision: UUID?
     }
 
     private struct ScrollTarget: Equatable {
@@ -491,6 +546,50 @@ struct LibraryItemsView: View {
     private var options: LibraryBrowsingPreferences.Options {
         LibraryBrowsingPreferences(data: browsingData).options(scope: preferenceScope, initialFilter: initialFilter)
     }
+
+    private var folderMode: JellyfinFolderBrowse.LibraryMode? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, let library, library.type == "CollectionFolder",
+              catalog.server?.session.kind == .jellyfin, genre == nil, studio == nil,
+              initialFilter == .all, !kidsModePolicy.enabled,
+              let kind = JellyfinFolderBrowse.LibraryKind(collectionType: library.collectionType) else { return nil }
+        return .init(kind: kind, options: options)
+        #else
+        return nil
+        #endif
+    }
+
+    private var folderProfileRevision: UUID? {
+        #if os(iOS)
+        guard folderMode != nil, let accounts, accounts.active == catalog.server?.session else { return nil }
+        return accounts.activeProfileRevision
+        #else
+        return nil
+        #endif
+    }
+
+    private var folderViewSelection: Binding<Bool> {
+        Binding(get: { folderMode?.folderView ?? false }, set: { enabled in
+            updateOptions { $0.folderView = enabled }
+        })
+    }
+
+    private var browseSortSelection: Binding<LibrarySort> {
+        Binding(get: { options.sort }, set: { selected in
+            updateOptions {
+                $0.sort = selected
+                if folderMode != nil { $0.folderOrder = .selectedSort }
+            }
+        })
+    }
+
+    private func selectDirectoriesFirst() {
+        updateOptions {
+            $0.sort = .title
+            $0.folderOrder = .directoriesFirst
+        }
+    }
+
     private var videoProviders: [ServerKind] {
         guard !kidsModePolicy.enabled, let kind = catalog.server?.session.kind,
               LibraryVideoQuality.supports(scope: genreScope, collectionType: library?.collectionType) else { return [] }
@@ -525,9 +624,12 @@ struct LibraryItemsView: View {
             .restrictingSeriesStatus(to: seriesStatusOptions)
             .restrictingMyRating(to: myRatingOptions)
         return Query(sort: effectiveSort, filters: filters, session: catalog.server?.session, libraryID: library?.id,
-                     genre: genre, genreScope: genreScope, studioName: studio?.name, restricted: kidsModePolicy.enabled)
+                     genre: genre, genreScope: genreScope, studioName: studio?.name, restricted: kidsModePolicy.enabled,
+                     folderMode: folderMode, folderProfileRevision: folderProfileRevision)
     }
-    private var alphabetApplies: Bool { LibraryAlphabet.applies(sort: effectiveSort, genreScope: genreScope) }
+    private var alphabetApplies: Bool {
+        folderMode?.directoriesFirst != true && LibraryAlphabet.applies(sort: effectiveSort, genreScope: genreScope)
+    }
     private var showsAlphabet: Bool { alphabetApplies && options.showsAlphabet && activeSearch == nil }
 
     private var searchScope: LibraryBrowseTextQuery.Scope? {
@@ -649,7 +751,12 @@ struct LibraryItemsView: View {
             Picker("View As", selection: option(\.layout)) {
                 ForEach(LibraryBrowsingPreferences.Layout.allCases) { Text($0.rawValue).tag($0) }
             }
-            LibrarySortMenu(selection: option(\.sort), supportsCriticRating: supportsCriticRating)
+            if folderProfileRevision != nil {
+                Toggle("Folder View", isOn: folderViewSelection)
+            }
+            LibrarySortMenu(selection: browseSortSelection, supportsCriticRating: supportsCriticRating,
+                            folderOrdering: folderMode?.folderView == true
+                              ? (folderMode?.directoriesFirst == true, selectDirectoriesFirst) : nil)
             if alphabetApplies { Toggle("Show Alphabet", isOn: option(\.showsAlphabet)) }
             LibraryPlayedFilterMenu(filters: option(\.filters), showsFavoriteToggle: initialFilter != .favorite)
             LibraryVideoFilterMenu(qualities: videoQualityOptions, features: videoFeatureOptions,
@@ -816,12 +923,16 @@ struct LibraryItemsView: View {
 
     private func option<Value>(_ keyPath: WritableKeyPath<LibraryBrowsingPreferences.Options, Value>) -> Binding<Value> {
         Binding(get: { options[keyPath: keyPath] }, set: { new in
-            var updated = options
-            updated[keyPath: keyPath] = new
-            var records = LibraryBrowsingPreferences(data: browsingData)
-            records.save(updated, scope: preferenceScope)
-            browsingData = records.data
+            updateOptions { $0[keyPath: keyPath] = new }
         })
+    }
+
+    private func updateOptions(_ change: (inout LibraryBrowsingPreferences.Options) -> Void) {
+        var updated = options
+        change(&updated)
+        var records = LibraryBrowsingPreferences(data: browsingData)
+        records.save(updated, scope: preferenceScope)
+        browsingData = records.data
     }
 
     private func cancelBrowseWork() {
@@ -893,14 +1004,23 @@ struct LibraryItemsView: View {
         error = nil
         defer { if !Task.isCancelled { loading = false } }
         do {
-            let result = try await catalog.browse(parent: library, offset: offset, sort: query.sort,
+            let directories: [MediaItem]
+            let result: MediaPage
+            if let mode = query.folderMode {
+                guard query.folderProfileRevision != nil, let server = catalog.server, let id = query.libraryID else { return false }
+                (directories, result) = try await JellyfinFolderBrowse(server: server).page(
+                    folderID: id, offset: offset, library: .init(mode: mode, sort: query.sort, filters: query.filters))
+            } else {
+                directories = []
+                result = try await catalog.browse(parent: library, offset: offset, sort: query.sort,
                                                   filter: .all, genre: query.genre, genreScope: query.genreScope,
                                                   browseFilters: query.filters, studioName: query.studioName)
+            }
             try Task.checkCancellation()
             guard query == self.query, search?.canApplyPage(to: activeSearch) ?? true else { return false }
             let existing = offset == 0 ? [] : items
             var seen = Set(existing.map(\.id))
-            items = existing + result.items.filter { seen.insert($0.id).inserted }
+            items = existing + (directories + result.items).filter { seen.insert($0.id).inserted }
             loadedQuery = query
             nextOffset = offset + result.items.count
             canLoadMore = !result.items.isEmpty && (result.total.map { nextOffset < $0 } ?? (result.items.count >= MediaServer.pageSize))
