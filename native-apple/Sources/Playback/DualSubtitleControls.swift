@@ -49,6 +49,7 @@ struct NativeAudioTrackMenu: View {
 
 struct NativeSubtitleMenu: View {
     let session: NativePlayerSession
+    let secondaryTracks: [PlaybackSubtitleTrack]
     var download: (() -> Void)? = nil
     var adjustPrimaryDelay: (() -> Void)? = nil
     var onInteraction: () -> Void = {}
@@ -57,9 +58,9 @@ struct NativeSubtitleMenu: View {
     var body: some View {
         Menu {
             primaryPicker.pickerStyle(.inline)
-            if !session.secondarySubtitleTracks.isEmpty {
+            if !secondaryTracks.isEmpty {
                 Menu("Secondary Subtitle", systemImage: "text.line.2.alt") {
-                    SecondarySubtitlePicker(session: session, onInteraction: onInteraction)
+                    SecondarySubtitlePicker(session: session, tracks: secondaryTracks, onInteraction: onInteraction)
                     Button("Secondary Subtitle Settings", systemImage: "slider.horizontal.3") {
                         onInteraction()
                         showsSecondarySettings = true
@@ -185,12 +186,13 @@ private struct SecondarySubtitlePicker: View {
     }
 
     let session: NativePlayerSession
+    let tracks: [PlaybackSubtitleTrack]
     var onInteraction: () -> Void = {}
 
     var body: some View {
         Picker("Secondary Subtitle", selection: Binding(get: { selected }, set: select)) {
             Text("Off").tag(Choice.off).accessibilityIdentifier("playback.captions.secondary.off")
-            ForEach(session.secondarySubtitleTracks) { track in
+            ForEach(tracks) { track in
                 Text(track.title).tag(Choice.track(track.id))
                     .accessibilityIdentifier("playback.captions.secondary.\(track.id)")
             }
@@ -211,19 +213,97 @@ private struct SecondarySubtitlePicker: View {
 }
 
 #if os(tvOS)
+struct TVSecondarySubtitlePreferences: DynamicProperty {
+    @AppStorage(SecondarySubtitleRules.enabledPreferenceKey) var isEnabled = false
+    @AppStorage(SecondarySubtitleLanguagePreferences.storageKey) private var stored = Data()
+
+    func language(for accountID: String?) -> String {
+        SecondarySubtitleLanguagePreferences(data: stored).language(for: accountID)
+    }
+
+    func setLanguage(_ language: String, for accountID: String) {
+        var preferences = SecondarySubtitleLanguagePreferences(data: stored)
+        preferences.setLanguage(language, for: accountID)
+        stored = preferences.data
+    }
+
+    @MainActor func tracks(for session: NativePlayerSession) -> [PlaybackSubtitleTrack] {
+        SecondarySubtitleRules.offeredTracks(session.externalSubtitleTracks, primary: session.selectedExternalSubtitle,
+                                              secondary: session.selectedSecondaryExternalSubtitle, enabled: isEnabled,
+                                              preferredLanguage: language(for: session.request.accountID))
+    }
+}
+
+struct TVSecondarySubtitleSettings: View {
+    let accountID: String
+    let canEdit: () -> Bool
+    @Environment(\.locale) private var locale
+    private var preferences = TVSecondarySubtitlePreferences()
+
+    var body: some View {
+        Form {
+            Toggle("Secondary Subtitles", isOn: preferences.$isEnabled)
+                .accessibilityIdentifier("settings.playback.secondarySubtitles.enabled")
+            if preferences.isEnabled {
+                NavigationLink {
+                    List {
+                        languageButton("", title: String(localized: "None"))
+                        ForEach(SecondarySubtitleRules.languageOptions(in: locale), id: \.self) { code in
+                            languageButton(code, title: languageName(code))
+                        }
+                    }
+                    .navigationTitle("Preferred Language")
+                } label: {
+                    let language = preferences.language(for: accountID)
+                    LabeledContent {
+                        Text(language.isEmpty ? String(localized: "None") : languageName(language))
+                    } label: {
+                        Text("Preferred Secondary Subtitle Language")
+                    }
+                }
+                .accessibilityIdentifier("settings.playback.secondarySubtitles.language")
+            }
+        }
+        .disabled(!canEdit())
+        .navigationTitle("Secondary Subtitles")
+    }
+
+    private func languageButton(_ code: String, title: String) -> some View {
+        let selected = preferences.language(for: accountID) == code
+        return Button {
+            guard canEdit() else { return }
+            preferences.setLanguage(code, for: accountID)
+        } label: {
+            HStack {
+                Text(title)
+                Spacer()
+                if selected { Image(systemName: "checkmark") }
+            }
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("settings.playback.secondarySubtitles.language.\(code.isEmpty ? "none" : code)")
+    }
+
+    private func languageName(_ code: String) -> String {
+        locale.localizedString(forLanguageCode: code) ?? code
+    }
+}
+
 struct TVExternalSubtitleControls: View {
     let session: NativePlayerSession
     @Environment(\.dismiss) private var dismiss
+    private var preferences = TVSecondarySubtitlePreferences()
 
     var body: some View {
+        let secondaryTracks = preferences.tracks(for: session)
         NavigationStack {
             Form {
                 PrimarySubtitlePicker(title: "Primary Subtitle", session: session)
                     .pickerStyle(.navigationLink)
-                if !session.secondarySubtitleTracks.isEmpty {
+                if !secondaryTracks.isEmpty {
                     NavigationLink {
                         List {
-                            SecondarySubtitlePicker(session: session).pickerStyle(.inline)
+                            SecondarySubtitlePicker(session: session, tracks: secondaryTracks).pickerStyle(.inline)
                         }
                         .navigationTitle("Secondary Subtitle")
                     } label: {
@@ -231,7 +311,7 @@ struct TVExternalSubtitleControls: View {
                     }
                     .accessibilityIdentifier("playback.captions.secondary")
                     NavigationLink {
-                        SecondarySubtitleSettingsView(session: session)
+                        SecondarySubtitleSettingsView(session: session, showsEnableSwitch: true)
                     } label: {
                         Label("Secondary Subtitle Settings", systemImage: "slider.horizontal.3")
                     }
@@ -310,10 +390,20 @@ private struct SecondarySubtitleSettingsPresentation: View {
 
 private struct SecondarySubtitleSettingsView: View {
     let session: NativePlayerSession
+    var showsEnableSwitch = false
     @AppStorage(SecondarySubtitleAppearance.storageKey) private var stored = Data()
+    #if os(tvOS)
+    @AppStorage(SecondarySubtitleRules.enabledPreferenceKey) private var isEnabled = false
+    #endif
 
     var body: some View {
         Form {
+            #if os(tvOS)
+            if showsEnableSwitch {
+                Toggle("Secondary Subtitles", isOn: $isEnabled)
+                    .accessibilityIdentifier("playback.captions.secondary.enabled")
+            }
+            #endif
             Section("Timing") {
                 #if os(tvOS)
                 Button("Show Earlier", systemImage: "minus") { adjustDelay(by: -100) }

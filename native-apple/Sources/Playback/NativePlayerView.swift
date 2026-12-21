@@ -42,6 +42,7 @@ struct NativePlayerView: View {
     @State private var castingSelection: GoogleCastCoordinator.Selection?
     #elseif os(tvOS)
     @State private var showsTVExternalSubtitles = false
+    private var tvSecondarySubtitlePreferences = TVSecondarySubtitlePreferences()
     #endif
     @State private var cinemaSkipHidden = false
     @State private var cinemaSkipReveal = UUID()
@@ -71,6 +72,12 @@ struct NativePlayerView: View {
     private var canDownloadSubtitles: Bool {
         guard let subtitleSource else { return false }
         return approvedSubtitleSource == subtitleSource
+    }
+    private var offeredSecondarySubtitles: [PlaybackSubtitleTrack] {
+        #if os(tvOS)
+        if isStandaloneJellyfinVideo { return tvSecondarySubtitlePreferences.tracks(for: session) }
+        #endif
+        return session.secondarySubtitleTracks
     }
     private var hasCompatibilityPlayback: Bool {
         #if MOONFIN_AETHER_COMPATIBILITY
@@ -346,7 +353,8 @@ struct NativePlayerView: View {
                    canDownloadSubtitles || !session.externalSubtitleTracks.isEmpty || !session.embeddedSubtitleTracks.isEmpty
                     || !session.burnedSubtitleTracks.isEmpty {
                     NativeSubtitleMenu(
-                        session: session, download: canDownloadSubtitles ? { subtitleDownload = subtitleSource } : nil,
+                        session: session, secondaryTracks: offeredSecondarySubtitles,
+                        download: canDownloadSubtitles ? { subtitleDownload = subtitleSource } : nil,
                         adjustPrimaryDelay: { showsPrimarySubtitleDelay = true }, onInteraction: revealPlayerActions
                     )
                 }

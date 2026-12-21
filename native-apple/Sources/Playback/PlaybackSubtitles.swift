@@ -27,6 +27,7 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
     var plexSource: PlexSubtitleSource? = nil
     var serverPath: String? = nil
     var episodeIdentity: PlaybackEpisodeTrackIdentity? = nil
+    var sourceLanguage: String? = nil
 
     func matchesSourceMetadata(of other: PlaybackSubtitleTrack) -> Bool {
         if let plexSource, let otherSource = other.plexSource { return plexSource == otherSource }
@@ -89,7 +90,8 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
             track = PlaybackSubtitleTrack(id: index, title: displayTitle ?? title ?? languageName ?? "Subtitle \(index)",
                                           supportsSecondary: codec.map(Self.secondaryCodecs.contains) == true,
                                           serverPath: text(.path), episodeIdentity:
-                                            PlaybackEpisodeTrackIdentity(language: language, title: title ?? displayTitle, isForced: isForced))
+                                            PlaybackEpisodeTrackIdentity(language: language, title: title ?? displayTitle, isForced: isForced),
+                                          sourceLanguage: language)
         }
     }
 }

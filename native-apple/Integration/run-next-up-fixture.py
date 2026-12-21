@@ -30,6 +30,12 @@ CAPTION_STREAMS = [
      "DisplayTitle": "Japanese Styling"},
 ]
 CAPTIONS = {23: "Source clock English", 71: "Source clock French"}
+PREFERRED_CAPTION_STREAMS = [
+    {"Index": 104, "Type": "Subtitle", "IsExternal": True, "Codec": "srt", "Language": "ja-JP",
+     "DisplayTitle": "Japanese Regional"},
+    {"Index": 79, "Type": "Subtitle", "IsExternal": True, "Codec": "srt", "Language": "jpn",
+     "DisplayTitle": "Japanese Dialogue"},
+]
 ROWS = {
     FIRST: SHARED["episode"](FIRST, "The First Light", 1, 1, 1_150_000_000),
     SECOND: SHARED["episode"](SECOND, "A Later Tide", 1, 2),
@@ -50,7 +56,7 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
             if not self.authorized("scope"):
                 return
             item, source, index = subtitle.groups()
-            cue = CAPTIONS.get(int(index))
+            cue = self.server.caption_cues.get(int(index))
             if item != FIRST or source != SOURCES[FIRST] or cue is None:
                 return self.send_error(404)
             self.record("subtitle", item, source=source, subtitle=int(index))
@@ -122,7 +128,7 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
             self.record("negotiate", item)
             source = {"Id": SOURCES[item], "Container": "mp4", "SupportsDirectPlay": True, "RunTimeTicks": self.server.runtime}
             if self.server.tv_secondary_captions and item == FIRST:
-                source["MediaStreams"] = CAPTION_STREAMS
+                source["MediaStreams"] = self.server.caption_streams
             return self.reply({"PlaySessionId": "session-" + item, "MediaSources": [source]})
         item = body.get("ItemId")
         if item not in SOURCES or body.get("PlaySessionId") != "session-" + item or body.get("MediaSourceId") != SOURCES[item]:
@@ -172,7 +178,10 @@ def main():
                         help="Start a Jellyfin episode early with known source-time chapters for Apple TV navigation.")
     parser.add_argument("--tv-secondary-captions", action="store_true",
                         help="Serve source-timed subtitles after an earlier cut, followed by an episode without captions.")
+    parser.add_argument("--tv-secondary-preferences", action="store_true",
+                        help="Serve secondary subtitles in source order with mixed Japanese language tags.")
     args = parser.parse_args()
+    args.tv_secondary_captions |= args.tv_secondary_preferences
     if args.tv_secondary_captions and (args.tv_timeline or args.preview_windows or args.still_watching):
         parser.error("--tv-secondary-captions uses its own playback and subtitle metadata")
     if args.tv_timeline and (args.preview_windows or args.still_watching):
@@ -195,6 +204,9 @@ def main():
             server.preview_windows = args.preview_windows
             server.records_progress = args.preview_windows or args.still_watching or args.tv_timeline or args.tv_secondary_captions
             server.tv_secondary_captions = args.tv_secondary_captions
+            server.caption_streams = CAPTION_STREAMS + (PREFERRED_CAPTION_STREAMS if args.tv_secondary_preferences else [])
+            server.caption_cues = {**CAPTIONS, **({104: "Source clock Japanese regional", 79: "Source clock Japanese"}
+                                                if args.tv_secondary_preferences else {})}
             server.reject_stop = args.reject_stop
             server.rows = dict(ROWS)
             if args.still_watching:

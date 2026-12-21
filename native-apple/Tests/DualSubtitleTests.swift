@@ -3,6 +3,48 @@ import XCTest
 @testable import MoonfinNative
 
 final class DualSubtitleTests: XCTestCase {
+    // test/playback/appletv_secondary_subtitle_controls_test.dart
+    func testSecondaryAvailabilityAndLanguageRankingKeepExactSourceIndices() throws {
+        let streams = try JSONDecoder().decode(PlaybackSubtitleTrack.MediaStreams.self, from: Data("""
+        [
+          {"Type":"Subtitle","Index":3,"Codec":"srt","IsExternal":true,"Language":"eng"},
+          {"Type":"Subtitle","Index":5,"Codec":"srt","IsExternal":true,"Language":"fre"},
+          {"Type":"Subtitle","Index":6,"Codec":"srt","IsExternal":true,"Language":"ja_JP"},
+          {"Type":"Subtitle","Index":7,"Codec":"vtt","IsExternal":true,"Language":"jpn"},
+          {"Type":"Subtitle","Index":2,"Codec":"srt","IsExternal":true,"Language":"eng"},
+          {"Type":"Subtitle","Index":4,"Codec":"ass","IsExternal":true,"Language":"ja"},
+          {"Type":"Subtitle","Index":10,"Codec":"srt","IsExternal":true,"Language":"cmn"},
+          {"Type":"Subtitle","Index":11,"Codec":"srt","IsExternal":true,"Language":"zh"}
+        ]
+        """.utf8))
+        func offered(enabled: Bool, active: Int? = nil, language: String = "") -> [Int] {
+            SecondarySubtitleRules.offeredTracks(streams.tracks, primary: 2, secondary: active,
+                                                  enabled: enabled, preferredLanguage: language).map(\.id)
+        }
+        XCTAssertEqual(offered(enabled: false), [])
+        XCTAssertEqual(offered(enabled: false, active: 5), [3, 5, 6, 7, 10, 11])
+        XCTAssertEqual(offered(enabled: true), [3, 5, 6, 7, 10, 11])
+        XCTAssertEqual(offered(enabled: true, language: " JPN "), [6, 7, 3, 5, 10, 11])
+        XCTAssertEqual(offered(enabled: true, language: "fra"), [5, 3, 6, 7, 10, 11])
+        XCTAssertEqual(offered(enabled: true, language: "zho"), [11, 3, 5, 6, 7, 10])
+        XCTAssertEqual(streams.tracks.map(\.id), [3, 5, 6, 7, 2, 4, 10, 11])
+    }
+
+    func testPreferredSecondaryLanguagePersistsOnlyForItsOwnProfile() {
+        var configured = SecondarySubtitleLanguagePreferences(data: Data())
+        XCTAssertEqual(configured.language(for: nil), "")
+        XCTAssertEqual(configured.language(for: "jellyfin-a"), "")
+        configured.setLanguage("jpn", for: "jellyfin-a")
+        configured.setLanguage("fra", for: "jellyfin-b")
+        var reopened = SecondarySubtitleLanguagePreferences(data: configured.data)
+        XCTAssertEqual(reopened.language(for: "jellyfin-a"), "jpn")
+        XCTAssertEqual(reopened.language(for: "jellyfin-b"), "fra")
+        XCTAssertEqual(reopened.language(for: "other-viewer"), "")
+        reopened.setLanguage("", for: "jellyfin-a")
+        XCTAssertEqual(reopened.language(for: "jellyfin-a"), "")
+        XCTAssertEqual(reopened.language(for: "jellyfin-b"), "fra")
+    }
+
     // Translates Flutter track_picker eligibility and PlaybackManager's same-track rule.
     func testSecondaryPickerOffersOnlyDistinctSupportedTextSidecars() throws {
         let streams = try JSONDecoder().decode(PlaybackSubtitleTrack.MediaStreams.self, from: Data("""

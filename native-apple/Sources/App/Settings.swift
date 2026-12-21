@@ -418,6 +418,13 @@ struct MoonfinSettingsView: View {
         case .downloads: return AnyView(downloadPreferences)
         case .skipSegments: return AnyView(skipSegmentSettings)
         case .subtitles: return AnyView(CaptionSettingsView())
+        case .secondarySubtitles:
+            #if os(tvOS)
+            if let account = accounts.active, account.kind == .jellyfin {
+                return AnyView(tvSecondarySubtitleSettings(for: account))
+            }
+            #endif
+            return AnyView(ContentUnavailableView("Setting Unavailable", systemImage: "lock"))
         case .watchParties: return AnyView(watchPartiesSettings)
         case .syncPlay: return AnyView(syncPlaySettings)
         case .quickConnect: return AnyView(EmptyView())
@@ -722,6 +729,15 @@ struct MoonfinSettingsView: View {
     }
     #endif
 
+    #if os(tvOS)
+    private func tvSecondarySubtitleSettings(for account: ServerSession) -> TVSecondarySubtitleSettings {
+        let revision = accounts.activeProfileRevision
+        return TVSecondarySubtitleSettings(accountID: account.accountID) {
+            accounts.activeProfileRevision == revision && accounts.active?.accountID == account.accountID
+        }
+    }
+    #endif
+
     @ViewBuilder private var playbackSettings: some View {
         Section("Playback") {
             if let watchParties, watchParties.available {
@@ -852,6 +868,16 @@ struct MoonfinSettingsView: View {
             } label: {
                 Label("Subtitle Appearance", systemImage: "captions.bubble")
             }
+            #if os(tvOS)
+            if let account = accounts.active, account.kind == .jellyfin {
+                NavigationLink {
+                    tvSecondarySubtitleSettings(for: account)
+                } label: {
+                    Label("Secondary Subtitles", systemImage: "text.line.2.alt")
+                }
+                .accessibilityIdentifier("settings.playback.secondarySubtitles")
+            }
+            #endif
             let stillWatching = automationPreference(\.stillWatching, edit: PlaybackAutomationEdit.stillWatching)
             Picker("Still Watching Prompt", selection: stillWatching) {
                 ForEach(StillWatchingBehavior.allCases) { behavior in

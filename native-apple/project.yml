@@ -169,6 +169,7 @@ targets:
     type: bundle.unit-test
     platform: tvOS
     sources:
+      - Tests/DualSubtitleTests.swift
       - Tests/LiveTVChannelPickerTests.swift
       - Tests/LiveTVPlayerGuideTests.swift
       - Tests/JellyfinTVNextUpFixtureTests.swift

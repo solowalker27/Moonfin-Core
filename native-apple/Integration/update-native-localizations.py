@@ -18,6 +18,8 @@ TRANSLATION_KEYS = {
     "App Banner": "topShelfAppBanner",
     "Apple TV Home Screen": "appleTvHomeScreen",
     "Latest Media": "topShelfLatestMedia",
+    "Secondary Subtitles": "secondarySubtitleTrack",
+    "Preferred Secondary Subtitle Language": "preferredSecondarySubtitleLanguage",
     "Add Server Folder": "adminAddPath",
     "Add Folder": "add",
     "Refresh Folders": "refresh",

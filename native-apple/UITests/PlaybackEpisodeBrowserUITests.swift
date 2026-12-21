@@ -4307,7 +4307,8 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
     // primary exclusion, turning the secondary track off, and the spacing limits.
     func testJellyfinSiriRemoteSelectsSecondarySubtitleWithoutChangingPrimaryOrSourceTime() async throws {
         let address = try fixture("MOONFIN_JELLYFIN_TV_CAPTIONS_URL")
-        let app = launchEpisode(at: address, fixtureName: "Jellyfin Captions Fixture")
+        let app = launchEpisode(at: address, fixtureName: "Jellyfin Captions Fixture",
+                                preferences: ["-tvJellyfinSecondarySubtitlesEnabled", "YES"])
         defer { app.terminate() }
         let expectedTransport = ["negotiate/\(firstID)", "start/\(firstID)"]
         let started = try await receipt(at: address) { $0.transport == expectedTransport }
@@ -4390,6 +4391,105 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(after.events.last(where: { $0.event == "progress" })?.paused, true)
     }
 
+    // The pinned Flutter TV Subtitle Stream settings gate the secondary menu
+    // and prefer matching source language codes without changing their indexes.
+    func testJellyfinSiriRemoteUsesCaptionPreferencesWithoutChangingPrimaryOrPlayback() async throws {
+        let address = try fixture("MOONFIN_JELLYFIN_TV_CAPTION_PREFERENCES_URL")
+        let app = launchPlaybackAccount(at: address, fixtureName: "Jellyfin Caption Preferences Fixture")
+        defer { app.terminate() }
+        let home = element("Home", in: app)
+        let settings = element("Settings", in: app)
+        for _ in 0..<5 where !home.hasFocus { remote.press(.up) }
+        XCTAssertTrue(home.hasFocus, app.debugDescription)
+        focus(settings, in: app, direction: .right)
+        if !app.navigationBars["Settings"].exists { remote.press(.select) }
+
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
+        remote.press(.down)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        search.typeText("Secondary Subtitles")
+        let result = element("settings.search.result.secondary-subtitles", in: app)
+        selectCaptionControl(result, in: app)
+        let toggle = element("settings.playback.secondarySubtitles.enabled", in: app)
+        let preferredLanguage = element("settings.playback.secondarySubtitles.language", in: app)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(toggle.value as? String, "0")
+        XCTAssertFalse(preferredLanguage.exists)
+        selectCaptionControl(toggle, in: app)
+        XCTAssertEqual(toggle.value as? String, "1")
+        selectCaptionControl(preferredLanguage, in: app)
+        let japanese = element("settings.playback.secondarySubtitles.language.jpn", in: app)
+        selectCaptionControl(japanese, in: app)
+        leaveCaptionPicker(returningTo: preferredLanguage, in: app)
+        XCTAssertTrue(preferredLanguage.label.contains("Japanese") || (preferredLanguage.value as? String) == "Japanese",
+                      preferredLanguage.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(search.waitForExistence(timeout: 8), app.debugDescription)
+        app.terminate()
+        app.launch()
+        openFeaturedEpisode(in: app)
+
+        let expectedTransport = ["negotiate/\(firstID)", "start/\(firstID)"]
+        _ = try await receipt(at: address) { $0.transport == expectedTransport }
+        remote.press(.playPause)
+        let parked = try await receipt(at: address) {
+            $0.events.last(where: { $0.event == "progress" })?.paused == true
+        }
+        let mediaTime = try XCTUnwrap(parked.events.last(where: { $0.event == "progress" })?.ticks)
+        let primary = element("playback.captions.primary", in: app)
+        let secondary = element("playback.captions.secondary", in: app)
+        let secondarySettings = element("playback.captions.secondary.settings", in: app)
+        let primaryCue = app.staticTexts["playback.subtitleText"]
+        let secondaryCue = app.staticTexts["playback.secondarySubtitleText"]
+        openExternalSubtitles(in: app)
+        selectCaptionControl(primary, in: app)
+        selectCaptionControl(element("playback.captions.primary.external.23", in: app), in: app)
+        leaveCaptionPicker(returningTo: secondary, in: app)
+        selectCaptionControl(secondary, in: app)
+        let regional = element("playback.captions.secondary.104", in: app)
+        let dialogue = element("playback.captions.secondary.79", in: app)
+        let french = element("playback.captions.secondary.71", in: app)
+        XCTAssertTrue(regional.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertLessThan(regional.frame.minY, dialogue.frame.minY)
+        XCTAssertLessThan(dialogue.frame.minY, french.frame.minY)
+        XCTAssertFalse(element("playback.captions.secondary.23", in: app).exists)
+        XCTAssertFalse(element("playback.captions.secondary.93", in: app).exists)
+        selectCaptionControl(dialogue, in: app)
+        leaveCaptionPicker(returningTo: secondarySettings, in: app)
+        XCTAssertTrue(primaryCue.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(secondaryCue.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(primaryCue.label, "Source clock English")
+        XCTAssertEqual(secondaryCue.label, "Source clock Japanese")
+
+        selectCaptionControl(secondarySettings, in: app)
+        let playerToggle = element("playback.captions.secondary.enabled", in: app)
+        XCTAssertTrue(playerToggle.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(playerToggle.value as? String, "1")
+        selectCaptionControl(playerToggle, in: app)
+        XCTAssertEqual(playerToggle.value as? String, "0")
+        XCTAssertTrue(secondaryCue.exists, app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(secondary.waitForExistence(timeout: 8), app.debugDescription)
+        selectCaptionControl(secondary, in: app, direction: .up)
+        selectCaptionControl(element("playback.captions.secondary.off", in: app), in: app, direction: .up)
+        let inactive = try await receipt(at: address)
+        XCTAssertTrue(secondaryCue.waitForNonExistence(timeout: 8), app.debugDescription)
+        if !primary.exists { remote.press(.menu) }
+        XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(secondary.exists, app.debugDescription)
+        XCTAssertFalse(secondarySettings.exists, app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(primary.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(primaryCue.exists, app.debugDescription)
+        XCTAssertEqual(primaryCue.label, "Source clock English")
+        XCTAssertEqual(inactive.transport, expectedTransport)
+        XCTAssertFalse(inactive.events.contains { $0.event == "stopping" })
+        XCTAssertEqual(inactive.events.filter { $0.event == "subtitle" }.map(\.subtitle), [23, 79])
+        XCTAssertEqual(inactive.events.last(where: { $0.event == "progress" })?.ticks, mediaTime)
+        XCTAssertEqual(inactive.events.last(where: { $0.event == "progress" })?.paused, true)
+    }
+
     private func openExternalSubtitles(in app: XCUIApplication) {
         focusCaptionTransportEpisodes(in: app)
         let options = app.cells["Playback Options"].firstMatch
@@ -4414,9 +4514,10 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         focus(episodes, in: app, direction: .left)
     }
 
-    private func selectCaptionControl(_ target: XCUIElement, in app: XCUIApplication, direction: XCUIRemote.Button = .down) {
+    private func selectCaptionControl(_ target: XCUIElement, in app: XCUIApplication, direction: XCUIRemote.Button = .down,
+                                      attempts: Int = 12) {
         XCTAssertTrue(target.waitForExistence(timeout: 8), app.debugDescription)
-        for _ in 0..<12 {
+        for _ in 0..<attempts {
             if hasRemoteFocus(target, in: app) { break }
             remote.press(direction)
         }
@@ -4438,7 +4539,9 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
     }
 
     private func hasRemoteFocus(_ target: XCUIElement, in app: XCUIApplication) -> Bool {
-        target.hasFocus || app.cells.containing(.button, identifier: target.identifier)
+        if target.hasFocus { return true }
+        let identifier = target.identifier
+        return !identifier.isEmpty && app.cells.containing(target.elementType, identifier: identifier)
             .allElementsBoundByIndex.contains(where: \.hasFocus)
     }
 
@@ -4468,14 +4571,20 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         return address
     }
 
-    private func launchEpisode(at address: URL, fixtureName: String) -> XCUIApplication {
+    private func launchEpisode(at address: URL, fixtureName: String, preferences: [String] = []) -> XCUIApplication {
+        let app = launchPlaybackAccount(at: address, fixtureName: fixtureName, preferences: preferences)
+        openFeaturedEpisode(in: app)
+        return app
+    }
+
+    private func launchPlaybackAccount(at address: URL, fixtureName: String, preferences: [String] = []) -> XCUIApplication {
         let port = address.port ?? 0
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
                                "-preferredStartupAccount", "jellyfin|\(address.appending(path: "scope").absoluteString)|fixture",
                                "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "YES", "-autoplayNextEpisode", "NO",
-                               "-playback.nextUpTimeout", "0", "-playback.nextUpDisplay", "extended", "-applyEDL", "YES"]
+                               "-playback.nextUpTimeout", "0", "-playback.nextUpDisplay", "extended", "-applyEDL", "YES"] + preferences
         app.launch()
         let featured = element("catalog.featured", in: app)
         if !featured.waitForExistence(timeout: 4) {
@@ -4485,6 +4594,12 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             remote.press(.select)
         }
         XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
+        return app
+    }
+
+    private func openFeaturedEpisode(in app: XCUIApplication) {
+        let featured = element("catalog.featured", in: app)
+        XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
         focus(featured, in: app, direction: .down)
         remote.press(.select)
         let detailPlay = element("detail.play-container", in: app)
@@ -4492,7 +4607,6 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         if !detailPlay.hasFocus { remote.press(.down) }
         focus(detailPlay, in: app, direction: .left)
         remote.press(.select)
-        return app
     }
 
     private func setSlowPlaybackSpeed(in app: XCUIApplication) {

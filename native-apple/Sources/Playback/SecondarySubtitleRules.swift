@@ -1,9 +1,81 @@
 import Foundation
 
 enum SecondarySubtitleRules {
+    static let enabledPreferenceKey = "tvJellyfinSecondarySubtitlesEnabled"
+
     static func availableTracks(_ tracks: [PlaybackSubtitleTrack], primary: Int?) -> [PlaybackSubtitleTrack] {
         tracks.filter { $0.supportsSecondary && $0.id != primary }
     }
+
+    static func offeredTracks(_ tracks: [PlaybackSubtitleTrack], primary: Int?, secondary: Int?,
+                              enabled: Bool, preferredLanguage: String) -> [PlaybackSubtitleTrack] {
+        guard enabled || secondary != nil else { return [] }
+        let available = availableTracks(tracks, primary: primary)
+        let preferred = canonicalLanguage(preferredLanguage)
+        guard !preferred.isEmpty else { return available }
+        var matching: [PlaybackSubtitleTrack] = []
+        var other: [PlaybackSubtitleTrack] = []
+        for track in available {
+            if canonicalLanguage(track.sourceLanguage ?? "") == preferred {
+                matching.append(track)
+            } else {
+                other.append(track)
+            }
+        }
+        return matching + other
+    }
+
+    private static func canonicalLanguage(_ code: String) -> String {
+        let normalized = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let base = String(normalized.prefix { $0 != "-" && $0 != "_" })
+        return isoCodes[base] ?? base
+    }
+
+    static func languageOptions(in locale: Locale) -> [String] {
+        let common = ["ara", "dan", "deu", "eng", "fin", "fra", "hin", "ita", "jpn", "kor", "nld", "nor",
+                      "pol", "por", "rus", "spa", "swe", "tur", "ukr", "zho"]
+        let additional = Set(isoCodes.values).subtracting(common)
+        return common + additional.sorted {
+            let first = locale.localizedString(forLanguageCode: $0) ?? $0
+            let second = locale.localizedString(forLanguageCode: $1) ?? $1
+            let order = first.compare(second, locale: locale)
+            return order == .orderedSame ? $0 < $1 : order == .orderedAscending
+        }
+    }
+
+    // ISO 639-1 and bibliographic aliases from the shared Moonfin matcher.
+    private static let isoCodes = [
+        "aa": "aar", "ab": "abk", "af": "afr", "ak": "aka", "am": "amh", "an": "arg", "ar": "ara",
+        "as": "asm", "av": "ava", "ae": "ave", "ay": "aym", "az": "aze", "ba": "bak", "bm": "bam",
+        "be": "bel", "bn": "ben", "bh": "bih", "bi": "bis", "bo": "bod", "bs": "bos", "br": "bre",
+        "bg": "bul", "ca": "cat", "cs": "ces", "ch": "cha", "ce": "che", "cu": "chu", "cv": "chv",
+        "kw": "cor", "co": "cos", "cr": "cre", "cy": "cym", "da": "dan", "de": "deu", "dv": "div",
+        "dz": "dzo", "el": "ell", "en": "eng", "eo": "epo", "et": "est", "eu": "eus", "ee": "ewe",
+        "fo": "fao", "fa": "fas", "fj": "fij", "fi": "fin", "fr": "fra", "fy": "fry", "ff": "ful",
+        "gd": "gla", "ga": "gle", "gl": "glg", "gv": "glv", "gn": "grn", "gu": "guj", "ht": "hat",
+        "ha": "hau", "he": "heb", "hz": "her", "hi": "hin", "ho": "hmo", "hr": "hrv", "hu": "hun",
+        "hy": "hye", "ig": "ibo", "is": "isl", "io": "ido", "ii": "iii", "iu": "iku", "ie": "ile",
+        "ia": "ina", "id": "ind", "ik": "ipk", "it": "ita", "jv": "jav", "ja": "jpn", "kl": "kal",
+        "kn": "kan", "ks": "kas", "ka": "kat", "kr": "kau", "kk": "kaz", "km": "khm", "ki": "kik",
+        "rw": "kin", "ky": "kir", "kv": "kom", "kg": "kon", "ko": "kor", "kj": "kua", "ku": "kur",
+        "lo": "lao", "la": "lat", "lv": "lav", "li": "lim", "ln": "lin", "lt": "lit", "lb": "ltz",
+        "lu": "lub", "lg": "lug", "mh": "mah", "ml": "mal", "mr": "mar", "mk": "mkd", "mg": "mlg",
+        "mt": "mlt", "mn": "mon", "mi": "mri", "ms": "msa", "my": "mya", "na": "nau", "nv": "nav",
+        "nr": "nbl", "nd": "nde", "ng": "ndo", "ne": "nep", "nl": "nld", "nn": "nno", "nb": "nob",
+        "no": "nor", "ny": "nya", "oc": "oci", "oj": "oji", "or": "ori", "om": "orm", "os": "oss",
+        "pa": "pan", "pi": "pli", "pl": "pol", "pt": "por", "ps": "pus", "qu": "que", "rm": "roh",
+        "ro": "ron", "rn": "run", "ru": "rus", "sg": "sag", "sa": "san", "sr": "srp", "si": "sin",
+        "sk": "slk", "sl": "slv", "se": "sme", "sm": "smo", "sn": "sna", "sd": "snd", "so": "som",
+        "st": "sot", "es": "spa", "sq": "sqi", "sc": "srd", "ss": "ssw", "su": "sun", "sw": "swa",
+        "sv": "swe", "ty": "tah", "ta": "tam", "tt": "tat", "te": "tel", "tg": "tgk", "tl": "tgl",
+        "th": "tha", "ti": "tir", "to": "ton", "tn": "tsn", "ts": "tso", "tk": "tuk", "tr": "tur",
+        "tw": "twi", "ug": "uig", "uk": "ukr", "ur": "urd", "uz": "uzb", "ve": "ven", "vi": "vie",
+        "vo": "vol", "wa": "wln", "wo": "wol", "xh": "xho", "yi": "yid", "yo": "yor", "za": "zha",
+        "zh": "zho", "zu": "zul", "alb": "sqi", "arm": "hye", "baq": "eus", "bur": "mya", "chi": "zho",
+        "cze": "ces", "dut": "nld", "fre": "fra", "geo": "kat", "ger": "deu", "gre": "ell", "ice": "isl",
+        "mac": "mkd", "mao": "mri", "may": "msa", "per": "fas", "rum": "ron", "slo": "slk", "tib": "bod",
+        "wel": "cym"
+    ]
 
     static func delay(_ value: Double) -> Double {
         value.isFinite ? min(5, max(-5, value)) : 0
@@ -12,6 +84,25 @@ enum SecondarySubtitleRules {
     static func cueTime(mediaTime: Double, delay: Double) -> Double {
         mediaTime - Self.delay(delay)
     }
+}
+
+struct SecondarySubtitleLanguagePreferences {
+    static let storageKey = "tvJellyfinSecondarySubtitleLanguageByProfile"
+    private var languages: [String: String]
+
+    init(data: Data) {
+        languages = (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }
+
+    func language(for accountID: String?) -> String {
+        accountID.flatMap { languages[$0] } ?? ""
+    }
+
+    mutating func setLanguage(_ language: String, for accountID: String) {
+        languages[accountID] = language.isEmpty ? nil : language
+    }
+
+    var data: Data { (try? JSONEncoder().encode(languages)) ?? Data() }
 }
 
 struct SecondarySubtitleAppearance: Codable, Equatable {

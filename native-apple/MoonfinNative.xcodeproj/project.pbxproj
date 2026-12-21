@@ -101,6 +101,7 @@
 		10C57494C56CA0556D9D47FA /* SeerrIssuesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABA711F0F6F949108DE3F331 /* SeerrIssuesView.swift */; };
 		110425874C7DFF228B132244 /* NativeGameContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 074CE64F94FDBB4A4CD5DFDE /* NativeGameContent.swift */; };
 		1107C1F976B3CE32DCB6E541 /* PlexStreamClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A7AD454D62AC38D21EA9F55 /* PlexStreamClient.swift */; };
+		11453D7B1C1C448508F32646 /* DualSubtitleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6567C092DED1B4691796C4E /* DualSubtitleTests.swift */; };
 		116CE1EF12B1DD85F4DE20FA /* HomeActivityGroupingSyncView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEBDF0D9829AFE74ACE8E7EC /* HomeActivityGroupingSyncView.swift */; };
 		12015AF050091259FBA3E67F /* ThemeStoreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 802CEEA86318E4CDE14EE5CA /* ThemeStoreView.swift */; };
 		12020366730DFB4F615F62DE /* StillWatchingPromptUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20FB2D23005BF15570F21343 /* StillWatchingPromptUITests.swift */; };
@@ -5501,6 +5502,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				11453D7B1C1C448508F32646 /* DualSubtitleTests.swift in Sources */,
 				E5795B914BD378B9293A992F /* LiveTVChannelPickerTests.swift in Sources */,
 				0EE7E5E7F9C03D12CDFD7757 /* LiveTVPlayerGuideTests.swift in Sources */,
 				1FF69838F80A4484DB15B9D1 /* NativeGameControllerPresetTests.swift in Sources */,
