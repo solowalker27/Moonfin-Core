@@ -72,7 +72,7 @@ class PlaylistFixture(NEXT_UP["NextUpFixture"]):
         route = urlsplit(self.path)
         path = route.path
         query = parse_qs(route.query)
-        if self.server.collection_playback == "mixed-queue" and path == f"/scope/Audio/{SECOND}/stream":
+        if self.server.mixed_queue and path == f"/scope/Audio/{SECOND}/stream":
             return self.stream(SECOND, query, headers_only=False)
         viewer_items = f"/scope/Users/{USER}/Items"
         if self.server.collection_playback:
@@ -159,7 +159,7 @@ class PlaylistFixture(NEXT_UP["NextUpFixture"]):
 
     def do_HEAD(self):
         route = urlsplit(self.path)
-        if self.server.collection_playback == "mixed-queue" and route.path == f"/scope/Audio/{SECOND}/stream":
+        if self.server.mixed_queue and route.path == f"/scope/Audio/{SECOND}/stream":
             return self.stream(SECOND, parse_qs(route.query), headers_only=True)
         return super().do_HEAD()
 
@@ -183,11 +183,13 @@ def main():
     parser.add_argument("--watched-prefix", action="store_true")
     parser.add_argument("--collection-details", action="store_true")
     parser.add_argument("--collection-chronology", action="store_true")
-    parser.add_argument("--collection-playback", choices=("fresh", "resume", "selected-member", "selected-member-movie", "mixed-queue"))
+    parser.add_argument("--collection-playback",
+                        choices=("fresh", "resume", "selected-member", "selected-member-movie", "mixed-queue", "mixed-queue-audio-first"))
     parser.add_argument("--collection-shuffle", choices=("top-level", "recursive-fallback"))
     parser.add_argument("--queue-stop", choices=("hold", "reject"))
     args = parser.parse_args()
-    mixed_queue = args.collection_playback == "mixed-queue"
+    audio_first = args.collection_playback == "mixed-queue-audio-first"
+    mixed_queue = args.collection_playback == "mixed-queue" or audio_first
     if mixed_queue and not args.queue_stop:
         parser.error("mixed-queue requires --queue-stop hold or reject")
     duration = 80 if mixed_queue else RUN_SECONDS
@@ -203,6 +205,7 @@ def main():
                 THIRD: film(THIRD, "Unrelated Film"),
             }
             server.collection_playback = args.collection_playback or args.collection_shuffle
+            server.mixed_queue = mixed_queue
             server.collection_details = args.collection_details or args.collection_chronology or server.collection_playback
             server.collection_chronology = args.collection_chronology
             server.collection_members = {"cinema-duology": (FIRST, SECOND), "archive-collection": (THIRD,)}
@@ -253,7 +256,7 @@ def main():
                 })
                 for item in (FIRST, SECOND, THIRD):
                     server.rows[item]["RunTimeTicks"] = server.runtime
-                server.collection_members["cinema-duology"] = (FIRST, SECOND, THIRD)
+                server.collection_members["cinema-duology"] = (SECOND, FIRST, THIRD) if audio_first else (FIRST, SECOND, THIRD)
                 server.collection_playable = (THIRD, FIRST, SECOND)
             if args.collection_shuffle == "top-level":
                 server.rows[FIRST]["UserData"] = {"Played": False, "PlaybackPositionTicks": 60_000_000}
@@ -274,7 +277,9 @@ def main():
             server.preview_windows = server.tv_secondary_captions = False
             server.track_carry = server.different_audio_default = False
             server.records_progress = True
-            server.held_stop_item = FIRST if args.queue_stop == "hold" else None
+            stop_item = SECOND if audio_first else FIRST
+            server.held_stop_item = stop_item if args.queue_stop == "hold" else None
+            server.rejected_stop_item = stop_item
             server.reject_stop = args.queue_stop == "reject"
             server.reject_stop_once = mixed_queue
             server.stop_release = Event()

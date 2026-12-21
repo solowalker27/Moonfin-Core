@@ -3484,22 +3484,7 @@ final class MoonfinUITests: XCTestCase {
             XCTAssertTrue(app.staticTexts["playback.music.artist"].firstMatch.wait(
                 for: \.label, toEqual: "Fixture Quartet", timeout: 8), app.debugDescription)
 
-            let queueButton = app.buttons["playback.queue"].firstMatch
-            XCTAssertTrue(queueButton.waitForExistence(timeout: 8), app.debugDescription)
-            let header = [app.buttons["playback.information.open"].firstMatch,
-                          app.buttons["playback.lyrics"].firstMatch, queueButton, close]
-            for direction in [XCUIRemote.Button.up, .up, .right, .up, .up, .left, .up, .left, .up, .right, .up]
-            where !header.contains(where: hasTVPlaylistFocus) {
-                remote.press(direction)
-            }
-            for _ in 0..<5 where !hasTVPlaylistFocus(queueButton) {
-                guard let focused = header.first(where: hasTVPlaylistFocus) else { break }
-                remote.press(focused.frame.midX > queueButton.frame.midX ? .left : .right)
-            }
-            XCTAssertTrue(hasTVPlaylistFocus(queueButton), app.debugDescription)
-            remote.press(.select)
-            let audioQueue = app.navigationBars["Playback Queue"]
-            XCTAssertTrue(audioQueue.waitForExistence(timeout: 8), app.debugDescription)
+            let audioQueue = openTVCollectionAudioQueue(app, remote: remote)
             XCTAssertTrue(app.staticTexts["Harbor Soundtrack"].exists)
             XCTAssertTrue(app.buttons["Previous: Opening Camera Roll"].exists)
             XCTAssertFalse(audioRow.exists)
@@ -3524,6 +3509,168 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(exited.filter { $0.event == "negotiate" }.map(\.item), rejects ? [video] : [video, audio])
         XCTAssertEqual(exited.filter { $0.event == "stop" }.map(\.item), rejects ? [video] : [video, audio])
         XCTAssertEqual(Set(exited.filter { $0.event == "stream" }.map(\.item)), rejects ? [video] : [video, audio])
+    }
+
+    @MainActor
+    private func openTVCollectionAudioQueue(_ app: XCUIApplication, remote: XCUIRemote) -> XCUIElement {
+        let queueButton = app.buttons["playback.queue"].firstMatch
+        XCTAssertTrue(queueButton.waitForExistence(timeout: 8), app.debugDescription)
+        let header = [app.buttons["playback.information.open"].firstMatch,
+                      app.buttons["playback.lyrics"].firstMatch, queueButton, app.playerCloseControl]
+        for direction in [XCUIRemote.Button.up, .up, .right, .up, .up, .left, .up, .left, .up, .right, .up]
+        where !header.contains(where: hasTVPlaylistFocus) {
+            remote.press(direction)
+        }
+        for _ in 0..<5 where !hasTVPlaylistFocus(queueButton) {
+            guard let focused = header.first(where: hasTVPlaylistFocus) else { break }
+            remote.press(focused.frame.midX > queueButton.frame.midX ? .left : .right)
+        }
+        XCTAssertTrue(hasTVPlaylistFocus(queueButton), app.debugDescription)
+        remote.press(.select)
+        let queue = app.navigationBars["Playback Queue"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 8), app.debugDescription)
+        return queue
+    }
+
+    // The selected Video waits for the exact Stop from the active regular Box Set Audio.
+    @MainActor
+    func testAppleTVJellyfinCollectionQueueWaitsForAudioStopBeforeOpeningVideo() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let value = environment["MOONFIN_TV_JELLYFIN_PLAYLIST_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1",
+              let stopMode = environment["MOONFIN_TV_JELLYFIN_COLLECTION_AUDIO_STOP"] else {
+            throw XCTSkip("Run with the disposable Audio-first Jellyfin Collection fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let collection = openTVSavedTitleList("Collections", named: "Cinema Duology", in: app, remote: remote)
+        let play = app.buttons["detail.play-container"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<5 where !hasTVPlaylistFocus(play) { remote.press(.down) }
+        for _ in 0..<5 where !hasTVPlaylistFocus(play) { remote.press(.left) }
+        XCTAssertTrue(hasTVPlaylistFocus(play), app.debugDescription)
+        remote.press(.select)
+
+        let close = app.playerCloseControl
+        let video = "11111111111111111111111111111111"
+        let audio = "22222222222222222222222222222222"
+        let otherVideo = "33333333333333333333333333333333"
+        let audioSource = String(repeating: "b", count: 32)
+        let videoSource = String(repeating: "a", count: 32)
+        let audioSession = "session-" + audio
+        let videoSession = "session-" + video
+        func waitForReceipt(_ predicate: ([TVPlaylistEvent]) -> Bool) async throws -> [TVPlaylistEvent] {
+            let deadline = ContinuousClock.now + .seconds(15)
+            var events = try await tvPlaylistReceipt(baseURL)
+            while !predicate(events) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(250))
+                events = try await tvPlaylistReceipt(baseURL)
+            }
+            return events
+        }
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await waitForReceipt {
+            $0.contains { $0.event == "progress" && $0.item == audio && ($0.ticks ?? 0) > 0 }
+        }
+        XCTAssertEqual(playing.filter { $0.event == "start" }.map(\.item), [audio])
+        XCTAssertTrue(playing.contains { $0.event == "stream" && $0.item == audio && $0.source == audioSource
+            && $0.session == audioSession && $0.route == "/scope/Audio/" + audio + "/stream" })
+        let artist = app.staticTexts["playback.music.artist"].firstMatch
+        XCTAssertTrue(artist.wait(for: \.label, toEqual: "Fixture Quartet", timeout: 8), app.debugDescription)
+
+        let audioQueue = openTVCollectionAudioQueue(app, remote: remote)
+        let videoRow = app.buttons["playback.queue.item." + video].firstMatch
+        let otherRow = app.buttons["playback.queue.item." + otherVideo].firstMatch
+        XCTAssertTrue(videoRow.exists && otherRow.exists, app.debugDescription)
+        XCTAssertLessThan(videoRow.frame.midY, otherRow.frame.midY)
+        func videoRowIsFocused() -> Bool {
+            videoRow.hasFocus || app.cells.containing(.button, identifier: videoRow.identifier)
+                .allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+        for _ in 0..<6 where !videoRowIsFocused() { remote.press(.down) }
+        XCTAssertTrue(videoRowIsFocused(), app.debugDescription)
+        let inspected = try await tvPlaylistReceipt(baseURL)
+        XCTAssertFalse(inspected.contains { $0.event == "stopping" })
+        XCTAssertEqual(inspected.filter { $0.event == "negotiate" }.map(\.item), [audio])
+        remote.press(.select)
+        XCTAssertTrue(audioQueue.waitForNonExistence(timeout: 8), app.debugDescription)
+
+        let rejects = stopMode == "reject"
+        let stopEvent = rejects ? "stop-rejected" : "stopping"
+        let waiting = try await waitForReceipt { $0.contains { $0.event == stopEvent && $0.item == audio } }
+        let requested = try XCTUnwrap(waiting.first { $0.event == "stopping" && $0.item == audio })
+        XCTAssertEqual(requested.source, audioSource)
+        XCTAssertEqual(requested.session, audioSession)
+        try await Task.sleep(for: .seconds(2))
+        let held = try await tvPlaylistReceipt(baseURL)
+        XCTAssertEqual(held.filter { $0.event == "negotiate" }.map(\.item), [audio],
+                       "An unaccepted Audio Stop must keep the selected Video unnegotiated.")
+        XCTAssertFalse(held.contains { $0.event == "stop" })
+        XCTAssertFalse(held.contains { $0.item == video && ["stream", "start"].contains($0.event) })
+
+        if rejects {
+            let alert = app.alerts["Playback Unavailable"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(alert.waitForNonExistence(timeout: 8), app.debugDescription)
+            let stoppedAt = try XCTUnwrap(requested.ticks)
+            let continued = try await waitForReceipt {
+                $0.dropFirst(waiting.count).contains {
+                    $0.event == "progress" && $0.item == audio && $0.source == audioSource
+                        && $0.session == audioSession && $0.paused == false && ($0.ticks ?? 0) > stoppedAt
+                }
+            }
+            XCTAssertTrue(continued.dropFirst(waiting.count).contains {
+                $0.event == "progress" && $0.item == audio && $0.source == audioSource
+                    && $0.session == audioSession && $0.paused == false && ($0.ticks ?? 0) > stoppedAt
+            })
+            XCTAssertTrue(artist.exists)
+        } else {
+            var release = URLRequest(url: baseURL.appending(path: "next-up-fixture/release"))
+            release.httpMethod = "POST"
+            release.setValue("release-next-up", forHTTPHeaderField: "X-Moonfin-Fixture")
+            let (_, response) = try await URLSession.shared.data(for: release)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            let switched = try await waitForReceipt {
+                $0.contains { $0.event == "progress" && $0.item == video && ($0.ticks ?? 0) > 0 }
+            }
+            let accepted = try XCTUnwrap(switched.firstIndex { $0.event == "stop" && $0.item == audio })
+            let negotiated = try XCTUnwrap(switched.firstIndex { $0.event == "negotiate" && $0.item == video })
+            let received = try XCTUnwrap(switched.firstIndex { $0.event == "stream" && $0.item == video })
+            let started = try XCTUnwrap(switched.firstIndex { $0.event == "start" && $0.item == video })
+            XCTAssertLessThan(accepted, negotiated)
+            XCTAssertLessThan(negotiated, received)
+            XCTAssertLessThan(received, started)
+            XCTAssertEqual(switched[accepted].source, audioSource)
+            XCTAssertEqual(switched[accepted].session, audioSession)
+            XCTAssertEqual(switched[received].route, "/scope/Videos/" + video + "/stream")
+            XCTAssertEqual(switched[started].source, videoSource)
+            XCTAssertEqual(switched[started].session, videoSession)
+            XCTAssertEqual(switched[started].ticks, 0)
+
+            let videoQueue = openTVPlaylistPlaybackQueue(app, remote: remote)
+            XCTAssertTrue(app.staticTexts["Opening Camera Roll"].exists)
+            XCTAssertTrue(app.buttons["Previous: Harbor Soundtrack"].exists)
+            XCTAssertFalse(videoRow.exists)
+            XCTAssertTrue(otherRow.exists)
+            let inspectedVideo = try await tvPlaylistReceipt(baseURL)
+            XCTAssertEqual(inspectedVideo.filter { $0.event == "negotiate" }.map(\.item), [audio, video])
+            XCTAssertEqual(inspectedVideo.filter { $0.event == "stop" }.map(\.item), [audio])
+            remote.press(.menu)
+            XCTAssertTrue(videoQueue.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(play.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(app.navigationBars["Collections"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(hasTVPlaylistFocus(collection), app.debugDescription)
+        let exited = try await waitForReceipt { $0.contains { $0.event == "stop" && $0.item == (rejects ? audio : video) } }
+        XCTAssertEqual(exited.filter { $0.event == "negotiate" }.map(\.item), rejects ? [audio] : [audio, video])
+        XCTAssertEqual(exited.filter { $0.event == "stop" }.map(\.item), rejects ? [audio] : [audio, video])
+        XCTAssertEqual(Set(exited.filter { $0.event == "stream" }.map(\.item)), rejects ? [audio] : [audio, video])
     }
 
     // Pinned item_detail_screen.dart _AlbumActions and playlist_sort_filter_test.dart.

@@ -176,6 +176,7 @@ struct NativePlayerView: View {
     let canEndAudiobookFile: Bool
     let isPlaylistQueue: Bool
     let isCollectionQueue: Bool
+    let requiresCollectionAudioQueueStop: Bool
     let audiobookFileStopRejected: Bool
     typealias QueueSelectionStop = @MainActor () async -> Bool
     let onShowQueue: ((QueueSelectionStop?) -> Void)?
@@ -206,6 +207,7 @@ struct NativePlayerView: View {
         canEndAudiobookFile: Bool = false,
         isPlaylistQueue: Bool = false,
         isCollectionQueue: Bool = false,
+        requiresCollectionAudioQueueStop: Bool = false,
         audiobookFileStopRejected: Bool = false,
         onShowQueue: ((QueueSelectionStop?) -> Void)? = nil,
         onShowEpisodes: ((PlaybackEpisodeStop) -> Void)? = nil,
@@ -242,6 +244,7 @@ struct NativePlayerView: View {
         self.canEndAudiobookFile = canEndAudiobookFile
         self.isPlaylistQueue = isPlaylistQueue
         self.isCollectionQueue = isCollectionQueue
+        self.requiresCollectionAudioQueueStop = requiresCollectionAudioQueueStop
         self.audiobookFileStopRejected = audiobookFileStopRejected
         self.onShowQueue = onShowQueue
         self.onShowEpisodes = onShowEpisodes
@@ -509,7 +512,9 @@ struct NativePlayerView: View {
 
             let trailingActions = HStack {
                 if onShowQueue != nil, !usesTVPlaylistQueue {
-                    Button("Playback Queue", systemImage: "list.bullet.rectangle") { onShowQueue?(nil) }
+                    Button("Playback Queue", systemImage: "list.bullet.rectangle") {
+                        openPlaybackQueue(confirmingJellyfinStop: requiresCollectionAudioQueueStop && usesNativeMusicLyrics)
+                    }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.glass)
                         .accessibilityValue(session.request.title)
@@ -1102,12 +1107,21 @@ struct NativePlayerView: View {
         #endif
     }
 
+    private func openPlaybackQueue(confirmingJellyfinStop: Bool) {
+        guard let onShowQueue else { return }
+        if confirmingJellyfinStop {
+            let session = session
+            onShowQueue { await session.confirmJellyfinStopForQueueSelection() }
+        } else {
+            onShowQueue(nil)
+        }
+    }
+
     #if os(tvOS)
     private var tvPlaylistQueueAction: (() -> Void)? {
         guard usesTVPlaylistQueue, !session.isLoading, !session.isFinished,
-              !isPresentingNextUp, session.prompt == nil, let onShowQueue else { return nil }
-        let session = session
-        return { onShowQueue { await session.confirmJellyfinStopForQueueSelection() } }
+              !isPresentingNextUp, session.prompt == nil, onShowQueue != nil else { return nil }
+        return { openPlaybackQueue(confirmingJellyfinStop: true) }
     }
 
     private var isStandaloneJellyfinVideo: Bool {

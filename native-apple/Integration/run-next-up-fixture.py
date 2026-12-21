@@ -138,7 +138,7 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
         delivery = {"source": body["MediaSourceId"], "session": body["PlaySessionId"]}
         if path.endswith("/Stopped"):
             self.record("stopping", item, ticks=ticks, paused=body.get("IsPaused"), **delivery)
-            if item == FIRST and getattr(self.server, "reject_stop", False):
+            if item == getattr(self.server, "rejected_stop_item", FIRST) and getattr(self.server, "reject_stop", False):
                 if getattr(self.server, "reject_stop_once", False):
                     self.server.reject_stop = False
                 self.record("stop-rejected", item, ticks=ticks, **delivery)

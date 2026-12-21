@@ -214,6 +214,7 @@ struct QueuePlayerView: View {
            canEndAudiobookFile: canEndAudiobookFile,
            isPlaylistQueue: allowRepeats,
            isCollectionQueue: offersNativeQueue,
+           requiresCollectionAudioQueueStop: requiresCollectionAudioQueueStop,
            audiobookFileStopRejected: audiobookFileStopRejectedFor == playbackID,
            onShowQueue: !requiresAudiobookStop && episodeTransition == nil && (queue.previous != nil || !queue.upcoming.isEmpty)
                ? { stop in
@@ -606,6 +607,11 @@ struct QueuePlayerView: View {
     private var canEndAudiobookFile: Bool {
         requiresAudiobookStop && audiobookListingIsComplete && queue.upcoming.isEmpty
             && !queue.didFinishCurrent && !isClosing && authorizesAutomation()
+    }
+
+    private var requiresCollectionAudioQueueStop: Bool {
+        guard offersNativeQueue, queue.current.isAudio else { return false }
+        return queue.previous?.isAudio == false || queue.upcoming.contains { !$0.isAudio }
     }
 
     private var nextAudiobookFile: PlaybackRequest? {
