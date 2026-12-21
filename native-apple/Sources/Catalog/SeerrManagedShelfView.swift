@@ -124,6 +124,7 @@ struct SeerrPagedTitlesView: View {
     var kind: SeerrKind? = nil
     let moreIdentifier: String
     var initialPage: SeerrPage? = nil
+    var excludesAvailable = false
     var isCurrent: @MainActor () -> Bool = { true }
     let endpoint: (Int) -> SeerrClient.Endpoint
 
@@ -158,7 +159,7 @@ struct SeerrPagedTitlesView: View {
             .task {
                 guard !started, isCurrent() else { return }
                 if let initialPage {
-                    results.append(initialPage, requestedPage: 1, kind: kind)
+                    results.append(initialPage, requestedPage: 1, kind: kind, excludesAvailable: excludesAvailable)
                     started = true
                 } else {
                     await load()
@@ -181,7 +182,7 @@ struct SeerrPagedTitlesView: View {
             let response = try await navigation.client.send(endpoint(page), as: SeerrPage.self)
             try Task.checkCancellation()
             guard isCurrent() else { return }
-            results.append(response, requestedPage: page, kind: kind)
+            results.append(response, requestedPage: page, kind: kind, excludesAvailable: excludesAvailable)
         } catch where !Task.isCancelled && isCurrent() {
             self.error = error.localizedDescription
         } catch {}

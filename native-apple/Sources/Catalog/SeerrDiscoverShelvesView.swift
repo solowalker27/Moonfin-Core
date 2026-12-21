@@ -193,6 +193,13 @@ private struct SeerrDiscoverManagedShelfPreview: View {
 
     private var load: Load { Load(access: access, shelf: shelf, refresh: refresh, retry: retry) }
     private var identifier: String { "seerr.discovery.managed.\(shelf.id):\(shelf.kind.rawValue)" }
+    private var excludesAvailableInDrillIn: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone && access.client.server.session.kind == .jellyfin
+        #else
+        false
+        #endif
+    }
     private var navigation: SeerrTitleNavigation {
         SeerrTitleNavigation(client: access.client, user: access.user, watchlist: watchlist)
     }
@@ -221,7 +228,8 @@ private struct SeerrDiscoverManagedShelfPreview: View {
                         Spacer()
                         NavigationLink("See All") {
                             SeerrPagedTitlesView(title: shelf.title, navigation: navigation, moreIdentifier: "seerr.shelf.more",
-                                                 initialPage: page, isCurrent: { access.isCurrent(accountIsCurrent) }) { page in
+                                                 initialPage: page, excludesAvailable: excludesAvailableInDrillIn,
+                                                 isCurrent: { access.isCurrent(accountIsCurrent) }) { page in
                                 .managedShelf(shelf, page: page)
                             }
                         }

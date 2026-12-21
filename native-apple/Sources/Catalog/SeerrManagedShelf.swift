@@ -101,9 +101,12 @@ struct SeerrManagedShelf: Decodable, Hashable, Sendable {
         }
     }
 
+    static func excludingAvailable(_ items: [SeerrTitle]) -> [SeerrTitle] {
+        items.filter { ![4, 5].contains($0.mediaInfo?.status ?? 0) }
+    }
+
     static func inlinePreview(_ page: SeerrPage, policy: SeerrDiscoverContentPolicy) -> [SeerrTitle] {
-        let visible = policy.visible(page.media).filter { ![4, 5].contains($0.mediaInfo?.status ?? 0) }
-        return Array(displayTitles(visible).prefix(10))
+        Array(displayTitles(excludingAvailable(policy.visible(page.media))).prefix(10))
     }
 }
 
@@ -111,9 +114,10 @@ struct SeerrPagedTitleResults {
     private(set) var items: [SeerrTitle] = []
     private(set) var nextPage: Int? = 1
 
-    mutating func append(_ page: SeerrPage, requestedPage: Int, kind: SeerrKind? = nil) {
+    mutating func append(_ page: SeerrPage, requestedPage: Int, kind: SeerrKind? = nil, excludesAvailable: Bool = false) {
         guard nextPage == requestedPage else { return }
-        let incoming = kind.map { kind in page.media.filter { $0.kind == kind } } ?? page.media
+        let media = excludesAvailable ? SeerrManagedShelf.excludingAvailable(page.media) : page.media
+        let incoming = kind.map { kind in media.filter { $0.kind == kind } } ?? media
         items = SeerrManagedShelf.displayTitles(items + incoming)
         nextPage = requestedPage < (page.totalPages ?? requestedPage) ? requestedPage + 1 : nil
     }

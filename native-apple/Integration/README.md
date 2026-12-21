@@ -603,7 +603,7 @@ Pass `--popular-upcoming-shelves` to the recent Discover fixture and set `TEST_R
 
 Pass `--category-shelves` and set `TEST_RUNNER_MOONFIN_SEERR_CATEGORY_SHELVES_FIXTURE=1` alongside the Discover Shelves environment to exercise Movie Genres, Studios, Series Genres, and Networks. The walkthrough checks an independent genre retry, exact filtered paging and typed title navigation, and the effect of hiding a genre shelf.
 
-Pass `--inline-managed-shelves` and set `TEST_RUNNER_MOONFIN_SEERR_INLINE_MANAGED_SHELVES_FIXTURE=1` alongside the Discover Shelves environment to exercise inline server shelves. The walkthroughs check independent settings and page retries, server order, typed paging, and retirement of a held result after a profile switch.
+Pass `--inline-managed-shelves` and set `TEST_RUNNER_MOONFIN_SEERR_INLINE_MANAGED_SHELVES_FIXTURE=1` alongside the Discover Shelves environment to exercise inline server shelves. The walkthroughs check independent settings and page retries, server order, and retirement of a held result after a profile switch. The signed Jellyfin iPhone walkthrough also verifies that Discover’s See All keeps the inline availability policy through a fully filtered page, then opens the exact later title and returns to the same shelf.
 
 Pass `--discover-shortcuts` and set `TEST_RUNNER_MOONFIN_SEERR_SHORTCUTS_FIXTURE=1` alongside the Discover Shelves environment to verify Seerr Browse. The signed iPhone tests cover movie and series browsing, filter changes, paging, Requests, permission-gated Issues, shared Trending reads, and hiding the row.
 

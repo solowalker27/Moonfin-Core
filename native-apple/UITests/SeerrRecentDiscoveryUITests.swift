@@ -223,7 +223,7 @@ final class SeerrRecentDiscoveryUITests: XCTestCase {
         XCTAssertTrue(initial.managedPages.isEmpty)
         _ = try await URLSession.shared.data(from: fixture.appendingPathComponent("shelf-fixture/fail-managed-settings"))
         choose("Shelves", in: app)
-        XCTAssertTrue(app.buttons["seerr.discovery.shelf.trending.movie:4"].waitForExistence(timeout: 12))
+        reveal(app.buttons["seerr.discovery.shelf.trending.movie:4"], in: app)
         let settingsRetry = app.buttons["seerr.discovery.managed.retry"]
         for _ in 0..<8 where !settingsRetry.exists { app.swipeUp() }
         XCTAssertTrue(settingsRetry.waitForExistence(timeout: 8), "Shelves needs the inline server discovery list and independent retry.")
@@ -246,11 +246,27 @@ final class SeerrRecentDiscoveryUITests: XCTestCase {
 
         let previews = try await shelfReceipt(fixture)
         tapVisible(app.buttons["seerr.discovery.managed.82:13.all"], in: app)
-        XCTAssertTrue(app.navigationBars["Inline Film Shelf"].waitForExistence(timeout: 10), app.debugDescription)
-        tapVisible(app.buttons["seerr.shelf.more"], in: app)
-        tapVisible(app.buttons["seerr.related.item.movie:965"], in: app)
+        let inlineShelf = app.navigationBars["Inline Film Shelf"]
+        XCTAssertTrue(inlineShelf.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.buttons["seerr.related.item.movie:961"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["seerr.related.item.movie:962"].exists,
+                       "Discover See All keeps the slider’s available-title filter on its initial page.")
+        let more = app.buttons["seerr.shelf.more"]
+        tapVisible(more, in: app)
+        _ = try await shelfReceipt(fixture) { receipt in
+            receipt.managedPages.contains { $0.user == "viewer" && $0.path == "/discover/movies" && $0.query?["page"] == "2" }
+        }
+        XCTAssertTrue(more.waitForExistence(timeout: 8), "A fully filtered page still allows the next page.")
+        let exactFilm = app.buttons["seerr.related.item.movie:965"]
+        XCTAssertFalse(exactFilm.exists, "A partially available title is still hidden on a later page.")
+        XCTAssertFalse(app.buttons["seerr.related.item.movie:967"].exists)
+        tapVisible(more, in: app)
+        tapVisible(exactFilm, in: app)
         XCTAssertTrue(app.navigationBars["Exact Inline Managed Film Details"].waitForExistence(timeout: 10), app.debugDescription)
         back(in: app)
+        XCTAssertTrue(inlineShelf.waitForExistence(timeout: 8))
+        XCTAssertTrue(exactFilm.exists)
+        XCTAssertFalse(app.buttons["seerr.related.item.movie:967"].exists)
         back(in: app)
         reveal(film, in: app)
         let receipt = try await shelfReceipt(fixture)
@@ -259,7 +275,7 @@ final class SeerrRecentDiscoveryUITests: XCTestCase {
         XCTAssertTrue(receipt.managedPages.allSatisfy { $0.user == "viewer" })
         let moviePages = receipt.managedPages.filter { $0.path == "/discover/movies" }
         XCTAssertEqual(moviePages.map(\.query), [
-            ["keywords": "2301", "page": "1"], ["keywords": "2301", "page": "2"],
+            ["keywords": "2301", "page": "1"], ["keywords": "2301", "page": "2"], ["keywords": "2301", "page": "3"],
         ])
         let seriesPages = receipt.managedPages.filter { $0.path == "/discover/tv" }
         XCTAssertEqual(seriesPages.map(\.query), Array(repeating: ["watchRegion": "GB", "watchProviders": "10", "page": "1"], count: 2))

@@ -92,6 +92,42 @@ final class SeerrManagedShelvesTests: XCTestCase {
                        Array(1...10))
     }
 
+    // Flutter's SeerrDiscoverViewModel applies the same availability policy to each slider page.
+    func testDiscoverShelfContinuationAdvancesPastAvailableTitlesBeforeDeduplication() throws {
+        let first = try decode(SeerrPage.self, json: """
+            {"page":1,"totalPages":3,"results":[
+              {"id":8,"title":"Requestable Film"},
+              {"id":9,"title":"Already Available Film","mediaInfo":{"status":5}}
+            ]}
+            """)
+        let second = try decode(SeerrPage.self, json: """
+            {"page":2,"totalPages":3,"results":[
+              {"id":10,"title":"Partially Available Film","mediaInfo":{"status":4}}
+            ]}
+            """)
+        let third = try decode(SeerrPage.self, json: """
+            {"page":3,"totalPages":3,"results":[
+              {"id":8,"name":"Same Number Series"},
+              {"id":10,"title":"Later Requestable Film","mediaInfo":{"status":2}}
+            ]}
+            """)
+        var discover = SeerrPagedTitleResults()
+        discover.append(first, requestedPage: 1, excludesAvailable: true)
+        XCTAssertEqual(discover.items.map(\.id), ["movie:8"])
+        discover.append(second, requestedPage: 2, excludesAvailable: true)
+        XCTAssertEqual(discover.items.map(\.id), ["movie:8"])
+        XCTAssertEqual(discover.nextPage, 3)
+        discover.append(third, requestedPage: 3, excludesAvailable: true)
+        XCTAssertEqual(discover.items.map(\.id), ["movie:8", "tv:8", "movie:10"])
+        XCTAssertEqual(discover.items.last?.name, "Later Requestable Film")
+        XCTAssertNil(discover.nextPage)
+
+        var directory = SeerrPagedTitleResults()
+        directory.append(first, requestedPage: 1)
+        directory.append(second, requestedPage: 2)
+        XCTAssertEqual(directory.items.map(\.id), ["movie:8", "movie:9", "movie:10"])
+    }
+
     func testManagedReadsKeepTheExactAuthorizedPlexCompanionAndToken() throws {
         let session = ServerSession(baseURL: URL(string: "https://server.example.test/media")!, serverName: "Fixture",
                                     kind: .plex, userID: "viewer", userName: "Fixture",

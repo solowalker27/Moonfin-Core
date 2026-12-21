@@ -344,7 +344,7 @@ class Fixture(BaseHTTPRequestHandler):
             finally:
                 self.managed_page_finished.set()
         elif path == "/discover/movies" and username == "viewer" and query == {"keywords": ["2301"], "page": ["1"]}:
-            self.respond({"page": 1, "totalPages": 2, "results": [
+            self.respond({"page": 1, "totalPages": 3, "results": [
                 {"id": 961, "title": "Inline Managed Film"},
                 {"id": 961, "title": "Duplicate Managed Film"},
                 {"id": 962, "title": "Available Managed Film", "mediaInfo": {"status": 5}},
@@ -352,7 +352,12 @@ class Fixture(BaseHTTPRequestHandler):
                 {"id": 964, "title": "Blocked Managed Film", "mediaInfo": {"status": 6}},
             ]})
         elif path == "/discover/movies" and username == "viewer" and query == {"keywords": ["2301"], "page": ["2"]}:
-            self.respond({"page": 2, "totalPages": 2, "results": [{"id": 965, "title": "Second Inline Managed Film"}]})
+            self.respond({"page": 2, "totalPages": 3, "results": [
+                {"id": 965, "title": "Partially Available Managed Film", "mediaInfo": {"status": 4}},
+                {"id": 967, "title": "Fully Available Later Managed Film", "mediaInfo": {"status": 5}},
+            ]})
+        elif path == "/discover/movies" and username == "viewer" and query == {"keywords": ["2301"], "page": ["3"]}:
+            self.respond({"page": 3, "totalPages": 3, "results": [{"id": 965, "title": "Later Inline Managed Film"}]})
         elif path == "/discover/tv" and username == "viewer" and query == {
                 "watchRegion": ["GB"], "watchProviders": ["10"], "page": ["1"]}:
             with self.state_lock:
