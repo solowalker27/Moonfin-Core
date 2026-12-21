@@ -273,6 +273,8 @@ struct QueuePlayerView: View {
         } message: {
             if requiresAudiobookStop {
                 Text("Jellyfin couldn’t confirm that the previous audiobook file stopped.")
+            } else if requiresCollectionCompletionStop {
+                Text("Jellyfin couldn’t confirm that the current title stopped.")
             } else if managesAppleTVJellyfinNextUp {
                 Text("Jellyfin couldn’t confirm that the previous episode stopped.")
             } else {
@@ -542,7 +544,7 @@ struct QueuePlayerView: View {
 
     private var countdownPrompt: PlaybackNextUpCountdown? {
         guard authorizesAutomation(), !showsQueue, !showsEpisodes, episodeTransition == nil, nextUpTransition == nil,
-              !isClosing, stillWatching.pending == nil else { return nil }
+              !isClosing, !playbackStopUnconfirmed, stillWatching.pending == nil else { return nil }
         if let attemptedTimedNextUp, queue.nextUp == attemptedTimedNextUp { return nil }
         if let offer = queue.nextUp, autoplay,
            queue.current.isAudio || bypassesVideoPrompt || queue.nextUpPreview == nil {
@@ -612,6 +614,17 @@ struct QueuePlayerView: View {
     private var requiresCollectionAudioQueueStop: Bool {
         guard offersNativeQueue, queue.current.isAudio else { return false }
         return queue.previous?.isAudio == false || queue.upcoming.contains { !$0.isAudio }
+    }
+
+    private var requiresCollectionCompletionStop: Bool {
+        #if os(tvOS)
+        let current = queue.current
+        guard offersNativeQueue, current.serverKind == .jellyfin, current.serverURL != nil, current.localURL == nil,
+              current.isAudio, !current.isAudiobook, let next = queue.upcoming.first else { return false }
+        return !next.isAudio && !next.isLive
+        #else
+        return false
+        #endif
     }
 
     private var nextAudiobookFile: PlaybackRequest? {
@@ -830,7 +843,7 @@ struct QueuePlayerView: View {
         if afterPreviewCountdown || plexFile != nil || queue.requiresSplitNextUpProof || mixed != nil {
             attemptedTimedNextUp = prompt
         }
-        let requiresJellyfinStop = managesAppleTVJellyfinNextUp || requiresAudiobookStop
+        let requiresJellyfinStop = managesAppleTVJellyfinNextUp || requiresAudiobookStop || requiresCollectionCompletionStop
         let requiresSuccessfulStop = attemptedTimedNextUp == prompt || requiresJellyfinStop
         guard let stopReport = finishedStopReport, stopReport.playbackID == prompt.playbackID else {
             if requiresJellyfinStop { playbackStopUnconfirmed = true }

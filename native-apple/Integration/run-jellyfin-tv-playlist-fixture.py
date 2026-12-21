@@ -184,11 +184,13 @@ def main():
     parser.add_argument("--collection-details", action="store_true")
     parser.add_argument("--collection-chronology", action="store_true")
     parser.add_argument("--collection-playback",
-                        choices=("fresh", "resume", "selected-member", "selected-member-movie", "mixed-queue", "mixed-queue-audio-first"))
+                        choices=("fresh", "resume", "selected-member", "selected-member-movie", "mixed-queue",
+                                 "mixed-queue-audio-first", "mixed-queue-completion"))
     parser.add_argument("--collection-shuffle", choices=("top-level", "recursive-fallback"))
     parser.add_argument("--queue-stop", choices=("hold", "reject"))
     args = parser.parse_args()
-    audio_first = args.collection_playback == "mixed-queue-audio-first"
+    natural_completion = args.collection_playback == "mixed-queue-completion"
+    audio_first = args.collection_playback == "mixed-queue-audio-first" or natural_completion
     mixed_queue = args.collection_playback == "mixed-queue" or audio_first
     if mixed_queue and not args.queue_stop:
         parser.error("mixed-queue requires --queue-stop hold or reject")
@@ -243,8 +245,9 @@ def main():
                     server.rows[THIRD]["Type"] = "Movie"
             if mixed_queue:
                 audio = Path(scratch) / "soundtrack.m4a"
+                audio_duration = 8 if natural_completion else duration
                 subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi",
-                                "-i", "sine=frequency=440:sample_rate=44100", "-t", str(duration),
+                                "-i", "sine=frequency=440:sample_rate=44100", "-t", str(audio_duration),
                                 "-c:a", "aac", "-movflags", "+faststart", str(audio)], check=True)
                 server.fixture_media = {NEXT_UP["ALIASES"][SECOND]: (audio.read_bytes(), "audio/mp4")}
                 server.fixture_containers = {SECOND: "m4a"}
@@ -256,6 +259,8 @@ def main():
                 })
                 for item in (FIRST, SECOND, THIRD):
                     server.rows[item]["RunTimeTicks"] = server.runtime
+                server.rows[SECOND]["RunTimeTicks"] = audio_duration * 10_000_000
+                server.fixture_runtimes = {SECOND: server.rows[SECOND]["RunTimeTicks"]}
                 server.collection_members["cinema-duology"] = (SECOND, FIRST, THIRD) if audio_first else (FIRST, SECOND, THIRD)
                 server.collection_playable = (THIRD, FIRST, SECOND)
             if args.collection_shuffle == "top-level":

@@ -3877,6 +3877,110 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(Set(exited.filter { $0.event == "stream" }.map(\.item)), rejects ? [audio] : [audio, video])
     }
 
+    // A naturally completed Box Set track must wait for its terminal Stop before advancing.
+    @MainActor
+    func testAppleTVJellyfinCollectionNaturalAudioCompletionWaitsForAcceptedStop() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let value = environment["MOONFIN_TV_JELLYFIN_PLAYLIST_FIXTURE"],
+              let baseURL = URL(string: value), baseURL.host == "127.0.0.1",
+              let stopMode = environment["MOONFIN_TV_JELLYFIN_COLLECTION_COMPLETION_STOP"] else {
+            throw XCTSkip("Run with the disposable short Audio Box Set completion fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let collection = openTVSavedTitleList("Collections", named: "Cinema Duology", in: app, remote: remote)
+        let play = app.buttons["detail.play-container"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<5 where !hasTVPlaylistFocus(play) { remote.press(.down) }
+        for _ in 0..<5 where !hasTVPlaylistFocus(play) { remote.press(.left) }
+        XCTAssertTrue(hasTVPlaylistFocus(play), app.debugDescription)
+        remote.press(.select)
+
+        let close = app.playerCloseControl
+        let audio = "22222222222222222222222222222222"
+        let video = "11111111111111111111111111111111"
+        let audioSource = String(repeating: "b", count: 32)
+        let videoSource = String(repeating: "a", count: 32)
+        let audioSession = "session-" + audio
+        let videoSession = "session-" + video
+        func waitForReceipt(_ predicate: ([TVPlaylistEvent]) -> Bool) async throws -> [TVPlaylistEvent] {
+            let deadline = ContinuousClock.now + .seconds(16)
+            var events = try await tvPlaylistReceipt(baseURL)
+            while !predicate(events) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(250))
+                events = try await tvPlaylistReceipt(baseURL)
+            }
+            return events
+        }
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        let started = try await waitForReceipt { $0.contains { $0.event == "start" && $0.item == audio } }
+        let audioStart = try XCTUnwrap(started.first { $0.event == "start" && $0.item == audio })
+        XCTAssertEqual(audioStart.ticks, 0)
+        XCTAssertEqual(audioStart.source, audioSource)
+        XCTAssertEqual(audioStart.session, audioSession)
+        XCTAssertTrue(started.contains { $0.event == "stream" && $0.item == audio && $0.source == audioSource
+            && $0.session == audioSession && $0.route == "/scope/Audio/" + audio + "/stream" })
+
+        let rejects = stopMode == "reject"
+        let stopEvent = rejects ? "stop-rejected" : "stopping"
+        let ended = try await waitForReceipt { $0.contains { $0.event == stopEvent && $0.item == audio } }
+        let requested = try XCTUnwrap(ended.first { $0.event == "stopping" && $0.item == audio })
+        XCTAssertEqual(requested.source, audioSource)
+        XCTAssertEqual(requested.session, audioSession)
+        XCTAssertEqual(Double(try XCTUnwrap(requested.ticks)) / 10_000_000, 8, accuracy: 0.25)
+        try await Task.sleep(for: .seconds(2))
+        let waiting = try await tvPlaylistReceipt(baseURL)
+        XCTAssertEqual(waiting.filter { $0.event == "negotiate" }.map(\.item), [audio],
+                       "An unaccepted terminal Audio Stop must leave the following Video unnegotiated.")
+        XCTAssertEqual(waiting.filter { $0.event == "start" }.map(\.item), [audio])
+        XCTAssertFalse(waiting.contains { $0.event == "stop" })
+        XCTAssertFalse(waiting.contains { $0.item == video && $0.event == "stream" })
+
+        if rejects {
+            let alert = app.alerts["Playback Unavailable"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(alert.buttons["Close Player"].exists, app.debugDescription)
+            XCTAssertTrue(alert.staticTexts["Jellyfin couldn’t confirm that the current title stopped."].exists,
+                          app.debugDescription)
+            remote.press(.menu)
+        } else {
+            XCTAssertTrue(app.buttons["Play Again"].exists, app.debugDescription)
+            var release = URLRequest(url: baseURL.appending(path: "next-up-fixture/release"))
+            release.httpMethod = "POST"
+            release.setValue("release-next-up", forHTTPHeaderField: "X-Moonfin-Fixture")
+            let (_, response) = try await URLSession.shared.data(for: release)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            let advanced = try await waitForReceipt {
+                $0.contains { $0.event == "progress" && $0.item == video && ($0.ticks ?? 0) > 0 }
+            }
+            let stopped = try XCTUnwrap(advanced.firstIndex { $0.event == "stop" && $0.item == audio })
+            let negotiated = try XCTUnwrap(advanced.firstIndex { $0.event == "negotiate" && $0.item == video })
+            let streamed = try XCTUnwrap(advanced.firstIndex { $0.event == "stream" && $0.item == video })
+            let began = try XCTUnwrap(advanced.firstIndex { $0.event == "start" && $0.item == video })
+            XCTAssertLessThan(stopped, negotiated)
+            XCTAssertLessThan(negotiated, streamed)
+            XCTAssertLessThan(streamed, began)
+            XCTAssertEqual(advanced[stopped].source, audioSource)
+            XCTAssertEqual(advanced[stopped].session, audioSession)
+            XCTAssertEqual(advanced[streamed].route, "/scope/Videos/" + video + "/stream")
+            XCTAssertEqual(advanced[began].source, videoSource)
+            XCTAssertEqual(advanced[began].session, videoSession)
+            XCTAssertEqual(advanced[began].ticks, 0)
+            remote.press(.menu)
+        }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(play.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(app.navigationBars["Collections"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(hasTVPlaylistFocus(collection), app.debugDescription)
+
+        let final = try await waitForReceipt { rejects || $0.contains { $0.event == "stop" && $0.item == video } }
+        XCTAssertEqual(final.filter { $0.event == "negotiate" }.map(\.item), rejects ? [audio] : [audio, video])
+        XCTAssertEqual(final.filter { $0.event == "stop" }.map(\.item), rejects ? [] : [audio, video])
+        XCTAssertEqual(final.filter { $0.event == "stopping" }.map(\.item), rejects ? [audio] : [audio, video])
+    }
+
     // Pinned item_detail_screen.dart _AlbumActions and playlist_sort_filter_test.dart.
     @MainActor
     func testAppleTVJellyfinPlaylistKeepsDetailsAndPlaysItsFirstTitle() async throws {

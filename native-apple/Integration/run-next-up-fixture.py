@@ -127,7 +127,8 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
                 return self.send_error(422)
             self.record("negotiate", item)
             container = getattr(self.server, "fixture_containers", {}).get(item, "mp4")
-            source = {"Id": SOURCES[item], "Container": container, "SupportsDirectPlay": True, "RunTimeTicks": self.server.runtime}
+            runtime = getattr(self.server, "fixture_runtimes", {}).get(item, self.server.runtime)
+            source = {"Id": SOURCES[item], "Container": container, "SupportsDirectPlay": True, "RunTimeTicks": runtime}
             if self.server.tv_secondary_captions and item == FIRST:
                 source["MediaStreams"] = self.server.caption_streams
             return self.reply({"PlaySessionId": "session-" + item, "MediaSources": [source]})
