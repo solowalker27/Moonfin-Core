@@ -13,7 +13,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Top Shelf Play | Auditing the Flutter extension action and authorized launch | Verify the exact playable title, cold and warm delivery, and no unexpected playback start. |
-| Jellyfin iPhone Live TV time shifting | Auditing the signed rolling-window controls | Verify rewind, oldest-point clamp and Jump to Live on a bounded retained window. |
+| Jellyfin iPhone SyncPlay reconnect | Auditing the stock guest re-entry path | Isolate the previously intermittent failure and verify exact group, queue and source clock after re-entry. |
 | Jellyfin Apple TV in-progress DVR playback | Translating the Siri Remote Watch acceptance path | Verify the exact active recording, moving video, one Back and a still-running timer. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -59,6 +59,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin iPhone in-progress DVR playback, `03a7e8274`. Signed stock Jellyfin verified real tuner video, growing HLS and the exact timer still recording after Close. The completed-recording regression, 36 hosted cases and signed Apple TV build passed. The dedicated simulator, server, fixtures and build were retired.
 
 - Jellyfin Apple TV secondary subtitle restore, `6df039db4`. Signed playback restored a renumbered match on the same edition. Explicit Off persisted, while other editions, episodes and viewers stayed isolated. Seven signed hosted tests and the dual-caption regression passed. Dedicated resources were retired.
+
+- Jellyfin iPhone Live TV rewind, `1292ada08`. Signed playback verified rapid tap batching, Go Live and one tuner release. Stock Jellyfin 12.4 grew the retained window and verified rewind and return to the same live session. The Apple TV build signed and the dedicated simulator, fixtures and builds were retired.
 
 ## Jellyfin iPhone and shared implementation
 
