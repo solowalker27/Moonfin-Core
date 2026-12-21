@@ -12,8 +12,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV skip interval | Translating the Siri Remote skip-time test | Verify the configured interval against the source clock and public AVKit support. |
-| Jellyfin iPhone in-progress DVR playback | Auditing the authorized recording route and translating the tests | Verify the recording’s active source, deliberate playback and completed-recording regression. |
+| Jellyfin Apple TV Top Shelf Play | Auditing the Flutter extension action and authorized launch | Verify the exact playable title, cold and warm delivery, and no unexpected playback start. |
+| Jellyfin iPhone Live TV time shifting | Auditing the signed rolling-window controls | Verify rewind, oldest-point clamp and Jump to Live on a bounded retained window. |
 | Jellyfin Apple TV subtitle restore | Auditing per-title behavior in the Flutter reference | Verify playback reopen, exact source matching, explicit Off and viewer isolation. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -53,6 +53,10 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin iPhone embedded PGS, `01b5ba435`. Signed stock Jellyfin verified rendered bitmap pixels, explicit Off, the unchanged paused EDL clock, and Close. All 28 signed hosted cases passed and Apple TV compiled. The dedicated simulator, server, fixtures and build were retired.
 
 - Jellyfin Apple TV secondary subtitle preferences, `f58f2b3c2`. Signed default Off, preferred-language persistence and stable ordering, and turning an active track Off passed with the original EDL clock. Five signed hosted cases, two adjacent TV playback regressions, and localization passed. The dedicated simulator, fixtures and build were retired.
+
+- Jellyfin Apple TV Timeline skip, `69453e383`. Four signed cases verified exact 15-second source movement, Back without seeking, native clickpad and the existing EDL chapter path. The dedicated simulator, fixtures and build were retired.
+
+- Jellyfin iPhone in-progress DVR playback, `03a7e8274`. Signed stock Jellyfin verified real tuner video, growing HLS and the exact timer still recording after Close. The completed-recording regression, 36 hosted cases and signed Apple TV build passed. The dedicated simulator, server, fixtures and build were retired.
 
 ## Jellyfin iPhone and shared implementation
 
