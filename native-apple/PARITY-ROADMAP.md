@@ -12,9 +12,9 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV audio playback | Auditing pinned audio behavior and the signed foreground player | Verify a distinct gap in track or chapter playback, title information, remote controls or Back. |
+| Jellyfin Apple TV audiobook navigation | Auditing pinned chapters and queue behavior | Verify exact current chapter or queue navigation, Back and playback lifecycle. |
 | Jellyfin iPhone library sorting and filters | Auditing pinned folder sort and persistence | Verify the exact library, selected folder and viewer and retain in-library Search. |
-| Jellyfin Apple TV current-channel Favorite | Translating the pinned live-player action | Verify exact selected channel, explicit favorite mutation, readback and an uninterrupted tuner. |
+| Jellyfin Apple TV direct live recording | Auditing the pinned current-program action | Verify deliberate recording, exact authorized program, readback and uninterrupted tuner. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
@@ -107,6 +107,10 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin Apple TV Quick Connect, `eba7e9c3f`. Signed stock Jellyfin 10.11.8 and 12.4.0 verified one Back, stopped polling, one explicit fresh retry, one redemption and the intended ordinary viewer. Dedicated resources were retired.
 
 - Jellyfin iPhone in-library Search, `a354435c8`. Signed stock library scope, later page, folded SortName, exact query on Back and nineteen hosted cases passed. Signed Apple TV build passed. Dedicated resources were retired.
+
+- Jellyfin Apple TV current-channel Favorite, `4b3adfaeb`. Signed exact mutations, visible status, original tuner, Channels and Guide passed. Six signed TV and one signed iPhone cases passed. Dedicated resources were retired.
+
+- Jellyfin Apple TV music cover art, `c81bea687`. Signed exact artwork, native AVKit elapsed time, same-session Pause and Play and one Stop on Back passed. Ordinary video passed. Dedicated resources were retired. System Control Center remains a physical check.
 
 ## Jellyfin iPhone and shared implementation
 
