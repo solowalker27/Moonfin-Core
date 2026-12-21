@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV saved-note position | Translating the pinned captured source time in the editor | Verify the saved time, scoped edit and same-session cancel/save. |
+| Jellyfin Apple TV alphabetical library navigation | Auditing the pinned long-library quick-jump controls | Verify an exact focused letter or section in the authorized library. |
 | Jellyfin iPhone Saved Shows | Translating pinned local season selection and resume | Verify exact local season, Specials, Back and offline playback. |
 | Jellyfin Apple TV local Collection sort | Translating the pinned remote sort chooser | Verify exact authorized rail order, one Back and unchanged saved-order playback. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -203,6 +203,8 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 - Jellyfin iPhone recovered Original notice, `853e04055`. Signed stock exact bytes, held authorization, viewer isolation, one durable delivery and no duplicate passed with Notification Center, offline playback and twenty-one hosted cases. These checks exercised the background URLSession callback in the foreground. Dedicated resources were retired.
 
 - Jellyfin Apple TV saved Collection order, `c9c181a1e`. The actual pinned Moonbase API proved ordinary-viewer isolation on stock Jellyfin, and fourteen signed UI/hosted cases verified authorized saved-prefix ordering, absent/empty/denied fallback, Back, Resume and Shuffle. Dedicated resources were retired.
+
+- Jellyfin Apple TV saved-note position, `8b65bfffb`. Five signed stock checks verified captured 12-second position, same-session Cancel and Save, persisted identity and ordinary Add Note. Dedicated resources were retired.
 
 ## Jellyfin iPhone and shared implementation
 
