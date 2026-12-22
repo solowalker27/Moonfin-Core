@@ -5985,6 +5985,206 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertFalse(result.exists)
     }
 
+    // The pinned Movie card context action toggles watched status for the selected title.
+    @MainActor
+    func testAppleTVJellyfinMovieCardWatchStateIsScopedAndPreservesBrowseFocus() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"],
+              let libraryID = fixture["MOONFIN_BROWSE_SEARCH_OWNED"],
+              let targetID = fixture["MOONFIN_BROWSE_SEARCH_RESUME"],
+              let siblingID = fixture["MOONFIN_BROWSE_SEARCH_FRESH"],
+              let outsideID = fixture["MOONFIN_BROWSE_SEARCH_DECOY"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV watched-state fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Write: Decodable, Equatable {
+                let method: String
+                let item: String
+                let status: Int
+                let authorized: Bool
+                let readback: [String: Bool]
+            }
+            let writes: [Write]
+            let initialWatch: [String: Bool]
+            let scopedPages: [[String: String]]
+            let transport: [TransportEvent]
+            let wrongViewer: Int
+            let serverSearches: Int
+            let outsidePages: Int
+
+            struct TransportEvent: Decodable {
+                let event: String
+            }
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func waitForWrite(_ count: Int) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var current = try await receipt()
+            while current.writes.count < count, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                current = try await receipt()
+            }
+            XCTAssertEqual(current.writes.count, count)
+            return current
+        }
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            let host = control.otherElements.firstMatch
+            return control.hasFocus || (host.exists && host.hasFocus)
+        }
+        func expectFocus(_ control: XCUIElement) {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(control) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, app.debugDescription)
+        }
+        func menuFocus(_ label: String) -> Bool {
+            let row = app.cells.containing(.other, identifier: label).firstMatch
+            return focused(element(label, in: app)) || (row.exists && row.hasFocus)
+        }
+        func selectMenuItem(_ label: String, maximumDownPresses: Int = 6) {
+            for _ in 0..<maximumDownPresses where !menuFocus(label) { remote.press(.down) }
+            XCTAssertTrue(menuFocus(label), app.debugDescription)
+            remote.press(.select)
+        }
+        let home = element("Home", in: app)
+        let libraries = element("Libraries", in: app)
+        XCTAssertTrue(libraries.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<5 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        XCTAssertTrue(libraries.hasFocus, app.debugDescription)
+        let library = app.cells["Playback Archive"].firstMatch
+        let libraryLink = element("catalog.library.\(libraryID)", in: app)
+        if !library.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(library.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<6 where !focused(library) && !focused(libraryLink) { remote.press(.down) }
+        XCTAssertTrue(focused(library) || focused(libraryLink), app.debugDescription)
+        remote.press(.select)
+
+        let target = element("catalog.item.\(targetID)", in: app)
+        let sibling = element("catalog.item.\(siblingID)", in: app)
+        let outside = element("catalog.item.\(outsideID)", in: app)
+        let search = app.textFields["catalog.library.search"].firstMatch
+        let genres = element("catalog.genres", in: app)
+        let options = element("catalog.view-options", in: app)
+        let jump = element("catalog.alphabet.jump", in: app)
+        let libraryBar = app.navigationBars["Playback Archive"]
+        let query = "Amber"
+        func headerFocused() -> Bool { [search, genres, options, jump].contains(where: focused) }
+        for _ in 0..<5 where !headerFocused() { remote.press(.up) }
+        for _ in 0..<5 where !focused(search) { remote.press(.right) }
+        XCTAssertTrue(focused(search), app.debugDescription)
+        remote.press(.select)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: timeout), app.debugDescription)
+        search.typeText(query)
+        remote.press(.menu)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(target.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(sibling.exists)
+        XCTAssertFalse(outside.exists)
+        func moveToTarget() {
+            for _ in 0..<6 where !focused(target) && !focused(sibling) { remote.press(.down) }
+            if focused(sibling) { remote.press(.left) }
+            expectFocus(target)
+        }
+        func openWatchAction(_ label: String, on control: XCUIElement) throws -> XCUIElement {
+            expectFocus(control)
+            remote.press(.select, forDuration: 1)
+            let action = element(label, in: app)
+            guard action.waitForExistence(timeout: timeout) else {
+                XCTFail("The focused library Movie card needs the native contextual \(label) action. \(app.debugDescription)")
+                throw CocoaError(.featureUnsupported)
+            }
+            XCTAssertFalse(app.navigationBars["Details"].exists)
+            return action
+        }
+
+        moveToTarget()
+        let initial = try await receipt()
+        XCTAssertTrue(initial.writes.isEmpty)
+        XCTAssertEqual(initial.initialWatch, [
+            "ownerTarget": false, "ownerSibling": true, "ownerOutside": false, "peerTarget": false, "peerSibling": false,
+        ])
+        let cancelled = try openWatchAction("Mark Watched", on: target)
+        XCTAssertTrue(element("Resume", in: app).exists)
+        remote.press(.menu)
+        XCTAssertTrue(cancelled.waitForNonExistence(timeout: timeout), app.debugDescription)
+        expectFocus(target)
+        XCTAssertEqual(search.value as? String, query)
+        let afterCancel = try await receipt()
+        XCTAssertTrue(afterCancel.writes.isEmpty)
+
+        let mark = try openWatchAction("Mark Watched", on: target)
+        selectMenuItem("Mark Watched")
+        XCTAssertTrue(mark.waitForNonExistence(timeout: timeout), app.debugDescription)
+        let marked = try await waitForWrite(1)
+        var watched = initial.initialWatch
+        watched["ownerTarget"] = true
+        XCTAssertEqual(marked.writes, [.init(method: "POST", item: targetID, status: 200, authorized: true, readback: watched)])
+        expectFocus(target)
+        let watchedStatus = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in target.value as? String == "Watched" }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [watchedStatus], timeout: timeout), .completed, app.debugDescription)
+        XCTAssertEqual(search.value as? String, query)
+        let toggled = try openWatchAction("Mark Unwatched", on: target)
+        remote.press(.menu)
+        XCTAssertTrue(toggled.waitForNonExistence(timeout: timeout), app.debugDescription)
+        expectFocus(target)
+        let afterToggleCancel = try await receipt()
+        XCTAssertEqual(afterToggleCancel.writes, marked.writes)
+
+        for _ in 0..<5 where !headerFocused() { remote.press(.up) }
+        if focused(genres) { remote.press(.right) }
+        for _ in 0..<3 where !focused(options) { remote.press(.left) }
+        expectFocus(options)
+        remote.press(.select)
+        let played = element("Played", in: app)
+        XCTAssertTrue(played.waitForExistence(timeout: timeout), app.debugDescription)
+        selectMenuItem("Played", maximumDownPresses: 16)
+        let sort = element("Sort By", in: app)
+        for _ in 0..<2 where played.exists || sort.exists { remote.press(.menu) }
+        XCTAssertTrue(target.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(sibling.exists)
+        XCTAssertEqual(search.value as? String, query)
+        let filtered = try await receipt()
+        func playedPage(_ page: [String: String]?) -> Bool {
+            page?["filters"] == "IsPlayed" || page?["isplayed"] == "true"
+        }
+        XCTAssertTrue(playedPage(filtered.scopedPages.last), "\(filtered.scopedPages)")
+        moveToTarget()
+        let unmark = try openWatchAction("Mark Unwatched", on: target)
+        selectMenuItem("Mark Unwatched")
+        XCTAssertTrue(unmark.waitForNonExistence(timeout: timeout), app.debugDescription)
+        let unmarked = try await waitForWrite(2)
+        XCTAssertEqual(unmarked.writes, marked.writes + [
+            .init(method: "DELETE", item: targetID, status: 200, authorized: true, readback: initial.initialWatch),
+        ])
+        XCTAssertTrue(target.waitForNonExistence(timeout: timeout), app.debugDescription)
+        expectFocus(sibling)
+        XCTAssertEqual(sibling.value as? String, "Watched")
+        XCTAssertEqual(search.value as? String, query)
+        XCTAssertTrue(libraryBar.exists)
+        XCTAssertFalse(outside.exists)
+        let final = try await receipt()
+        XCTAssertTrue(playedPage(final.scopedPages.last), "\(final.scopedPages)")
+        XCTAssertEqual(final.scopedPages.last?["sortby"], "SortName")
+        XCTAssertEqual(final.writes, unmarked.writes)
+        XCTAssertTrue(final.transport.isEmpty)
+        XCTAssertEqual(final.wrongViewer, 0)
+        XCTAssertEqual(final.serverSearches, 0)
+        XCTAssertEqual(final.outsidePages, 0)
+    }
+
     // context_action_play_test.dart keeps normal Select in Details and starts the focused item from its menu.
     @MainActor
     func testAppleTVJellyfinMovieLibraryContextStartsTheExactGridOrListMovie() async throws {

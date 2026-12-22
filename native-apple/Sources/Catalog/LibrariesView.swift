@@ -534,10 +534,11 @@ struct LibraryItemsView: View {
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     private enum BrowseFocus: Hashable {
         case alphabet
+        case options
         case title(String)
     }
 
-    private struct MoviePlaybackSelection: Equatable {
+    private struct MovieCardSelection: Equatable {
         let itemID: String
         let scope: LibraryBrowseTextQuery.Scope
         let search: LibraryBrowseTextQuery?
@@ -545,7 +546,9 @@ struct LibraryItemsView: View {
 
     @FocusState private var browseFocus: BrowseFocus?
     @State private var moviePlaybackTask: Task<Void, Never>?
-    @State private var moviePlaybackReturn: MoviePlaybackSelection?
+    @State private var moviePlaybackReturn: MovieCardSelection?
+    @State private var movieWatchTask: Task<Void, Never>?
+    @State private var movieWatchError: String?
     @State private var deferredTVLetter: (letter: String, query: Query)?
     #endif
     @AppStorage(LibraryBrowsingPreferences.storageKey) private var browsingData = Data()
@@ -783,6 +786,15 @@ struct LibraryItemsView: View {
             scrollTarget = nil
         }
         #if os(tvOS)
+        .alert("Could Not Update Watched Status", isPresented: Binding(
+            get: { movieWatchError != nil },
+            set: { if !$0 { movieWatchError = nil } }
+        ), presenting: movieWatchError) { _ in
+            Button("OK", role: .cancel) {}
+        } message: { message in
+            Text(message)
+        }
+        .onDisappear { movieWatchTask?.cancel() }
         .task(id: tvPlaybackIsPresented) {
             guard let selection = moviePlaybackReturn else { return }
             browseFocus = nil
@@ -790,7 +802,7 @@ struct LibraryItemsView: View {
             await Task.yield()
             guard !Task.isCancelled else { return }
             moviePlaybackReturn = nil
-            if authorizesMoviePlayback(selection) { browseFocus = .title(selection.itemID) }
+            if authorizesMovieCard(selection) { browseFocus = .title(selection.itemID) }
         }
         #endif
         .onDisappear {
@@ -853,6 +865,9 @@ struct LibraryItemsView: View {
             Label("View Options", systemImage: "line.3.horizontal.decrease")
         }
         .accessibilityIdentifier("catalog.view-options")
+        #if os(tvOS)
+        .focused($browseFocus, equals: .options)
+        #endif
         if canJump {
             Button("Jump to Letter", systemImage: "textformat.abc") { showsAlphabetPicker = true }
                 .accessibilityIdentifier("catalog.alphabet.jump")
@@ -1003,7 +1018,7 @@ struct LibraryItemsView: View {
         browseFocus = .alphabet
     }
 
-    private func authorizesMoviePlayback(_ selection: MoviePlaybackSelection) -> Bool {
+    private func authorizesMovieCard(_ selection: MovieCardSelection) -> Bool {
         searchScope == selection.scope && activeSearch == selection.search &&
             visibleItems.contains { $0.id == selection.itemID && $0.type == "Movie" }
     }
@@ -1011,9 +1026,9 @@ struct LibraryItemsView: View {
     private func startMoviePlayback(_ item: MediaItem, scope: LibraryBrowseTextQuery.Scope) {
         guard let catalogPlayLibraryMovie, let session = scope.query.session,
               !tvPlaybackIsPresented, moviePlaybackTask == nil else { return }
-        let selection = MoviePlaybackSelection(itemID: item.id, scope: scope, search: activeSearch)
+        let selection = MovieCardSelection(itemID: item.id, scope: scope, search: activeSearch)
         let intent = NativeMediaBarActivation.Intent(item: item, accountID: session.accountID, source: .libraryMovie) {
-            authorizesMoviePlayback(selection)
+            authorizesMovieCard(selection)
         }
         guard intent.eligible(policy: kidsModePolicy) else { return }
         moviePlaybackReturn = selection
@@ -1022,21 +1037,80 @@ struct LibraryItemsView: View {
             moviePlaybackTask = nil
         }
     }
+    private func setMovieWatched(_ watched: Bool, item: MediaItem, scope: LibraryBrowseTextQuery.Scope) {
+        let selection = MovieCardSelection(itemID: item.id, scope: scope, search: activeSearch)
+        guard authorizesMovieCard(selection), movieWatchTask == nil else { return }
+        movieWatchTask = Task {
+            defer { movieWatchTask = nil }
+            do {
+                let exact = try await catalog.details(for: item)
+                try Task.checkCancellation()
+                guard authorizesMovieCard(selection),
+                      NativeMediaBarActivation.libraryPlayableMovie(exact, policy: kidsModePolicy) != nil else { return }
+                try await catalog.updatePlayed(for: item, enabled: watched)
+                guard !Task.isCancelled, authorizesMovieCard(selection) else { return }
+                reconcileWatchedFilter(watched, selection: selection)
+            } catch where !Task.isCancelled && authorizesMovieCard(selection) {
+                movieWatchError = error.localizedDescription
+            } catch {}
+        }
+    }
+
+    private func reconcileWatchedFilter(_ watched: Bool, selection: MovieCardSelection) {
+        let removesMovie = switch selection.scope.query.filters.playedStatus {
+        case .all: false
+        case .played: !watched
+        case .unplayed: watched
+        case .inProgress: true
+        }
+        guard removesMovie, let index = visibleItems.firstIndex(where: { $0.id == selection.itemID }) else { return }
+        let returnsFocus = browseFocus == nil || browseFocus == .title(selection.itemID)
+        cancelBrowseWork()
+        items.removeAll { $0.id == selection.itemID }
+        // Every following server result shifts one position when the movie leaves this filter.
+        nextOffset = max(0, nextOffset - 1)
+        guard returnsFocus else { return }
+        let remaining = visibleItems
+        browseFocus = remaining.isEmpty ? .options : .title(remaining[min(index, remaining.count - 1)].id)
+    }
     #endif
 
     private func browseTile<Content: View>(_ item: MediaItem, @ViewBuilder content: () -> Content) -> some View {
         #if os(tvOS)
-        content()
+        let scope = searchScope
+        let movie = library?.collectionType?.lowercased() == "movies" && scope != nil
+            ? NativeMediaBarActivation.libraryPlayableMovie(catalog.resolved(item), policy: kidsModePolicy)
+            : nil
+        let watched = movie?.userData?.played == true
+        return content()
+            .overlay(alignment: .topLeading) {
+                if watched {
+                    Image(systemName: "checkmark")
+                        .font(.caption.weight(.semibold))
+                        .padding(7)
+                        .foregroundStyle(.white)
+                        .background(.ultraThinMaterial, in: .circle)
+                        .padding(6)
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                }
+            }
+            .accessibilityValue(watched ? Text("Watched") : Text(""))
             .focused($browseFocus, equals: .title(item.id))
             .onExitCommand(perform: returnsToTVAlphabet ? focusTVAlphabet : nil)
             .contextMenu {
-                if catalogPlayLibraryMovie != nil, library?.collectionType?.lowercased() == "movies",
-                   let scope = searchScope,
-                   let movie = NativeMediaBarActivation.libraryPlayableMovie(catalog.resolved(item), policy: kidsModePolicy) {
-                    let hasBookmark = (movie.userData?.positionTicks ?? 0) > 0 && movie.userData?.played != true
-                    let title: LocalizedStringKey = hasBookmark ? "Resume" : "Play"
-                    Button(title, systemImage: "play.fill") { startMoviePlayback(movie, scope: scope) }
-                        .accessibilityIdentifier("catalog.library.play")
+                if let scope, let movie {
+                    if catalogPlayLibraryMovie != nil {
+                        let hasBookmark = (movie.userData?.positionTicks ?? 0) > 0 && !watched
+                        let title: LocalizedStringKey = hasBookmark ? "Resume" : "Play"
+                        Button(title, systemImage: "play.fill") { startMoviePlayback(movie, scope: scope) }
+                            .accessibilityIdentifier("catalog.library.play")
+                    }
+                    let watchTitle: LocalizedStringKey = watched ? "Mark Unwatched" : "Mark Watched"
+                    Button(watchTitle, systemImage: watched ? "eye.slash" : "eye") {
+                        setMovieWatched(!watched, item: movie, scope: scope)
+                    }
+                    .disabled(movieWatchTask != nil)
                 }
             }
             .id(item.id)

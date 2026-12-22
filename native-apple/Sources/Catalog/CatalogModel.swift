@@ -674,8 +674,8 @@ final class CatalogModel {
         favorites[item.id] = enabled
     }
 
-    func updatePlayed(for item: MediaItem) async throws {
-        let enabled = resolved(item).userData?.played != true
+    func updatePlayed(for item: MediaItem, enabled desiredState: Bool? = nil) async throws {
+        let enabled = desiredState ?? (resolved(item).userData?.played != true)
         if let server { _ = try await server.send(server.request(for: .played(item.id, enabled: enabled))) }
         playback[item.id] = ProgressOverride(positionTicks: 0, played: enabled)
     }
