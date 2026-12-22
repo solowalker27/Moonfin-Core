@@ -1174,19 +1174,12 @@ private struct TVTrickPlaySettings: View {
                 .focused($focusedMode, equals: mode)
             }
             if selection.showsCompactOptions {
-                let percentage = Text(Double(layout.storyboard.sizePercent) / 100, format: .percent)
-                NavigationLink {
-                    TVTrickPlayPreviewSizeSettings(selection: $layout.storyboard.sizePercent)
-                } label: {
-                    LabeledContent {
-                        percentage
-                    } label: {
-                        Text("Preview Size")
-                    }
-                }
-                .accessibilityLabel("Preview Size")
-                .accessibilityValue(percentage)
-                .accessibilityIdentifier("settings.playback.trickPlay.size")
+                percentageSetting("Preview Size", selection: $layout.storyboard.sizePercent,
+                                  range: VideoTimelineStoryboardPreferences.sizeRange,
+                                  identifier: "settings.playback.trickPlay.size")
+                percentageSetting("Distance From Seekbar", selection: $layout.storyboard.distancePercent,
+                                  range: VideoTimelineStoryboardPreferences.distanceRange,
+                                  identifier: "settings.playback.trickPlay.distance")
             }
             if selection.showsPreview {
                 Toggle("Pause While Scrubbing", isOn: $layout.pauseWhileScrubbing)
@@ -1196,39 +1189,58 @@ private struct TVTrickPlaySettings: View {
         .defaultFocus($focusedMode, selection)
         .navigationTitle("Trick Play")
     }
+
+    private func percentageSetting(_ title: LocalizedStringResource, selection: Binding<Int>,
+                                   range: ClosedRange<Int>, identifier: String) -> some View {
+        let percentage = Text(Double(selection.wrappedValue) / 100, format: .percent)
+        return NavigationLink {
+            TVTrickPlayPercentageSettings(title: title, range: range, identifier: identifier, selection: selection)
+        } label: {
+            LabeledContent {
+                percentage
+            } label: {
+                Text(title)
+            }
+        }
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(percentage)
+        .accessibilityIdentifier(identifier)
+    }
 }
 
-private struct TVTrickPlayPreviewSizeSettings: View {
+private struct TVTrickPlayPercentageSettings: View {
+    let title: LocalizedStringResource
+    let range: ClosedRange<Int>
+    let identifier: String
     @Binding var selection: Int
-    @FocusState private var focusedSize: Int?
+    @FocusState private var focusedValue: Int?
 
     private var choices: [Int] {
-        let range = VideoTimelineStoryboardPreferences.sizeRange
         let standard = stride(from: range.lowerBound, through: range.upperBound, by: 5)
         return Set(standard).union([selection]).sorted()
     }
 
     var body: some View {
         Form {
-            ForEach(choices, id: \.self) { size in
+            ForEach(choices, id: \.self) { value in
                 Button {
-                    selection = size
+                    selection = value
                 } label: {
                     HStack {
-                        Text(Double(size) / 100, format: .percent)
+                        Text(Double(value) / 100, format: .percent)
                         Spacer()
-                        if size == selection {
+                        if value == selection {
                             Image(systemName: "checkmark").accessibilityHidden(true)
                         }
                     }
                 }
-                .accessibilityAddTraits(size == selection ? .isSelected : [])
-                .accessibilityIdentifier("settings.playback.trickPlay.size.\(size)")
-                .focused($focusedSize, equals: size)
+                .accessibilityAddTraits(value == selection ? .isSelected : [])
+                .accessibilityIdentifier("\(identifier).\(value)")
+                .focused($focusedValue, equals: value)
             }
         }
-        .defaultFocus($focusedSize, selection)
-        .navigationTitle("Preview Size")
+        .defaultFocus($focusedValue, selection)
+        .navigationTitle(Text(title))
     }
 }
 

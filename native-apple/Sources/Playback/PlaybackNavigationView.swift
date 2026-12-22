@@ -256,7 +256,8 @@ struct PlaybackNavigationView: View {
     @ViewBuilder
     private func previewRow(_ slots: [PreviewSlot], images: [ImageKey: CGImage]) -> some View {
         #if os(tvOS)
-        if let size = compactPreviewSize(for: slots) {
+        if let layout = compactPreviewLayout(for: slots) {
+            let size = layout.size
             let filmstrip = slots.count > 1
             HStack(spacing: 12) {
                 ForEach(slots) { slot in
@@ -277,6 +278,7 @@ struct PlaybackNavigationView: View {
                 }
             }
             .frame(maxWidth: .infinity)
+            .padding(layout.spacing)
         } else {
             singlePreview(in: slots, images: images)
         }
@@ -286,7 +288,7 @@ struct PlaybackNavigationView: View {
     }
 
     #if os(tvOS)
-    private func compactPreviewSize(for slots: [PreviewSlot]) -> CGSize? {
+    private func compactPreviewLayout(for slots: [PreviewSlot]) -> (size: CGSize, spacing: EdgeInsets)? {
         guard seeksBackwardOnSelect, let pictureSize = slots.compactMap({ $0.frame?.sourceRect?.size }).first else { return nil }
         let storyboard = storyboardLayout.storyboard
         guard storyboard.mode.showsCompactOptions else { return nil }
@@ -298,7 +300,11 @@ struct PlaybackNavigationView: View {
         let fraction = CGFloat(storyboard.sizePercent - range.lowerBound) / CGFloat(range.upperBound - range.lowerBound)
         // Keep even the smallest previews legible in the compact Timeline.
         let scale = 0.5 + fraction / 2
-        return CGSize(width: fitted.width * scale, height: fitted.height * scale)
+        let size = CGSize(width: fitted.width * scale, height: fitted.height * scale)
+        // Reserve the travel above the time controls so changing distance only moves the picture.
+        let travel = max(0, min(40, size.height, 280 - size.height))
+        let lift = travel * CGFloat(storyboard.distancePercent) / 100
+        return (size, EdgeInsets(top: travel - lift, leading: 0, bottom: lift, trailing: 0))
     }
     #endif
 
