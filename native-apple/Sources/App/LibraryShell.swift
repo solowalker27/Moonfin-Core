@@ -549,8 +549,10 @@ struct MoonfinLibraryShell: View {
             allowRepeats: playback.containerKind == .playlist,
             offersNativeQueue: playback.containerKind == .collection,
             requiresAudiobookStop: playback.jellyfinAudiobookLeaf != nil,
-            preceding: kidsModePolicy.visibleItems(playback.plannedPreceding).map { makeRequest(for: $0, startAtBeginning: true) },
+            preceding: playback.savedSeason?.preceding
+                ?? kidsModePolicy.visibleItems(playback.plannedPreceding).map { makeRequest(for: $0, startAtBeginning: true) },
             loadUpcoming: {
+                if let savedSeason = playback.savedSeason { return (savedSeason.upcoming, false) }
                 let upcoming: [MediaItem]
                 var audiobookListingIsComplete = false
                 if let leaf = playback.jellyfinAudiobookLeaf {
@@ -967,7 +969,8 @@ struct MoonfinLibraryShell: View {
     private func presentPlayback(
         _ request: PlaybackRequest, episode: MediaItem? = nil, jellyfinAudiobookLeaf: MediaItem? = nil,
         plannedUpcoming: [MediaItem] = [], plannedPreceding: [MediaItem] = [], containerKind: ContainerPlaybackPlan.Kind? = nil,
-        cinemaMode: CinemaModeOptions? = nil, syncPlay: SyncPlayPlayback? = nil, watchParty: MoonbaseWatchPartyPlayer? = nil
+        cinemaMode: CinemaModeOptions? = nil, syncPlay: SyncPlayPlayback? = nil, watchParty: MoonbaseWatchPartyPlayer? = nil,
+        savedSeason: SavedSeasonPlayback? = nil
     ) {
         guard (!request.isLive || kidsModePolicy.allows(.liveTV)),
               let automationSelection = accounts.playbackAutomationSelection(for: session) else { return }
@@ -979,7 +982,8 @@ struct MoonfinLibraryShell: View {
         playback = PresentedPlayback(
             request: request, episode: episode, jellyfinAudiobookLeaf: jellyfinAudiobookLeaf,
             plannedUpcoming: plannedUpcoming, plannedPreceding: plannedPreceding, containerKind: containerKind,
-            cinemaMode: cinemaMode, syncPlay: syncPlay, watchParty: watchParty, automationSelection: automationSelection
+            cinemaMode: cinemaMode, syncPlay: syncPlay, watchParty: watchParty, automationSelection: automationSelection,
+            savedSeason: savedSeason
         )
     }
 
@@ -1289,18 +1293,45 @@ struct MoonfinLibraryShell: View {
 
     private func playDownload(_ item: DownloadedMedia) {
         guard kidsModePolicy.allows(.downloads) else { return }
+        guard let session, session.kind == .jellyfin, UIDevice.current.userInterfaceIdiom == .phone,
+              item.mediaType == "Episode" else {
+            presentPlayback(makeDownloadRequest(item))
+            return
+        }
+        guard accounts.active == session, item.accountID == session.accountID else { return }
+        let available = DownloadedMedia.available(downloads.items(for: session.accountID), in: downloads.folder)
+        guard let current = available.first(where: { $0.id == item.id && $0.fileName == item.fileName }) else { return }
+        let episodes = DownloadCatalog(items: available).savedPlaybackSeason(containing: current)
+        guard episodes.count > 1, let index = episodes.firstIndex(where: { $0.id == current.id }) else {
+            presentPlayback(makeDownloadRequest(current))
+            return
+        }
+        let savedSeason = SavedSeasonPlayback(
+            preceding: episodes.prefix(index).map { makeDownloadRequest($0, isEpisode: true) },
+            upcoming: episodes.dropFirst(index + 1).map { makeDownloadRequest($0, isEpisode: true) }
+        )
+        presentPlayback(makeDownloadRequest(current, isEpisode: true), savedSeason: savedSeason)
+    }
+
+    private func makeDownloadRequest(_ item: DownloadedMedia, isEpisode: Bool = false) -> PlaybackRequest {
         var request = makeRequest(
             itemID: item.itemID ?? item.id, title: item.title, resumeTicks: item.resumeTicks,
             runtimeTicks: item.runtimeTicks, localURL: downloads.file(for: item),
             isAudio: ["Audio", "AudioBook", "Audiobook"].contains(item.mediaType ?? ""),
+            isEpisode: isEpisode, mediaSourceID: isEpisode ? item.mediaSourceID : nil,
             isAudiobook: item.mediaType?.lowercased() == "audiobook",
             audiobookArtworkURL: downloads.audiobookArtwork(for: item)
         )
         request.offlineSubtitles = downloads.offlineSubtitles(for: item)
         request.offlineChapters = item.chapters ?? []
-        presentPlayback(request)
+        return request
     }
     #endif
+}
+
+private struct SavedSeasonPlayback {
+    let preceding: [PlaybackRequest]
+    let upcoming: [PlaybackRequest]
 }
 
 private struct PresentedPlayback: Identifiable {
@@ -1317,6 +1348,7 @@ private struct PresentedPlayback: Identifiable {
     let syncPlay: SyncPlayPlayback?
     let watchParty: MoonbaseWatchPartyPlayer?
     let automationSelection: PlaybackAutomationSelection
+    let savedSeason: SavedSeasonPlayback?
 
     var id: String { watchParty?.selection.id ?? syncPlay?.selection.id ?? request.id }
     var continuousPlayback: Bool {

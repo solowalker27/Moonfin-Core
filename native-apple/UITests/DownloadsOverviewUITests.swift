@@ -242,6 +242,95 @@ final class DownloadsOverviewUITests: XCTestCase {
         XCTAssertTrue(details.waitForExistence(timeout: 8))
     }
 
+    // test/offline/offline_items_api_test.dart scopes the local episode list to one season in playback order.
+    @MainActor
+    func testStockSavedEpisodeQueuesOnlyTheOwnedDownloadedSeason() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_SAVED_SHOW_URL"], let url = URL(string: address),
+              url.host() == "127.0.0.1", let fixtureKey = environment["MOONFIN_SAVED_SHOW_QUEUE_KEY"] else {
+            throw XCTSkip("Run the signed Saved Shows fixture with --episode-queue.")
+        }
+        continueAfterFailure = false
+        let payload = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_EPISODES"])
+        let episodes = try JSONDecoder().decode([String: String].self, from: Data(payload.utf8))
+        let group = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_GROUP"])
+        let startID = try XCTUnwrap(episodes["secondStart"])
+        let nextID = try XCTUnwrap(episodes["secondResume"])
+        let app = try openStockSavedShows(at: address)
+        let start = app.buttons["downloads.item.\(startID)"]
+        let next = app.buttons["downloads.item.\(nextID)"]
+        selectTab("Downloads", in: app)
+        tap(app.buttons["downloads.series.\(group)"], in: app)
+        let show = app.navigationBars["Offline Atlas"]
+        XCTAssertTrue(show.waitForExistence(timeout: 8))
+        let picker = app.descendants(matching: .any)["downloads.series.season"].firstMatch
+        tap(picker, in: app)
+        tap(app.buttons["Season 2"].firstMatch, in: app)
+        XCTAssertTrue(start.waitForExistence(timeout: 8))
+        XCTAssertTrue(next.exists)
+
+        struct Receipt: Decodable {
+            let offline: Bool
+            let episodeReads: Int
+            let videoReads: Int
+        }
+        func receipt(_ route: String, method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + route))
+            request.httpMethod = method
+            request.setValue(fixtureKey, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        let blocked = try await receipt("details-offline", method: "POST")
+        XCTAssertTrue(blocked.offline)
+
+        let timeline = app.buttons["playback.timeline.open"]
+        func elapsed() -> Int {
+            if !timeline.waitForExistence(timeout: 3) { _ = app.revealPlayerCloseControl() }
+            tap(timeline, in: app)
+            let label = app.staticTexts["playback.timeline.elapsed"]
+            XCTAssertTrue(label.waitForExistence(timeout: 8))
+            let seconds = label.label.split(separator: ":").compactMap { Int($0) }.reduce(0) { $0 * 60 + $1 }
+            tap(app.buttons["Done"].firstMatch, in: app)
+            return seconds
+        }
+
+        tap(start, in: app)
+        XCTAssertTrue((23...40).contains(elapsed()), "The exact first episode resumes from the viewer's saved 24-second bookmark.")
+        let queue = app.buttons["playback.queue"]
+        if !queue.waitForExistence(timeout: 3) { _ = app.revealPlayerCloseControl() }
+        XCTAssertTrue(queue.waitForExistence(timeout: 6), "A downloaded episode exposes its local same-season queue offline.")
+        XCTAssertEqual(queue.value as? String, "Second Survey")
+        tap(queue, in: app)
+        let following = app.buttons["playback.queue.item.\(nextID)"]
+        XCTAssertTrue(following.waitForExistence(timeout: 8))
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "playback.queue.item.")).allElementsBoundByIndex
+        XCTAssertEqual(rows.map(\.identifier), [following.identifier], "Only the owned, saved successor in this season may be queued.")
+        tap(following, in: app)
+        if !queue.waitForExistence(timeout: 3) { _ = app.revealPlayerCloseControl() }
+        let advanced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Return Point"), object: queue)
+        await fulfillment(of: [advanced], timeout: 8)
+        XCTAssertTrue((0...15).contains(elapsed()), "The previously unplayed successor starts at the beginning of its local Original.")
+
+        let local = try await receipt("details-receipt")
+        XCTAssertTrue(local.offline)
+        XCTAssertEqual(local.episodeReads, 0)
+        XCTAssertEqual(local.videoReads, 0)
+        print("Offline season Queue provider reads: episode/series \(local.episodeReads), video \(local.videoReads)")
+
+        let close = app.revealPlayerCloseControl()
+        if !close.waitForExistence(timeout: 2) { _ = app.revealPlayerCloseControl() }
+        tap(close, in: app)
+        XCTAssertTrue(show.waitForExistence(timeout: 8))
+        XCTAssertTrue(start.exists)
+        XCTAssertTrue(next.exists)
+        let seasonOneID = try XCTUnwrap(episodes["first"])
+        let foreignID = try XCTUnwrap(episodes["foreign"])
+        XCTAssertFalse(app.buttons["downloads.item.\(seasonOneID)"].exists)
+        XCTAssertFalse(app.buttons["downloads.item.\(foreignID)"].exists)
+    }
+
     // SavedShowScreen._openSeasonMenu confirms deletion for the currently selected saved season.
     @MainActor
     func testStockDeletesOnlyTheConfirmedOwnedSavedSeason() async throws {

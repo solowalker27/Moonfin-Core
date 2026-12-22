@@ -5,16 +5,18 @@ struct DownloadEpisodeMetadata: Codable {
     let seriesName: String?
     let season: Int?
     let episode: Int?
+    let seasonID: String?
 
-    init(seriesName: String?, season: Int?, episode: Int?) {
+    init(seriesName: String?, season: Int?, episode: Int?, seasonID: String? = nil) {
         self.seriesName = seriesName
         self.season = season
         self.episode = episode
+        self.seasonID = seasonID.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     init?(_ item: MediaItem) {
         guard item.type == "Episode" else { return nil }
-        self.init(seriesName: item.seriesName, season: item.parentIndexNumber, episode: item.indexNumber)
+        self.init(seriesName: item.seriesName, season: item.parentIndexNumber, episode: item.indexNumber, seasonID: item.seasonID)
     }
 
     var numbering: String? {
@@ -246,6 +248,22 @@ struct DownloadCatalog {
             }
             return Series(id: id, title: name, episodes: ordered)
         }
+    }
+
+    func savedPlaybackSeason(containing selected: DownloadedMedia) -> [DownloadedMedia] {
+        guard let accountID = selected.accountID, let metadata = selected.episodeMetadata,
+              let show = series.first(where: { $0.id == selected.seriesID }) else { return [selected] }
+        let episodes = show.episodes.filter { $0.accountID == accountID }
+        let namedSeasons = Set(episodes.compactMap { episode in
+            episode.episodeMetadata?.season == metadata.season ? episode.episodeMetadata?.seasonID : nil
+        })
+        let exactSeason = metadata.seasonID ?? (namedSeasons.count == 1 ? namedSeasons.first : nil)
+        let members = episodes.filter { episode in
+            guard let candidate = episode.episodeMetadata else { return false }
+            if let exactSeason, let candidateSeason = candidate.seasonID { return candidateSeason == exactSeason }
+            return metadata.season != nil && candidate.season == metadata.season && namedSeasons.count <= 1
+        }
+        return members.contains { $0.id == selected.id && $0.fileName == selected.fileName } ? members : [selected]
     }
 
     func standalone(in filter: Filter) -> [DownloadedMedia] {

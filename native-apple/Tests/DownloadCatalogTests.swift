@@ -37,6 +37,41 @@ final class DownloadCatalogTests: XCTestCase {
         XCTAssertEqual(catalog.series.first?.episodes.map(\.title), ["Pilot"])
     }
 
+    // test/offline/offline_items_api_test.dart
+    func testSavedPlaybackSeasonUsesExactViewerSeriesAndSeasonInEpisodeOrder() {
+        let first = episode("first", number: 1, seasonID: "second-season")
+        let current = episode("current", number: 2, seasonID: "second-season")
+        let final = episode("final", number: 3, seasonID: "second-season")
+        let foreign = episode("foreign", accountID: "other", number: 4, seasonID: "second-season")
+        let sameNumber = episode("same-number", number: 4, seasonID: "another-season")
+        let ambiguousLegacy = episode("legacy", number: 4)
+        let differentSeries = episode("other-show", seriesID: "different", number: 5, seasonID: "second-season")
+        let catalog = DownloadCatalog(items: [final, foreign, sameNumber, ambiguousLegacy, current, differentSeries, first])
+        XCTAssertEqual(catalog.savedPlaybackSeason(containing: current).map(\.id), [first.id, current.id, final.id])
+        XCTAssertEqual(catalog.savedPlaybackSeason(containing: ambiguousLegacy).map(\.id), [ambiguousLegacy.id])
+    }
+
+    func testSavedPlaybackSeasonRetainsUnambiguousLegacyEpisodes() {
+        let first = episode("legacy-first", number: 1)
+        let current = episode("legacy-current", number: 2)
+        let final = episode("recent-final", number: 3, seasonID: "second-season")
+        let special = episode("special", season: 0, number: 1)
+        let unnumbered = episode("unnumbered", season: nil, number: 1)
+        let catalog = DownloadCatalog(items: [final, current, special, unnumbered, first])
+        XCTAssertEqual(catalog.savedPlaybackSeason(containing: current).map(\.id), [first.id, current.id, final.id])
+        XCTAssertEqual(catalog.savedPlaybackSeason(containing: final).map(\.id), [first.id, current.id, final.id])
+        XCTAssertEqual(catalog.savedPlaybackSeason(containing: special).map(\.id), [special.id])
+        XCTAssertEqual(catalog.savedPlaybackSeason(containing: unnumbered).map(\.id), [unnumbered.id])
+    }
+
+    private func episode(_ id: String, accountID: String = "viewer", seriesID: String = "show", season: Int? = 2,
+                         number: Int, seasonID: String? = nil) -> DownloadedMedia {
+        DownloadedMedia(id: id, title: id, fileName: id + ".mp4", accountID: accountID, itemID: id,
+                        mediaType: "Episode", seriesID: seriesID,
+                        episodeMetadata: DownloadEpisodeMetadata(seriesName: "Show", season: season,
+                                                                 episode: number, seasonID: seasonID))
+    }
+
     private func item(_ id: String, type: String, series: String? = nil, episode: Int? = nil) -> DownloadedMedia {
         DownloadedMedia(id: id, title: id, fileName: id, mediaType: type, seriesID: series,
                         episodeMetadata: series.map { _ in DownloadEpisodeMetadata(seriesName: "The Series", season: 1, episode: episode) })

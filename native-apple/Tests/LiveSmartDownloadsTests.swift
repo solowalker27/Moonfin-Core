@@ -30,7 +30,8 @@ final class LiveSmartDownloadsTests: XCTestCase {
         let episodes = try JSONDecoder().decode([String: String].self, from: Data(payload.utf8))
         let library = DownloadLibrary.production
         let deletingSeason = environment["MOONFIN_SAVED_SHOW_DELETION_KEY"] != nil
-        let bookmarkKey = deletingSeason ? "first" : "secondResume"
+        let queueingSeason = environment["MOONFIN_SAVED_SHOW_QUEUE_KEY"] != nil
+        let bookmarkKey = deletingSeason ? "first" : (queueingSeason ? "secondStart" : "secondResume")
 
         for (key, season, episode) in [
             ("special", 0, 1), ("first", 1, 1), ("secondStart", 2, 1),
