@@ -58,20 +58,27 @@ CAPTION_GLYPHS = {
 }
 
 
-def encode_caption(folder, source_id, video, cue):
+def encode_caption(folder, source_id, video, cue, *, color=None):
     # A portable bitmap keeps this real cue on the decoded video without libass or drawtext.
     rows = [" ".join(CAPTION_GLYPHS[letter][row] for letter in cue) for row in range(7)]
     pixels = bytes(255 if bit == "1" else 0 for row in rows for bit in row)
     bitmap = folder / f"{cue}.pgm"
-    bitmap.write_bytes(f"P5\n{len(rows[0])} 7\n255\n".encode() + pixels)
+    if color is None:
+        bitmap.write_bytes(f"P5\n{len(rows[0])} 7\n255\n".encode() + pixels)
+    else:
+        bitmap = bitmap.with_suffix(".ppm")
+        rgb = bytes(channel for pixel in pixels for channel in (color if pixel == 255 else (0, 0, 0)))
+        bitmap.write_bytes(f"P6\n{len(rows[0])} 7\n255\n".encode() + rgb)
     input_video = folder / f"{source_id[0]}-caption-source.mp4"
     input_video.write_bytes(video)
     output_video = folder / f"{source_id[0]}-{cue}.mp4"
+    caption_scale = 6 if color else 3
+    caption_start = 5 if color else 8
     subprocess.run([
         "ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", str(input_video),
         "-loop", "1", "-framerate", "24", "-i", str(bitmap), "-filter_complex",
-        "[1:v]scale=iw*3:ih*3:flags=neighbor[caption];"
-        "[0:v][caption]overlay=(W-w)/2:H-h-20:enable='between(t,8,33)'[video]",
+        f"[1:v]scale=iw*{caption_scale}:ih*{caption_scale}:flags=neighbor[caption];"
+        f"[0:v][caption]overlay=(W-w)/2:H-h-20:enable='between(t,{caption_start},33)'[video]",
         "-map", "[video]", "-map", "0:a:0", "-c:v", "libx264", "-preset", "ultrafast",
         "-pix_fmt", "yuv420p", "-c:a", "copy", "-shortest", "-movflags", "+faststart", str(output_video),
     ], check=True)
@@ -211,6 +218,7 @@ def main():
     parser.add_argument("--audio-tracks", action="store_true")
     parser.add_argument("--subtitle-tracks", action="store_true")
     parser.add_argument("--verify-audio", action="store_true", help="Decode and measure the authenticated audio renditions")
+    parser.add_argument("--iphone-captions", action="store_true", help="Present colored exact and server-default subtitle renditions")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-tv-title-versions-") as folder:
         scratch = Path(folder)
@@ -242,6 +250,7 @@ def main():
                 server.versions = {STANDARD: media(scratch / "theatrical.mp4", "navy", 440),
                                    EXTENDED: media(scratch / "extended.mp4", "teal", 880)}
             server.subtitle_media = {}
+            caption_colors = {"BONJOUR": (245, 234, 12), "HELLO": (245, 15, 225), "HALLO": (30, 245, 245)} if args.iphone_captions else {}
             if args.subtitle_tracks:
                 for source_id, tracks in SUBTITLES.items():
                     server.sources[source_id].setdefault("MediaStreams", []).extend(
@@ -257,7 +266,10 @@ def main():
                         server.subtitle_media[(source_id, audio_index, -1)] = data
                         for subtitle_index, _, _, _, cue in tracks:
                             server.subtitle_media[(source_id, audio_index, subtitle_index)] = encode_caption(
-                                scratch, source_id, data, cue)
+                                scratch, source_id, data, cue, color=caption_colors.get(cue))
+                    if args.iphone_captions:
+                        default_index = next(index for index, _, _, external, _ in tracks if not external)
+                        server.versions[source_id] = server.subtitle_media[(source_id, None, default_index)]
             server.title = {**TITLE, "MediaSources": list(server.sources.values())}
             server.lock = Lock()
             server.sessions = {}

@@ -54,11 +54,31 @@ struct NativeTitleMediaDetails {
     }
 }
 
-private struct JellyfinPreplayAudioChoice: Identifiable {
+private struct JellyfinPreplayTrack: Identifiable {
     let id: Int
     let name: String
-    let codec: String?
-    let isDefault: Bool
+    let track: PlaybackInformation.Track
+
+    var codec: String? { track.codec }
+    var isDefault: Bool { track.isDefault }
+    var isExternalSubtitle: Bool { track.isExternal == true || track.deliveryMethod == "external" }
+
+    func subtitleDetails(locale: Locale) -> String {
+        let location: String
+        if isExternalSubtitle {
+            location = String(localized: "External", locale: locale)
+        } else if track.deliveryMethod == "embed" {
+            location = String(localized: "Embedded", locale: locale)
+        } else {
+            location = String(localized: "Internal", locale: locale)
+        }
+        return [codec, location].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    static func subtitleChoices(_ tracks: [PlaybackInformation.Track], locale: Locale) -> [Self] {
+        let choices = choices(tracks, locale: locale)
+        return choices.filter { !$0.isExternalSubtitle } + choices.filter(\.isExternalSubtitle)
+    }
 
     static func choices(_ tracks: [PlaybackInformation.Track], locale: Locale) -> [Self] {
         let tracksByID = Dictionary(grouping: tracks, by: \.id)
@@ -71,13 +91,22 @@ private struct JellyfinPreplayAudioChoice: Identifiable {
         let tracksByName = Dictionary(grouping: named) { $0.1 }
         return named.map { track, name in
             let label = tracksByName[name]?.count == 1 ? name : String(localized: "\(name) (Track \(track.id))", locale: locale)
-            return Self(id: track.id, name: label, codec: track.codec, isDefault: track.isDefault)
+            return Self(id: track.id, name: label, track: track)
         }
     }
 }
 
 #if os(iOS)
-struct JellyfinPhonePreplayAudioPicker: View {
+struct JellyfinPhonePreplayTrackPicker: View {
+    enum Kind { case audio, subtitles }
+
+    private enum Choice: Hashable {
+        case automatic
+        case off
+        case track(Int)
+    }
+
+    let kind: Kind
     let sourceID: String
     let tracks: [PlaybackInformation.Track]
     let isCurrent: @MainActor () -> Bool
@@ -85,13 +114,41 @@ struct JellyfinPhonePreplayAudioPicker: View {
     @Environment(\.locale) private var locale
     @State private var showsChoices = false
 
-    private var current: Int? { selection.sourceID == sourceID ? selection.audioIndex : nil }
+    private var current: Choice {
+        guard selection.sourceID == sourceID else { return .automatic }
+        if kind == .audio { return selection.audioIndex.map(Choice.track) ?? .automatic }
+        return switch selection.subtitles {
+        case .automatic: .automatic
+        case .off: .off
+        case .track(let id): .track(id)
+        }
+    }
+
+    private var choices: [JellyfinPreplayTrack] {
+        switch kind {
+        case .audio: JellyfinPreplayTrack.choices(tracks, locale: locale)
+        case .subtitles: JellyfinPreplayTrack.subtitleChoices(tracks, locale: locale)
+        }
+    }
+
+    private var actionTitle: Text {
+        kind == .audio ? Text("Audio") : Text("Subtitles")
+    }
+
+    private var sheetTitle: Text {
+        kind == .audio ? Text("Audio Track") : Text("Subtitle Track")
+    }
 
     var body: some View {
-        let choices = JellyfinPreplayAudioChoice.choices(tracks, locale: locale)
-        if choices.count > 1 {
+        let choices = choices
+        if choices.count >= (kind == .audio ? 2 : 1) {
             let automatic = String(localized: "Automatic", locale: locale)
-            let selected = choices.first { $0.id == current }?.name ?? automatic
+            let off = String(localized: "Off", locale: locale)
+            let selected = switch current {
+            case .automatic: automatic
+            case .off: off
+            case .track(let id): choices.first { $0.id == id }?.name ?? automatic
+            }
             Button {
                 guard isCurrent() else { return }
                 showsChoices = true
@@ -99,24 +156,28 @@ struct JellyfinPhonePreplayAudioPicker: View {
                 LabeledContent {
                     Text(selected).foregroundStyle(.secondary)
                 } label: {
-                    Label("Audio", systemImage: "waveform")
+                    Label {
+                        actionTitle
+                    } icon: {
+                        Image(systemName: kind == .audio ? "waveform" : "captions.bubble")
+                    }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.bordered)
-            .accessibilityLabel(Text("Audio"))
+            .accessibilityLabel(actionTitle)
             .accessibilityValue(selected)
             .sheet(isPresented: $showsChoices) {
                 NavigationStack {
                     List {
-                        row(automatic, id: nil, details: nil)
-                        ForEach(choices) { choice in
-                            let details = [choice.codec, choice.isDefault ? String(localized: "Default", locale: locale) : nil]
-                                .compactMap { $0 }.joined(separator: " · ")
-                            row(choice.name, id: choice.id, details: details.isEmpty ? nil : details)
+                        row(automatic, choice: .automatic)
+                        if kind == .subtitles { row(off, choice: .off) }
+                        ForEach(choices) { track in
+                            let details = details(for: track)
+                            row(track.name, choice: .track(track.id), details: details.isEmpty ? nil : details)
                         }
                     }
-                    .navigationTitle("Audio Track")
+                    .navigationTitle(sheetTitle)
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
@@ -129,15 +190,33 @@ struct JellyfinPhonePreplayAudioPicker: View {
         }
     }
 
-    private func row(_ name: String, id: Int?, details: String?) -> some View {
-        let isSelected = current == id
+    private func details(for track: JellyfinPreplayTrack) -> String {
+        switch kind {
+        case .audio:
+            [track.codec, track.isDefault ? String(localized: "Default", locale: locale) : nil]
+                .compactMap { $0 }.joined(separator: " · ")
+        case .subtitles:
+            track.subtitleDetails(locale: locale)
+        }
+    }
+
+    private func select(_ choice: Choice) {
+        guard isCurrent() else { return }
+        selection.changeSource(to: sourceID)
+        switch (kind, choice) {
+        case (.audio, .track(let id)): selection.audioIndex = id
+        case (.audio, .automatic): selection.audioIndex = nil
+        case (.audio, .off): break
+        case (.subtitles, .track(let id)): selection.subtitles = .track(id)
+        case (.subtitles, .off): selection.subtitles = .off
+        case (.subtitles, .automatic): selection.subtitles = .automatic
+        }
+    }
+
+    private func row(_ name: String, choice: Choice, details: String? = nil) -> some View {
+        let isSelected = current == choice
         return Button {
-            guard isCurrent() else {
-                showsChoices = false
-                return
-            }
-            selection.changeSource(to: sourceID)
-            selection.audioIndex = id
+            select(choice)
             showsChoices = false
         } label: {
             HStack {
@@ -200,7 +279,7 @@ struct JellyfinTVPreplayAudioPicker: View {
     @Environment(\.locale) private var locale
 
     private var choices: [TVPreplayChoice<Int>] {
-        JellyfinPreplayAudioChoice.choices(tracks, locale: locale).map {
+        JellyfinPreplayTrack.choices(tracks, locale: locale).map {
             TVPreplayChoice(id: $0.id, name: $0.name, details: $0.codec)
         }
     }
@@ -229,14 +308,8 @@ struct JellyfinTVPreplaySubtitlePicker: View {
     @Environment(\.locale) private var locale
 
     private var choices: [TVPreplayChoice<PlaybackSubtitleChoice>] {
-        let tracksByID = Dictionary(grouping: tracks, by: \.id)
-        let eligible = tracks.filter { tracksByID[$0.id]?.count == 1 }
-        let ordered = eligible.filter { !isExternal($0) } + eligible.filter { isExternal($0) }
-        let names = ordered.map { ($0, name(for: $0)) }
-        let tracksByName = Dictionary(grouping: names) { $0.1 }
-        return names.map { track, name in
-            let label = tracksByName[name]?.count == 1 ? name : String(localized: "\(name) (Track \(track.id))", locale: locale)
-            return TVPreplayChoice(id: .track(track.id), name: label, details: details(for: track))
+        JellyfinPreplayTrack.subtitleChoices(tracks, locale: locale).map {
+            TVPreplayChoice(id: .track($0.id), name: $0.name, details: $0.subtitleDetails(locale: locale))
         }
     }
 
@@ -264,26 +337,6 @@ struct JellyfinTVPreplaySubtitlePicker: View {
         }
     }
 
-    private func name(for track: PlaybackInformation.Track) -> String {
-        let language = track.language.map { locale.localizedString(forLanguageCode: $0) ?? $0 }
-        return track.displayTitle ?? track.title ?? language ?? String(localized: "Track \(track.id)", locale: locale)
-    }
-
-    private func isExternal(_ track: PlaybackInformation.Track) -> Bool {
-        track.isExternal == true || track.deliveryMethod == "external"
-    }
-
-    private func details(for track: PlaybackInformation.Track) -> String {
-        let location: String
-        if isExternal(track) {
-            location = String(localized: "External", locale: locale)
-        } else if track.deliveryMethod == "embed" {
-            location = String(localized: "Embedded", locale: locale)
-        } else {
-            location = String(localized: "Internal", locale: locale)
-        }
-        return [track.codec, location].compactMap { $0 }.joined(separator: " · ")
-    }
 }
 
 struct JellyfinTVPreplaySubtitleDownload {

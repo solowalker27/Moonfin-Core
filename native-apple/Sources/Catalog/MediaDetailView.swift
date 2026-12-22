@@ -509,19 +509,19 @@ struct MediaDetailView: View {
     }
 
     #if os(iOS)
-    private struct PhonePreplayAudioScope: Equatable {
+    private struct PhonePreplayTrackScope: Equatable {
         let session: ServerSession
         let profileRevision: UUID
         let itemID: String
         let sourceID: String
     }
 
-    private var phonePreplayAudioScope: PhonePreplayAudioScope? {
+    private var phonePreplayTrackScope: PhonePreplayTrackScope? {
         guard UIDevice.current.userInterfaceIdiom == .phone, detailStyle == .nouveau, canChoosePlaybackTracks,
               ["Movie", "Episode", "Video", "MusicVideo"].contains(current.type),
               let session = catalog.server?.session, session.kind == .jellyfin, let accounts, accounts.active == session,
               let sourceID = premiereSourceDetails?.sourceID else { return nil }
-        return PhonePreplayAudioScope(session: session, profileRevision: accounts.activeProfileRevision,
+        return PhonePreplayTrackScope(session: session, profileRevision: accounts.activeProfileRevision,
                                       itemID: current.id, sourceID: sourceID)
     }
     #endif
@@ -967,10 +967,14 @@ struct MediaDetailView: View {
         #endif
         if detailStyle != .premiere { mediaVersionPicker }
         #if os(iOS)
-        if let scope = phonePreplayAudioScope, let tracks = premiereSourceDetails?.audio {
-            JellyfinPhonePreplayAudioPicker(sourceID: scope.sourceID, tracks: tracks,
-                                           isCurrent: { phonePreplayAudioScope == scope }, selection: $trackSelection)
+        if let scope = phonePreplayTrackScope, let details = premiereSourceDetails {
+            JellyfinPhonePreplayTrackPicker(kind: .audio, sourceID: scope.sourceID, tracks: details.audio,
+                                           isCurrent: { phonePreplayTrackScope == scope }, selection: $trackSelection)
                 .accessibilityIdentifier("detail.audio")
+                .id(scope.profileRevision)
+            JellyfinPhonePreplayTrackPicker(kind: .subtitles, sourceID: scope.sourceID, tracks: details.subtitles,
+                                           isCurrent: { phonePreplayTrackScope == scope }, selection: $trackSelection)
+                .accessibilityIdentifier("detail.subtitles")
                 .id(scope.profileRevision)
         }
         #elseif os(tvOS)

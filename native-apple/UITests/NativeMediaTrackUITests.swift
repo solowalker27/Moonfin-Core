@@ -639,6 +639,213 @@ final class NativeMediaTrackUITests: XCTestCase {
 
     // Flutter's ordinary Details audio action uses the selected edition and only commits on selection.
     @MainActor
+    func testJellyfinNouveauPreplaySubtitleUsesExactEditionPixelsAndSourceClock() async throws {
+        try await verifyJellyfinPreplaySubtitle(premiere: false)
+    }
+
+    @MainActor
+    func testJellyfinPremierePreplaySubtitleStillShowsTheExactCaption() async throws {
+        try await verifyJellyfinPreplaySubtitle(premiere: true)
+    }
+
+    // The pinned Details dialog places embedded before external and maps Off to the provider's -1.
+    @MainActor
+    private func verifyJellyfinPreplaySubtitle(premiere: Bool) async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_IPHONE_JELLYFIN_PREPLAY_SUBTITLE_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let mode = fixture["MOONFIN_IPHONE_JELLYFIN_PREPLAY_SUBTITLE_MODE"] else {
+            throw XCTSkip("Run with the authenticated exact-edition subtitle fixture.")
+        }
+        struct Event: Decodable {
+            let event: String
+            let source: String?
+            let session: String?
+            let audio: Int?
+            let subtitle: Int?
+            let ticks: Int64?
+        }
+        struct Receipt: Decodable { let events: [Event] }
+        func receipt() async throws -> [Event] {
+            let (data, response) = try await URLSession.shared.data(from: url.appending(path: "fixture/title-versions"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data).events
+        }
+        func waitForReceipt(_ satisfies: ([Event]) -> Bool) async throws -> [Event] {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var events = try await receipt()
+            while !satisfies(events), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                events = try await receipt()
+            }
+            return events
+        }
+
+        let app = try openFixtureTitle(style: premiere ? "premiere" : nil, addressURL: url, title: "Edition Showcase",
+                                       playbackArguments: ["-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"])
+        let style = premiere ? "premiere" : "nouveau"
+        XCTAssertTrue(app.staticTexts["detail.style.\(style)"].waitForExistence(timeout: 8))
+        let version = app.descendants(matching: .any)[premiere ? "detail.premiere.version" : "detail.version"].firstMatch
+        let subtitles = app.descendants(matching: .any)[premiere ? "detail.premiere.subtitles" : "detail.subtitles"].firstMatch
+        let audio = app.descendants(matching: .any)[premiere ? "detail.premiere.audio" : "detail.audio"].firstMatch
+        let french = app.buttons["Extended French Captions"].firstMatch
+        let english = app.buttons["Extended English Captions"].firstMatch
+        let german = app.buttons["Theatrical German Captions"].firstMatch
+        let automatic = app.buttons["Automatic"].firstMatch
+        let off = app.buttons["Off"].firstMatch
+        let cancel = app.buttons["Cancel"].firstMatch
+        let play = app.buttons["detail.play"].firstMatch
+
+        choose("Extended Cut", from: version, in: app)
+        XCTAssertTrue(awaitSelection(on: version, containing: "Extended Cut"))
+        XCTAssertTrue(subtitles.waitForExistence(timeout: 8), "Nouveau Details needs pre-play Subtitles for the active edition.")
+        XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"))
+        if premiere {
+            choose("Extended French Captions", from: subtitles, in: app)
+        } else {
+            if mode == "explicit" {
+                tap(audio, in: app)
+                tap(app.buttons["Extended Japanese"].firstMatch, in: app)
+                XCTAssertTrue(awaitSelection(on: audio, containing: "Extended Japanese"))
+            }
+            tap(subtitles, in: app)
+            XCTAssertTrue(french.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(automatic.isSelected)
+            XCTAssertTrue((english.value as? String)?.contains("Embedded") == true)
+            XCTAssertTrue((french.value as? String)?.contains("External") == true)
+            XCTAssertLessThan(english.frame.minY, french.frame.minY)
+            XCTAssertFalse(german.exists)
+            tap(cancel, in: app)
+            XCTAssertTrue(french.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"))
+
+            tap(subtitles, in: app)
+            let choice = mode == "off" ? off : french
+            tap(choice, in: app)
+            XCTAssertTrue(choice.waitForNonExistence(timeout: 5))
+            tap(subtitles, in: app)
+            XCTAssertTrue(choice.waitForExistence(timeout: 5))
+            XCTAssertTrue(choice.isSelected)
+            tap(mode == "automatic" ? automatic : cancel, in: app)
+            XCTAssertTrue(choice.waitForNonExistence(timeout: 5))
+        }
+
+        let switched = mode == "edition-switch"
+        if switched {
+            choose("Theatrical Cut", from: version, in: app)
+            XCTAssertTrue(awaitSelection(on: version, containing: "Theatrical Cut"))
+            XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"))
+            tap(subtitles, in: app)
+            XCTAssertTrue(german.waitForExistence(timeout: 5))
+            XCTAssertFalse(german.isSelected)
+            XCTAssertFalse(french.exists)
+            tap(cancel, in: app)
+        }
+
+        let selectedName = mode == "explicit" ? "Extended French Captions" : mode == "off" ? "Off" : "Automatic"
+        XCTAssertTrue(awaitSelection(on: subtitles, containing: selectedName))
+        let before = try await receipt()
+        XCTAssertTrue(before.isEmpty)
+        for _ in 0..<6 where !play.isHittable { app.swipeDown() }
+        tap(play, in: app)
+        let started = try await waitForReceipt { $0.contains { $0.event == "start" } && $0.contains { $0.event == "stream" } }
+        let source = String(repeating: switched ? "a" : "b", count: 32)
+        let index: Int? = mode == "explicit" ? 9 : mode == "off" ? -1 : nil
+        let audioIndex: Int? = !premiere && mode == "explicit" ? 13 : nil
+        let negotiations = started.filter { $0.event == "negotiate" }
+        XCTAssertEqual(negotiations.count, 1)
+        let negotiation = try XCTUnwrap(negotiations.first)
+        let stream = try XCTUnwrap(started.first { $0.event == "stream" })
+        let opening = try XCTUnwrap(started.first { $0.event == "start" })
+        XCTAssertEqual(negotiation.source, source)
+        XCTAssertEqual(negotiation.subtitle, index)
+        XCTAssertEqual(negotiation.audio, audioIndex)
+        XCTAssertEqual(stream.source, source)
+        XCTAssertEqual(stream.subtitle, index)
+        XCTAssertEqual(stream.audio, audioIndex)
+        XCTAssertEqual(stream.session, negotiation.session)
+        XCTAssertEqual(started.filter { $0.event == "edl" }.compactMap(\.source), [source])
+        XCTAssertEqual(opening.source, source)
+        XCTAssertEqual(opening.session, negotiation.session)
+        XCTAssertEqual(Double(try XCTUnwrap(opening.ticks)) / 10_000_000, switched ? 6 : 9, accuracy: 0.3)
+        let expectedPixels: [Int] = mode == "explicit" ? [0] : mode == "off" ? [] : switched ? [2] : [1]
+        let matchingPixels = try await waitsForJellyfinPlaybackPixels(expectedPixels, in: app)
+        XCTAssertTrue(matchingPixels, "The decoded picture must show only the exact expected caption color.")
+        print("Exact Jellyfin pre-play subtitle index, decoded caption pixels, source-clock EDL, and paired audio matched.")
+
+        let close = app.playerCloseControl
+        for point in [CGVector(dx: 0.53, dy: 0.41), CGVector(dx: 0.27, dy: 0.60)]
+        where !close.exists || !close.isHittable || !app.showsPlaybackControl(in: close.frame) {
+            app.coordinate(withNormalizedOffset: point).tap()
+            _ = close.waitForExistence(timeout: 2)
+        }
+        XCTAssertTrue(close.isHittable, app.debugDescription)
+        let frame = close.frame
+        app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)
+        ).tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(awaitSelection(on: version, containing: switched ? "Theatrical Cut" : "Extended Cut"))
+        XCTAssertTrue(awaitSelection(on: subtitles, containing: selectedName))
+        if audioIndex != nil { XCTAssertTrue(awaitSelection(on: audio, containing: "Extended Japanese")) }
+        let ended = try await waitForReceipt { $0.contains { $0.event == "stop" } }
+        let stops = ended.filter { $0.event == "stop" }
+        XCTAssertEqual(stops.count, 1)
+        XCTAssertEqual(stops.first?.source, source)
+        XCTAssertEqual(stops.first?.session, negotiation.session)
+        print("One Back restored the same Jellyfin edition and both Details track choices.")
+    }
+
+    @MainActor
+    private func waitsForJellyfinPlaybackPixels(_ expected: [Int], in app: XCUIApplication) async throws -> Bool {
+        let width = 200, height = 400
+        for attempt in 0..<20 {
+            let screenshot = XCUIScreen.main.screenshot()
+            let image = try XCTUnwrap(screenshot.image.cgImage)
+            var buffer = [UInt8](repeating: 0, count: width * height * 4)
+            let rendered = buffer.withUnsafeMutableBytes { storage -> Bool in
+                let format = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                guard let context = CGContext(data: storage.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: format)
+                else { return false }
+                context.interpolationQuality = .none
+                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return true
+            }
+            XCTAssertTrue(rendered)
+            var colors = [0, 0, 0]
+            var picture = 0
+            for y in 140..<260 {
+                for x in 28..<172 {
+                    let offset = (y * width + x) * 4
+                    let r = Int(buffer[offset]), g = Int(buffer[offset + 1]), b = Int(buffer[offset + 2])
+                    if r < 35, g < 155, b > 65, b > r + 50 { picture += 1 }
+                    if min(r, g) > 170, b < 70 { colors[0] += 1 }
+                    if min(r, b) > 170, g < 70 { colors[1] += 1 }
+                    if min(g, b) > 170, r < 70 { colors[2] += 1 }
+                }
+            }
+            let matches = colors.indices.allSatisfy { expected.contains($0) ? colors[$0] > 45 : colors[$0] < 8 }
+            if picture > 1000 && matches {
+                let attachment = XCTAttachment(screenshot: screenshot)
+                attachment.name = "Exact Jellyfin pre-play subtitle picture"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                return true
+            }
+            if attempt == 19 {
+                print("Caption color receipt \(colors) over \(picture) decoded video pixels.")
+                let attachment = XCTAttachment(screenshot: screenshot)
+                attachment.name = "Caption pixel mismatch"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        return false
+    }
+
+    @MainActor
     func testJellyfinNouveauPreplayAudioUsesTheExactEditionAndSourceClock() async throws {
         try await verifyJellyfinPreplayAudio(premiere: false)
     }
@@ -757,6 +964,8 @@ final class NativeMediaTrackUITests: XCTestCase {
         XCTAssertEqual(opening.source, source)
         XCTAssertEqual(opening.session, negotiation.session)
         XCTAssertEqual(Double(try XCTUnwrap(opening.ticks)) / 10_000_000, switchesEdition ? 6 : 9, accuracy: 0.3)
+        let decodedPicture = try await waitsForJellyfinPlaybackPixels([], in: app)
+        XCTAssertTrue(decodedPicture, "Playback must draw a video frame before testing the player controls.")
 
         let close = app.playerCloseControl
         for point in [CGVector(dx: 0.53, dy: 0.41), CGVector(dx: 0.27, dy: 0.60)]
