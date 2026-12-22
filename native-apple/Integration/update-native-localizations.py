@@ -50,6 +50,7 @@ TRANSLATION_KEYS = {
     "Edited": "chatEdited",
     "Delete Message": "delete",
     "Clear Conversation": "chatClear",
+    "Play next unwatched": "savedMediaPlayNextUnwatched",
 }
 INTERPOLATED_TRANSLATION_KEYS = {
     "Version %@": ("versionNumber", "{number}"),

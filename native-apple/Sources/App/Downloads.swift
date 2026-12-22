@@ -1820,6 +1820,10 @@ struct DownloadsView: View {
     @State private var askingToDelete = false
     @Environment(\.authorizesAutoDownload) private var authorizesAutoDownload
 
+    private var showsSavedShowActions: Bool {
+        session?.kind == .jellyfin && UIDevice.current.userInterfaceIdiom == .phone
+    }
+
     private var smartSubscriptions: [SmartDownloadSubscription] {
         library.smartSubscriptions(for: accountID)
     }
@@ -1996,9 +2000,9 @@ struct DownloadsView: View {
         } else {
             switch row {
             case .series(let series):
-                NavigationLink {
+                let link = NavigationLink {
                     DownloadSeriesView(library: library, accountID: accountID, series: series,
-                                       showsSavedShowActions: session?.kind == .jellyfin && UIDevice.current.userInterfaceIdiom == .phone,
+                                       showsSavedShowActions: showsSavedShowActions,
                                        play: play)
                 } label: {
                     LabeledContent {
@@ -2011,12 +2015,28 @@ struct DownloadsView: View {
                     }
                 }
                 .accessibilityIdentifier("downloads.series.\(series.id)")
+                if showsSavedShowActions {
+                    link.contextMenu {
+                        Button("Play next unwatched", systemImage: "play.fill") {
+                            playNextUnwatched(in: series.id)
+                        }
+                    }
+                } else {
+                    link
+                }
             case .item(let item):
                 DownloadMediaRow(library: library, item: item, showSeriesName: true, bytes: sizesByID[item.id]) {
                     if item.isBook { reading = item } else { play(item) }
                 }
             }
         }
+    }
+
+    private func playNextUnwatched(in seriesID: String) {
+        let files = library.items(for: accountID).filter { $0.seriesID == seriesID }
+        let available = DownloadedMedia.available(files, in: library.folder)
+        let series = DownloadCatalog(items: available).series.first { $0.id == seriesID }
+        if let episode = series?.nextUnwatchedEpisode { play(episode) }
     }
 
     private func selectionRow(_ row: DownloadCatalog.Row) -> some View {

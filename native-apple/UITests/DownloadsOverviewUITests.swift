@@ -331,6 +331,98 @@ final class DownloadsOverviewUITests: XCTestCase {
         XCTAssertFalse(app.buttons["downloads.item.\(foreignID)"].exists)
     }
 
+    // DownloadsHome._openRowMenu and _nextUnwatched select the first zero-position saved episode or fall back to the first.
+    @MainActor
+    func testStockSavedShowPlaysNextUnwatchedThenFallsBackToFirstBookmark() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_SAVED_SHOW_URL"], let url = URL(string: address),
+              url.host() == "127.0.0.1", let fixtureKey = environment["MOONFIN_SAVED_SHOW_UNWATCHED_KEY"] else {
+            throw XCTSkip("Run the signed Saved Shows fixture with --next-unwatched.")
+        }
+        continueAfterFailure = false
+        let payload = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_EPISODES"])
+        let episodes = try JSONDecoder().decode([String: String].self, from: Data(payload.utf8))
+        let group = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_GROUP"])
+        let solo = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_SOLO"])
+        let app = try openStockSavedShows(at: address)
+        selectTab("Downloads", in: app)
+        let downloads = app.navigationBars["Downloads"]
+        let show = app.buttons["downloads.series.\(group)"].firstMatch
+        XCTAssertTrue(downloads.waitForExistence(timeout: 8))
+        XCTAssertTrue(show.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["downloads.series.\(solo)"].exists)
+
+        struct Receipt: Decodable {
+            let offline: Bool
+            let episodeReads: Int
+            let bookmarkReads: Int
+            let videoReads: Int
+        }
+        func receipt(_ route: String, method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + route))
+            request.httpMethod = method
+            request.setValue(fixtureKey, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        let blocked = try await receipt("details-offline", method: "POST")
+        XCTAssertTrue(blocked.offline)
+
+        let timeline = app.buttons["playback.timeline.open"]
+        func tapPlayerControl(_ control: XCUIElement) {
+            if !control.waitForExistence(timeout: 2) || !control.isHittable {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60)).tap()
+            }
+            XCTAssertTrue(control.isHittable, app.debugDescription)
+            control.tap()
+        }
+        func playNextUnwatched(title: String? = nil, position: ClosedRange<Int>) {
+            show.press(forDuration: 1)
+            let action = app.buttons["Play next unwatched"].firstMatch
+            XCTAssertTrue(action.waitForExistence(timeout: 6), "The grouped saved show offers Play next unwatched when Jellyfin is offline.")
+            tap(action, in: app)
+            if let title {
+                let queue = app.buttons["playback.queue"]
+                if !queue.waitForExistence(timeout: 3) {
+                    _ = app.revealPlayerCloseControl()
+                    XCTAssertTrue(queue.waitForExistence(timeout: 5))
+                }
+                XCTAssertEqual(queue.value as? String, title)
+            }
+            tapPlayerControl(timeline)
+            let elapsed = app.staticTexts["playback.timeline.elapsed"]
+            XCTAssertTrue(elapsed.waitForExistence(timeout: 8))
+            let numbers = elapsed.label.split(separator: ":").compactMap { Int($0) }
+            XCTAssertFalse(numbers.isEmpty)
+            let seconds = numbers.reduce(0) { $0 * 60 + $1 }
+            XCTAssertTrue(position.contains(seconds), "Expected the local start position in \(position), got \(elapsed.label).")
+            tap(app.buttons["Done"].firstMatch, in: app)
+            tapPlayerControl(app.playerCloseControl)
+            XCTAssertTrue(downloads.waitForExistence(timeout: 8))
+            XCTAssertTrue(show.exists)
+        }
+
+        playNextUnwatched(title: "Second Survey", position: 0...15)
+        playNextUnwatched(title: "Return Point", position: 0...15)
+        playNextUnwatched(position: 17...35)
+
+        let offline = try await receipt("details-receipt")
+        XCTAssertTrue(offline.offline)
+        XCTAssertEqual(offline.episodeReads, offline.bookmarkReads, "Only existing post-close bookmark reconciliation may try the gated server.")
+        XCTAssertEqual(offline.videoReads, 0)
+        print("Play next unwatched provider reads: episode/series outside bookmark sync \(offline.episodeReads - offline.bookmarkReads), video \(offline.videoReads)")
+
+        tap(show, in: app)
+        let savedShow = app.navigationBars["Offline Atlas"]
+        XCTAssertTrue(savedShow.waitForExistence(timeout: 8), "Ordinary activation still opens the show instead of starting playback.")
+        let specialID = try XCTUnwrap(episodes["special"])
+        XCTAssertTrue(app.buttons["downloads.item.\(specialID)"].exists)
+        XCTAssertFalse(timeline.exists)
+        tap(savedShow.buttons["BackButton"].firstMatch, in: app)
+        XCTAssertTrue(show.waitForExistence(timeout: 8))
+    }
+
     // SavedShowScreen._openSeasonMenu confirms deletion for the currently selected saved season.
     @MainActor
     func testStockDeletesOnlyTheConfirmedOwnedSavedSeason() async throws {

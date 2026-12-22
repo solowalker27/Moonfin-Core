@@ -31,7 +31,10 @@ final class LiveSmartDownloadsTests: XCTestCase {
         let library = DownloadLibrary.production
         let deletingSeason = environment["MOONFIN_SAVED_SHOW_DELETION_KEY"] != nil
         let queueingSeason = environment["MOONFIN_SAVED_SHOW_QUEUE_KEY"] != nil
+        let playingNextUnwatched = environment["MOONFIN_SAVED_SHOW_UNWATCHED_KEY"] != nil
         let bookmarkKey = deletingSeason ? "first" : (queueingSeason ? "secondStart" : "secondResume")
+        let bookmarks: [String: Int64] = playingNextUnwatched ? ["special": 180_000_000, "first": 320_000_000]
+            : [bookmarkKey: 240_000_000]
 
         for (key, season, episode) in [
             ("special", 0, 1), ("first", 1, 1), ("secondStart", 2, 1),
@@ -63,7 +66,7 @@ final class LiveSmartDownloadsTests: XCTestCase {
             let playable = try await AVURLAsset(url: library.file(for: saved)).load(.isPlayable)
             XCTAssertTrue(playable)
             XCTAssertEqual(saved.mediaSourceID, source)
-            if key == bookmarkKey { library.savePosition(240_000_000, for: saved) }
+            if let bookmark = bookmarks[key] { library.savePosition(bookmark, for: saved) }
         }
         XCTAssertEqual(library.items(for: owner.accountID).count, 5)
         XCTAssertEqual(library.items(for: foreign.accountID).count, 1)
@@ -74,12 +77,14 @@ final class LiveSmartDownloadsTests: XCTestCase {
             }
         }
         await library.refreshOfflinePlaybackProgress(session: owner, includeSynced: false)
-        let resumedID = try XCTUnwrap(episodes[bookmarkKey])
-        let resumed = try XCTUnwrap(library.items(for: owner.accountID).first { $0.itemID == resumedID })
-        XCTAssertEqual(resumed.resumeTicks, 240_000_000)
-        let stockBookmark = try await OfflineResumeReader(server: MediaServer(session: owner)).bookmark(for: resumedID)
-        XCTAssertEqual(stockBookmark?.ticks, 240_000_000)
-        XCTAssertEqual(stockBookmark?.completed, false)
+        for (key, bookmark) in bookmarks {
+            let resumedID = try XCTUnwrap(episodes[key])
+            let resumed = try XCTUnwrap(library.items(for: owner.accountID).first { $0.itemID == resumedID })
+            XCTAssertEqual(resumed.resumeTicks, bookmark)
+            let stockBookmark = try await OfflineResumeReader(server: MediaServer(session: owner)).bookmark(for: resumedID)
+            XCTAssertEqual(stockBookmark?.ticks, bookmark)
+            XCTAssertEqual(stockBookmark?.completed, false)
+        }
     }
 
     @MainActor

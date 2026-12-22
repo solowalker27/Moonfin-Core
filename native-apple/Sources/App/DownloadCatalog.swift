@@ -99,6 +99,10 @@ struct DownloadCatalog {
         let title: String
         let episodes: [DownloadedMedia]
 
+        var nextUnwatchedEpisode: DownloadedMedia? {
+            episodes.first { ($0.positionTicks ?? 0) == 0 } ?? episodes.first
+        }
+
         var episodeCountLabel: String { Self.episodeCountLabel(episodes.count) }
 
         static func episodeCountLabel(_ count: Int) -> String {

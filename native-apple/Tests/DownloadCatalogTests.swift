@@ -64,6 +64,38 @@ final class DownloadCatalogTests: XCTestCase {
         XCTAssertEqual(catalog.savedPlaybackSeason(containing: unnumbered).map(\.id), [unnumbered.id])
     }
 
+    // DownloadsHome._nextUnwatched uses the persisted position in playing order.
+    func testPlayNextUnwatchedUsesStoredPositionAcrossTheSavedShow() throws {
+        var special = episode("special", season: 0, number: 1)
+        special.positionTicks = 180_000_000
+        var nearlyFinished = episode("season-one", season: 1, number: 1)
+        nearlyFinished.runtimeTicks = 600_000_000
+        nearlyFinished.positionTicks = 580_000_000
+        XCTAssertEqual(nearlyFinished.resumeTicks, 0)
+        let firstUnstarted = episode("season-two-first", number: 1)
+        var anotherUnstarted = episode("season-two-second", number: 2)
+        anotherUnstarted.positionTicks = 0
+
+        let catalog = DownloadCatalog(items: [anotherUnstarted, nearlyFinished, firstUnstarted, special])
+        let show = try XCTUnwrap(catalog.series.first)
+        XCTAssertEqual(show.nextUnwatchedEpisode?.id, firstUnstarted.id)
+    }
+
+    func testPlayNextUnwatchedFallsBackToFirstEpisodeAndUsesAResetPosition() throws {
+        var first = episode("special", season: 0, number: 1)
+        first.positionTicks = 180_000_000
+        var second = episode("season-two", number: 1)
+        second.positionTicks = 250_000_000
+        let started = try XCTUnwrap(DownloadCatalog(items: [second, first]).series.first)
+        XCTAssertEqual(started.nextUnwatchedEpisode?.id, first.id)
+        XCTAssertEqual(started.nextUnwatchedEpisode?.resumeTicks, 180_000_000)
+
+        second.positionTicks = 0
+        second.bookmarkCompleted = true
+        let reset = try XCTUnwrap(DownloadCatalog(items: [second, first]).series.first)
+        XCTAssertEqual(reset.nextUnwatchedEpisode?.id, second.id)
+    }
+
     private func episode(_ id: String, accountID: String = "viewer", seriesID: String = "show", season: Int? = 2,
                          number: Int, seasonID: String? = nil) -> DownloadedMedia {
         DownloadedMedia(id: id, title: id, fileName: id + ".mp4", accountID: accountID, itemID: id,

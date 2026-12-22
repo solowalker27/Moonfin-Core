@@ -13,7 +13,7 @@ import secrets
 import tempfile
 from threading import Lock, Thread
 import time
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 NATIVE = Path(__file__).resolve().parents[1]
 STOCK = run_path(NATIVE / "Integration/run-download-edition-fixture.py")
@@ -24,6 +24,7 @@ SCREEN = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockSavedShowSelect
 DETAILS = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockSavedEpisodeDetailsAndResumeStayLocal"
 DELETE_SEASON = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockDeletesOnlyTheConfirmedOwnedSavedSeason"
 EPISODE_QUEUE = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockSavedEpisodeQueuesOnlyTheOwnedDownloadedSeason"
+NEXT_UNWATCHED = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockSavedShowPlaysNextUnwatchedThenFallsBackToFirstBookmark"
 OVERVIEW = "A saved route home from the second survey."
 SHOW = "Offline Atlas"
 SOLO = "One Trail"
@@ -96,7 +97,8 @@ class OfflineDetailsRelay(BROWSE["LibraryRelay"]):
         super().end_headers()
 
     def exchange(self):
-        path = urlsplit(self.path).path
+        target = urlsplit(self.path)
+        path = target.path
         server = self.server
         if path == "/fixture/season-cancel-receipt":
             if (self.headers.get("X-Moonfin-Fixture-Key") != server.fixture_key
@@ -125,8 +127,12 @@ class OfflineDetailsRelay(BROWSE["LibraryRelay"]):
             if self.command == "DELETE":
                 server.receipt["deletionRequests"] += 1
             if server.offline:
-                if not server.watched_item_ids.isdisjoint(path.split("/")):
+                parts = path.strip("/").split("/")
+                if not server.watched_item_ids.isdisjoint(parts):
                     server.receipt["episodeReads"] += 1
+                    if (self.command == "GET" and len(parts) == 4 and parts[0] == "Users" and parts[2] == "Items"
+                            and parse_qs(target.query) == {"EnableUserData": ["true"], "EnableImages": ["false"]}):
+                        server.receipt["bookmarkReads"] += 1
                 if path.startswith("/Videos/"):
                     server.receipt["videoReads"] += 1
                 if "/Images/" in path:
@@ -151,7 +157,7 @@ def blocked_details_provider(address, owner, watched_item_ids, cancel_check=None
         relay.lock, relay.tokens = Lock(), set()
         relay.fixture_key = secrets.token_urlsafe(18)
         relay.offline = False
-        relay.receipt = {"episodeReads": 0, "videoReads": 0, "artworkReads": 0, "deletionRequests": 0}
+        relay.receipt = {"episodeReads": 0, "bookmarkReads": 0, "videoReads": 0, "artworkReads": 0, "deletionRequests": 0}
         endpoint = f"http://127.0.0.1:{relay.server_address[1]}"
         relay.cancel_check = (lambda: cancel_check(endpoint)) if cancel_check else None
         server = Thread(target=relay.serve_forever, daemon=True)
@@ -213,7 +219,7 @@ def verify_deletion(device, endpoint, owner_id, episode_ids, before):
           flush=True)
 
 
-def verify_episode_queue(device, endpoint, owner_id, foreign_id, episode_ids, media_folder):
+def verify_played_originals(device, endpoint, owner_id, foreign_id, episode_ids, media_folder, expected_positions):
     folder, records = downloaded_catalog(device)
     owner = f"jellyfin|{endpoint}|{owner_id}"
     foreign = f"jellyfin|{endpoint}|{foreign_id}"
@@ -232,15 +238,10 @@ def verify_episode_queue(device, endpoint, owner_id, foreign_id, episode_ids, me
         if hashes[key] != hashlib.sha256(original.read_bytes()).digest():
             raise RuntimeError("The saved file must still match the exact stock Original")
         position = item.get("positionTicks", 0)
-        if item.get("bookmarkCompleted") or not (
-                240_000_000 < position < 600_000_000 if key == "secondStart"
-                else 0 < position < 240_000_000 if key == "secondResume"
-                else position == 0):
+        if item.get("bookmarkCompleted") or position not in expected_positions.get(key, (0,)):
             raise RuntimeError(f"Unexpected offline bookmark outcome for the fixture's {key} record")
     if hashes["secondStart"] == hashes["secondResume"]:
         raise RuntimeError("The two played local files must be distinct stock Originals")
-    print("Both owned same-season Originals played and advanced their own offline bookmarks. All six files still match stock bytes.",
-          flush=True)
 
 
 def main():
@@ -253,10 +254,12 @@ def main():
     variants.add_argument("--details", action="store_true", help="Verify local episode Details with the stock backend gated")
     variants.add_argument("--delete-season", action="store_true", help="Verify deletion of the exact owned local season")
     variants.add_argument("--episode-queue", action="store_true", help="Verify playback and continuation from the exact owned local season")
+    variants.add_argument("--next-unwatched", action="store_true", help="Verify the exact saved show shortcut and bookmark fallback")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="moonfin-saved-show-stock-") as work:
         root = Path(work)
-        make_media(root, details=options.details or options.episode_queue, delete_season=options.delete_season)
+        compare_playback = options.episode_queue or options.next_unwatched
+        make_media(root, details=options.details or compare_playback, delete_season=options.delete_season)
         for name in ("config", "cache"):
             (root / name).mkdir()
         run = STOCK["run"]
@@ -303,9 +306,9 @@ def main():
                     print(f"The cancellation receipt found {mismatches} differing file sets.", flush=True)
                 return unchanged
 
-            offline = options.details or options.delete_season or options.episode_queue
+            offline = options.details or options.delete_season or compare_playback
             cancel_check = check_cancel if options.delete_season else None
-            watched_items = [*series.values(), *episode_ids.values()] if options.episode_queue else [episode_ids["secondResume"]]
+            watched_items = [*series.values(), *episode_ids.values()] if compare_playback else [episode_ids["secondResume"]]
             provider = (blocked_details_provider(address, owner_id, watched_items, cancel_check=cancel_check)
                         if offline else nullcontext((address, "")))
             with provider as (endpoint, fixture_key):
@@ -316,10 +319,13 @@ def main():
                     shared["MOONFIN_SAVED_SHOW_DELETION_KEY"] = seed["MOONFIN_SAVED_SHOW_DELETION_KEY"] = fixture_key
                 if options.episode_queue:
                     shared["MOONFIN_SAVED_SHOW_QUEUE_KEY"] = seed["MOONFIN_SAVED_SHOW_QUEUE_KEY"] = fixture_key
+                if options.next_unwatched:
+                    shared["MOONFIN_SAVED_SHOW_UNWATCHED_KEY"] = seed["MOONFIN_SAVED_SHOW_UNWATCHED_KEY"] = fixture_key
                 STOCK["run_hosted_test"](options.device, options.xctestrun.resolve(), options.seed_result.resolve(), seed, SEED)
                 before = snapshot_deletion(options.device, endpoint, owner_id, foreign_id, episode_ids) if options.delete_season else None
                 environment = os.environ | {"TEST_RUNNER_" + key: value for key, value in shared.items()}
-                test = (EPISODE_QUEUE if options.episode_queue else DELETE_SEASON if options.delete_season
+                test = (NEXT_UNWATCHED if options.next_unwatched else EPISODE_QUEUE if options.episode_queue
+                        else DELETE_SEASON if options.delete_season
                         else DETAILS if options.details else SCREEN)
                 run("xcodebuild", "test-without-building", "-xctestrun", str(options.xctestrun.resolve()),
                     "-destination", f"id={options.device}", "-parallel-testing-enabled", "NO",
@@ -327,7 +333,16 @@ def main():
                 if before is not None:
                     verify_deletion(options.device, endpoint, owner_id, episode_ids, before)
                 if options.episode_queue:
-                    verify_episode_queue(options.device, endpoint, owner_id, foreign_id, episode_ids, root / "media")
+                    positions = {"secondStart": range(240_000_001, 600_000_000), "secondResume": range(1, 240_000_000)}
+                    verify_played_originals(options.device, endpoint, owner_id, foreign_id, episode_ids, root / "media", positions)
+                    print("Both owned same-season Originals played and advanced their own offline bookmarks. All six files still match stock bytes.",
+                          flush=True)
+                if options.next_unwatched:
+                    positions = {"special": range(180_000_001, 600_000_000), "first": (320_000_000,),
+                                 "secondStart": range(1, 180_000_000), "secondResume": range(1, 180_000_000)}
+                    verify_played_originals(options.device, endpoint, owner_id, foreign_id, episode_ids, root / "media", positions)
+                    print("Both unstarted Originals and the first episode's fallback bookmark advanced locally. Other bookmarks and all six stock Originals were preserved.",
+                          flush=True)
         finally:
             run("docker", "stop", container, capture=True)
 
