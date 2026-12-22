@@ -68,7 +68,7 @@ struct JellyfinTVMediaVersionPicker: View {
 
     var body: some View {
         TVPreplayChoicePicker("Version", sheetTitle: LocalizedStringResource("Select Version"), systemImage: "film.stack",
-                              choices: choices, selection: $selection)
+                              choices: choices, selection: $selection) { _ in EmptyView() }
     }
 
     private func name(for source: MediaItem.Source, at index: Int) -> String {
@@ -116,7 +116,7 @@ struct JellyfinTVPreplayAudioPicker: View {
                                         selection.changeSource(to: sourceID)
                                         selection.audioIndex = index
                                     }
-                                  ))
+                                  )) { _ in EmptyView() }
         }
     }
 
@@ -130,6 +130,7 @@ struct JellyfinTVPreplaySubtitlePicker: View {
     let sourceID: String
     let tracks: [PlaybackInformation.Track]
     @Binding var selection: PlaybackTrackSelection
+    var remoteDownload: JellyfinTVPreplaySubtitleDownload?
     @Environment(\.locale) private var locale
 
     private var choices: [TVPreplayChoice<PlaybackSubtitleChoice>] {
@@ -146,7 +147,7 @@ struct JellyfinTVPreplaySubtitlePicker: View {
 
     var body: some View {
         let choices = choices
-        if !choices.isEmpty {
+        if !choices.isEmpty || remoteDownload != nil {
             let off = TVPreplayChoice<PlaybackSubtitleChoice>(id: .off, name: String(localized: "Off", locale: locale), details: nil)
             TVPreplayChoicePicker("Subtitles", sheetTitle: LocalizedStringResource("Subtitle Track"), systemImage: "captions.bubble",
                                   choices: [off] + choices, selection: Binding(
@@ -158,7 +159,13 @@ struct JellyfinTVPreplaySubtitlePicker: View {
                                         selection.changeSource(to: sourceID)
                                         selection.subtitles = choice ?? .automatic
                                     }
-                                  ))
+                                  )) { pickerIsPresented in
+                if let remoteDownload {
+                    JellyfinTVPreplaySubtitleDownloadButton(download: remoteDownload) {
+                        pickerIsPresented.wrappedValue = false
+                    }
+                }
+            }
         }
     }
 
@@ -184,28 +191,76 @@ struct JellyfinTVPreplaySubtitlePicker: View {
     }
 }
 
+struct JellyfinTVPreplaySubtitleDownload {
+    let client: RemoteSubtitleDownloadClient
+    let isCurrent: @MainActor () -> Bool
+    let activate: @MainActor (DownloadedSubtitleSelection) async throws -> Bool
+}
+
+private struct JellyfinTVPreplaySubtitleDownloadButton: View {
+    let download: JellyfinTVPreplaySubtitleDownload
+    let didInstall: () -> Void
+    @State private var showsSearch = false
+    @State private var installed = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Button {
+            guard download.isCurrent() else { return }
+            installed = false
+            showsSearch = true
+        } label: {
+            HStack {
+                Label("Download Subtitles", systemImage: "magnifyingglass")
+                Spacer()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("detail.subtitles.download")
+        .focused($focused)
+        .sheet(isPresented: $showsSearch, onDismiss: {
+            if installed { didInstall() }
+            else { focused = true }
+        }) {
+            RemoteSubtitleDownloadView(
+                searchProvider: { try await download.client.search(language: $0) },
+                download: { try await download.client.download($0, isCurrent: download.isCurrent) },
+                isCurrent: download.isCurrent,
+                activate: {
+                    installed = try await download.activate($0)
+                    return installed
+                }
+            )
+        }
+    }
+}
+
 private struct TVPreplayChoice<Value: Hashable>: Identifiable {
     let id: Value?
     let name: String
     let details: String?
 }
 
-private struct TVPreplayChoicePicker<Value: Hashable>: View {
+private struct TVPreplayChoicePicker<Value: Hashable, AdditionalOptions: View>: View {
     let title: LocalizedStringKey
     let sheetTitle: LocalizedStringResource
     let systemImage: String
     let choices: [TVPreplayChoice<Value>]
+    let additionalOptions: (Binding<Bool>) -> AdditionalOptions
     @Binding var selection: Value?
     @Environment(\.locale) private var locale
     @State private var showsChoices = false
     @FocusState private var buttonFocused: Bool
 
     init(_ title: LocalizedStringKey, sheetTitle: LocalizedStringResource, systemImage: String,
-         choices: [TVPreplayChoice<Value>], selection: Binding<Value?>) {
+         choices: [TVPreplayChoice<Value>], selection: Binding<Value?>,
+         @ViewBuilder additionalOptions: @escaping (Binding<Bool>) -> AdditionalOptions) {
         self.title = title
         self.sheetTitle = sheetTitle
         self.systemImage = systemImage
         self.choices = choices
+        self.additionalOptions = additionalOptions
         _selection = selection
     }
 
@@ -237,8 +292,9 @@ private struct TVPreplayChoicePicker<Value: Hashable>: View {
         .focused($buttonFocused)
         .sheet(isPresented: $showsChoices, onDismiss: { buttonFocused = true }) {
             NavigationStack {
-                List(choicesInDisplayOrder) { choice in
-                    row(choice)
+                List {
+                    ForEach(choicesInDisplayOrder) { row($0) }
+                    additionalOptions($showsChoices)
                 }
                 .navigationTitle(Text(sheetTitle))
             }

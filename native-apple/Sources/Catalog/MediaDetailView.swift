@@ -43,6 +43,20 @@ struct MediaDetailView: View {
     #if os(tvOS)
     @Environment(\.opensJellyfinTVTitleLink) private var opensJellyfinTVTitleLink
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
+    @State private var approvedPreplaySubtitleScope: PreplaySubtitleScope?
+
+    private struct PreplaySubtitleScope: Equatable {
+        let session: ServerSession
+        let profileRevision: UUID
+        let itemID: String
+        let sourceID: String
+
+        var client: RemoteSubtitleDownloadClient {
+            RemoteSubtitleDownloadClient(server: MediaServer(session: session), itemID: sourceID, sourceID: sourceID,
+                                         jellyfinPreplayParentID: itemID)
+        }
+    }
+
     private enum TVPlaybackAction: Hashable { case primary, shuffle, playlistOrder }
     @FocusState private var tvPlaybackActionFocus: TVPlaybackAction?
     @State private var lastTVContainerPlaybackAction: TVPlaybackAction? = .primary
@@ -217,6 +231,11 @@ struct MediaDetailView: View {
         }
         .onChange(of: item.id) { clearCollectionPlaylistOrder() }
         .onChange(of: accounts?.activeProfileRevision) { clearCollectionPlaylistOrder() }
+        .task(id: preplaySubtitleScope) {
+            guard let scope = preplaySubtitleScope, (try? await scope.client.hasPermission()) == true,
+                  !Task.isCancelled, preplaySubtitleScope == scope else { return }
+            approvedPreplaySubtitleScope = scope
+        }
         #endif
         .task(id: item.id) { await load() }
         .onChange(of: item.id) { resetTrackSelection() }
@@ -466,6 +485,46 @@ struct MediaDetailView: View {
         let offersPlexTracks = premiereSourceDetails?.plexPreplayCaptions != nil || premiereSourceDetails?.plexPreplayAudio != nil
         return kind == .jellyfin || kind == .emby || (kind == .plex && offersPlexTracks)
     }
+
+    #if os(tvOS)
+    private var preplaySubtitleScope: PreplaySubtitleScope? {
+        guard detailStyle == .nouveau, canChoosePlaybackTracks, !tvPlaybackIsPresented,
+              current.type == "Movie" || current.type == "Episode",
+              let session = catalog.server?.session, session.kind == .jellyfin, let accounts,
+              accounts.active == session, let sourceID = premiereSourceDetails?.sourceID else { return nil }
+        return .init(session: session, profileRevision: accounts.activeProfileRevision, itemID: current.id, sourceID: sourceID)
+    }
+
+    private var preplaySubtitleDownload: JellyfinTVPreplaySubtitleDownload? {
+        guard let scope = preplaySubtitleScope, approvedPreplaySubtitleScope == scope else { return nil }
+        return .init(client: scope.client, isCurrent: { preplaySubtitleScope == scope },
+                     activate: { try await activatePreplaySubtitle($0, in: scope) })
+    }
+
+    private func activatePreplaySubtitle(_ download: DownloadedSubtitleSelection, in scope: PreplaySubtitleScope) async throws -> Bool {
+        guard preplaySubtitleScope == scope else { return false }
+        var refreshed = try await catalog.details(for: current)
+        try Task.checkCancellation()
+        guard preplaySubtitleScope == scope, let source = refreshed.mediaSources?.first(where: { $0.id == scope.sourceID }) else {
+            return false
+        }
+        let matches = source.subtitleStreams?.tracks.filter { $0.matchesSourceMetadata(of: download.track) }
+        guard matches?.count == 1, let track = matches?.first,
+              source.mediaInformation?.tracks.filter({ $0.kind == .subtitle && $0.id == track.id }).count == 1 else {
+            return false
+        }
+        refreshed.seasonContextID = current.seasonContextID
+        refreshed.seasonContextNumber = current.seasonContextNumber
+        var selection = trackSelection
+        selection.changeSource(to: scope.sourceID)
+        selection.refreshAudioIndex(for: scope.sourceID, before: premiereSourceDetails?.audio ?? [],
+                                    after: source.mediaInformation?.tracks ?? [])
+        selection.subtitles = .track(track.id)
+        fetched = refreshed
+        trackSelection = selection
+        return true
+    }
+    #endif
 
     private func resetTrackSelection() {
         trackSelection = PlaybackTrackSelection()
@@ -867,7 +926,8 @@ struct MediaDetailView: View {
            canChoosePlaybackTracks, let details = premiereSourceDetails, let sourceID = details.sourceID {
             JellyfinTVPreplayAudioPicker(sourceID: sourceID, tracks: details.audio, selection: $trackSelection)
                 .accessibilityIdentifier("detail.audio")
-            JellyfinTVPreplaySubtitlePicker(sourceID: sourceID, tracks: details.subtitles, selection: $trackSelection)
+            JellyfinTVPreplaySubtitlePicker(sourceID: sourceID, tracks: details.subtitles, selection: $trackSelection,
+                                           remoteDownload: preplaySubtitleDownload)
                 .accessibilityIdentifier("detail.subtitles")
         }
         #endif

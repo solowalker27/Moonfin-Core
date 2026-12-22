@@ -4,6 +4,58 @@ import XCTest
 @testable import MoonfinNative
 
 final class JellyfinTVNextUpFixtureTests: XCTestCase {
+    func testPreplaySubtitleRefreshRemapsOnlyUniqueSameEditionAudioMetadata() throws {
+        func tracks(_ entries: [(Int, String, String)]) throws -> [PlaybackInformation.Track] {
+            let streams = entries.map { index, language, title in
+                ["Type": "Audio", "Index": index, "Language": language, "DisplayTitle": title,
+                 "Codec": "aac", "Channels": 1] as [String: Any]
+            }
+            let data = try JSONSerialization.data(withJSONObject: streams)
+            return try JSONDecoder().decode(PlaybackInformation.MediaStreams.self, from: data).tracks
+        }
+
+        let before = try tracks([(3, "eng", "English"), (5, "jpn", "Japanese")])
+        let after = try tracks([(5, "eng", "English"), (6, "jpn", "Japanese")])
+        var selection = PlaybackTrackSelection()
+        selection.changeSource(to: "edition")
+        selection.audioIndex = 5
+        selection.subtitles = .track(1)
+
+        var exact = selection
+        exact.refreshAudioIndex(for: "edition", before: before, after: after)
+        XCTAssertEqual(exact.audioIndex, 6)
+        XCTAssertEqual(exact.subtitles, .track(1))
+
+        let ambiguous = try tracks([(5, "eng", "English"), (6, "jpn", "Japanese"), (8, "jpn", "Japanese")])
+        for refreshed in [ambiguous, Array(after.prefix(1))] {
+            var unconfirmed = selection
+            unconfirmed.refreshAudioIndex(for: "edition", before: before, after: refreshed)
+            XCTAssertNil(unconfirmed.audioIndex)
+            let playback = try XCTUnwrap(unconfirmed.validated(for: "edition", audio: refreshed.map(\.id), subtitles: [1]))
+            XCTAssertNil(playback.audioIndex)
+            XCTAssertEqual(playback.subtitles, .track(1))
+        }
+
+        selection.refreshAudioIndex(for: "other-edition", before: before, after: after)
+        XCTAssertEqual(selection.audioIndex, 5)
+    }
+
+    @MainActor
+    func testSeedAppleTVStockJellyfinPreplaySubtitleViewer() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let value = environment["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_URL"],
+              let address = URL(string: value), address.host == "127.0.0.1",
+              let username = environment["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_USER"],
+              let password = environment["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_PASSWORD"],
+              let userID = environment["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_USER_ID"] else {
+            throw XCTSkip("Seed only the disposable stock Jellyfin subtitle fixture.")
+        }
+        let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: username, password: password,
+                                                  deviceID: "fixture-preplay-remote-subtitles-tv")
+        XCTAssertEqual(viewer.userID, userID)
+        try seedAccount(viewer)
+    }
+
     @MainActor
     func testSeedAppleTVJellyfinTitleVersionsViewer() async throws {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_TITLE_VERSIONS"],

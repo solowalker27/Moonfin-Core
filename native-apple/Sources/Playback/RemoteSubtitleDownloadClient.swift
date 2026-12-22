@@ -51,6 +51,7 @@ struct RemoteSubtitleDownloadClient {
     let itemID: String
     let sourceID: String
     var plexPartID: Int? = nil
+    var jellyfinPreplayParentID: String? = nil
     var transport: @Sendable (URLRequest) async throws -> Data = MediaServer.sendRequest
 
     func hasPermission() async throws -> Bool {
@@ -65,7 +66,12 @@ struct RemoteSubtitleDownloadClient {
         let user = session.kind == .emby ? session.userID : "Me"
         let data = try await transport(server.request(path: ["Users", user]))
         let account = try JSONDecoder().decode(Account.self, from: data)
-        return account.id.caseInsensitiveCompare(session.userID) == .orderedSame && account.policy?.canDownload == true
+        guard account.id.caseInsensitiveCompare(session.userID) == .orderedSame,
+              account.policy?.canDownload == true else { return false }
+        if let jellyfinPreplayParentID {
+            return try await isAuthorizedJellyfinPreplayEdition(parentID: jellyfinPreplayParentID)
+        }
+        return true
     }
 
     func search(language: String) async throws -> [RemoteSubtitleResult] {
@@ -154,16 +160,31 @@ struct RemoteSubtitleDownloadClient {
             return try PlexCatalog.decodeExternalSubtitles(data, itemID: itemID, sourceID: sourceID, partID: plexPartID,
                                                            baseURL: server.session.baseURL)
         }
-        var request = try server.request(path: ["Users", server.session.userID, "Items", itemID], query: [
-            URLQueryItem(name: "Fields", value: "MediaSources,MediaStreams"),
-        ])
-        request.timeoutInterval = 4
-        let data = try await transport(request)
-        let detail = try JSONDecoder().decode(Detail.self, from: data)
+        let detail = try await jellyfinOrEmbyDetail(itemID)
         guard let source = detail.sources?.first(where: { $0.id.caseInsensitiveCompare(sourceID) == .orderedSame }) else {
             return nil
         }
         return source.streams?.tracks ?? []
+    }
+
+    private func isAuthorizedJellyfinPreplayEdition(parentID: String) async throws -> Bool {
+        guard server.session.kind == .jellyfin, itemID == sourceID else { return false }
+        let parent = try await jellyfinOrEmbyDetail(parentID)
+        guard parent.isVideoItem(parentID), parent.sources?.filter({
+            $0.id.caseInsensitiveCompare(sourceID) == .orderedSame
+        }).count == 1 else { return false }
+        // Jellyfin searches and saves against the addressed Video's file.
+        let edition = parentID.caseInsensitiveCompare(itemID) == .orderedSame ? parent : try await jellyfinOrEmbyDetail(itemID)
+        return edition.isVideoItem(itemID) && edition.sources?.first?.id.caseInsensitiveCompare(sourceID) == .orderedSame
+    }
+
+    private func jellyfinOrEmbyDetail(_ id: String) async throws -> Detail {
+        var request = try server.request(path: ["Users", server.session.userID, "Items", id], query: [
+            URLQueryItem(name: "Fields", value: "MediaSources,MediaStreams"),
+        ])
+        request.timeoutInterval = 4
+        let data = try await transport(request)
+        return try JSONDecoder().decode(Detail.self, from: data)
     }
 
     @MainActor
@@ -234,9 +255,15 @@ struct RemoteSubtitleDownloadClient {
             enum CodingKeys: String, CodingKey { case id = "Id", streams = "MediaStreams" }
         }
 
+        let id: String?
+        let mediaType: String?
         let sources: [Source]?
 
-        enum CodingKeys: String, CodingKey { case sources = "MediaSources" }
+        enum CodingKeys: String, CodingKey { case id = "Id", mediaType = "MediaType", sources = "MediaSources" }
+
+        func isVideoItem(_ expectedID: String) -> Bool {
+            id?.caseInsensitiveCompare(expectedID) == .orderedSame && mediaType?.lowercased() == "video"
+        }
     }
 }
 

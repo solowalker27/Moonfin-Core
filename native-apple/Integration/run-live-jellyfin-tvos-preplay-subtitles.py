@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Serve two stock Jellyfin editions and a deterministic pre-play subtitle provider for signed Apple TV tests."""
+
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+from runpy import run_path
+import secrets
+import shutil
+import signal
+import tempfile
+from urllib.parse import urlencode
+
+
+NATIVE = Path(__file__).resolve().parents[1]
+SHARED = run_path(NATIVE / "Integration/run-live-jellyfin.py")
+RUN = SHARED["run"]
+JELLYFIN = SHARED["Jellyfin"]
+TITLE = SHARED["EDL_TITLE"]
+VIEWER = "subtitle-viewer"
+DEVICE = "fixture-preplay-remote-subtitles-tv"
+
+
+def build_plugin(source, destination, command):
+    RUN("docker", "run", "--rm", "--mount", f"type=bind,source={source},target=/source,readonly",
+        "--mount", f"type=bind,source={destination},target=/out",
+        "mcr.microsoft.com/dotnet/sdk:10.0", "sh", "-c", command)
+
+
+def prepare_media(media):
+    SHARED["fixture_media"](media, False, False)
+    folder = media / f"movies/{TITLE} (2025)"
+    original = folder / folder.name
+    editions = [folder / f"{folder.name} - {name}" for name in ("A Theatrical", "Z Extended")]
+    for edition in editions:
+        for suffix in [".nfo", ".mp4", ".en.srt", ".fr.srt"]:
+            shutil.copyfile(str(original) + suffix, str(edition) + suffix)
+        (folder / "edl" / f"{edition.name}.edl").write_text(SHARED["EDL"])
+    selected = editions[1]
+    with_audio = folder / "two-tracks.mp4"
+    RUN("ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(selected) + ".mp4",
+        "-f", "lavfi", "-i", "sine=frequency=880:duration=24", "-map", "0", "-map", "1:a",
+        "-c", "copy", "-c:a:1", "aac", "-metadata:s:a:1", "language=jpn",
+        "-disposition:a:1", "0", "-movflags", "+faststart", str(with_audio))
+    with_audio.replace(str(selected) + ".mp4")
+    for suffix in [".nfo", ".mp4", ".en.srt", ".fr.srt"]:
+        Path(str(original) + suffix).unlink()
+    return folder, selected
+
+
+def set_permission(administrator, viewer_id, allowed):
+    policy = administrator.request(f"/Users/{viewer_id}")["Policy"]
+    policy.update(IsAdministrator=False, EnableSubtitleManagement=allowed)
+    administrator.request(f"/Users/{viewer_id}/Policy", "POST", policy)
+
+
+def exact_media(administrator, viewer_id, item_id):
+    return administrator.request(f"/Users/{viewer_id}/Items/{item_id}?Fields=MediaSources,MediaStreams")
+
+
+def subtitle_paths(media_source):
+    return {stream["Path"] for stream in media_source.get("MediaStreams", [])
+            if stream["Type"] == "Subtitle" and stream.get("Path")}
+
+
+class FixtureControl(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        if not self.authorized("/fixture/state"):
+            return
+        server = self.server
+        media = exact_media(server.administrator, server.viewer_id, server.item)
+        tracks = {source["Id"]: subtitle_paths(source) for source in media["MediaSources"]}
+        changes = {source: sorted(Path(path).name for path in paths - server.initial_tracks[source])
+                   for source, paths in tracks.items()}
+        edition = next(source for source in media["MediaSources"] if source["Id"] == server.edition)
+        audio = next((track for track in edition["MediaStreams"]
+                      if track["Type"] == "Audio" and track.get("Language") == "jpn"), None)
+        sessions = server.administrator.request("/Sessions?" + urlencode({"DeviceId": DEVICE}))
+        current = next((entry for entry in sessions if entry.get("NowPlayingItem")), None)
+        play_state = current.get("PlayState", {}) if current else {}
+        user = server.administrator.request(f"/Users/{server.viewer_id}")
+        selected_item = exact_media(server.administrator, server.viewer_id, server.edition)
+        self.respond({
+            "changedFiles": changes, "activeItem": current["NowPlayingItem"]["Id"] if current else None,
+            "activeSource": play_state.get("MediaSourceId"), "positionTicks": play_state.get("PositionTicks"),
+            "preferencesUnchanged": user["Configuration"] == server.initial_preferences,
+            "itemPositionTicks": selected_item.get("UserData", {}).get("PlaybackPositionTicks", 0),
+            "originalAudioIndex": server.audio_index, "editionAudioIndex": audio["Index"] if audio else None,
+        })
+
+    def do_POST(self):
+        allowed = {"/fixture/allow": True, "/fixture/revoke": False}.get(self.path)
+        if allowed is None or not self.authorized(self.path):
+            if allowed is None:
+                self.send_error(404)
+            return
+        set_permission(self.server.administrator, self.server.viewer_id, allowed)
+        self.respond({"allowed": allowed})
+
+    def authorized(self, path):
+        if self.path != path or self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
+            self.send_error(404)
+            return False
+        return True
+
+    def respond(self, value):
+        data = json.dumps(value).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def serve(root, environment_path, plugin_source):
+    config, cache, media = (root / name for name in ("config", "cache", "media"))
+    edl, subtitles = config / "plugins/Edl", config / "plugins/SubtitleFixture"
+    for directory in (cache, edl, subtitles):
+        directory.mkdir(parents=True)
+    folder, selected_file = prepare_media(media)
+    build_plugin(plugin_source, edl, "mkdir /build && cp -R /source/src /build/ && "
+                 "dotnet publish /build/src/Jellyfin.Plugin.Edl/Jellyfin.Plugin.Edl.csproj -c Release -o /out")
+    build_plugin(NATIVE / "Integration/RemoteSubtitleProvider", subtitles,
+                 "cp -R /source /build && dotnet publish /build/TestSubtitles.csproj -c Release -o /out")
+    container = RUN("docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
+                    "--mount", f"type=bind,source={config},target=/config",
+                    "--mount", f"type=bind,source={cache},target=/cache",
+                    "--mount", f"type=bind,source={media},target=/media",
+                    "ghcr.io/jellyfin/jellyfin:12.4", capture=True).strip()
+    print(f"Disposable Jellyfin container {container}", flush=True)
+    try:
+        address = "http://" + RUN("docker", "port", container, "8096/tcp", capture=True).strip()
+        administrator = JELLYFIN(address)
+        administrator.setup(False, False)
+        password = secrets.token_urlsafe(18)
+        user = administrator.request("/Users/New", "POST", {"Name": VIEWER, "Password": password})
+        set_permission(administrator, user["Id"], True)
+        viewer = JELLYFIN(address)
+        authenticated = viewer.request("/Users/AuthenticateByName", "POST", {"Username": VIEWER, "Pw": password})
+        viewer.authorization += ', Token="' + authenticated["AccessToken"] + '"'
+        viewer_id = authenticated["User"]["Id"]
+        items = viewer.request(f"/Users/{viewer_id}/Items?" + urlencode(
+            dict(Recursive="true", IncludeItemTypes="Movie", Fields="MediaSources", SearchTerm=TITLE)))["Items"]
+        title = next(item for item in items if item["Name"] == TITLE)
+        selected = next(source for source in title["MediaSources"] if source["Name"] == "Z Extended")
+        target = exact_media(viewer, viewer_id, selected["Id"])
+        if target["Id"] == title["Id"] or target["Id"] != target["MediaSources"][0]["Id"]:
+            raise RuntimeError("Stock Jellyfin did not authorize the alternate edition as its own Video item.")
+        matches = viewer.request(f"/Items/{selected['Id']}/RemoteSearch/Subtitles/eng")
+        if len(matches) != 1 or matches[0]["ProviderName"] != "Moonfin Subtitle Fixture":
+            raise RuntimeError("Stock Jellyfin did not expose the deterministic result for the alternate edition.")
+        (folder / "edl" / f"{selected_file.name}.edl").write_text("0 7 0\n")
+        item_id, source_id = title["Id"], selected["Id"]
+        exported = viewer.request(f"/Plugins/Edl/ByItem/{item_id}?mediaSourceId={source_id}")
+        if exported.decode().strip() != "0 7 0":
+            raise RuntimeError("Stock Jellyfin did not expose the distinct alternate edition EDL.")
+        audio = next(track for track in selected["MediaStreams"] if track["Type"] == "Audio" and track.get("Language") == "jpn")
+        with ThreadingHTTPServer(("127.0.0.1", 0), FixtureControl) as control:
+            control.administrator, control.item, control.viewer_id = administrator, item_id, viewer_id
+            control.edition, control.audio_index = source_id, audio["Index"]
+            control.fixture_key = secrets.token_urlsafe(18)
+            control.initial_tracks = {source["Id"]: subtitle_paths(source) for source in title["MediaSources"]}
+            control.initial_preferences = administrator.request(f"/Users/{viewer_id}")["Configuration"]
+            environment = dict(url=address, user=VIEWER, password=password, userID=viewer_id, item=item_id,
+                               source=source_id, name=selected["Name"], audio=audio["DisplayTitle"],
+                               control=f"http://127.0.0.1:{control.server_port}", key=control.fixture_key)
+            descriptor = os.open(environment_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "w") as output:
+                json.dump(environment, output)
+            print("Stock Jellyfin exact alternate edition and viewer are ready.", flush=True)
+            control.serve_forever()
+    finally:
+        RUN("docker", "stop", container, capture=True)
+        print(f"Retired disposable Jellyfin container {container}", flush=True)
+
+
+def main():
+    arguments = argparse.ArgumentParser(description=__doc__)
+    arguments.add_argument("--environment-file", required=True, type=Path)
+    arguments.add_argument("--plugin-source", type=Path, default=NATIVE.parents[1] / "jellyfin-edl")
+    options = arguments.parse_args()
+    def finish(_signal, _frame):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, finish)
+    with tempfile.TemporaryDirectory(prefix="moonfin-live-tvos-preplay-subtitles-") as temporary:
+        serve(Path(temporary), options.environment_file, options.plugin_source)
+
+
+if __name__ == "__main__":
+    main()
