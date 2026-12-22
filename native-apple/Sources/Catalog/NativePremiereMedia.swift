@@ -193,6 +193,7 @@ struct JellyfinTVPreplaySubtitlePicker: View {
 
 struct JellyfinTVPreplaySubtitleDownload {
     let client: RemoteSubtitleDownloadClient
+    let initialLanguage: String
     let isCurrent: @MainActor () -> Bool
     let activate: @MainActor (DownloadedSubtitleSelection) async throws -> Bool
 }
@@ -224,6 +225,7 @@ private struct JellyfinTVPreplaySubtitleDownloadButton: View {
             else { focused = true }
         }) {
             RemoteSubtitleDownloadView(
+                initialLanguage: download.initialLanguage,
                 searchProvider: { try await download.client.search(language: $0) },
                 download: { try await download.client.download($0, isCurrent: download.isCurrent) },
                 isCurrent: download.isCurrent,

@@ -43,7 +43,12 @@ struct MediaDetailView: View {
     #if os(tvOS)
     @Environment(\.opensJellyfinTVTitleLink) private var opensJellyfinTVTitleLink
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
-    @State private var approvedPreplaySubtitleScope: PreplaySubtitleScope?
+    @State private var approvedPreplaySubtitleSearch: ApprovedPreplaySubtitleSearch?
+
+    private struct ApprovedPreplaySubtitleSearch {
+        let scope: PreplaySubtitleScope
+        let primaryLanguage: String?
+    }
 
     private struct PreplaySubtitleScope: Equatable {
         let session: ServerSession
@@ -232,9 +237,11 @@ struct MediaDetailView: View {
         .onChange(of: item.id) { clearCollectionPlaylistOrder() }
         .onChange(of: accounts?.activeProfileRevision) { clearCollectionPlaylistOrder() }
         .task(id: preplaySubtitleScope) {
-            guard let scope = preplaySubtitleScope, (try? await scope.client.hasPermission()) == true,
+            guard !Task.isCancelled else { return }
+            approvedPreplaySubtitleSearch = nil
+            guard let scope = preplaySubtitleScope, let approval = try? await scope.client.approveJellyfinPreplaySearch(),
                   !Task.isCancelled, preplaySubtitleScope == scope else { return }
-            approvedPreplaySubtitleScope = scope
+            approvedPreplaySubtitleSearch = .init(scope: scope, primaryLanguage: approval.primarySubtitleLanguage)
         }
         #endif
         .task(id: item.id) { await load() }
@@ -496,8 +503,13 @@ struct MediaDetailView: View {
     }
 
     private var preplaySubtitleDownload: JellyfinTVPreplaySubtitleDownload? {
-        guard let scope = preplaySubtitleScope, approvedPreplaySubtitleScope == scope else { return nil }
-        return .init(client: scope.client, isCurrent: { preplaySubtitleScope == scope },
+        guard let scope = preplaySubtitleScope, let approval = approvedPreplaySubtitleSearch, approval.scope == scope,
+              let edition = premiereSourceDetails, edition.sourceID == scope.sourceID else { return nil }
+        let initialLanguage = RemoteSubtitleSearchLanguages.initialLanguage(
+            preferred: approval.primaryLanguage, subtitleLanguages: edition.subtitles.compactMap(\.language),
+            audioLanguages: edition.audio.compactMap(\.language)
+        )
+        return .init(client: scope.client, initialLanguage: initialLanguage, isCurrent: { preplaySubtitleScope == scope },
                      activate: { try await activatePreplaySubtitle($0, in: scope) })
     }
 

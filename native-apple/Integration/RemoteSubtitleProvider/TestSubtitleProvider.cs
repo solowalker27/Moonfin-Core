@@ -45,6 +45,12 @@ public sealed class TestSubtitleProvider : ISubtitleProvider
                     Id = "local+french=opaque", Name = "Moonfin integration French subtitle", Format = "srt",
                     ProviderName = Name, ThreeLetterISOLanguageName = "fra",
                 }],
+            { IsAutomated: false, Language: "ger", Name: "Moonfin EDL Fixture" }
+                when request.MediaPath?.EndsWith(" - Z Extended.mp4", StringComparison.Ordinal) == true =>
+                [new RemoteSubtitleInfo {
+                    Id = "local+german=opaque", Name = "Moonfin integration German subtitle", Format = "srt",
+                    ProviderName = Name, ThreeLetterISOLanguageName = "deu",
+                }],
             _ => [],
         };
         return Task.FromResult(result);
@@ -56,6 +62,7 @@ public sealed class TestSubtitleProvider : ISubtitleProvider
         {
             "local+caption=opaque" => ("eng", "Subtitle from stock Jellyfin"),
             "local+french=opaque" => ("fra", "Sous-titre de Jellyfin"),
+            "local+german=opaque" => ("deu", "Untertitel von Jellyfin"),
             _ => throw new ArgumentException("Unknown fixture subtitle", nameof(id)),
         };
         return Task.FromResult(new SubtitleResponse {

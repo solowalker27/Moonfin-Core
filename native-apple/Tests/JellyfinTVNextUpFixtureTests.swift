@@ -4,6 +4,24 @@ import XCTest
 @testable import MoonfinNative
 
 final class JellyfinTVNextUpFixtureTests: XCTestCase {
+    // Translated from the pinned remoteSubtitleLanguage tests and the native search language list.
+    func testAutomaticPreplaySubtitleSearchLanguageUsesSupportedViewerAndEditionLanguages() {
+        func initial(_ preferred: String?, _ subtitles: [String], _ audio: [String]) -> String {
+            RemoteSubtitleSearchLanguages.initialLanguage(preferred: preferred, subtitleLanguages: subtitles, audioLanguages: audio)
+        }
+
+        XCTAssertEqual(initial(" DeU ", ["fra"], ["jpn"]), "ger")
+        XCTAssertEqual(initial(" fr_CA ", ["eng"], ["jpn"]), "fre")
+        XCTAssertEqual(initial("zh-Hant", ["eng"], ["jpn"]), "chi")
+        for preference in [nil, "", " AuTo ", " NoNe ", "invalid-language", "sqi"] {
+            XCTAssertEqual(initial(preference, ["", "und", "fra", "spa"], ["jpn"]), "fre")
+        }
+        XCTAssertEqual(initial(nil, ["spa", "fra"], ["jpn"]), "spa")
+        XCTAssertEqual(initial(nil, ["und", "zxx"], ["ind", "jpn"]), "ind")
+        XCTAssertEqual(initial(nil, [], ["und", "jpn", "fra"]), "jpn")
+        XCTAssertEqual(initial(nil, ["mul", "sqi"], ["mis", "not-a-language"]), "eng")
+    }
+
     func testPreplaySubtitleRefreshRemapsOnlyUniqueSameEditionAudioMetadata() throws {
         func tracks(_ entries: [(Int, String, String)]) throws -> [PlaybackInformation.Track] {
             let streams = entries.map { index, language, title in

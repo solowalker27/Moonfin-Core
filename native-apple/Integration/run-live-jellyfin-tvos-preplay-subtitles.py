@@ -29,7 +29,7 @@ def build_plugin(source, destination, command):
         "mcr.microsoft.com/dotnet/sdk:10.0", "sh", "-c", command)
 
 
-def prepare_media(media):
+def prepare_media(media, french_default):
     SHARED["fixture_media"](media, False, False)
     folder = media / f"movies/{TITLE} (2025)"
     original = folder / folder.name
@@ -39,6 +39,8 @@ def prepare_media(media):
             shutil.copyfile(str(original) + suffix, str(edition) + suffix)
         (folder / "edl" / f"{edition.name}.edl").write_text(SHARED["EDL"])
     selected = editions[1]
+    if french_default:
+        Path(str(selected) + ".en.srt").unlink()
     with_audio = folder / "two-tracks.mp4"
     RUN("ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(selected) + ".mp4",
         "-f", "lavfi", "-i", "sine=frequency=880:duration=24", "-map", "0", "-map", "1:a",
@@ -91,9 +93,24 @@ class FixtureControl(BaseHTTPRequestHandler):
             "preferencesUnchanged": user["Configuration"] == server.initial_preferences,
             "itemPositionTicks": selected_item.get("UserData", {}).get("PlaybackPositionTicks", 0),
             "originalAudioIndex": server.audio_index, "editionAudioIndex": audio["Index"] if audio else None,
+            "configuredSubtitleLanguage": user["Configuration"].get("SubtitleLanguagePreference"),
         })
 
     def do_POST(self):
+        preferences = {"/fixture/prefer-german": " DeU ", "/fixture/prefer-french": "fr-CA",
+                       "/fixture/prefer-auto": " AuTo ", "/fixture/prefer-none": " NoNe ",
+                       "/fixture/prefer-invalid": "invalid-language", "/fixture/prefer-english": "eng"}
+        if self.path in preferences:
+            if not self.authorized(self.path):
+                return
+            server = self.server
+            viewer = server.viewer
+            config = viewer.request("/Users/Me")["Configuration"]
+            config["SubtitleLanguagePreference"] = preferences[self.path]
+            viewer.request("/Users/Configuration", "POST", config)
+            server.initial_preferences = viewer.request("/Users/Me")["Configuration"]
+            self.respond({"configuredSubtitleLanguage": server.initial_preferences.get("SubtitleLanguagePreference")})
+            return
         allowed = {"/fixture/allow": True, "/fixture/revoke": False}.get(self.path)
         if allowed is None or not self.authorized(self.path):
             if allowed is None:
@@ -117,12 +134,12 @@ class FixtureControl(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def serve(root, environment_path, plugin_source):
+def serve(root, environment_path, plugin_source, french_default):
     config, cache, media = (root / name for name in ("config", "cache", "media"))
     edl, subtitles = config / "plugins/Edl", config / "plugins/SubtitleFixture"
     for directory in (cache, edl, subtitles):
         directory.mkdir(parents=True)
-    folder, selected_file = prepare_media(media)
+    folder, selected_file = prepare_media(media, french_default)
     build_plugin(plugin_source, edl, "mkdir /build && cp -R /source/src /build/ && "
                  "dotnet publish /build/src/Jellyfin.Plugin.Edl/Jellyfin.Plugin.Edl.csproj -c Release -o /out")
     build_plugin(NATIVE / "Integration/RemoteSubtitleProvider", subtitles,
@@ -158,6 +175,15 @@ def serve(root, environment_path, plugin_source):
         primary_french = viewer.request(f"/Items/{title['Id']}/RemoteSearch/Subtitles/fre")
         if [match["Name"] for match in french] != ["Moonfin integration French subtitle"] or primary_french:
             raise RuntimeError("The French subtitle must be offered only for the alternate edition.")
+        german = viewer.request(f"/Items/{selected['Id']}/RemoteSearch/Subtitles/ger")
+        if [match["Name"] for match in german] != ["Moonfin integration German subtitle"]:
+            raise RuntimeError("The alternate edition must expose the deterministic German preference result.")
+        if french_default:
+            primary = title["MediaSources"][0]
+            first_subtitles = tuple(next(track["Language"] for track in source["MediaStreams"] if track["Type"] == "Subtitle")
+                                    for source in (primary, selected))
+            if first_subtitles != ("eng", "fra"):
+                raise RuntimeError("The stock primary and alternate editions must start with different subtitle languages.")
         (folder / "edl" / f"{selected_file.name}.edl").write_text("0 7 0\n")
         item_id, source_id = title["Id"], selected["Id"]
         exported = viewer.request(f"/Plugins/Edl/ByItem/{item_id}?mediaSourceId={source_id}")
@@ -165,7 +191,7 @@ def serve(root, environment_path, plugin_source):
             raise RuntimeError("Stock Jellyfin did not expose the distinct alternate edition EDL.")
         audio = next(track for track in selected["MediaStreams"] if track["Type"] == "Audio" and track.get("Language") == "jpn")
         with ThreadingHTTPServer(("127.0.0.1", 0), FixtureControl) as control:
-            control.administrator, control.item, control.viewer_id = administrator, item_id, viewer_id
+            control.administrator, control.viewer, control.item, control.viewer_id = administrator, viewer, item_id, viewer_id
             control.edition, control.audio_index = source_id, audio["Index"]
             control.fixture_key = secrets.token_urlsafe(18)
             control.initial_tracks = {source["Id"]: subtitle_paths(source) for source in title["MediaSources"]}
@@ -187,12 +213,13 @@ def main():
     arguments = argparse.ArgumentParser(description=__doc__)
     arguments.add_argument("--environment-file", required=True, type=Path)
     arguments.add_argument("--plugin-source", type=Path, default=NATIVE.parents[1] / "jellyfin-edl")
+    arguments.add_argument("--french-default", action="store_true", help="Give the exact alternate edition French-first subtitle metadata.")
     options = arguments.parse_args()
     def finish(_signal, _frame):
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, finish)
     with tempfile.TemporaryDirectory(prefix="moonfin-live-tvos-preplay-subtitles-") as temporary:
-        serve(Path(temporary), options.environment_file, options.plugin_source)
+        serve(Path(temporary), options.environment_file, options.plugin_source, options.french_default)
 
 
 if __name__ == "__main__":

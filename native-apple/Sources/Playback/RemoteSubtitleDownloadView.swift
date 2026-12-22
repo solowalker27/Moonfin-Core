@@ -5,15 +5,33 @@ protocol RemoteSubtitleListItem: Identifiable {
     var details: String { get }
 }
 
-private let remoteSubtitleLanguageCodes = [
-    "ara", "bul", "chi", "hrv", "cze", "dan", "dut", "eng", "est", "fin", "fre", "ger", "gre", "heb", "hin", "hun",
-    "ind", "ita", "jpn", "kor", "lav", "lit", "may", "nor", "pol", "por", "rum", "rus", "srp", "slo", "slv", "spa",
-    "swe", "tam", "tel", "tha", "tur", "ukr", "vie"
-]
+enum RemoteSubtitleSearchLanguages {
+    static let choices = [
+        "ara", "bul", "chi", "hrv", "cze", "dan", "dut", "eng", "est", "fin", "fre", "ger", "gre", "heb", "hin", "hun",
+        "ind", "ita", "jpn", "kor", "lav", "lit", "may", "nor", "pol", "por", "rum", "rus", "srp", "slo", "slv", "spa",
+        "swe", "tam", "tel", "tha", "tur", "ukr", "vie"
+    ]
+
+    #if os(tvOS)
+    static func initialLanguage(preferred: String?, subtitleLanguages: [String], audioLanguages: [String]) -> String {
+        preferred.flatMap(supportedCode) ?? subtitleLanguages.lazy.compactMap(supportedCode).first
+            ?? audioLanguages.lazy.compactMap(supportedCode).first ?? "eng"
+    }
+
+    private static func supportedCode(for language: String) -> String? {
+        let normalized = language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+        guard !["", "auto", "none", "und", "mul", "mis", "zxx"].contains(normalized) else { return nil }
+        if choices.contains(normalized) { return normalized }
+        guard let canonical = RemoteSubtitleDownloadClient.twoLetterLanguage(normalized) else { return nil }
+        return choices.first { RemoteSubtitleDownloadClient.twoLetterLanguage($0) == canonical }
+    }
+    #endif
+}
 
 struct RemoteSubtitleDownloadView<Match: RemoteSubtitleListItem, Selection>: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var language = "eng"
+    @State private var language: String
     @State private var results: [Match] = []
     @State private var downloaded: Match?
     @State private var isSearching = true
@@ -23,6 +41,16 @@ struct RemoteSubtitleDownloadView<Match: RemoteSubtitleListItem, Selection>: Vie
     let download: @MainActor (Match) async throws -> Selection?
     let isCurrent: @MainActor () -> Bool
     let activate: @MainActor (Selection) async throws -> Bool
+
+    init(initialLanguage: String = "eng", searchProvider: @escaping @MainActor (String) async throws -> [Match],
+         download: @escaping @MainActor (Match) async throws -> Selection?,
+         isCurrent: @escaping @MainActor () -> Bool, activate: @escaping @MainActor (Selection) async throws -> Bool) {
+        _language = State(initialValue: initialLanguage)
+        self.searchProvider = searchProvider
+        self.download = download
+        self.isCurrent = isCurrent
+        self.activate = activate
+    }
 
     var body: some View {
         NavigationStack {
@@ -38,7 +66,7 @@ struct RemoteSubtitleDownloadView<Match: RemoteSubtitleListItem, Selection>: Vie
                 .disabled(downloaded != nil)
                 #else
                 Picker("Language", selection: $language) {
-                    ForEach(remoteSubtitleLanguageCodes.sorted { languageLabel($0).localizedCompare(languageLabel($1)) == .orderedAscending },
+                    ForEach(RemoteSubtitleSearchLanguages.choices.sorted { languageLabel($0).localizedCompare(languageLabel($1)) == .orderedAscending },
                             id: \.self) { code in
                         Text(languageLabel(code)).tag(code)
                     }
@@ -123,7 +151,7 @@ private struct TVRemoteSubtitleLanguagePicker: View {
     @FocusState private var focusedLanguage: String?
 
     private var choices: [String] {
-        let remaining = remoteSubtitleLanguageCodes.filter { $0 != language }.sorted {
+        let remaining = RemoteSubtitleSearchLanguages.choices.filter { $0 != language }.sorted {
             name($0).compare(name($1), options: .caseInsensitive, locale: locale) == .orderedAscending
         }
         return [language] + remaining

@@ -54,24 +54,44 @@ struct RemoteSubtitleDownloadClient {
     var jellyfinPreplayParentID: String? = nil
     var transport: @Sendable (URLRequest) async throws -> Data = MediaServer.sendRequest
 
+    private var hasBoundSource: Bool {
+        !server.session.token.isEmpty && !server.session.userID.isEmpty && !itemID.isEmpty && !sourceID.isEmpty
+    }
+
     func hasPermission() async throws -> Bool {
-        let session = server.session
-        guard !session.token.isEmpty, !session.userID.isEmpty, !itemID.isEmpty, !sourceID.isEmpty else { return false }
-        if session.kind == .plex {
+        guard hasBoundSource else { return false }
+        if server.session.kind == .plex {
             guard Self.isPlexID(itemID), Self.isPlexID(sourceID) else { return false }
             // Plex authorizes subtitle operations separately from original-file downloads.
             _ = try await transport(server.request(path: []))
             return true
         }
+        return try await permittedViewer() != nil
+    }
+
+    #if os(tvOS)
+    struct JellyfinPreplaySearchApproval {
+        let primarySubtitleLanguage: String?
+    }
+
+    func approveJellyfinPreplaySearch() async throws -> JellyfinPreplaySearchApproval? {
+        guard hasBoundSource, server.session.kind == .jellyfin, jellyfinPreplayParentID != nil,
+              let account = try await permittedViewer() else { return nil }
+        return .init(primarySubtitleLanguage: account.primarySubtitleLanguage)
+    }
+    #endif
+
+    private func permittedViewer() async throws -> Account? {
+        let session = server.session
         let user = session.kind == .emby ? session.userID : "Me"
         let data = try await transport(server.request(path: ["Users", user]))
         let account = try JSONDecoder().decode(Account.self, from: data)
         guard account.id.caseInsensitiveCompare(session.userID) == .orderedSame,
-              account.policy?.canDownload == true else { return false }
-        if let jellyfinPreplayParentID {
-            return try await isAuthorizedJellyfinPreplayEdition(parentID: jellyfinPreplayParentID)
+              account.policy?.canDownload == true else { return nil }
+        if let jellyfinPreplayParentID, try await !isAuthorizedJellyfinPreplayEdition(parentID: jellyfinPreplayParentID) {
+            return nil
         }
-        return true
+        return account
     }
 
     func search(language: String) async throws -> [RemoteSubtitleResult] {
@@ -243,8 +263,18 @@ struct RemoteSubtitleDownloadClient {
 
         let id: String
         let policy: Policy?
+        let primarySubtitleLanguage: String?
 
-        enum CodingKeys: String, CodingKey { case id = "Id", policy = "Policy" }
+        enum CodingKeys: String, CodingKey { case id = "Id", policy = "Policy", configuration = "Configuration" }
+        enum ConfigurationKeys: String, CodingKey { case primarySubtitleLanguage = "SubtitleLanguagePreference" }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            id = try fields.decode(String.self, forKey: .id)
+            policy = try fields.decodeIfPresent(Policy.self, forKey: .policy)
+            let configuration = try? fields.nestedContainer(keyedBy: ConfigurationKeys.self, forKey: .configuration)
+            primarySubtitleLanguage = try? configuration?.decode(String.self, forKey: .primarySubtitleLanguage)
+        }
     }
 
     private struct Detail: Decodable {

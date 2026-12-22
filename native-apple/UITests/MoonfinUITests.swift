@@ -7719,8 +7719,36 @@ final class MoonfinUITests: XCTestCase {
             move(to: download, directions: Array(repeating: .down, count: 8))
             remote.press(.select)
         }
-        let match = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Moonfin integration subtitle")).firstMatch
+        let automaticLanguage: (name: String, code: String, providerResult: String)?
+        switch mode {
+        case "default-preference":
+            automaticLanguage = ("German", "ger", "Moonfin integration German subtitle")
+        case "default-metadata", "default-invalid", "default-auto", "default-regional-alias":
+            automaticLanguage = ("French", "fre", "Moonfin integration French subtitle")
+        default:
+            automaticLanguage = nil
+        }
+        let match = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@",
+                                                     automaticLanguage?.providerResult ?? "Moonfin integration subtitle")).firstMatch
         openResults()
+        if let automaticLanguage {
+            let language = app.buttons["subtitle.search.language"].firstMatch
+            XCTAssertTrue(language.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(language.value as? String, automaticLanguage.name,
+                           "The first search must use the authorized viewer preference or selected edition metadata.")
+            XCTAssertTrue(match.waitForExistence(timeout: 12), app.debugDescription)
+            move(to: language, directions: [.up, .up])
+            remote.press(.select)
+            let current = app.buttons["subtitle.search.language.\(automaticLanguage.code)"].firstMatch
+            XCTAssertTrue(current.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+            XCTAssertTrue(current.isSelected)
+            let unselected = app.buttons["subtitle.search.language.ara"].firstMatch
+            move(to: unselected, directions: [.down, .down])
+            XCTAssertFalse(unselected.isSelected)
+            remote.press(.menu)
+            XCTAssertTrue(language.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+            XCTAssertEqual(language.value as? String, automaticLanguage.name)
+        }
         XCTAssertTrue(match.waitForExistence(timeout: 12), app.debugDescription)
         try await verifyNoDownload()
         if mode == "language" {
@@ -7731,7 +7759,7 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(download.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
         XCTAssertFalse(match.exists, app.debugDescription)
         XCTAssertTrue(off.exists, app.debugDescription)
-        if mode == "cancel" || mode == "language" {
+        if mode == "cancel" || mode == "language" || automaticLanguage != nil {
             remote.press(.menu)
             XCTAssertTrue(subtitles.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
             XCTAssertEqual(subtitles.value as? String, "Automatic")
