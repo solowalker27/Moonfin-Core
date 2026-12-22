@@ -27,6 +27,7 @@ struct PlaybackRequest: Identifiable {
     #if os(tvOS)
     var musicArtist: String?
     var musicAlbum: String?
+    var jellyfinSeriesPrimarySubtitleStartup: JellyfinSeriesPrimarySubtitleChoices.Startup?
     #endif
     var unpauseRewind: PlaybackRewindInterval = .disabled
     var cinemaPreroll: CinemaPreroll? = nil

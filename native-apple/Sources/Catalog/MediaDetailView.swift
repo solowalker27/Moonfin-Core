@@ -10,6 +10,9 @@ struct MediaDetailView: View {
     var syncPlay: SyncPlayCoordinator? = nil
     var trailerContext: MoonbaseFeatureContext? = nil
     var playFromChapter: ((MediaItem, Int64) -> Void)? = nil
+    #if os(tvOS)
+    var playEpisodeFromCard: ((MediaItem) -> Bool)? = nil
+    #endif
 
     @State private var fetched: MediaItem?
     @State private var children: [MediaItem] = []
@@ -1682,13 +1685,11 @@ struct MediaDetailView: View {
 
     private var episodeRemotePlaybackAction: ((MediaItem) -> (() -> Bool)?)? {
         #if os(tvOS)
-        guard catalog.server?.session.kind == .jellyfin, kidsModePolicy.allows(.play) else { return nil }
+        guard catalog.server?.session.kind == .jellyfin, kidsModePolicy.allows(.play),
+              let playEpisodeFromCard else { return nil }
         return { episode in
             guard EpisodeQueuePlanner.isEligible(episode), kidsModePolicy.allows(episode) else { return nil }
-            return {
-                play(catalog.resolved(episode))
-                return true
-            }
+            return { playEpisodeFromCard(catalog.resolved(episode)) }
         }
         #else
         return nil

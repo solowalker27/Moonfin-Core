@@ -609,7 +609,7 @@ final class NativePlayerSession {
                 stream = native
                 hasMultipleParts = native.hasMultipleParts
             }
-            await install(stream: resolved, policy: policy, initialTime: initialTime, attempt: attempt)
+            await install(stream: resolved, policy: policy, initialTime: initialTime, attempt: attempt, restoresSeriesPrimarySubtitle: true)
             restoreSecondarySubtitle(attempt: attempt)
         } catch {
             guard generation == attempt, !Task.isCancelled else { return }
@@ -633,7 +633,7 @@ final class NativePlayerSession {
         } else if let stream {
             let initialTime = fallbackPosition ?? Double(max(0, request.resumeTicks)) / 10_000_000
             let attempt = generation
-            await install(stream: stream, policy: nil, initialTime: initialTime, attempt: attempt)
+            await install(stream: stream, policy: nil, initialTime: initialTime, attempt: attempt, restoresSeriesPrimarySubtitle: true)
             restoreSecondarySubtitle(attempt: attempt)
         }
     }
@@ -1944,7 +1944,8 @@ final class NativePlayerSession {
     }
 
     private func install(stream: PlaybackServer.Stream, policy: EdlPlaybackPolicy?, initialTime: Double, attempt: Int,
-                         preparedItem: PreparedItem? = nil, autoplay: Bool? = nil) async {
+                         preparedItem: PreparedItem? = nil, autoplay: Bool? = nil,
+                         restoresSeriesPrimarySubtitle: Bool = false) async {
         isLoading = true
         let shouldPlay = autoplay ?? !startsPaused
         timeline = PlaybackTimeline(policy: policy, offset: stream.partOffset, duration: stream.runtime)
@@ -1959,7 +1960,7 @@ final class NativePlayerSession {
         let preplayAudio: PlexAudioSelection?
         let carriedAudio: NativeMediaTracks.EpisodeTrackMatch?
         let episodeEmbedded: (match: NativeMediaTracks.EpisodeTrackMatch, carriesChoice: Bool)?
-        let carriedSubtitleOff: PlexEpisodeSubtitleOff?
+        let carriedSubtitleOff: PreparedNativeSubtitleOff?
         let plexEpisodeTracks = permitsPlexEpisodeTracks(for: stream) ? pendingPlexEpisodeTracks : nil
         let carriesDirectSplitOff = pendingPlexEpisodeTracks?.subtitle == .off && permitsDirectSplitSubtitleOff(for: stream)
         let carriesCappedOff = request.requiredPlexNextUpSubtitleOff && request.requiredPlexNextUpFile != nil
@@ -1977,13 +1978,21 @@ final class NativePlayerSession {
             episodeEmbedded = await plexEpisodeEmbeddedSelection(plexEpisodeTracks?.subtitle, stream: stream,
                                                                   asset: prepared.playerItem.asset)
             carriedSubtitleOff = plexEpisodeTracks?.subtitle == .off || carriesCappedOff || carriesDirectSplitOff
-                ? await PlexEpisodeSubtitleOff(asset: prepared.playerItem.asset) : nil
+                ? await PreparedNativeSubtitleOff(asset: prepared.playerItem.asset) : nil
         } catch {
             guard attempt == generation, !Task.isCancelled else { return }
             isLoading = false
             prompt = .playback(error.localizedDescription, canTranscode: canTranscode)
             return
         }
+        #if os(tvOS)
+        let seriesSubtitle = restoresSeriesPrimarySubtitle
+            ? await PreparedSeriesPrimarySubtitle(request.jellyfinSeriesPrimarySubtitleStartup?.selection(for: request, in: stream),
+                                                  asset: prepared.playerItem.asset) : nil
+        let appliesSeriesSubtitle = seriesSubtitle != nil
+        #else
+        let appliesSeriesSubtitle = false
+        #endif
         guard attempt == generation, !Task.isCancelled else { return }
         pendingPlexEpisodeTracks = nil
         let item = prepared.playerItem
@@ -2005,7 +2014,7 @@ final class NativePlayerSession {
                   let chosen = stream.nextUpPlexExternalSubtitle, externalSubtitleTracks.contains(chosen) {
             selectExternalSubtitle(chosen.id, mode: .plexEpisode(fallback: stream.preferredExternalSubtitle))
         } else if carriedSubtitleOff == nil, episodeEmbedded == nil, !stream.usesPlexPreplaySubtitle,
-                  let preferred = stream.preferredExternalSubtitle {
+                  !appliesSeriesSubtitle, let preferred = stream.preferredExternalSubtitle {
             selectExternalSubtitle(preferred)
         }
         loadPlaybackInformation(from: item, stream: stream, attempt: attempt)
@@ -2014,6 +2023,7 @@ final class NativePlayerSession {
 
         let hasPreplayTracks = stream.usesPlexPreplaySubtitle || preplayAudio != nil
         let appliesStartupTracks = hasPreplayTracks || carriedAudio != nil || episodeEmbedded != nil || carriedSubtitleOff != nil
+            || appliesSeriesSubtitle
         if position.playerTime > 0 || appliesStartupTracks {
             await seek(to: position, autoplay: shouldPlay && !appliesStartupTracks)
             guard attempt == generation, !Task.isCancelled else { return }
@@ -2066,6 +2076,19 @@ final class NativePlayerSession {
                 selectExternalSubtitle(preferred)
             }
         }
+        #if os(tvOS)
+        if let seriesSubtitle, attempt == generation, player.currentItem === item, !Task.isCancelled {
+            switch seriesSubtitle {
+            case .off(let off):
+                if off.apply(to: item) { mediaTracks.synchronizeSelection(for: item) }
+            case .embedded(let track):
+                item.select(track.option, in: track.group)
+                mediaTracks.synchronizeSelection(for: item)
+            case .external(let id):
+                selectExternalSubtitle(id)
+            }
+        }
+        #endif
         if shouldPlay && appliesStartupTracks { player.play() }
         isLoading = false
         if request.isLive { refreshLiveTVTimeShift() }
@@ -2113,7 +2136,31 @@ final class NativePlayerSession {
         player.appliesMediaSelectionCriteriaAutomatically = false
     }
 
-    private enum PlexEpisodeSubtitleOff {
+    #if os(tvOS)
+    private enum PreparedSeriesPrimarySubtitle {
+        case off(PreparedNativeSubtitleOff)
+        case external(Int)
+        case embedded(NativeMediaTracks.EpisodeTrackMatch)
+
+        init?(_ selection: JellyfinSeriesPrimarySubtitleChoices.Startup.Selection?, asset: AVAsset) async {
+            switch selection {
+            case .off:
+                guard let off = await PreparedNativeSubtitleOff(asset: asset) else { return nil }
+                self = .off(off)
+            case .external(let id):
+                self = .external(id)
+            case .embedded(let identity):
+                guard let track = await NativeMediaTracks.matchingEpisodeTrack(identity, kind: .legible, in: asset)
+                else { return nil }
+                self = .embedded(track)
+            case nil:
+                return nil
+            }
+        }
+    }
+    #endif
+
+    private enum PreparedNativeSubtitleOff {
         case externalOnly
         case legible(AVMediaSelectionGroup)
 
@@ -2269,13 +2316,13 @@ final class NativePlayerSession {
             let item: PreparedItem
             let audio: PlexAudioSelection?
             let subtitle: PlexSubtitleSelection?
-            let directSplitSubtitleOff: PlexEpisodeSubtitleOff?
+            let directSplitSubtitleOff: PreparedNativeSubtitleOff?
             do {
                 item = try await prepareItem(for: replacement)
                 audio = try await preferredPlexAudio(replacement.preferredPlexAudio, in: item.playerItem.asset)
                 subtitle = try await preferredPlexSubtitle(for: replacement, in: item.playerItem.asset)
                 directSplitSubtitleOff = keepsDirectSplitPrimarySubtitlesOff && permitsDirectSplitSubtitleOff(for: replacement)
-                    ? await PlexEpisodeSubtitleOff(asset: item.playerItem.asset) : nil
+                    ? await PreparedNativeSubtitleOff(asset: item.playerItem.asset) : nil
             } catch {
                 release(stream: replacement, from: server)
                 throw error
@@ -2305,8 +2352,8 @@ final class NativePlayerSession {
                                         from server: PlaybackServer, prepared: PreparedItem, position: Double,
                                         autoplay: Bool, rate: Float, attempt: Int,
                                         preplayAudio: PlexAudioSelection? = nil, preplaySubtitle: PlexSubtitleSelection? = nil,
-                                        cappedSubtitleOff: PlexEpisodeSubtitleOff? = nil,
-                                        directSplitSubtitleOff: PlexEpisodeSubtitleOff? = nil) async {
+                                        cappedSubtitleOff: PreparedNativeSubtitleOff? = nil,
+                                        directSplitSubtitleOff: PreparedNativeSubtitleOff? = nil) async {
         let item = prepared.playerItem
         let previousPrimary = externalSubtitleTracks.first { $0.id == selectedExternalSubtitle }
         let previousSecondary = externalSubtitleTracks.first { $0.id == selectedSecondaryExternalSubtitle }
@@ -2409,14 +2456,14 @@ final class NativePlayerSession {
         do {
             let replacement = try await server.replacingCappedPlexAudio(choice, in: previous)
             let prepared: PreparedItem
-            let cappedSubtitleOff: PlexEpisodeSubtitleOff?
+            let cappedSubtitleOff: PreparedNativeSubtitleOff?
             do {
                 prepared = try await prepareItem(for: replacement)
                 guard try await prepared.playerItem.asset.load(.isPlayable) else {
                     throw PlaybackFailure(String(localized: "Plex couldn’t verify the selected audio for this file."))
                 }
                 cappedSubtitleOff = permitsCappedPlexSubtitleSelection(for: replacement)
-                    ? await PlexEpisodeSubtitleOff(asset: prepared.playerItem.asset) : nil
+                    ? await PreparedNativeSubtitleOff(asset: prepared.playerItem.asset) : nil
                 guard generation == attempt, player.currentItem === previousItem, !isFinished, !Task.isCancelled else {
                     throw CancellationError()
                 }

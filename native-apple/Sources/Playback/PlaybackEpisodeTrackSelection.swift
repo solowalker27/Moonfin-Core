@@ -70,7 +70,7 @@ struct JellyfinSeriesPrimarySubtitleChoices {
         }
     }
 
-    private enum TrackIdentity: Codable, Equatable {
+    fileprivate enum TrackIdentity: Codable, Equatable {
         case tagged(PlaybackEpisodeTrackIdentity)
         case untagged(title: String, isForced: Bool)
 
@@ -100,10 +100,54 @@ struct JellyfinSeriesPrimarySubtitleChoices {
         }
     }
 
-    private enum Choice: Codable, Equatable {
+    fileprivate enum Choice: Codable, Equatable {
         case off
         case track(TrackIdentity)
     }
+
+    #if os(tvOS)
+    struct Startup {
+        enum Selection: Equatable {
+            case off
+            case external(Int)
+            case embedded(PlaybackEpisodeTrackIdentity)
+        }
+
+        fileprivate let scope: Scope
+        fileprivate let choice: Choice
+
+        func selection(for request: PlaybackRequest, in stream: PlaybackServer.Stream) -> Selection? {
+            guard request.serverKind == .jellyfin, request.isEpisode, request.localURL == nil,
+                  request.serverURL == scope.serverURL, request.userID == scope.viewerID,
+                  request.episodeContext?.seriesID == scope.seriesID, !request.accessToken.isEmpty,
+                  request.trackSelection?.subtitles.serverIndex == nil, stream.method == "DirectPlay",
+                  let sourceID = stream.sourceID, !sourceID.isEmpty,
+                  request.mediaSourceID == nil || request.mediaSourceID?.caseInsensitiveCompare(sourceID) == .orderedSame
+            else { return nil }
+
+            switch choice {
+            case .off:
+                return .off
+            case .track(let identity):
+                let tracks = stream.information?.subtitles ?? []
+                guard let id = identity.match(in: JellyfinSeriesPrimarySubtitleChoices.candidates(in: tracks)),
+                      let track = tracks.first(where: { $0.id == id }) else { return nil }
+                if track.isExternal == true || track.deliveryMethod == "external" {
+                    guard stream.externalSubtitles.contains(where: { $0.id == id }) else { return nil }
+                    return .external(id)
+                }
+                let title = track.title ?? track.displayTitle
+                let forced = track.isForced || PlaybackEpisodeTrackIdentity.namesForcedSubtitles(title)
+                return PlaybackEpisodeTrackIdentity(language: track.language, title: title, isForced: forced)
+                    .map(Selection.embedded)
+            }
+        }
+    }
+
+    func startup(for scope: Scope) -> Startup? {
+        saved[scope].map { Startup(scope: scope, choice: $0) }
+    }
+    #endif
 
     private var saved: [Scope: Choice]
 

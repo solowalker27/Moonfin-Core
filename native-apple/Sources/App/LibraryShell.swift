@@ -814,7 +814,8 @@ struct MoonfinLibraryShell: View {
                                 trailerContext: trailerContext, playFromChapter: playFromChapter)
                 #else
                 MediaDetailView(catalog: catalog, item: item, play: play, open: open, playContainer: play, syncPlay: syncPlay,
-                                trailerContext: trailerContext, playFromChapter: playFromChapter)
+                                trailerContext: trailerContext, playFromChapter: playFromChapter,
+                                playEpisodeFromCard: playEpisodeFromCard)
                 #endif
             }
         }
@@ -833,6 +834,15 @@ struct MoonfinLibraryShell: View {
     }
 
     #if os(tvOS)
+    private func playEpisodeFromCard(_ episode: MediaItem) -> Bool {
+        guard let session, session.kind == .jellyfin, accounts.active == session,
+              catalog.server?.session == session, playback == nil,
+              EpisodeQueuePlanner.isEligible(episode), kidsModePolicy.allows(episode), kidsModePolicy.allows(.play)
+        else { return false }
+        play(episode, chapterStart: nil, restoresTVSeriesPrimarySubtitle: true)
+        return playback != nil || syncPlay?.group != nil
+    }
+
     private func playMovieFromLibrary(_ intent: NativeMediaBarActivation.Intent) async -> Bool {
         guard let session, session.kind == .jellyfin, accounts.active == session,
               catalog.server?.session == session, playback == nil, syncPlay?.group == nil,
@@ -850,10 +860,18 @@ struct MoonfinLibraryShell: View {
         play(item, chapterStart: startTicks)
     }
 
-    private func play(_ item: MediaItem, chapterStart: Int64?) {
+    private func play(_ item: MediaItem, chapterStart: Int64?, restoresTVSeriesPrimarySubtitle: Bool = false) {
         guard kidsModePolicy.allows(item), kidsModePolicy.allows(.play) else { return }
         let startsInGroup = syncPlay?.group != nil && item.type != "TvChannel"
-        let request = makeRequest(for: item, synchronized: startsInGroup, chapterStart: chapterStart)
+        var request = makeRequest(for: item, synchronized: startsInGroup, chapterStart: chapterStart)
+        #if os(tvOS)
+        if restoresTVSeriesPrimarySubtitle, !startsInGroup, let session, request.matchesServerSession(session),
+           let series = request.episodeContext?.seriesID,
+           let scope = JellyfinSeriesPrimarySubtitleChoices.Scope(session: session, seriesID: series),
+           let data = UserDefaults.standard.data(forKey: JellyfinSeriesPrimarySubtitleChoices.storageKey) {
+            request.jellyfinSeriesPrimarySubtitleStartup = JellyfinSeriesPrimarySubtitleChoices(data: data).startup(for: scope)
+        }
+        #endif
         if let syncPlay, startsInGroup {
             Task {
                 let upcoming = item.type == "Episode" ? await catalog.episodeQueue(after: item) : []

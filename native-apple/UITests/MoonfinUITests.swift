@@ -8789,7 +8789,9 @@ final class MoonfinUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         let isPlayerCase = mode.hasPrefix("player-")
-        app.launchArguments = ["-resumePlayback", isPlayerCase ? "NO" : "YES", "-applyEDL", "YES"]
+        let directStartup = mode.hasPrefix("startup-")
+        let choosesOff = mode == "off" || mode == "startup-off"
+        app.launchArguments = ["-resumePlayback", isPlayerCase || directStartup ? "NO" : "YES", "-applyEDL", "YES"]
         let remote = XCUIRemote.shared
         app.launch()
         defer { app.terminate() }
@@ -8804,7 +8806,7 @@ final class MoonfinUITests: XCTestCase {
             for direction in directions where !focused(item) { remote.press(direction) }
             XCTAssertTrue(focused(item), app.debugDescription)
         }
-        func openEpisode(_ id: String) {
+        func focusEpisode(_ id: String) -> XCUIElement {
             let home = element("Home", in: app)
             let libraries = element("Libraries", in: app)
             XCTAssertTrue(home.waitForExistence(timeout: 10), app.debugDescription)
@@ -8827,6 +8829,10 @@ final class MoonfinUITests: XCTestCase {
             let intendedEpisode = element("catalog.item.\(id)", in: app)
             move(to: firstEpisode, directions: Array(repeating: .down, count: 10))
             if id != firstID { move(to: intendedEpisode, directions: [.right, .right, .down, .right]) }
+            return intendedEpisode
+        }
+        func openEpisode(_ id: String) {
+            _ = focusEpisode(id)
             remote.press(.select)
         }
         let subtitle = app.buttons["detail.subtitles"].firstMatch
@@ -8992,7 +8998,7 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(subtitle.value as? String, "Automatic", "Back from the track picker leaves the prior choice intact.")
 
         showSubtitleChoices()
-        let chosenName = mode == "off" ? "Off" : firstFull
+        let chosenName = choosesOff ? "Off" : firstFull
         move(to: app.buttons[chosenName].firstMatch, directions: Array(repeating: .down, count: 8))
         remote.press(.select)
         XCTAssertTrue(subtitle.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
@@ -9010,14 +9016,25 @@ final class MoonfinUITests: XCTestCase {
 
         app.terminate()
         app.launch()
-        openEpisode(secondID)
-        XCTAssertTrue(subtitle.waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertEqual(subtitle.value as? String, mode == "off" ? "Off" : secondFull,
-                       "Fresh Episode Details should restore the same series’ explicit choice on this edition.")
-
-        let play = app.buttons["detail.play"].firstMatch
-        move(to: play, directions: [.left, .up, .up, .left, .down, .left])
-        remote.press(.select)
+        let episodeCard: XCUIElement?
+        if directStartup {
+            // The pinned initial episode selection resolves the saved series preference
+            // against the selected episode’s own subtitle identities before starting.
+            episodeCard = focusEpisode(secondID)
+            XCTAssertFalse(subtitle.exists)
+            let focusedReceipt = try await receipt()
+            XCTAssertNil(focusedReceipt.activeItem)
+            remote.press(.playPause)
+        } else {
+            episodeCard = nil
+            openEpisode(secondID)
+            XCTAssertTrue(subtitle.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertEqual(subtitle.value as? String, choosesOff ? "Off" : secondFull,
+                           "Fresh Episode Details should restore the same series’ explicit choice on this edition.")
+            let play = app.buttons["detail.play"].firstMatch
+            move(to: play, directions: [.left, .up, .up, .left, .down, .left])
+            remote.press(.select)
+        }
         let close = app.playerCloseControl
         XCTAssertTrue(close.waitForExistence(timeout: 16), app.debugDescription)
         let deadline = ContinuousClock.now + .seconds(12)
@@ -9030,7 +9047,22 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(playing.activeSource, secondSource)
         XCTAssertEqual(Double(try XCTUnwrap(playing.positionTicks)) / 10_000_000, 9, accuracy: 1.1)
         XCTAssertTrue(playing.preferencesUnchanged)
-        if mode != "off" {
+        if directStartup && choosesOff {
+            let cue = app.staticTexts["playback.subtitleText"]
+            let observed = try XCTUnwrap(playing.positionTicks)
+            let deadline = ContinuousClock.now + .seconds(8)
+            repeat {
+                XCTAssertFalse(cue.exists)
+                let screenshot = XCUIScreen.main.screenshot()
+                let recognition = VNRecognizeTextRequest()
+                try VNImageRequestHandler(data: screenshot.pngRepresentation).perform([recognition])
+                let text = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                XCTAssertFalse(text.localizedCaseInsensitiveContains("Series native French"))
+                XCTAssertFalse(text.localizedCaseInsensitiveContains("Series forced decoy"))
+                playing = try await receipt()
+            } while (playing.positionTicks ?? 0) < observed + 20_000_000 && ContinuousClock.now < deadline
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(playing.positionTicks), observed + 20_000_000)
+        } else if !choosesOff {
             let cueDeadline = ContinuousClock.now + .seconds(12)
             var captured: XCUIScreenshot?
             while captured == nil, ContinuousClock.now < cueDeadline {
@@ -9048,8 +9080,25 @@ final class MoonfinUITests: XCTestCase {
         }
         remote.press(.menu)
         XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(subtitle.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertEqual(subtitle.value as? String, mode == "off" ? "Off" : secondFull)
+        if let episodeCard {
+            let focusDeadline = ContinuousClock.now + .seconds(8)
+            while !focused(episodeCard), ContinuousClock.now < focusDeadline {
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            XCTAssertTrue(focused(episodeCard), app.debugDescription)
+            XCTAssertFalse(subtitle.exists)
+            let stopDeadline = ContinuousClock.now + .seconds(8)
+            var stopped = try await receipt()
+            while stopped.activeItem != nil, ContinuousClock.now < stopDeadline {
+                try await Task.sleep(for: .milliseconds(150))
+                stopped = try await receipt()
+            }
+            XCTAssertNil(stopped.activeItem)
+            XCTAssertTrue(stopped.preferencesUnchanged)
+        } else {
+            XCTAssertTrue(subtitle.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(subtitle.value as? String, choosesOff ? "Off" : secondFull)
+        }
     }
 
     @MainActor
