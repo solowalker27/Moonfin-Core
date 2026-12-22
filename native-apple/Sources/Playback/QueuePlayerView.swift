@@ -36,6 +36,9 @@ struct QueuePlayerView: View {
     @State private var queueSelectionStopRejected = false
     @State private var audiobookFileStopRejectedFor: UUID?
     @State private var showsEpisodes = false
+    #if os(tvOS)
+    @State private var episodeSheetDismissal: AsyncStream<Void>.Continuation?
+    #endif
     @State private var episodeBrowser: PlaybackEpisodeBrowser?
     @State private var episodeStop: PlaybackEpisodeStop?
     @State private var pickedEpisodeTracks: (playbackID: UUID, selection: PlaybackEpisodeTrackSelection)?
@@ -404,6 +407,10 @@ struct QueuePlayerView: View {
     }
 
     private func finishDismissingEpisodes() {
+        #if os(tvOS)
+        episodeSheetDismissal?.finish()
+        episodeSheetDismissal = nil
+        #endif
         episodeBrowser?.close()
         episodeStop = nil
     }
@@ -441,10 +448,27 @@ struct QueuePlayerView: View {
         } else {
             requirement = .ordinary
         }
+        #if os(tvOS)
+        let sheetDismissal: AsyncStream<Void>?
+        if confirmsJellyfinStop, showsEpisodes {
+            let (stream, continuation) = AsyncStream<Void>.makeStream()
+            episodeSheetDismissal = continuation
+            sheetDismissal = stream
+        } else {
+            sheetDismissal = nil
+        }
+        #endif
         showsEpisodes = false
         episodeBrowser?.close()
         episodeTransition = Task {
             defer { episodeTransition = nil }
+            #if os(tvOS)
+            // Let SwiftUI finish dismissing Episodes while the current AVKit view still owns playback.
+            if let sheetDismissal {
+                var dismissal = sheetDismissal.makeAsyncIterator()
+                _ = await dismissal.next()
+            }
+            #endif
             guard !Task.isCancelled, !isClosing, episodeBrowserAccess(), queue.playbackID == current else { return }
             let result = await stop.perform(requirement)
             guard !Task.isCancelled, !isClosing, episodeBrowserAccess(), queue.playbackID == current,

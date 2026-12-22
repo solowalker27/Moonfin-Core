@@ -299,6 +299,8 @@ Run a fresh `run-jellyfin-secondary-restore-fixture.py` for each signed restore 
 
 ## Explicit Next Up
 
+Run `PlaybackEpisodeBrowserUITests/testJellyfinManualEpisodesRestoresNativeTransportFocusOnTheChosenSource` with the edited Apple TV manual Episodes audio fixture below. Set `MOONFIN_JELLYFIN_TV_MANUAL_EPISODE_AUDIO_MODE=focus-held` with `--hold-stop`, or remove that flag and use `focus-fast`. The test uses the Siri Remote to open native Audio after the exact successor advances. It verifies the same session through Pause and Play, plus one Back from playback after closing Audio.
+
 For manual Episodes audio on Apple TV, use `run-next-up-fixture.py --hold-stop --preview-windows --remote-preview-start --tv-next-up-audio --tv-next-up-audio-choice-window` with the Apple TV account seeder. Run `PlaybackEpisodeBrowserUITests/testJellyfinManualEpisodesRestoresSeriesAudioAfterAnAcceptedStop` with `MOONFIN_JELLYFIN_TV_MANUAL_EPISODE_AUDIO_MODE=saved`. Run fresh fixtures with `ambiguous` and `--tv-manual-audio-ambiguous` or `refused` and `--reject-stop` for the corresponding controls. These exercise Cancel, the exact accepted or refused Stop, the successor’s nine-second EDL start, and Back. The hosted series audio matching test checks the ambiguous provider fallback independently.
 
 Use `MOONFIN_TV_PRIMARY_SERIES_MODE=audio-manual` with a fresh stock `--tvos-series-audio` fixture and the signed Apple TV Episode Details test above. The Siri Remote selects Japanese on the first episode and opens the exact successor from in-player Episodes. `JellyfinTVNextUpFixtureTests/testAppleTVStockJellyfinManualEpisodesUsesTheRememberedAudioAfterStop` confirms the native output tone and exact source clock after Jellyfin accepts the old Stop.

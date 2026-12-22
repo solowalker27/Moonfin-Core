@@ -4804,7 +4804,14 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try await verifyJellyfinManualEpisodes(mode: mode, checksAudio: true)
     }
 
-    private func verifyJellyfinManualEpisodes(mode: String, checksAudio: Bool) async throws {
+    func testJellyfinManualEpisodesRestoresNativeTransportFocusOnTheChosenSource() async throws {
+        guard let mode = ProcessInfo.processInfo.environment["MOONFIN_JELLYFIN_TV_MANUAL_EPISODE_AUDIO_MODE"] else {
+            throw XCTSkip("Run the authorized edited manual Episodes audio fixture.")
+        }
+        try await verifyJellyfinManualEpisodes(mode: mode, checksAudio: true, checksNativeTransport: true)
+    }
+
+    private func verifyJellyfinManualEpisodes(mode: String, checksAudio: Bool, checksNativeTransport: Bool = false) async throws {
         let address = try fixture("MOONFIN_JELLYFIN_TV_NEXT_UP_URL")
         let app = launchEpisode(at: address, fixtureName: "Jellyfin Next Up Fixture")
         defer { app.terminate() }
@@ -4856,13 +4863,15 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             return
         }
 
-        XCTAssertEqual(waiting.transport, started.transport)
-        XCTAssertFalse(waiting.events.contains { $0.item == nextID })
-        var release = URLRequest(url: address.appending(path: "next-up-fixture/release"))
-        release.httpMethod = "POST"
-        release.setValue("release-next-up", forHTTPHeaderField: "X-Moonfin-Fixture")
-        let (_, response) = try await URLSession.shared.data(for: release)
-        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        if mode != "focus-fast" {
+            XCTAssertEqual(waiting.transport, started.transport)
+            XCTAssertFalse(waiting.events.contains { $0.item == nextID })
+            var release = URLRequest(url: address.appending(path: "next-up-fixture/release"))
+            release.httpMethod = "POST"
+            release.setValue("release-next-up", forHTTPHeaderField: "X-Moonfin-Fixture")
+            let (_, response) = try await URLSession.shared.data(for: release)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        }
         let opened = try await receipt(at: address) { $0.transport.last == "start/\(self.nextID)" }
         let nextSource = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         let switched = try XCTUnwrap(opened.events.last { $0.event == "start" })
@@ -4884,6 +4893,32 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             await assertPlayingAudio(expected, in: app)
             let close = element("playback-close", in: app)
             XCTAssertTrue(close.exists, app.debugDescription)
+            if checksNativeTransport {
+                openNativeAudioMenu(in: app)
+                XCTAssertTrue(nativeAudioSelected("Japanese", in: app), app.debugDescription)
+                let japanese = nativeAudioOptions("Japanese", in: app)
+                let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                attachment.name = "Native Audio reached on the chosen manual episode"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                remote.press(.menu)
+                XCTAssertTrue(japanese.firstMatch.waitForNonExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(close.exists, app.debugDescription)
+
+                remote.press(.playPause)
+                let paused = try await receipt(at: address, timeout: .seconds(15)) {
+                    $0.events.last { $0.event == "progress" && $0.session == switched.session }?.paused == true
+                }
+                let pause = try XCTUnwrap(paused.events.last { $0.event == "progress" && $0.session == switched.session })
+                let pausedAt = try XCTUnwrap(pause.ticks)
+                XCTAssertEqual(pause.source, nextSource)
+                remote.press(.playPause)
+                let resumed = try await receipt(at: address, timeout: .seconds(15)) {
+                    $0.events.contains { $0.event == "progress" && $0.session == switched.session
+                        && $0.paused == false && ($0.ticks ?? 0) > pausedAt }
+                }
+                XCTAssertEqual(resumed.transport, opened.transport)
+            }
             remote.press(.menu)
             XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
             return
