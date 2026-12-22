@@ -134,7 +134,7 @@ def write_movie(output, codec, size, high_bitrate=False, duration=48, color=None
     subprocess.run([*arguments, str(output)], check=True)
 
 
-def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_pause=False):
+def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_pause=False, fullscreen=False):
     for name in (TITLE, DECOY):
         folder = media / f"{name} (2025)"
         folder.mkdir(parents=True)
@@ -150,7 +150,8 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
         testing_preview = name == TITLE and seek_preview
         motion_marker = testing_preview and scrub_pause
         duration = 120 if motion_marker else 64 if testing_preview else 70 if testing_quality and quality_stop == "refused" else 48
-        write_movie(folder / f"{stem}.{extension}", codec, "640x360", high_bitrate=testing_quality, duration=duration,
+        size = "640x272" if testing_preview and fullscreen else "640x360"
+        write_movie(folder / f"{stem}.{extension}", codec, size, high_bitrate=testing_quality, duration=duration,
                     color="red" if testing_preview else None, preview_bands=testing_preview, motion_marker=motion_marker)
         metadata = f"<movie><title>{name}</title><year>2025</year></movie>\n"
         for movie in folder.glob(f"*.{extension}"):
@@ -162,7 +163,7 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
             (folder / f"{stem}.en.srt").write_text("1\n00:00:05,000 --> 00:00:12,000\nKnown source\n")
 
 
-def assert_stock_previews(administrator, viewer, user_id, item, selected, alternate, filmstrip=False):
+def assert_stock_previews(administrator, viewer, user_id, item, selected, alternate, split_sheets=False, fullscreen=False):
     tasks = administrator.request("/ScheduledTasks")
     extraction = next(task for task in tasks if "Trickplay" in task["Name"] and "Generate" in task["Name"])
     try:
@@ -207,14 +208,19 @@ def assert_stock_previews(administrator, viewer, user_id, item, selected, altern
     assert earlier[1] > max(earlier[0], earlier[2]) + 100, earlier
     assert later[0] > max(later[1:]) + 100, later
     assert min(other[0], other[2]) > other[1] + 100, other
-    if filmstrip:
+    if fullscreen:
+        tiles = versions[normalized(selected)].values()
+        sizes = [(tile["Width"], tile["Height"]) for tile in tiles]
+        assert all(abs(height / width - 272 / 640) < 0.02 for width, height in sizes), sizes
+        print(json.dumps({"stockFullScreenTileSizes": sizes}), flush=True)
+    if split_sheets:
         assert previous_sheet == center_sheet != next_sheet
         print(json.dumps({"stockFilmstripSheets": [previous_sheet, center_sheet, next_sheet]}), flush=True)
     print(json.dumps({"stockPreviewPixels": {"selected35": initial, "selected25": earlier,
                                            "selected45": later, "alternate25": other}}), flush=True)
 
 
-def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstrip=False):
+def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstrip=False, fullscreen=False):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     if seek_preview:
@@ -228,7 +234,7 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
         administrator.add_library("Playback Diagnostics", "movies", "/media")
     configuration = administrator.request("/System/Configuration")
     configuration["MinResumeDurationSeconds"] = 0
-    if filmstrip:
+    if filmstrip or fullscreen:
         configuration["TrickplayOptions"].update({"Interval": 10_000, "TileWidth": 2, "TileHeight": 2})
     administrator.request("/System/Configuration", "POST", configuration)
     password = secrets.token_urlsafe(18)
@@ -273,7 +279,8 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
     assert export.decode().splitlines() == expected_edl.splitlines()
     if seek_preview:
         alternate, = [entry["Id"] for entry in sources if OTHER_CUT in entry["Name"]]
-        assert_stock_previews(administrator, viewer, user["Id"], item_id, source_id, alternate, filmstrip)
+        assert_stock_previews(administrator, viewer, user["Id"], item_id, source_id, alternate,
+                              split_sheets=filmstrip or fullscreen, fullscreen=fullscreen)
     bookmark = f"/UserItems/{item_id}/UserData"
     bookmark_ticks = 350_000_000 if seek_preview else 20_000_000
     viewer.request(bookmark, "POST", {"PlaybackPositionTicks": bookmark_ticks})
@@ -305,6 +312,8 @@ def main():
                           help="Exercise staged backward Trickplay and source-time commit for the selected edition.")
     scenario.add_argument("--seek-filmstrip", action="store_true",
                           help="Exercise the Apple TV Filmstrip setting and adjacent exact-edition previews.")
+    scenario.add_argument("--seek-fullscreen", action="store_true",
+                          help="Verify a staged, letterboxed Full Screen preview behind the Apple TV Timeline.")
     scenario.add_argument("--seek-preview-disabled", action="store_true",
                           help="Verify staging and seeking with Disabled Trick Play, then re-enable Single Thumbnail.")
     scenario.add_argument("--scrub-pause", choices=("on", "off", "paused", "disabled"),
@@ -315,7 +324,8 @@ def main():
     arguments = parser.parse_args()
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
-    seek_preview = arguments.seek_preview or arguments.seek_filmstrip or arguments.seek_preview_disabled or arguments.scrub_pause
+    seek_preview = any((arguments.seek_preview, arguments.seek_filmstrip, arguments.seek_fullscreen,
+                        arguments.seek_preview_disabled, arguments.scrub_pause))
     if (arguments.quality_stop or seek_preview) and arguments.mode != "direct":
         parser.error("This workflow starts with the exact eligible Direct Play edition.")
     if arguments.result_bundle.exists():
@@ -323,7 +333,8 @@ def main():
 
     with TemporaryDirectory(prefix="moonfin-tv-playback-info-") as temporary:
         root = Path(temporary)
-        arrange_media(root / "media", arguments.mode, arguments.quality_stop, seek_preview, bool(arguments.scrub_pause))
+        arrange_media(root / "media", arguments.mode, arguments.quality_stop, seek_preview,
+                      bool(arguments.scrub_pause), arguments.seek_fullscreen)
         shutil.copytree(arguments.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -337,7 +348,8 @@ def main():
             port = subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             address = "http://" + port
             password, viewer, library, item, source, cut = arrange_viewer(
-                address, arguments.mode, arguments.quality_stop, seek_preview, arguments.seek_filmstrip)
+                address, arguments.mode, arguments.quality_stop, seek_preview, arguments.seek_filmstrip,
+                arguments.seek_fullscreen)
             with ThreadingHTTPServer(("127.0.0.1", 0), DiagnosticRelay) as relay:
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
@@ -364,6 +376,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_QUALITY_STOP": arguments.quality_stop or "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW": "1" if seek_preview else "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_FILMSTRIP": "1" if arguments.seek_filmstrip else "",
+                    "TEST_RUNNER_MOONFIN_TV_SEEK_FULLSCREEN": "1" if arguments.seek_fullscreen else "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW_DISABLED": "1" if arguments.seek_preview_disabled else "",
                     "TEST_RUNNER_MOONFIN_TV_SCRUB_PAUSE": arguments.scrub_pause or "",
                 })

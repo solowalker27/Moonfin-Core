@@ -15,6 +15,7 @@ struct NativePlayerView: View {
     @State private var showsNavigation = false
     @State private var showsPlaybackInformation = false
     #if os(tvOS)
+    @State private var fullTVTimelinePreview: CGImage?
     @State private var showsTVStreamingQuality = false
     @State private var isApplyingTVStreamingQuality = false
     @State private var tvStreamingQualityError: String?
@@ -363,6 +364,13 @@ struct NativePlayerView: View {
                 .allowsHitTesting(!showsNowPlaying && !synchronized && !session.isFinished && session.prompt == nil)
                 .accessibilityHidden(showsNowPlaying || synchronized)
                 .accessibilityIdentifier("playback-screen")
+            #if os(tvOS)
+            if showsNavigation, !session.isFinished, session.prompt == nil, let preview = fullTVTimelinePreview {
+                VideoTimelineFullStoryboardCover(image: preview, onVisible: {})
+                    .ignoresSafeArea()
+                    .accessibilityHidden(true)
+            }
+            #endif
             #if os(iOS)
             if let description = pausedDescription {
                 PlaybackPauseDescriptionCard(title: session.request.title, description: Text(verbatim: description.text),
@@ -802,9 +810,11 @@ struct NativePlayerView: View {
         #else
         let castPresentation = liveFavoritePresentation(playerPresentation)
         #endif
-        return castPresentation.sheet(isPresented: $showsNavigation, onDismiss: session.resumeAfterNavigation) {
+        return castPresentation.sheet(isPresented: $showsNavigation, onDismiss: finishPlaybackNavigation) {
             #if os(tvOS)
-            PlaybackNavigationView(session: session, seeksBackwardOnSelect: canSeekBackwardFromTVTimeline)
+            PlaybackNavigationView(session: session, seeksBackwardOnSelect: canSeekBackwardFromTVTimeline) { preview in
+                if showsNavigation { fullTVTimelinePreview = preview }
+            }
             #else
             PlaybackNavigationView(session: session)
             #endif
@@ -1373,6 +1383,13 @@ struct NativePlayerView: View {
         guard !synchronized, offersTimeline, !showsNavigation else { return }
         session.pauseForNavigation(when: !stagesJellyfinTimeline)
         showsNavigation = true
+    }
+
+    private func finishPlaybackNavigation() {
+        #if os(tvOS)
+        fullTVTimelinePreview = nil
+        #endif
+        session.resumeAfterNavigation()
     }
 
     private var canBrowseEpisodes: Bool {

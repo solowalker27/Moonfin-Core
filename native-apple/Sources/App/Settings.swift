@@ -841,7 +841,7 @@ struct MoonfinSettingsView: View {
             #if os(tvOS)
             if let account = accounts.active, account.kind == .jellyfin {
                 let layout = tvTrickPlayPreferences(for: account)
-                let mode = TVTrickPlaySettings.displayMode(layout.wrappedValue.storyboard.mode)
+                let mode = layout.wrappedValue.storyboard.mode
                 NavigationLink {
                     TVTrickPlaySettings(layout: layout)
                 } label: {
@@ -1154,14 +1154,10 @@ private struct TVTrickPlaySettings: View {
     @Binding var layout: VideoPlaybackTimeLayout
     @FocusState private var focusedMode: VideoTimelineStoryboardMode?
 
-    static func displayMode(_ mode: VideoTimelineStoryboardMode) -> VideoTimelineStoryboardMode {
-        mode == .full ? .single : mode
-    }
-
     var body: some View {
-        let selection = Self.displayMode(layout.storyboard.mode)
+        let selection = layout.storyboard.mode
         Form {
-            ForEach([VideoTimelineStoryboardMode.disabled, .single, .strip]) { mode in
+            ForEach(VideoTimelineStoryboardMode.allCases) { mode in
                 Button {
                     layout.storyboard.mode = mode
                 } label: {

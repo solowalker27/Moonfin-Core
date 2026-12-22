@@ -9519,6 +9519,7 @@ final class MoonfinUITests: XCTestCase {
             throw XCTSkip("Run with the disposable stock Jellyfin exact-edition Trickplay fixture.")
         }
         let filmstripEnabled = fixture["MOONFIN_TV_SEEK_FILMSTRIP"] == "1"
+        let fullScreenEnabled = fixture["MOONFIN_TV_SEEK_FULLSCREEN"] == "1"
         let previewsDisabled = fixture["MOONFIN_TV_SEEK_PREVIEW_DISABLED"] == "1"
         let scrubPause = fixture["MOONFIN_TV_SCRUB_PAUSE"].flatMap { $0.isEmpty ? nil : $0 }
         continueAfterFailure = false
@@ -9606,14 +9607,14 @@ final class MoonfinUITests: XCTestCase {
         }
 
         let pauseWhileScrubbing = app.switches["settings.playback.trickPlay.pauseWhileScrubbing"].firstMatch
-        func setTrickPlayMode(from previous: String, to mode: String, direction: XCUIRemote.Button) {
+        func setTrickPlayMode(from previous: String, to mode: String, direction: XCUIRemote.Button, steps: Int = 1) {
             let setting = openTrickPlaySettings()
             let initial = app.buttons["settings.playback.trickPlay.\(previous)"].firstMatch
             let target = app.buttons["settings.playback.trickPlay.\(mode)"].firstMatch
             XCTAssertTrue(initial.waitForExistence(timeout: 8), app.debugDescription)
             XCTAssertTrue(initial.isSelected)
             XCTAssertTrue(target.waitForExistence(timeout: 8), "Missing Trick Play choice \(mode). \(app.debugDescription)")
-            select(target, directions: [direction])
+            select(target, directions: Array(repeating: direction, count: steps))
             XCTAssertTrue(target.isSelected)
             if scrubPause == "disabled" { XCTAssertFalse(pauseWhileScrubbing.exists) }
             closeTrickPlaySettings(setting, returningFrom: initial)
@@ -9623,6 +9624,8 @@ final class MoonfinUITests: XCTestCase {
             setTrickPlayMode(from: "single", to: "disabled", direction: .up)
         } else if filmstripEnabled {
             setTrickPlayMode(from: "single", to: "strip", direction: .down)
+        } else if fullScreenEnabled {
+            setTrickPlayMode(from: "single", to: "full", direction: .down, steps: 2)
         } else if scrubPause != nil {
             let setting = openTrickPlaySettings()
             XCTAssertTrue(pauseWhileScrubbing.waitForExistence(timeout: 8),
@@ -9723,9 +9726,33 @@ final class MoonfinUITests: XCTestCase {
                 XCTAssertFalse(nextPreview.exists)
                 let events = try await receipt()
                 XCTAssertFalse(events.contains { $0.event == "preview" }, "Disabled previews must never request sprite sheets.")
+            } else if fullScreenEnabled {
+                XCTAssertFalse(preview.exists, "Full Screen uses the player surface outside the compact Timeline.")
+                try await assertPlaybackBackdrop(channel: channel)
             } else {
                 try await assertPreviewColor(channel: channel)
             }
+        }
+        func assertPlaybackBackdrop(channel: Int) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            var samples: [[UInt8]] = []
+            while ContinuousClock.now < deadline {
+                samples = try [0.13, 0.87].map { fraction in
+                    try screenshotColor(in: app, at: CGPoint(x: app.frame.width * fraction, y: app.frame.height * 0.4))
+                }
+                if samples.allSatisfy({ RGB in
+                    Int(RGB[channel]) > Int(RGB.enumerated().filter { $0.offset != channel }.map(\.element).max() ?? 0) + 60
+                }) {
+                    for fraction in [0.06, 0.94] {
+                        let edge = CGPoint(x: app.frame.width * 0.2, y: app.frame.height * fraction)
+                        let color = try screenshotColor(in: app, at: edge)
+                        XCTAssertLessThan(color.max() ?? 255, 35, "The wide edition should retain black letterboxing.")
+                    }
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(160))
+            }
+            XCTFail("Expected the authorized frame across both sides of the Apple TV playback surface: \(samples).")
         }
         func dismissTimeline() {
             remote.press(.menu)
@@ -9845,10 +9872,15 @@ final class MoonfinUITests: XCTestCase {
             })
         }
 
-        openTimeline(expectsImage: !previewsDisabled)
+        openTimeline(expectsImage: !previewsDisabled && !fullScreenEnabled)
         let beginning = elapsedSeconds()
         XCTAssertLessThanOrEqual(abs(beginning - Int(sourceSeconds)), 1)
         try await assertTimelinePreview(channel: 2)
+        if fullScreenEnabled {
+            let events = try await receipt()
+            XCTAssertFalse(events.contains { $0.event == "preview" },
+                           "Opening Full Screen must leave the original video visible until a position is staged.")
+        }
         if previewsDisabled {
             let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             screenshot.name = "Jellyfin Timeline with Trick Play disabled"
@@ -9871,10 +9903,21 @@ final class MoonfinUITests: XCTestCase {
         select(later, directions: Array(repeating: .down, count: 8))
         XCTAssertEqual(elapsedSeconds(), beginning + 10)
         try await assertTimelinePreview(channel: 0)
+        if fullScreenEnabled {
+            let image = XCUIScreen.main.screenshot()
+            let pixels = try XCTUnwrap(image.image.cgImage)
+            XCTAssertTrue([1_920, 3_840].contains(pixels.width))
+            XCTAssertEqual(pixels.width * 9, pixels.height * 16)
+            let screenshot = XCTAttachment(screenshot: image)
+            screenshot.name = "Selected Jellyfin Full Screen at \(pixels.width) by \(pixels.height)"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+        }
         dismissTimeline()
+        if fullScreenEnabled { try await assertPlaybackBackdrop(channel: 2) }
         try await assertNoSeek(after: beforeForward)
 
-        openTimeline(expectsImage: !previewsDisabled)
+        openTimeline(expectsImage: !previewsDisabled && !fullScreenEnabled)
         XCTAssertEqual(elapsedSeconds(), beginning)
         try await assertTimelinePreview(channel: 2)
         XCTAssertTrue(earlier.waitForExistence(timeout: 6),
@@ -9893,9 +9936,10 @@ final class MoonfinUITests: XCTestCase {
             XCTAssertTrue(nextPreview.waitForExistence(timeout: 8), app.debugDescription)
         }
         dismissTimeline()
+        if fullScreenEnabled { try await assertPlaybackBackdrop(channel: 2) }
         try await assertNoSeek(after: beforeEarlier)
 
-        openTimeline(expectsImage: !previewsDisabled)
+        openTimeline(expectsImage: !previewsDisabled && !fullScreenEnabled)
         XCTAssertEqual(elapsedSeconds(), beginning, "Closing a staged preview must restore the original source clock.")
         select(earlier, directions: Array(repeating: .down, count: 8))
         try await assertTimelinePreview(channel: 1)
@@ -9967,7 +10011,7 @@ final class MoonfinUITests: XCTestCase {
         }
         XCTAssertFalse(sprites.isEmpty)
         XCTAssertTrue(sprites.allSatisfy { $0.source.map(normalized) == normalized(source) && $0.status == 200 })
-        if filmstripEnabled {
+        if filmstripEnabled || fullScreenEnabled {
             XCTAssertEqual(Set(sprites.compactMap(\.sheet)), ["0.jpg", "1.jpg"])
         }
     }

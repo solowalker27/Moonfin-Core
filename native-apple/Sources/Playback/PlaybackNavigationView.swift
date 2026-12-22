@@ -4,10 +4,12 @@ struct PlaybackNavigationView: View {
     @Environment(\.dismiss) private var dismiss
     #if os(tvOS)
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var playbackTimeData = Data()
+    @State private var hasStagedPreview = false
     #endif
     let session: NativePlayerSession
     private let seeksBackwardOnSelect: Bool
     private let insideNavigationStack: Bool
+    private let onFullScreenPreview: ((CGImage?) -> Void)?
     private var playbackSkips = PlaybackSkipPreferences()
     @State private var position: Double
     @State private var cachedImages: [ImageKey: CGImage] = [:]
@@ -18,10 +20,21 @@ struct PlaybackNavigationView: View {
         case local(Double)
     }
 
-    private struct PreviewFrame {
+    private struct PreviewFrame: Equatable {
         let key: ImageKey
         let sourceRect: CGRect?
     }
+
+    #if os(tvOS)
+    private struct FullPreviewFrame: Equatable {
+        let frame: PreviewFrame
+        let sheet: CGImage
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.frame == rhs.frame && lhs.sheet === rhs.sheet
+        }
+    }
+    #endif
 
     private struct PreviewSlot: Identifiable {
         let id: Int
@@ -36,24 +49,37 @@ struct PlaybackNavigationView: View {
         }
     }
 
-    init(session: NativePlayerSession, seeksBackwardOnSelect: Bool = false, insideNavigationStack: Bool = false) {
+    init(session: NativePlayerSession, seeksBackwardOnSelect: Bool = false, insideNavigationStack: Bool = false,
+         onFullScreenPreview: ((CGImage?) -> Void)? = nil) {
         self.session = session
         self.seeksBackwardOnSelect = seeksBackwardOnSelect
         self.insideNavigationStack = insideNavigationStack
+        self.onFullScreenPreview = onFullScreenPreview
         let duration = session.navigationDuration ?? session.navigationPosition
         _position = State(initialValue: min(session.navigationPosition, duration))
     }
 
     var body: some View {
         let mode = storyboardMode
-        let slots = previewSlots(mode: mode)
-        let keys = previewKeys(for: slots)
         let images = cachedImages
+        let presentsFullPreview = mode == .full && onFullScreenPreview != nil
+        #if os(tvOS)
+        let slots = presentsFullPreview && !hasStagedPreview ? [] : previewSlots(mode: mode)
+        let fullPreview: FullPreviewFrame? = if presentsFullPreview, let frame = slots.first?.frame,
+                                               let sheet = images[frame.key] {
+            FullPreviewFrame(frame: frame, sheet: sheet)
+        } else {
+            nil
+        }
+        #else
+        let slots = previewSlots(mode: mode)
+        #endif
+        let keys = previewKeys(for: slots)
         let navigation = Group {
             List {
                 if let duration = session.navigationDuration {
                     Section {
-                        previewRow(slots, images: images)
+                        if !presentsFullPreview { previewRow(slots, images: images) }
                         HStack {
                             Text(Duration.seconds(position), format: .time(pattern: .hourMinuteSecond))
                                 .accessibilityIdentifier("playback.timeline.elapsed")
@@ -135,6 +161,11 @@ struct PlaybackNavigationView: View {
                     cachedImages[key] = image
                 }
             }
+            #if os(tvOS)
+            .onChange(of: fullPreview) { _, loaded in
+                onFullScreenPreview?(loaded.flatMap { crop($0.sheet, to: $0.frame.sourceRect) })
+            }
+            #endif
         }
         if insideNavigationStack {
             navigation
@@ -170,6 +201,7 @@ struct PlaybackNavigationView: View {
             let shouldPause = layout.pauseWhileScrubbing && layout.storyboard.mode.showsPreview
                 && session.navigation.preview(at: target) != nil
             session.pauseForNavigation(when: shouldPause)
+            hasStagedPreview = true
         }
         #endif
         position = target

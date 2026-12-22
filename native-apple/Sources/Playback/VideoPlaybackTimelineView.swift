@@ -1,6 +1,29 @@
-#if os(iOS)
 import SwiftUI
 
+struct VideoTimelineFullStoryboardCover: View {
+    let image: CGImage
+    let onVisible: () -> Void
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let picture = VideoTimelineStoryboardGeometry.fullPictureFrame(
+                in: CGRect(origin: .zero, size: geometry.size),
+                pictureSize: CGSize(width: image.width, height: image.height)
+            ) {
+                Color.black.accessibilityHidden(true)
+                Image(image, scale: 1, label: Text("Seek Preview"))
+                    .resizable()
+                    .frame(width: picture.width, height: picture.height)
+                    .position(x: picture.midX, y: picture.midY)
+                    .accessibilityIdentifier("playback.videoTimeline.storyboard.full")
+                    .onAppear(perform: onVisible)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+#if os(iOS)
 struct VideoTimelineStoryboardRequest: Hashable {
     let scope: UUID
     let position: Double
@@ -30,29 +53,6 @@ struct VideoTimelineFullStoryboardFrame {
     let scrubID: UUID?
 
     func canPresent(on scope: UUID?, whileDragging: Bool) -> Bool { whileDragging && self.scope == scope }
-}
-
-struct VideoTimelineFullStoryboardCover: View {
-    let image: CGImage
-    let onVisible: () -> Void
-
-    var body: some View {
-        GeometryReader { geometry in
-            if let picture = VideoTimelineStoryboardGeometry.fullPictureFrame(
-                in: CGRect(origin: .zero, size: geometry.size),
-                pictureSize: CGSize(width: image.width, height: image.height)
-            ) {
-                Color.black.accessibilityHidden(true)
-                Image(image, scale: 1, label: Text("Seek Preview"))
-                    .resizable()
-                    .frame(width: picture.width, height: picture.height)
-                    .position(x: picture.midX, y: picture.midY)
-                    .accessibilityIdentifier("playback.videoTimeline.storyboard.full")
-                    .onAppear(perform: onVisible)
-            }
-        }
-        .allowsHitTesting(false)
-    }
 }
 
 struct VideoTimelineScrubActions {
