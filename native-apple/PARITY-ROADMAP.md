@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV per-library Folder View | Translating the pinned Sort and Filter toggle | Verify ordinary Movie flat or folder mode, exact library persistence and Back. |
-| Jellyfin iPhone offline season Queue | Translating the pinned local season playback queue | Verify same-season owned files, local resume, exact explicit Next and no server media reads. |
+| Jellyfin iPhone downloaded-show Play Next Unwatched | Checking the pinned Downloads group action after shipping the local season Queue | Confirm the exact selection rule and exercise owned local files, bookmarks and Back with the server unavailable. |
 | Jellyfin Apple TV pre-play Audio | Translating the pinned exact-edition audio picker | Verify explicit track, source-clock playback, Cancel, Back and unrelated edition isolation. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone offline season Queue, `6147d751c`. Signed stock Jellyfin verified a 24-second local resume, exact owned episode selection from Queue, both local bookmarks advancing and Back to Season 2. The six downloaded Originals stayed intact and the offline run made zero Jellyfin item, series or video reads. Fifty-seven hosted checks and signed saved Details and Seasons regressions passed. Dedicated resources were retired.
 
 - Saved Recording Details backdrop, `9727eb0b9`. Signed Jellyfin and Emby iPhone tests and 16 hosted checks passed in the recovery run. Published with the original signed iPad and tvOS evidence. The dedicated recovery simulator, fixtures and build were retired.
 - Emby preferred subtitle download languages, `eb42adac2`. Stock library roundtrips, 202 signed hosted tests and three signed iPhone UI checks passed. The dedicated simulator, fixtures and build were retired before the new priority order.
