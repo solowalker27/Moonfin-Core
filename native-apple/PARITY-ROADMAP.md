@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV library card watched state | Checking pinned Mark Watched and Mark Unwatched for ordinary viewers | Verify exact user and title mutation, visible state, Cancel, and focus/query restoration. |
+| Jellyfin Apple TV library card Favorites | Checking pinned Add to Favorites and Remove from Favorites for ordinary viewers | Verify exact authenticated mutation, visible state, Cancel and filter-aware focus. |
 | Jellyfin iPhone embedded and larger offline bitmap subtitles | Checking the signed PGS footprint and supported Original containers | Exercise larger native frames, delayed rendering and stale cue rejection. Verify embedded extraction on playable local media where supported. |
 | Jellyfin Apple TV subtitle-search language selection | Checking a focusable native language list and pinned search preferences | Verify readable Siri Remote choices, selection and Cancel, correct-language search, and Back to the exact edition. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV library Movie watched state, `e36e9d08a`. Ten signed stock checks verified exact viewer and item updates, pure Back, visible watched state, and preserved search and remaining sibling focus after removing a Played result. Play and Resume, Search, Alphabet and Clear Filters passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Nouveau pre-play Search Subtitles, `07ca6dd6e`. Nine signed stock checks verified the authorized alternate-only download, no writes on denied, cancelled or revoked access, and correct Japanese audio after a stream renumber. The real downloaded cue rendered on the seven-second EDL start and Back restored the same Details. The signed iPhone build passed. Dedicated resources were retired.
 
