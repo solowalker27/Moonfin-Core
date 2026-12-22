@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV exact playlist occurrence removal | Checking the existing Edit Playlist and authorized duplicate removal | Verify exact occurrence, Cancel and ambiguous rejection, unchanged peer playlist and one Back with focus. |
+| Jellyfin Apple TV playlist row playback | Checking how the pinned playlist plays a selected occurrence | Verify the selected authorized row, ordered remaining queue, one exact Stop and Back to that row. |
 | Jellyfin iPhone Nouveau pre-play Audio | Checking the pinned ordinary Details action and selected-edition tracks | Verify exact named rendition and EDL start, scoped Automatic, Cancel, edition switch and Back. |
 | Jellyfin Apple TV in-player subtitle-search languages | Checking saved and automatic language reuse on the verified playback scope | Verify exact playing edition, ordered results or automatic fallback, rights and cancellation, and the same playback clock and session. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Edit Playlist exact occurrence removal, `bdbb918e8`. Six signed stock checks verified one selected occurrence DELETE, surviving order and nearest row focus, blocked ambiguous and stale confirmation, pure Cancel, and Add to Playlist and Play and Resume regressions. Dedicated resources were retired.
 
 - Jellyfin Apple TV in-player exact-edition subtitle download, `de4abe0ba`. Five signed stock UI flows and five hosted checks verified exact alternate-only French save and cue, unchanged native item, Japanese audio and EDL time, and denied, revoked, cancelled and initially empty caption cases. The signed iPhone build passed. Dedicated resources were retired.
 
