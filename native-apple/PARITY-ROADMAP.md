@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV library card Add to Playlist | Checking the pinned existing private playlist chooser | Verify exact authorized target and item, control focus, Cancel and Back with the current library query and bookmark intact. |
+| Jellyfin Apple TV exact playlist occurrence removal | Checking the existing Edit Playlist and authorized duplicate removal | Verify exact occurrence, Cancel and ambiguous rejection, unchanged peer playlist and one Back with focus. |
 | Jellyfin iPhone offline Matroska embedded PGS | Checking the existing optional Aether track and cue APIs | Verify exact local caption choice and pixels, Off, paused source-clock seek, no provider reads and Back. |
 | Jellyfin Apple TV saved subtitle-search languages | Checking the pinned device-local ordered list and at most five concurrent searches | Verify deduplication, persistence, exact edition and stale-result rejection, with automatic language when no list is configured. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV library Movie Add to Playlist, `609865643`. Eight signed stock checks verified one exact append to a private owned playlist, unrelated playlist and bookmark preservation, zero writes on Cancel, and watched, Favorites and Play and Resume regressions. Dedicated resources were retired.
 
 - Jellyfin iPhone offline Matroska compatibility, `08ae9a52f`. Signed stock Jellyfin verified the exact owned Original via the optional Aether build, local Resume and paused seeking, intact bytes and bookmark, and Back with zero server item or video reads. Six signed cases and the standard Apple TV and Top Shelf builds passed. Dedicated resources were retired.
 
