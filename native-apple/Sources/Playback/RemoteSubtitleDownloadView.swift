@@ -27,6 +27,16 @@ struct RemoteSubtitleDownloadView<Match: RemoteSubtitleListItem, Selection>: Vie
     var body: some View {
         NavigationStack {
             List {
+                #if os(tvOS)
+                TVRemoteSubtitleLanguagePicker(language: language) { code in
+                    guard code != language else { return }
+                    results = []
+                    outcome = nil
+                    isSearching = true
+                    language = code
+                }
+                .disabled(downloaded != nil)
+                #else
                 Picker("Language", selection: $language) {
                     ForEach(remoteSubtitleLanguageCodes.sorted { languageLabel($0).localizedCompare(languageLabel($1)) == .orderedAscending },
                             id: \.self) { code in
@@ -34,6 +44,7 @@ struct RemoteSubtitleDownloadView<Match: RemoteSubtitleListItem, Selection>: Vie
                     }
                 }
                 .disabled(downloaded != nil)
+                #endif
                 if downloaded != nil {
                     ProgressView("Downloading Subtitle…")
                 } else if isSearching {
@@ -101,6 +112,71 @@ struct RemoteSubtitleDownloadView<Match: RemoteSubtitleListItem, Selection>: Vie
         downloaded = nil
     }
 }
+
+#if os(tvOS)
+private struct TVRemoteSubtitleLanguagePicker: View {
+    let language: String
+    let select: (String) -> Void
+    @Environment(\.locale) private var locale
+    @State private var showsChoices = false
+    @FocusState private var rowFocused: Bool
+    @FocusState private var focusedLanguage: String?
+
+    private var choices: [String] {
+        let remaining = remoteSubtitleLanguageCodes.filter { $0 != language }.sorted {
+            name($0).compare(name($1), options: .caseInsensitive, locale: locale) == .orderedAscending
+        }
+        return [language] + remaining
+    }
+
+    var body: some View {
+        Button { showsChoices = true } label: {
+            HStack {
+                Text("Language")
+                Spacer()
+                Text(name(language)).foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Language"))
+        .accessibilityValue(Text(name(language)))
+        .accessibilityIdentifier("subtitle.search.language")
+        .focused($rowFocused)
+        .sheet(isPresented: $showsChoices, onDismiss: { rowFocused = true }) {
+            NavigationStack {
+                List(choices, id: \.self) { code in
+                    let isSelected = code == language
+                    Button {
+                        select(code)
+                        showsChoices = false
+                    } label: {
+                        HStack {
+                            Text(name(code))
+                            Spacer()
+                            if isSelected { Image(systemName: "checkmark").accessibilityHidden(true) }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityIdentifier("subtitle.search.language.\(code)")
+                    .focused($focusedLanguage, equals: code)
+                }
+                .defaultFocus($focusedLanguage, language)
+                .navigationTitle("Language")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showsChoices = false } }
+                }
+            }
+        }
+    }
+
+    private func name(_ code: String) -> String {
+        locale.localizedString(forLanguageCode: code) ?? code
+    }
+}
+#endif
 
 extension RemoteSubtitleDownloadView where Match == RemoteSubtitleResult, Selection == DownloadedSubtitleSelection {
     init(client: RemoteSubtitleDownloadClient, isCurrent: @escaping @MainActor () -> Bool,

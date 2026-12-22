@@ -154,6 +154,10 @@ def serve(root, environment_path, plugin_source):
         matches = viewer.request(f"/Items/{selected['Id']}/RemoteSearch/Subtitles/eng")
         if len(matches) != 1 or matches[0]["ProviderName"] != "Moonfin Subtitle Fixture":
             raise RuntimeError("Stock Jellyfin did not expose the deterministic result for the alternate edition.")
+        french = viewer.request(f"/Items/{selected['Id']}/RemoteSearch/Subtitles/fre")
+        primary_french = viewer.request(f"/Items/{title['Id']}/RemoteSearch/Subtitles/fre")
+        if [match["Name"] for match in french] != ["Moonfin integration French subtitle"] or primary_french:
+            raise RuntimeError("The French subtitle must be offered only for the alternate edition.")
         (folder / "edl" / f"{selected_file.name}.edl").write_text("0 7 0\n")
         item_id, source_id = title["Id"], selected["Id"]
         exported = viewer.request(f"/Plugins/Edl/ByItem/{item_id}?mediaSourceId={source_id}")

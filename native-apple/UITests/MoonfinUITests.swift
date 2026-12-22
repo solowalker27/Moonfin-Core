@@ -7723,11 +7723,15 @@ final class MoonfinUITests: XCTestCase {
         openResults()
         XCTAssertTrue(match.waitForExistence(timeout: 12), app.debugDescription)
         try await verifyNoDownload()
+        if mode == "language" {
+            verifyAppleTVRemoteSubtitleLanguage(in: app, englishResult: match, remote: remote)
+            try await verifyNoDownload()
+        }
         remote.press(.menu)
         XCTAssertTrue(download.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
         XCTAssertFalse(match.exists, app.debugDescription)
         XCTAssertTrue(off.exists, app.debugDescription)
-        if mode == "cancel" {
+        if mode == "cancel" || mode == "language" {
             remote.press(.menu)
             XCTAssertTrue(subtitles.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
             XCTAssertEqual(subtitles.value as? String, "Automatic")
@@ -7824,6 +7828,69 @@ final class MoonfinUITests: XCTestCase {
         evidence.name = "Stock Jellyfin source and audio readback"
         evidence.lifetime = .keepAlways
         add(evidence)
+    }
+
+    @MainActor
+    private func verifyAppleTVRemoteSubtitleLanguage(in app: XCUIApplication, englishResult: XCUIElement, remote: XCUIRemote) {
+        let before = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        before.name = "Apple TV subtitle search language control"
+        before.lifetime = .keepAlways
+        add(before)
+        let language = app.buttons["subtitle.search.language"].firstMatch
+        XCTAssertTrue(language.waitForExistence(timeout: 8), "Apple TV subtitle search needs a remote-focusable Language row.")
+        XCTAssertEqual(language.value as? String, "English")
+
+        let english = app.buttons["subtitle.search.language.eng"].firstMatch
+        let french = app.buttons["subtitle.search.language.fre"].firstMatch
+        let frenchResult = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Moonfin integration French subtitle")).firstMatch
+
+        func openLanguageList() {
+            for _ in 0..<4 where !hasTVPlaylistFocus(language) { remote.press(.up) }
+            XCTAssertTrue(hasTVPlaylistFocus(language), app.debugDescription)
+            remote.press(.select)
+        }
+
+        func focusFrench() {
+            for _ in 0..<16 where !hasTVPlaylistFocus(french) { remote.press(.down) }
+            XCTAssertTrue(hasTVPlaylistFocus(french), app.debugDescription)
+            XCTAssertEqual(french.label, "French")
+            XCTAssertGreaterThan(french.frame.width, 200)
+        }
+
+        openLanguageList()
+        XCTAssertTrue(english.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(english.label, "English")
+        XCTAssertTrue(english.isSelected)
+        focusFrench()
+        XCTAssertFalse(french.isSelected)
+        let choices = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        choices.name = "Readable French language choice with Siri Remote focus"
+        choices.lifetime = .keepAlways
+        add(choices)
+
+        remote.press(.menu)
+        XCTAssertTrue(language.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(language.value as? String, "English")
+        XCTAssertTrue(englishResult.exists)
+        XCTAssertFalse(frenchResult.exists)
+
+        openLanguageList()
+        XCTAssertTrue(english.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        focusFrench()
+        remote.press(.select)
+        XCTAssertTrue(language.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(language.value as? String, "French")
+        XCTAssertTrue(frenchResult.waitForExistence(timeout: 12), "Stock Jellyfin should return the French result for Z Extended.")
+        XCTAssertFalse(englishResult.exists)
+
+        openLanguageList()
+        XCTAssertTrue(french.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(french.isSelected)
+        XCTAssertFalse(english.isSelected)
+        remote.press(.menu)
+        XCTAssertTrue(language.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(language.value as? String, "French")
+        XCTAssertTrue(frenchResult.exists)
     }
 
     // Pinned Flutter's Details Subtitle action applies the selected edition's exact stream index.

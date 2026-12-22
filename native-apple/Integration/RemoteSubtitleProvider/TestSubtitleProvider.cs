@@ -32,22 +32,35 @@ public sealed class TestSubtitleProvider : ISubtitleProvider
 
     public Task<IEnumerable<RemoteSubtitleInfo>> Search(SubtitleSearchRequest request, CancellationToken cancellationToken)
     {
-        IEnumerable<RemoteSubtitleInfo> result =
-            request is { IsAutomated: false, Language: "eng", Name: "Moonfin EDL Fixture" }
-            ? [new RemoteSubtitleInfo {
-                Id = "local+caption=opaque", Name = "Moonfin integration subtitle", Format = "srt",
-                ProviderName = Name, ThreeLetterISOLanguageName = "eng",
-            }]
-            : [];
+        IEnumerable<RemoteSubtitleInfo> result = request switch
+        {
+            { IsAutomated: false, Language: "eng", Name: "Moonfin EDL Fixture" } =>
+                [new RemoteSubtitleInfo {
+                    Id = "local+caption=opaque", Name = "Moonfin integration subtitle", Format = "srt",
+                    ProviderName = Name, ThreeLetterISOLanguageName = "eng",
+                }],
+            { IsAutomated: false, Language: "fre", Name: "Moonfin EDL Fixture" }
+                when request.MediaPath?.EndsWith(" - Z Extended.mp4", StringComparison.Ordinal) == true =>
+                [new RemoteSubtitleInfo {
+                    Id = "local+french=opaque", Name = "Moonfin integration French subtitle", Format = "srt",
+                    ProviderName = Name, ThreeLetterISOLanguageName = "fra",
+                }],
+            _ => [],
+        };
         return Task.FromResult(result);
     }
 
     public Task<SubtitleResponse> GetSubtitles(string id, CancellationToken cancellationToken)
     {
-        if (id != "local+caption=opaque") { throw new ArgumentException("Unknown fixture subtitle", nameof(id)); }
+        var (language, cue) = id switch
+        {
+            "local+caption=opaque" => ("eng", "Subtitle from stock Jellyfin"),
+            "local+french=opaque" => ("fra", "Sous-titre de Jellyfin"),
+            _ => throw new ArgumentException("Unknown fixture subtitle", nameof(id)),
+        };
         return Task.FromResult(new SubtitleResponse {
-            Format = "srt", Language = "eng",
-            Stream = new MemoryStream(Encoding.UTF8.GetBytes("1\n00:00:04,000 --> 00:00:32,000\nSubtitle from stock Jellyfin\n")),
+            Format = "srt", Language = language,
+            Stream = new MemoryStream(Encoding.UTF8.GetBytes($"1\n00:00:04,000 --> 00:00:32,000\n{cue}\n")),
         });
     }
 }

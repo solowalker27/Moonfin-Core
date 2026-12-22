@@ -27,7 +27,11 @@ final class RemoteSubtitleDownloadUITests: XCTestCase {
         if environment["MOONFIN_REMOTE_SUBTITLE_FIXTURE_PROVIDER"] != "emby" {
             XCTAssertEqual(state.edlSources, ["99999999999999999999999999999999"])
         }
-        tap(app.playerCloseControl)
+        let close = app.playerCloseControl
+        if !close.exists || !close.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.42)).tap()
+        }
+        tap(close)
     }
 
     @MainActor
