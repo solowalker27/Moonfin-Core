@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV seek preview presentation | Checking pinned Trickplay presentation choices against existing timeline settings | Verify selected-edition frames with native remote focus and preserved playback state. |
 | Jellyfin iPhone in-player primary subtitle series preference | Translating pinned persistence from a deliberate player choice | Verify saved full caption or Off on a fresh authorized episode, pure Cancel, source clock and exact viewer and series scope. |
-| Jellyfin Apple TV Next Up subtitle restoration | Checking pinned saved preference across accepted episode handoff | Verify current explicit choice precedence, exact next source and cue or Off, accepted Stop and EDL clock. |
+| Jellyfin Apple TV paused subtitle-sheet Back | Reproducing the observed remote transport focus after dismissal | Verify one Back and deliberate Play resume the same paused source/session without an unintended seek. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Next Up primary subtitles, `e78bdd98c`. Signed Remote cases verified saved and live choices, Off, Back and refused old Stop. Four hosted checks included stock Jellyfin’s accepted Stop, exact Direct Play successor and real cue at nine EDL seconds. The signed iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin iPhone Episode Details primary subtitle preference, `f08247664`. Two signed stock cases verified exact full-caption restoration after an index change, Off and current-only Automatic, another viewer and series isolation, and the nine-second EDL start. Twelve hosted and four signed Apple TV checks passed. Dedicated resources were retired.
 
