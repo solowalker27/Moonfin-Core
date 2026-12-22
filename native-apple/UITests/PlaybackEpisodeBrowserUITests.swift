@@ -4301,6 +4301,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             let subtitle: Int?
             let viewer: String?
             let session: String?
+            let method: String?
         }
 
         let events: [Event]
@@ -4564,6 +4565,112 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let final = try await receipt(at: address)
         XCTAssertEqual(final.transport, ["negotiate/\(firstID)", "start/\(firstID)"])
         XCTAssertFalse(final.events.contains { $0.item == nextID })
+    }
+
+    func testJellyfinNextUpRestoresSeriesAudioOnTheAcceptedExactEditedSource() async throws {
+        guard let mode = ProcessInfo.processInfo.environment["MOONFIN_JELLYFIN_TV_NEXT_UP_AUDIO_MODE"] else {
+            throw XCTSkip("Use the exact two-episode Jellyfin Next Up audio fixture.")
+        }
+        let app: XCUIApplication
+        let address: URL
+        let play: XCUIElement
+        if mode == "live" {
+            address = try fixture("MOONFIN_JELLYFIN_TV_NEXT_UP_URL")
+            app = launchEpisode(at: address, fixtureName: "Jellyfin Next Up Fixture")
+            let opened = try await receipt(at: address) { $0.transport.last == "start/\(self.firstID)" }
+            XCTAssertEqual(opened.events.last(where: { $0.event == "start" })?.ticks, 780_000_000)
+            openNativeAudioMenu(in: app)
+            XCTAssertTrue(nativeAudioSelected("English", in: app), app.debugDescription)
+            let japanese = nativeAudioOptions("Japanese", in: app)
+            for _ in 0..<6 where !japanese.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(.down) }
+            XCTAssertTrue(japanese.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+            remote.press(.select)
+            if !japanese.firstMatch.exists { openNativeAudioMenu(in: app) }
+            XCTAssertTrue(nativeAudioSelected("Japanese", in: app), app.debugDescription)
+            for _ in 0..<2 where japanese.firstMatch.exists { remote.press(.menu) }
+            XCTAssertTrue(element("playback-close", in: app).exists, app.debugDescription)
+            play = element("playback.next-up.play", in: app)
+            XCTAssertTrue(play.waitForExistence(timeout: 45), app.debugDescription)
+        } else {
+            (app, address) = try await openNextUpPreview()
+            play = element("playback.next-up.play", in: app)
+        }
+        defer { app.terminate() }
+        XCTAssertTrue(play.hasFocus && play.label.contains("A Later Tide"), app.debugDescription)
+        let before = try await receipt(at: address)
+        XCTAssertFalse(before.events.contains { $0.event == "stopping" || $0.item == nextID })
+
+        remote.press(.select)
+        let waiting = try await receipt(at: address) { $0.events.contains { $0.event == "stopping" } }
+        let stop = try XCTUnwrap(waiting.events.last { $0.event == "stopping" })
+        XCTAssertEqual(stop.item, firstID)
+        XCTAssertEqual(stop.source, captionSource)
+        XCTAssertEqual(stop.session, "session-\(firstID)")
+        XCTAssertEqual(stop.ticks, 1_200_000_000)
+        XCTAssertEqual(stop.paused, true)
+        XCTAssertEqual(waiting.transport, ["negotiate/\(firstID)", "start/\(firstID)"])
+        XCTAssertFalse(waiting.events.contains { $0.item == nextID })
+
+        var release = URLRequest(url: address.appending(path: "next-up-fixture/release"))
+        release.httpMethod = "POST"
+        release.setValue("release-next-up", forHTTPHeaderField: "X-Moonfin-Fixture")
+        let (_, response) = try await URLSession.shared.data(for: release)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let started = try await receipt(at: address) { $0.transport.last == "start/\(self.nextID)" }
+        XCTAssertEqual(started.transport, waiting.transport + ["stop/\(firstID)", "negotiate/\(nextID)", "start/\(nextID)"])
+        let start = try XCTUnwrap(started.events.last { $0.event == "start" })
+        XCTAssertEqual(start.item, nextID)
+        XCTAssertEqual(start.source, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        XCTAssertEqual(start.session, "session-\(nextID)")
+        XCTAssertEqual(start.ticks, 90_000_000)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertTrue(started.events.contains { $0.event == "edl" && $0.item == nextID && $0.source == start.source })
+
+        remote.press(.playPause)
+        openNativeAudioMenu(in: app)
+        let japanese = nativeAudioOptions("Japanese", in: app)
+        XCTAssertTrue(nativeAudioSelected("Japanese", in: app), app.debugDescription)
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = "Jellyfin Next Up Japanese audio on the exact selected source"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        for _ in 0..<2 where japanese.firstMatch.exists { remote.press(.menu) }
+        let close = element("playback-close", in: app)
+        XCTAssertTrue(close.exists, app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+    }
+
+    private func nativeAudioOptions(_ name: String, in app: XCUIApplication) -> XCUIElementQuery {
+        app.cells.matching(NSPredicate(format: "label CONTAINS[c] %@", name))
+    }
+
+    private func nativeAudioSelected(_ name: String, in app: XCUIApplication) -> Bool {
+        nativeAudioOptions(name, in: app).allElementsBoundByIndex.contains { $0.isSelected || $0.label.hasPrefix("selected") }
+    }
+
+    private func openNativeAudioMenu(in app: XCUIApplication) {
+        let audible = app.cells["AVAudibleSettings"].firstMatch
+        let transport = ["Episodes", "Playback Options", "Playback Timeline", "Playback Speed", "Speed", "Quality",
+                         "AVAudibleSettings", "AVLegibleSettings", "Playback Info"].map { app.cells[$0].firstMatch }
+        if !audible.exists { remote.press(.up) }
+        XCTAssertTrue(audible.waitForExistence(timeout: 8), app.debugDescription)
+        if !transport.contains(where: { $0.exists && $0.hasFocus }) { remote.press(.up) }
+        if !transport.contains(where: { $0.exists && $0.hasFocus }) { remote.press(.down) }
+        for _ in 0..<9 where !audible.hasFocus {
+            guard let current = transport.first(where: { $0.exists && $0.hasFocus }) else { break }
+            remote.press(current.frame.midX < audible.frame.midX ? .right : .left)
+        }
+        XCTAssertTrue(audible.hasFocus, app.debugDescription)
+        remote.press(.select)
+        let japanese = nativeAudioOptions("Japanese", in: app)
+        let languages = app.cells.matching(identifier: "AVLanguagesMenu")
+        if !japanese.firstMatch.waitForExistence(timeout: 2), languages.firstMatch.exists {
+            for _ in 0..<5 where !languages.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(.down) }
+            XCTAssertTrue(languages.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+            remote.press(.select)
+        }
+        XCTAssertTrue(japanese.firstMatch.waitForExistence(timeout: 6), app.debugDescription)
     }
 
     // The pinned Episodes action keeps the selected season and resolves captions on the chosen item's own source.

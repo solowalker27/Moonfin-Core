@@ -248,7 +248,7 @@ struct JellyfinSeriesAudioChoices {
     struct Startup: Hashable, Sendable {
         let scope: Scope
         let itemID: String
-        let sourceID: String
+        let sourceID: String?
         fileprivate let identity: PlaybackEpisodeTrackIdentity
 
         func resolve(for request: PlaybackRequest, in stream: PlaybackServer.Stream) -> PlaybackEpisodeTrackIdentity? {
@@ -256,8 +256,9 @@ struct JellyfinSeriesAudioChoices {
                   request.serverURL == scope.serverURL, request.userID == scope.viewerID, !request.accessToken.isEmpty,
                   request.episodeContext?.seriesID == scope.seriesID, request.itemID == itemID,
                   request.trackSelection?.audioIndex == nil, stream.method == "DirectPlay",
-                  request.mediaSourceID?.caseInsensitiveCompare(sourceID) == .orderedSame,
-                  stream.sourceID?.caseInsensitiveCompare(sourceID) == .orderedSame,
+                  let negotiatedSource = stream.sourceID, !negotiatedSource.isEmpty,
+                  request.mediaSourceID?.lowercased() == sourceID?.lowercased(),
+                  sourceID == nil || sourceID?.caseInsensitiveCompare(negotiatedSource) == .orderedSame,
                   let matched = JellyfinSeriesAudioChoices.match(identity, in: stream.information?.audio ?? [])
             else { return nil }
             return JellyfinSeriesAudioChoices.identity(of: matched)
@@ -286,6 +287,12 @@ struct JellyfinSeriesAudioChoices {
     func startup(for scope: Scope, itemID: String, sourceID: String) -> Startup? {
         guard !itemID.isEmpty, !sourceID.isEmpty, let identity = saved[scope] else { return nil }
         return Startup(scope: scope, itemID: itemID, sourceID: sourceID, identity: identity)
+    }
+
+    func episodeStartup(from current: PlaybackRequest, to next: PlaybackRequest, viewer: ServerSession) -> Startup? {
+        guard let scope = JellyfinSeriesPrimarySubtitleChoices.episodeScope(from: current, to: next, viewer: viewer),
+              !next.itemID.isEmpty, next.mediaSourceID?.isEmpty != true, let identity = saved[scope] else { return nil }
+        return Startup(scope: scope, itemID: next.itemID, sourceID: next.mediaSourceID, identity: identity)
     }
 
     private static func match(_ identity: PlaybackEpisodeTrackIdentity, in tracks: [PlaybackInformation.Track]) -> PlaybackInformation.Track? {

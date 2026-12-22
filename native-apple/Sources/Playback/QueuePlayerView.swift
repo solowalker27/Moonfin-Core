@@ -28,7 +28,8 @@ struct QueuePlayerView: View {
     #if os(tvOS)
     @FocusState private var nextUpPlayFocused: Bool
     #endif
-    @State private var episodePrimarySubtitleStartup: (playbackID: UUID, startup: JellyfinSeriesPrimarySubtitleChoices.Startup)?
+    @State private var episodeSeriesStartup: (playbackID: UUID, subtitle: JellyfinSeriesPrimarySubtitleChoices.Startup?,
+                                               audio: JellyfinSeriesAudioChoices.Startup?)?
     @State private var stillWatching = StillWatchingState()
     @State private var showsQueue = false
     @State private var playlistQueueStop: (playbackID: UUID, perform: NativePlayerView.QueueSelectionStop)?
@@ -158,12 +159,11 @@ struct QueuePlayerView: View {
     }
 
     private var currentPlaybackRequest: PlaybackRequest {
-        if let episodePrimarySubtitleStartup, episodePrimarySubtitleStartup.playbackID == queue.playbackID {
-            var request = queue.current
-            request.jellyfinSeriesPrimarySubtitleStartup = episodePrimarySubtitleStartup.startup
-            return request
-        }
-        return queue.current
+        guard let episodeSeriesStartup, episodeSeriesStartup.playbackID == queue.playbackID else { return queue.current }
+        var request = queue.current
+        if let subtitle = episodeSeriesStartup.subtitle { request.jellyfinSeriesPrimarySubtitleStartup = subtitle }
+        if let audio = episodeSeriesStartup.audio { request.jellyfinSeriesAudioStartup = audio }
+        return request
     }
 
     @ViewBuilder private var playerSurface: some View {
@@ -372,7 +372,7 @@ struct QueuePlayerView: View {
             nextUpTransition = nil
         }
         .onChange(of: queue.playbackID) { _, current in
-            if episodePrimarySubtitleStartup?.playbackID != current { episodePrimarySubtitleStartup = nil }
+            if episodeSeriesStartup?.playbackID != current { episodeSeriesStartup = nil }
             if finishedStopReport?.playbackID != current { finishedStopReport = nil }
             if nextUpPreview?.playbackID != current { nextUpPreview = nil }
             dismissedPreview = false
@@ -453,9 +453,9 @@ struct QueuePlayerView: View {
             case .ordinary(var tracks):
                 guard queue.replaceSeason(with: requests, startingAt: choice.index) else { return }
                 if confirmsJellyfinStop {
-                    episodePrimarySubtitleStartup = restoredEpisodePrimarySubtitle(
+                    episodeSeriesStartup = restoredEpisodePrimarySubtitle(
                         from: previous, to: picked, viewer: browser.profile, carrying: tracks.subtitle
-                    ).map { (queue.playbackID, $0) }
+                    ).map { (queue.playbackID, $0, nil) }
                     tracks.subtitle = nil
                 }
                 pickedEpisodeTracks = carriesTracks && !tracks.isEmpty ? (queue.playbackID, tracks) : nil
@@ -912,9 +912,10 @@ struct QueuePlayerView: View {
                 queue.advance(prompt, requiringMixedPlexTarget: mixed)
             } else {
                 let primarySubtitle = restoredNextUpPrimarySubtitle(carrying: stopReport.report.jellyfinPrimarySubtitle)
+                let audio = restoredNextUpAudio()
                 guard queue.advance(prompt, requiring: plexFile, requiringPlexSplit: plexSplit,
                                     carryingPlexTracks: stopReport.report.tracks(matching: previousPlexFile)) else { return }
-                episodePrimarySubtitleStartup = primarySubtitle.map { (queue.playbackID, $0) }
+                episodeSeriesStartup = primarySubtitle == nil && audio == nil ? nil : (queue.playbackID, primarySubtitle, audio)
             }
         })
     }
@@ -939,6 +940,13 @@ struct QueuePlayerView: View {
         guard requiresJellyfinEpisodeStop, !kidsModePolicy.enabled, episodeBrowserAccess(),
               let viewer = episodeBrowserProfile, let successor = queue.upcoming.first else { return nil }
         return restoredEpisodePrimarySubtitle(from: queue.current, to: successor, viewer: viewer, carrying: subtitle)
+    }
+
+    private func restoredNextUpAudio() -> JellyfinSeriesAudioChoices.Startup? {
+        guard managesAppleTVJellyfinNextUp, !kidsModePolicy.enabled, episodeBrowserAccess(),
+              let viewer = episodeBrowserProfile, let successor = queue.upcoming.first else { return nil }
+        let data = UserDefaults.standard.data(forKey: JellyfinSeriesAudioChoices.storageKey) ?? Data()
+        return JellyfinSeriesAudioChoices(data: data).episodeStartup(from: queue.current, to: successor, viewer: viewer)
     }
 
     private func restoredEpisodePrimarySubtitle(from current: PlaybackRequest, to next: PlaybackRequest, viewer: ServerSession,
