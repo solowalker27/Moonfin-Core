@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV compact Trick Play size | Checking the pinned preview scale and existing profile field | Verify saved Single Thumbnail and Filmstrip size with actual selected-edition frames, correct focus and unchanged seek behavior. |
+| Jellyfin Apple TV compact Trick Play vertical placement | Checking pinned preview placement and native Timeline layout | Verify saved per-viewer position, allowed card bounds, exact preview and unchanged source-clock seek. |
 | Jellyfin iPhone deliberate series Audio preference | Checking the pinned player selection and the existing direct playback audio match | Verify actual selected track, stable later episode identity, Direct Play and EDL, and Cancel or unrelated scope. |
 | Jellyfin Apple TV manual Episodes Audio restoration | Checking the pinned in-player episode picker separately from Next Up | Verify exact selected episode track, saved and deliberate choices, accepted Stop, source EDL and Back. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV compact preview size, `9cbbed195`. Signed stock 4K cases measured Single Thumbnail and Filmstrip at 30% and 80%, preserved viewer-local sizes across relaunch, and verified exact preview pixels, Back, Jump and Pause While Scrubbing. Dedicated resources were retired.
 
 - Jellyfin Apple TV Next Up series Audio, `f3b0977a9`. Nine signed checks verified exact accepted Stop before Direct Play Japanese restoration, live 875 Hz on stock at nine EDL seconds, deliberate live and saved choices and safe refusal. The signed iPhone build passed. Dedicated resources were retired.
 
