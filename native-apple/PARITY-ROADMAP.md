@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV exact playlist occurrence removal | Checking the existing Edit Playlist and authorized duplicate removal | Verify exact occurrence, Cancel and ambiguous rejection, unchanged peer playlist and one Back with focus. |
 | Jellyfin iPhone offline Matroska embedded PGS | Checking the existing optional Aether track and cue APIs | Verify exact local caption choice and pixels, Off, paused source-clock seek, no provider reads and Back. |
-| Jellyfin Apple TV saved subtitle-search languages | Checking the pinned device-local ordered list and at most five concurrent searches | Verify deduplication, persistence, exact edition and stale-result rejection, with automatic language when no list is configured. |
+| Jellyfin Apple TV in-player subtitle search | Checking authorized routing to the actual played edition | Verify exact stock alternate, selected cue and original source time, saved or automatic search language, and one Back to the same session. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV saved subtitle-search languages, `d0888d5fa`. Thirteen signed checks verified ordered local settings, five-language limit, exact alternate with concurrent searches, Clear restoring automatic, and permission and English save regressions. The signed iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV library Movie Add to Playlist, `609865643`. Eight signed stock checks verified one exact append to a private owned playlist, unrelated playlist and bookmark preservation, zero writes on Cancel, and watched, Favorites and Play and Resume regressions. Dedicated resources were retired.
 
