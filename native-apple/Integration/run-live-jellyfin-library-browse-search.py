@@ -30,6 +30,10 @@ CLEAR_FILTERS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                       "testStockJellyfinClearFiltersRestoresOnlyTheSelectedLibrary")
 TV_LETTER_INDEX_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                         "testAppleTVJellyfinAlphabetJumpsToAFilteredTitleAndReturnsToTheIndex")
+TV_FOLDER_VIEW_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                       "testAppleTVJellyfinMoviesFolderViewPersistsOnlyInItsOwnLibrary")
+TV_FOLDER_VIEW_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
+                       "testSeedAppleTVJellyfinFolderViewViewer")
 TV_FOLDER_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                   "testAppleTVJellyfinPlainFolderOpensDirectPagesAndRestoresParentFocus")
 TV_FOLDER_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
@@ -181,7 +185,7 @@ def arrange_folders(root, administrator, viewer, viewer_id):
     raise RuntimeError(f"Stock Jellyfin did not expose the expected direct folder pages: {status}")
 
 
-def arrange_folder_view(root, administrator, viewer, viewer_id):
+def arrange_folder_view(root, administrator, viewer, viewer_id, *, with_movie_peer=False):
     template = create_template(root)
     media_root = root / "media"
     for kind, library, title, folder in (
@@ -196,35 +200,44 @@ def arrange_folder_view(root, administrator, viewer, viewer_id):
             os.link(template, path / folder / f"Inside {key} {index}.mp4")
         administrator.add_library(library, kind, "/media/" + key)
 
-    for title in ("A Root Matinee", "A Film Study", "B Film Study"):
-        parent = media_root / "movies"
-        if title.endswith("Study"):
-            parent /= "Zulu Workprints"
-        directory = parent / (title + " (2025)")
-        directory.mkdir(parents=True)
-        filename = directory / directory.name
-        os.link(template, filename.with_suffix(".mp4"))
-        filename.with_suffix(".nfo").write_text(f"<movie><title>{title}</title><year>2025</year></movie>\n")
-    administrator.add_library("Movie Archive", "movies", "/media/movies")
+    def movie_library(storage, name, folder, root_title, nested_titles):
+        for title in (root_title, *nested_titles):
+            parent = media_root / storage
+            if title != root_title:
+                parent /= folder
+            directory = parent / (title + " (2025)")
+            directory.mkdir(parents=True)
+            filename = directory / directory.name
+            os.link(template, filename.with_suffix(".mp4"))
+            filename.with_suffix(".nfo").write_text(f"<movie><title>{title}</title><year>2025</year></movie>\n")
+        administrator.add_library(name, "movies", "/media/" + storage)
+
+    movie_library("movies", "Movie Archive", "Zulu Workprints", "A Root Matinee", ("A Film Study", "B Film Study"))
+    if with_movie_peer:
+        movie_library("movies-peer", "Peer Movie Archive", "Zulu Peer Workprints", "A Peer Matinee",
+                      ("A Peer Study", "B Peer Study"))
     administrator.request("/Library/Refresh", "POST")
 
     def items(parent, **options):
         query = urlencode({"ParentId": parent, "SortBy": "SortName", "SortOrder": "Ascending", **options})
         return viewer.request(f"/Users/{viewer_id}/Items?" + query)["Items"]
 
+    cases = [
+        ("MIXED", "Mixed Archive", "A Mixed Reel", "Zulu Mixed Folder"),
+        ("HOME", "Home Archive", "A Home Reel", "Zulu Home Folder"),
+        ("MOVIE", "Movie Archive", "A Film Study", "Zulu Workprints"),
+    ]
+    if with_movie_peer:
+        cases.append(("PEER_MOVIE", "Peer Movie Archive", "A Peer Study", "Zulu Peer Workprints"))
     status = {}
     for _ in range(55):
         views = {item["Name"]: item for item in viewer.request(f"/Users/{viewer_id}/Views")["Items"]}
         ids = {}
-        for key, library, title, folder in (
-            ("MIXED", "Mixed Archive", "A Mixed Reel", "Zulu Mixed Folder"),
-            ("HOME", "Home Archive", "A Home Reel", "Zulu Home Folder"),
-            ("MOVIE", "Movie Archive", "A Film Study", "Zulu Workprints"),
-        ):
+        for key, library, title, folder in cases:
             if library not in views:
                 continue
             parent = views[library]["Id"]
-            options = {"IncludeItemTypes": "Movie", "ExcludeItemTypes": "BoxSet"} if key == "MOVIE" else {
+            options = {"IncludeItemTypes": "Movie", "ExcludeItemTypes": "BoxSet"} if key.endswith("MOVIE") else {
                 "ExcludeItemTypes": DIRECTORIES,
             }
             dirs = items(parent, Recursive="false", IncludeItemTypes=DIRECTORIES)
@@ -234,7 +247,11 @@ def arrange_folder_view(root, administrator, viewer, viewer_id):
             picked_title = next((entry for entry in flat if entry["Name"] == title), None)
             if picked_folder and picked_title and len(flat) == 3:
                 ids.update({key + "_LIBRARY": parent, key + "_FOLDER": picked_folder["Id"], key + "_TITLE": picked_title["Id"]})
-        if len(ids) == 9:
+            if with_movie_peer and key == "MOVIE":
+                root_movie = next((entry for entry in flat if entry["Name"] == "A Root Matinee"), None)
+                if root_movie:
+                    ids["MOVIE_ROOT_TITLE"] = root_movie["Id"]
+        if len(ids) == len(cases) * 3 + int(with_movie_peer):
             return ids
         time.sleep(1)
     raise RuntimeError(f"Stock Jellyfin did not expose the expected Folder View roots: {status}")
@@ -476,6 +493,7 @@ def main():
     mode.add_argument("--tv-clear-filters", action="store_true", help="Exercise Apple TV scoped Clear Filters.")
     mode.add_argument("--tv-library-search", action="store_true", help="Exercise Apple TV selected-library search.")
     mode.add_argument("--tv-folders", action="store_true", help="Exercise Apple TV direct stock folder browsing.")
+    mode.add_argument("--tv-folder-view", action="store_true", help="Exercise saved Apple TV Movies Folder View.")
     options = parser.parse_args()
     result = options.result_bundle.resolve()
     if result.exists():
@@ -489,6 +507,8 @@ def main():
         fixture, test, handler = "tv-clear-filters", TV_CLEAR_FILTERS_TEST, FilterRelay
     elif options.clear_filters:
         fixture, test, handler = "library-clear-filters", CLEAR_FILTERS_TEST, FilterRelay
+    elif options.tv_folder_view:
+        fixture, test, handler = "tv-folder-view", TV_FOLDER_VIEW_TEST, FolderRelay
     elif options.folder_view:
         fixture, test, handler = "folder-view", FOLDER_VIEW_TEST, FolderRelay
     elif options.tv_folders:
@@ -529,8 +549,9 @@ def main():
             elif options.clear_filters:
                 filter_ids = arrange_clear_filters(root, administrator, viewer, viewer_id)
                 fixture_values = {"CLEAR_" + key: value for key, value in filter_ids.items()}
-            elif options.folder_view:
-                folder_ids = arrange_folder_view(root, administrator, viewer, viewer_id)
+            elif options.folder_view or options.tv_folder_view:
+                folder_ids = arrange_folder_view(root, administrator, viewer, viewer_id,
+                                                with_movie_peer=options.tv_folder_view)
                 fixture_values = {"PREFERENCE_" + key: value for key, value in folder_ids.items()}
             elif options.folders or options.tv_folders:
                 folder_ids = arrange_folders(root, administrator, viewer, viewer_id)
@@ -554,7 +575,7 @@ def main():
                         relay.released.set()
                 elif options.clear_filters or options.tv_clear_filters:
                     relay.known_parents = {filter_ids[key]: key.lower() for key in ("SELECTED", "OUTSIDE")}
-                elif options.folder_view:
+                elif options.folder_view or options.tv_folder_view:
                     relay.known_parents = {folder_ids[key]: key.lower() for key in folder_ids if not key.endswith("_TITLE")}
                 elif options.folders or options.tv_folders:
                     relay.known_parents = {folder_ids[key]: key.lower() for key in ("LIBRARY", "TARGET", "NESTED", "OTHER")}
@@ -569,7 +590,7 @@ def main():
                     print("Stock viewer verified Year 2024, an empty Year plus Tags combination, and an outside decoy.", flush=True)
                 elif options.clear_filters:
                     print("Stock ordinary-viewer browse proved the populated library and an empty Played + Subtitles + tag result.", flush=True)
-                elif options.folder_view:
+                elif options.folder_view or options.tv_folder_view:
                     print("Stock ordinary-viewer browse proved alternate direct and recursive results in mixed, home-video and movie libraries.", flush=True)
                 elif options.folders or options.tv_folders:
                     print("Stock ordinary-viewer browse proved the exact folder, real directory, and 60+1 direct media.", flush=True)
@@ -582,7 +603,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
                     **{"TEST_RUNNER_MOONFIN_BROWSE_SEARCH_" + key: value for key, value in fixture_values.items()},
                 })
-                tv = options.tv_letter_index or options.tv_clear_filters or options.tv_library_search or options.tv_folders
+                tv = any((options.tv_letter_index, options.tv_clear_filters, options.tv_library_search,
+                          options.tv_folders, options.tv_folder_view))
                 scheme = "MoonfinNativeTV" if tv else "MoonfinNative"
                 tests = [test]
                 if options.tv_letter_index or options.tv_library_search:
@@ -591,6 +613,8 @@ def main():
                     tests.append(TV_CLEAR_FILTERS_SEED)
                 if options.tv_folders:
                     tests.append(TV_FOLDER_SEED)
+                if options.tv_folder_view:
+                    tests.append(TV_FOLDER_VIEW_SEED)
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,

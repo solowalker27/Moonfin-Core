@@ -584,28 +584,26 @@ struct LibraryItemsView: View {
     }
 
     private var folderMode: JellyfinFolderBrowse.LibraryMode? {
-        #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .phone, let library, library.type == "CollectionFolder",
+        guard let library, library.type == "CollectionFolder",
               catalog.server?.session.kind == .jellyfin, genre == nil, studio == nil,
               initialFilter == .all, !kidsModePolicy.enabled,
               let kind = JellyfinFolderBrowse.LibraryKind(collectionType: library.collectionType) else { return nil }
-        return .init(kind: kind, options: options)
-        #else
-        return nil
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #elseif os(tvOS)
+        guard kind == .movies else { return nil }
         #endif
+        return .init(kind: kind, options: options)
     }
 
     private var folderProfileRevision: UUID? {
-        #if os(iOS)
         guard folderMode != nil, let accounts, accounts.active == catalog.server?.session else { return nil }
         return accounts.activeProfileRevision
-        #else
-        return nil
-        #endif
     }
 
     private var folderViewSelection: Binding<Bool> {
         Binding(get: { folderMode?.folderView ?? false }, set: { enabled in
+            guard folderProfileRevision != nil else { return }
             updateOptions { $0.folderView = enabled }
         })
     }
