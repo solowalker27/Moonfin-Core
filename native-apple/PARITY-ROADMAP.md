@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV playlist row playback | Checking how the pinned playlist plays a selected occurrence | Verify the selected authorized row, ordered remaining queue, one exact Stop and Back to that row. |
 | Jellyfin iPhone Nouveau pre-play primary Subtitles | Checking the pinned ordinary Details action for the selected edition | Verify exact rendered cue, explicit Off, Automatic, Cancel, edition isolation and the original EDL clock. |
-| Jellyfin Apple TV in-player subtitle-search languages | Checking saved and automatic language reuse on the verified playback scope | Verify exact playing edition, ordered results or automatic fallback, rights and cancellation, and the same playback clock and session. |
+| Jellyfin Apple TV primary subtitle series preference | Checking pinned persistence from a deliberate Details choice | Verify exact authorized series and viewer, explicit Off, fresh episode matching, EDL clock and ambiguity handling. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV in-player subtitle search languages, `f36009480`. Eight signed UI workflows and five hosted checks verified saved and automatic exact-edition lookups, temporary choice and Back, no write on revoked permission, and a visible French cue with the same native item, Japanese audio and EDL position. Signed iPhone compiled. Dedicated resources were retired.
 
 - Jellyfin iPhone Nouveau pre-play Audio, `57c902028`. Signed authenticated tests verified actual Japanese and Automatic renditions, exact EDL starts, a colliding index on an edition switch, and Premiere. Twenty hosted cases and a signed Apple TV build passed. Dedicated resources were retired.
 
