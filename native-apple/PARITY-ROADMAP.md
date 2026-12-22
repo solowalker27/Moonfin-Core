@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV disabled seek previews | Checking pinned Disabled mode and exact local preference | Verify no sprite requests when disabled, original-clock seeking and Back, and Single or Filmstrip on deliberate re-enable. |
+| Jellyfin Apple TV Pause While Scrubbing | Checking pinned preview-dependent pause behavior and existing SwiftUI preferences | Verify moving video, held preview and accounted source clock under both settings without changing AVKit remote behavior. |
 | Jellyfin iPhone in-player primary subtitle series preference | Translating pinned persistence from a deliberate player choice | Verify saved full caption or Off on a fresh authorized episode, pure Cancel, source clock and exact viewer and series scope. |
 | Jellyfin Apple TV paused subtitle-sheet Back | Reproducing the observed remote transport focus after dismissal | Verify one Back and deliberate Play resume the same paused source/session without an unintended seek. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Disabled Trick Play, `5b3fdc261`. Signed stock Jellyfin verified zero image requests while disabled, exact source-clock Jump, and the exact authorized image after re-enabling Single Thumbnail. A separate Filmstrip regression passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Timeline Filmstrip, `ef1a41b62`. Signed stock Jellyfin verified saved mode and ordered exact-edition frames across two sheets, safe bounds, pure Back and same-session EDL Jump. A separate viewer’s default Single Thumbnail passed. Dedicated resources were retired.
 
