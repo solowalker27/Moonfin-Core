@@ -2590,13 +2590,37 @@ final class NativePlayerSession {
         let autoplay = player.timeControlStatus != .paused
         let primary = selectedExternalSubtitle
         let secondary = selectedSecondaryExternalSubtitle
+        let awaitsJellyfinStop = request.serverKind == .jellyfin && startedReporting
         isLoading = true
+        if awaitsJellyfinStop {
+            let rate = player.rate > 0 ? player.rate : player.defaultRate
+            seeking = true
+            player.pause()
+            reportProgress(.stop, at: position, requiresAcceptedJellyfinStop: true)
+            startedReporting = false
+            let accepted = await reportTask?.value == true
+            guard generation == attempt, player.currentItem === previousItem, !isFinished else {
+                await server.release(replacement)
+                return
+            }
+            seeking = false
+            guard accepted else {
+                startedReporting = true
+                isLoading = false
+                if autoplay { player.playImmediately(atRate: rate) }
+                await server.release(replacement)
+                throw PlaybackFailure("Jellyfin did not confirm the previous playback session ended.")
+            }
+        }
+
         removeItemObservers()
         selectExternalSubtitle(nil)
         selectSecondaryExternalSubtitle(nil)
         player.pause()
-        if startedReporting { reportProgress(.stop, at: position) }
-        else { release(stream: previous, from: server) }
+        if !awaitsJellyfinStop {
+            if startedReporting { reportProgress(.stop, at: position) }
+            else { release(stream: previous, from: server) }
+        }
         startedReporting = false
         canReportPosition = false
         stream = replacement

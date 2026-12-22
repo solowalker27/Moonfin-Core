@@ -13,6 +13,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var onOpenExternalSubtitles: (() -> Void)?
     var onOpenQueue: (() -> Void)?
     var onOpenPlaybackInformation: (() -> Void)?
+    var onOpenStreamingQuality: (() -> Void)?
     var onOpenChapters: (() -> Void)?
     var liveChannels: LiveChannels? = nil
     var onOpenLiveChannels: (() -> Void)? = nil
@@ -50,6 +51,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         coordinator.onOpenExternalSubtitles = onOpenExternalSubtitles
         coordinator.onOpenQueue = onOpenQueue
         coordinator.onOpenPlaybackInformation = onOpenPlaybackInformation
+        coordinator.onOpenStreamingQuality = onOpenStreamingQuality
         coordinator.onOpenChapters = onOpenChapters
         coordinator.onOpenLiveChannels = onOpenLiveChannels
         coordinator.onOpenLiveGuide = onOpenLiveGuide
@@ -64,6 +66,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                                               showsExternalSubtitles: onOpenExternalSubtitles != nil,
                                               showsQueue: onOpenQueue != nil,
                                               showsPlaybackInformation: onOpenPlaybackInformation != nil,
+                                              showsStreamingQuality: onOpenStreamingQuality != nil,
                                               showsChapters: onOpenChapters != nil,
                                               showsLiveChannels: onOpenLiveChannels != nil,
                                               showsLiveGuide: onOpenLiveGuide != nil, liveFavorite: liveFavorite)
@@ -101,9 +104,15 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                        identifier: UIAction.Identifier("playback.information.open")) { [weak coordinator] _ in
                 coordinator?.onOpenPlaybackInformation?()
             } : nil
+        let streamingQuality: UIAction? = configuration.showsStreamingQuality
+            ? UIAction(title: String(localized: "Quality"), image: UIImage(systemName: "line.3.horizontal.decrease"),
+                       identifier: UIAction.Identifier("playback.quality.open")) { [weak coordinator] _ in
+                coordinator?.onOpenStreamingQuality?()
+            } : nil
         let groupsPlaybackOptions = playbackOptions.count > 1
         if groupsPlaybackOptions {
             if let playbackInformation { playbackOptions.append(playbackInformation) }
+            if let streamingQuality { playbackOptions.append(streamingQuality) }
             // Keep the choices reachable within AVKit's visible transport slots.
             items.append(UIMenu(title: String(localized: "Playback Options"), image: UIImage(systemName: "slider.horizontal.3"),
                                 identifier: UIMenu.Identifier("playback.options"), children: playbackOptions))
@@ -152,7 +161,10 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                                 identifier: UIMenu.Identifier("playback.speed"), options: .singleSelection,
                                 children: choices))
         }
-        if !groupsPlaybackOptions, let playbackInformation { items.append(playbackInformation) }
+        if !groupsPlaybackOptions {
+            if let playbackInformation { items.append(playbackInformation) }
+            if let streamingQuality { items.append(streamingQuality) }
+        }
         controller.transportBarCustomMenuItems = items
     }
 
@@ -186,6 +198,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let showsExternalSubtitles: Bool
         let showsQueue: Bool
         let showsPlaybackInformation: Bool
+        let showsStreamingQuality: Bool
         let showsChapters: Bool
         let showsLiveChannels: Bool
         let showsLiveGuide: Bool
@@ -201,6 +214,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var onOpenExternalSubtitles: (() -> Void)?
         var onOpenQueue: (() -> Void)?
         var onOpenPlaybackInformation: (() -> Void)?
+        var onOpenStreamingQuality: (() -> Void)?
         var onOpenChapters: (() -> Void)?
         var onOpenLiveChannels: (() -> Void)?
         var onOpenLiveGuide: (() -> Void)?

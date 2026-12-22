@@ -16,6 +16,11 @@ struct NativePlayerView: View {
     @State private var session: NativePlayerSession
     @State private var showsNavigation = false
     @State private var showsPlaybackInformation = false
+    #if os(tvOS)
+    @State private var showsTVStreamingQuality = false
+    @State private var isApplyingTVStreamingQuality = false
+    @State private var tvStreamingQualityError: String?
+    #endif
     @State private var approvedSubtitleSearch: ApprovedSubtitleSearch?
     @State private var subtitleDownload: RemoteSubtitleDownloadTarget?
     @State private var showsPrimarySubtitleDelay = false
@@ -497,7 +502,7 @@ struct NativePlayerView: View {
                         adjustPrimaryDelay: { showsPrimarySubtitleDelay = true }, onInteraction: revealPlayerActions
                     )
                 }
-                if session.offersStreamingQuality { streamingQualityMenu }
+                if session.offersStreamingQuality && !usesTVNativeStreamingQuality { streamingQualityMenu }
                 if hasPlaybackInformation {
                     Button("Playback Info", systemImage: "info.circle") { showsPlaybackInformation = true }
                         .labelStyle(.iconOnly)
@@ -773,6 +778,9 @@ struct NativePlayerView: View {
             else if showsPrimarySubtitleDelay { showsPrimarySubtitleDelay = false }
             else if onDismissPlaybackPrompt?() != true { close() }
         }
+        .sheet(isPresented: $showsTVStreamingQuality, onDismiss: { tvStreamingQualityError = nil }) {
+            tvStreamingQualityPicker
+        }
         .sheet(isPresented: $showsTVExternalSubtitles) {
             TVExternalSubtitleControls(session: session, downloadTarget: canDownloadSubtitles ? subtitleSource : nil,
                                        initialDownloadLanguage: approvedSubtitleSearch?.initialLanguage ?? "eng",
@@ -1029,18 +1037,7 @@ struct NativePlayerView: View {
         Menu {
             Picker("Bitrate", selection: Binding(
                 get: { session.streamingQuality },
-                set: { choice in
-                    revealPlayerActions()
-                    Task {
-                        do {
-                            try await session.changeStreamingQuality(choice)
-                        } catch is CancellationError {
-                            return
-                        } catch {
-                            session.streamingQualityError = (error as? PlaybackFailure)?.message ?? "The selected bitrate could not be loaded."
-                        }
-                    }
-                }
+                set: selectStreamingQuality
             )) {
                 ForEach(StreamingQuality.allCases) { quality in Text(quality.title).tag(quality) }
             }
@@ -1054,6 +1051,78 @@ struct NativePlayerView: View {
         .accessibilityValue(Text(session.streamingQuality.title))
         .accessibilityIdentifier("playback.streamingQuality")
     }
+
+    private func selectStreamingQuality(_ choice: StreamingQuality) {
+        revealPlayerActions()
+        Task {
+            if let message = await streamingQualityFailure(for: choice) {
+                session.streamingQualityError = message
+            }
+        }
+    }
+
+    private func streamingQualityFailure(for choice: StreamingQuality) async -> String? {
+        do {
+            try await session.changeStreamingQuality(choice)
+            return nil
+        } catch is CancellationError {
+            return nil
+        } catch {
+            return (error as? PlaybackFailure)?.message ?? "The selected bitrate could not be loaded."
+        }
+    }
+
+    #if os(tvOS)
+    private var tvStreamingQualityPicker: some View {
+        NavigationStack {
+            List {
+                if let tvStreamingQualityError {
+                    Text(tvStreamingQualityError).foregroundStyle(.secondary)
+                }
+                if isApplyingTVStreamingQuality {
+                    ProgressView("Preparing Playback")
+                }
+                ForEach(StreamingQuality.allCases) { quality in
+                    Button { applyTVStreamingQuality(quality) } label: {
+                        HStack {
+                            Text(quality.title)
+                            Spacer()
+                            if quality == session.streamingQuality {
+                                Image(systemName: "checkmark").accessibilityHidden(true)
+                            }
+                        }
+                    }
+                    .disabled(isApplyingTVStreamingQuality)
+                    .accessibilityAddTraits(quality == session.streamingQuality ? .isSelected : [])
+                }
+            }
+            .navigationTitle("Quality")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showsTVStreamingQuality = false }
+                        .disabled(isApplyingTVStreamingQuality)
+                }
+            }
+        }
+        .interactiveDismissDisabled(isApplyingTVStreamingQuality)
+        .presentationSizing(.page)
+    }
+
+    private func applyTVStreamingQuality(_ choice: StreamingQuality) {
+        guard !isApplyingTVStreamingQuality else { return }
+        tvStreamingQualityError = nil
+        isApplyingTVStreamingQuality = true
+        Task {
+            let error = await streamingQualityFailure(for: choice)
+            isApplyingTVStreamingQuality = false
+            if let error {
+                tvStreamingQualityError = error
+            } else {
+                showsTVStreamingQuality = false
+            }
+        }
+    }
+    #endif
 
     #if os(iOS)
     private func supplementalTransport(isPaused: Bool, actionID: String) -> some View {
@@ -1122,6 +1191,8 @@ struct NativePlayerView: View {
                                    onOpenQueue: tvPlaylistQueueAction,
                                    onOpenPlaybackInformation: usesTVNativePlaybackInformation
                                      ? { showsPlaybackInformation = true } : nil,
+                                   onOpenStreamingQuality: usesTVNativeStreamingQuality && !session.isChangingStreamingQuality
+                                     ? { showsTVStreamingQuality = true } : nil,
                                    liveChannels: liveChannels,
                                    onOpenLiveChannels: liveChannels != nil && session.canSwitchLiveChannel && channelSwitch == nil
                                      ? { showsLiveChannels = true } : nil,
@@ -1139,12 +1210,26 @@ struct NativePlayerView: View {
 
     private var usesTVNativePlaybackInformation: Bool {
         #if os(tvOS)
-        isStandaloneJellyfinVideo && session.playbackInformation != nil && !hasCompatibilityPlayback && !session.isLoading
-            && !session.isFinished && !isPresentingNextUp && session.prompt == nil && session.request.cinemaPreroll == nil
+        offersTVJellyfinPlaybackActions && session.playbackInformation != nil
         #else
         false
         #endif
     }
+
+    private var usesTVNativeStreamingQuality: Bool {
+        #if os(tvOS)
+        offersTVJellyfinPlaybackActions && session.offersStreamingQuality
+        #else
+        false
+        #endif
+    }
+
+    #if os(tvOS)
+    private var offersTVJellyfinPlaybackActions: Bool {
+        isStandaloneJellyfinVideo && !hasCompatibilityPlayback && !session.isLoading && !session.isFinished
+            && !isPresentingNextUp && session.prompt == nil && session.request.cinemaPreroll == nil
+    }
+    #endif
 
     private var usesTVPlaylistQueue: Bool {
         #if os(tvOS)
