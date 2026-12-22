@@ -12,7 +12,7 @@ struct NativePlayerView: View {
     @State private var session: NativePlayerSession
     @State private var showsNavigation = false
     @State private var showsPlaybackInformation = false
-    @State private var approvedSubtitleSource: RemoteSubtitleDownloadTarget?
+    @State private var approvedSubtitleSearch: ApprovedSubtitleSearch?
     @State private var subtitleDownload: RemoteSubtitleDownloadTarget?
     @State private var showsPrimarySubtitleDelay = false
     @State private var showsAudiobookControls = false
@@ -117,13 +117,33 @@ struct NativePlayerView: View {
         .allowsHitTesting(false)
     }
     #endif
+    private struct ApprovedSubtitleSearch {
+        let target: RemoteSubtitleDownloadTarget
+        var initialLanguage = "eng"
+    }
+
+    private func approveSubtitleSearch(for target: RemoteSubtitleDownloadTarget) async -> ApprovedSubtitleSearch? {
+        guard let client = session.remoteSubtitleClient(for: target) else { return nil }
+        #if os(tvOS)
+        if session.request.serverKind == .jellyfin {
+            guard let viewer = try? await client.approveJellyfinSearch(),
+                  let language = session.remoteSubtitleSearchLanguage(for: target, preferred: viewer.primarySubtitleLanguage) else {
+                return nil
+            }
+            return .init(target: target, initialLanguage: language)
+        }
+        #endif
+        guard (try? await client.hasPermission()) == true else { return nil }
+        return .init(target: target)
+    }
+
     private var subtitleSource: RemoteSubtitleDownloadTarget? {
         guard !synchronized, !kidsModePolicy.enabled else { return nil }
         return session.remoteSubtitleTarget
     }
     private var canDownloadSubtitles: Bool {
         guard let subtitleSource else { return false }
-        return approvedSubtitleSource == subtitleSource
+        return approvedSubtitleSearch?.target == subtitleSource
     }
     private var offeredSecondarySubtitles: [PlaybackSubtitleTrack] {
         #if os(tvOS)
@@ -267,9 +287,9 @@ struct NativePlayerView: View {
             .modifier(TVPlaybackIdleHandling(player: session.player))
             #endif
             .task(id: subtitleSource) {
-                guard let target = subtitleSource, let client = session.remoteSubtitleClient(for: target),
-                      (try? await client.hasPermission()) == true, !Task.isCancelled, subtitleSource == target else { return }
-                approvedSubtitleSource = target
+                guard let target = subtitleSource, let approval = await approveSubtitleSearch(for: target),
+                      !Task.isCancelled, subtitleSource == target else { return }
+                approvedSubtitleSearch = approval
             }
             .onChange(of: subtitleSource) { _, current in
                 if subtitleDownload != current { subtitleDownload = nil }
@@ -751,6 +771,7 @@ struct NativePlayerView: View {
         }
         .sheet(isPresented: $showsTVExternalSubtitles) {
             TVExternalSubtitleControls(session: session, downloadTarget: canDownloadSubtitles ? subtitleSource : nil,
+                                       initialDownloadLanguage: approvedSubtitleSearch?.initialLanguage ?? "eng",
                                        isDownloadCurrent: { canDownloadSubtitles && subtitleSource == $0 })
         }
         .onChange(of: canOpenTVExternalSubtitles) { _, available in

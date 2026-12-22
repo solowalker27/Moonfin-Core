@@ -301,7 +301,9 @@ struct TVSecondarySubtitleSettings: View {
 struct TVExternalSubtitleControls: View {
     let session: NativePlayerSession
     let downloadTarget: RemoteSubtitleDownloadTarget?
+    let initialDownloadLanguage: String
     let isDownloadCurrent: @MainActor (RemoteSubtitleDownloadTarget) -> Bool
+    @AppStorage(JellyfinTVSavedSubtitleSearchLanguages.storageKey) private var savedSubtitleSearchLanguages = ""
     @Environment(\.dismiss) private var dismiss
     @State private var subtitleDownload: RemoteSubtitleDownloadTarget?
     @FocusState private var downloadFocused: Bool
@@ -351,7 +353,9 @@ struct TVExternalSubtitleControls: View {
         }
         .sheet(item: $subtitleDownload, onDismiss: { downloadFocused = true }) { target in
             if let client = session.remoteSubtitleClient(for: target) {
-                RemoteSubtitleDownloadView(client: client, isCurrent: { isDownloadCurrent(target) }) { track in
+                RemoteSubtitleDownloadView(jellyfinClient: client, initialLanguage: initialDownloadLanguage,
+                                           savedLanguages: savedSubtitleSearchLanguages,
+                                           isCurrent: { isDownloadCurrent(target) }) { track in
                     session.selectDownloadedSubtitle(track, for: target)
                 }
             }

@@ -360,6 +360,28 @@ private struct TVRemoteSubtitleLanguagePicker: View {
 #endif
 
 extension RemoteSubtitleDownloadView where Match == RemoteSubtitleResult, Selection == DownloadedSubtitleSelection {
+    #if os(tvOS)
+    init(jellyfinClient client: RemoteSubtitleDownloadClient, initialLanguage: String, savedLanguages: String,
+         isCurrent: @escaping @MainActor () -> Bool,
+         activate: @escaping @MainActor (DownloadedSubtitleSelection) async throws -> Bool) {
+        let codes = JellyfinTVSavedSubtitleSearchLanguages.requestCodes(
+            for: JellyfinTVSavedSubtitleSearchLanguages.selected(in: savedLanguages)
+        )
+        let savedSearchProvider: (@MainActor () async throws -> [RemoteSubtitleResult])?
+        if codes.isEmpty {
+            savedSearchProvider = nil
+        } else {
+            savedSearchProvider = { try await client.searchSavedLanguages(codes) }
+        }
+        self.init(initialLanguage: initialLanguage,
+                  savedSearchProvider: savedSearchProvider,
+                  searchProvider: { try await client.search(language: $0) },
+                  download: { try await client.download($0, isCurrent: isCurrent) },
+                  isCurrent: isCurrent, activate: activate)
+    }
+    #endif
+
+
     init(client: RemoteSubtitleDownloadClient, isCurrent: @escaping @MainActor () -> Bool,
          activate: @escaping @MainActor (DownloadedSubtitleSelection) -> Bool) {
         self.init(searchProvider: { try await client.search(language: $0) },

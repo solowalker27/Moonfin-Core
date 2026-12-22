@@ -301,14 +301,6 @@ private struct JellyfinTVPreplaySubtitleDownloadButton: View {
     @State private var installed = false
     @FocusState private var focused: Bool
 
-    private var savedSearchProvider: (@MainActor () async throws -> [RemoteSubtitleResult])? {
-        let codes = JellyfinTVSavedSubtitleSearchLanguages.requestCodes(
-            for: JellyfinTVSavedSubtitleSearchLanguages.selected(in: savedSubtitleSearchLanguages)
-        )
-        guard !codes.isEmpty else { return nil }
-        return { try await download.client.searchSavedLanguages(codes) }
-    }
-
     var body: some View {
         Button {
             guard download.isCurrent() else { return }
@@ -328,17 +320,11 @@ private struct JellyfinTVPreplaySubtitleDownloadButton: View {
             if installed { didInstall() }
             else { focused = true }
         }) {
-            RemoteSubtitleDownloadView<RemoteSubtitleResult, DownloadedSubtitleSelection>(
-                initialLanguage: download.initialLanguage,
-                savedSearchProvider: savedSearchProvider,
-                searchProvider: { try await download.client.search(language: $0) },
-                download: { try await download.client.download($0, isCurrent: download.isCurrent) },
-                isCurrent: download.isCurrent,
-                activate: {
-                    installed = try await download.activate($0)
-                    return installed
-                }
-            )
+            RemoteSubtitleDownloadView(jellyfinClient: download.client, initialLanguage: download.initialLanguage,
+                                       savedLanguages: savedSubtitleSearchLanguages, isCurrent: download.isCurrent) {
+                installed = try await download.activate($0)
+                return installed
+            }
         }
     }
 }

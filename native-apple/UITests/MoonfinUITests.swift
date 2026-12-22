@@ -8358,7 +8358,22 @@ final class MoonfinUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         let remote = XCUIRemote.shared
+        let savedSearch = mode == "saved-cancel" || mode == "saved-revoked" || mode == "saved-save"
+        let automaticLanguage = [
+            "automatic-preference": "German", "automatic-edition": "French",
+            "automatic-audio": "Japanese", "automatic-english": "English",
+        ][mode]
+        if mode == "automatic-preference" {
+            _ = try await state("prefer-german", method: "POST")
+        } else if automaticLanguage != nil {
+            _ = try await state("prefer-invalid", method: "POST")
+        } else if savedSearch {
+            _ = try await state("prefer-english", method: "POST")
+        }
         app.launchArguments = ["-resumePlayback", "YES", "-applyEDL", "YES"]
+        if savedSearch {
+            app.launchArguments += ["-jellyfinTVSubtitleDownloadLanguages", "deu,fra,eng"]
+        }
         app.launch()
         defer { app.terminate() }
 
@@ -8435,19 +8450,43 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(download.waitForExistence(timeout: 8), "The authorized playing edition needs a Siri Remote Download Subtitles action.")
         select(download, directions: Array(repeating: .down, count: 7))
         let language = app.buttons["subtitle.search.language"].firstMatch
-        select(language, directions: [.up, .up, .up])
-        let french = app.buttons["subtitle.search.language.fre"].firstMatch
-        select(french, directions: Array(repeating: .down, count: 16))
-        let frenchResult = NSPredicate(format: "label BEGINSWITH %@", "Moonfin integration French subtitle")
-        let result = app.buttons.matching(frenchResult).firstMatch
-        let resultCell = app.cells.matching(frenchResult).firstMatch
-        XCTAssertTrue(result.waitForExistence(timeout: 12),
-                      "French search must target the playing alternate edition. Stock exposes this result only on that edition.")
+        XCTAssertTrue(language.waitForExistence(timeout: 8), app.debugDescription)
+        if let automaticLanguage {
+            XCTAssertEqual(language.value as? String, automaticLanguage,
+                           "Automatic search must use the current viewer preference or the playing edition's own metadata.")
+        } else if savedSearch {
+            XCTAssertEqual(language.value as? String, "Saved Languages", "The player must respect the saved download language list.")
+            if mode == "saved-cancel" {
+                verifyAppleTVSavedSubtitleSearchResults(in: app, remote: remote)
+                remote.press(.menu)
+                XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
+                select(download, directions: Array(repeating: .down, count: 7))
+                XCTAssertTrue(language.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertEqual(language.value as? String, "Saved Languages", "A temporary language must stay within its search sheet.")
+            }
+        } else {
+            select(language, directions: [.up, .up, .up])
+            let french = app.buttons["subtitle.search.language.fre"].firstMatch
+            select(french, directions: Array(repeating: .down, count: 16))
+        }
+        let resultTitle: String
+        switch automaticLanguage {
+        case "German": resultTitle = "Moonfin integration German subtitle"
+        case "English": resultTitle = "Moonfin integration subtitle"
+        default: resultTitle = "Moonfin integration French subtitle"
+        }
+        let resultPredicate = NSPredicate(format: "label BEGINSWITH %@", resultTitle)
+        let result = app.buttons.matching(resultPredicate).firstMatch
+        let resultCell = app.cells.matching(resultPredicate).firstMatch
+        let searchOutcome = automaticLanguage == "Japanese" ? app.staticTexts["No Subtitles Found"].firstMatch : result
+        XCTAssertTrue(searchOutcome.waitForExistence(timeout: 12),
+                      "The provider results must match the language and the exact authorized playing edition.")
         let before = try await receipt()
         assertSameSource(before)
         XCTAssertTrue(before.changedFiles.values.allSatisfy(\.isEmpty))
 
-        if mode == "cancel" {
+        let revokes = mode == "revoked" || mode == "saved-revoked"
+        if mode == "cancel" || mode == "saved-cancel" || automaticLanguage != nil {
             remote.press(.menu)
         } else {
             func resultFocused() -> Bool {
@@ -8455,15 +8494,15 @@ final class MoonfinUITests: XCTestCase {
             }
             for direction in [XCUIRemote.Button.down, .down, .right, .down] where !resultFocused() { remote.press(direction) }
             XCTAssertTrue(resultFocused(), app.debugDescription)
-            if mode == "revoked" { _ = try await state("revoke", method: "POST") }
+            if revokes { _ = try await state("revoke", method: "POST") }
             remote.press(.select)
-            if mode == "revoked" {
+            if revokes {
                 let refusal = app.staticTexts["This account doesn’t have permission for that action."].firstMatch
                 XCTAssertTrue(refusal.waitForExistence(timeout: 8), app.debugDescription)
                 remote.press(.menu)
             }
         }
-        XCTAssertTrue(result.waitForNonExistence(timeout: 18), app.debugDescription)
+        XCTAssertTrue(searchOutcome.waitForNonExistence(timeout: 18), app.debugDescription)
         XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
         remote.press(.menu)
         XCTAssertTrue(primary.waitForNonExistence(timeout: 8), app.debugDescription)
@@ -8471,7 +8510,7 @@ final class MoonfinUITests: XCTestCase {
 
         let after = try await receipt()
         assertSameSource(after)
-        if mode == "save" {
+        if mode == "save" || mode == "saved-save" {
             XCTAssertEqual(after.changedFiles.filter { !$0.value.isEmpty }.keys.sorted(), [sourceID])
             XCTAssertEqual(after.changedFiles[sourceID]?.count, 1)
             XCTAssertEqual(after.changedFiles[sourceID]?.first?.hasSuffix(".fra.srt"), true)

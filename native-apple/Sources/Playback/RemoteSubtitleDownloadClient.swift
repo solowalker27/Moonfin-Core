@@ -70,11 +70,11 @@ struct RemoteSubtitleDownloadClient: Sendable {
     }
 
     #if os(tvOS)
-    struct JellyfinPreplaySearchApproval {
+    struct JellyfinSearchApproval {
         let primarySubtitleLanguage: String?
     }
 
-    func approveJellyfinPreplaySearch() async throws -> JellyfinPreplaySearchApproval? {
+    func approveJellyfinSearch() async throws -> JellyfinSearchApproval? {
         guard hasBoundSource, server.session.kind == .jellyfin, jellyfinEditionParentID != nil,
               let account = try await permittedViewer() else { return nil }
         return .init(primarySubtitleLanguage: account.primarySubtitleLanguage)

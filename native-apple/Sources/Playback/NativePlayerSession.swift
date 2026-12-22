@@ -1333,6 +1333,16 @@ final class NativePlayerSession {
                                             sourceID: target.sourceID, plexPartID: target.plexPartID)
     }
 
+    #if os(tvOS)
+    func remoteSubtitleSearchLanguage(for target: RemoteSubtitleDownloadTarget, preferred: String?) -> String? {
+        guard remoteSubtitleTarget == target, let stream else { return nil }
+        return RemoteSubtitleSearchLanguages.initialLanguage(
+            preferred: preferred, subtitleLanguages: stream.information?.subtitles.compactMap(\.language) ?? [],
+            audioLanguages: stream.information?.audio.compactMap(\.language) ?? []
+        )
+    }
+    #endif
+
     func selectDownloadedSubtitle(_ download: DownloadedSubtitleSelection, for target: RemoteSubtitleDownloadTarget) -> Bool {
         guard remoteSubtitleTarget == target, !Task.isCancelled else { return false }
         let previousSecondary = externalSubtitleTracks.first { $0.id == selectedSecondaryExternalSubtitle }

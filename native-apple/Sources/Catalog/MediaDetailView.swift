@@ -246,7 +246,7 @@ struct MediaDetailView: View {
         .task(id: preplaySubtitleScope) {
             guard !Task.isCancelled else { return }
             approvedPreplaySubtitleSearch = nil
-            guard let scope = preplaySubtitleScope, let approval = try? await scope.client.approveJellyfinPreplaySearch(),
+            guard let scope = preplaySubtitleScope, let approval = try? await scope.client.approveJellyfinSearch(),
                   !Task.isCancelled, preplaySubtitleScope == scope else { return }
             approvedPreplaySubtitleSearch = .init(scope: scope, primaryLanguage: approval.primarySubtitleLanguage)
         }

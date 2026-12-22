@@ -29,7 +29,7 @@ def build_plugin(source, destination, command):
         "mcr.microsoft.com/dotnet/sdk:10.0", "sh", "-c", command)
 
 
-def prepare_media(media, french_default, without_alternate_subtitles):
+def prepare_media(media, french_default, without_alternate_subtitles, without_alternate_language_metadata):
     SHARED["fixture_media"](media, False, False)
     folder = media / f"movies/{TITLE} (2025)"
     original = folder / folder.name
@@ -45,9 +45,10 @@ def prepare_media(media, french_default, without_alternate_subtitles):
         Path(str(selected) + ".fr.srt").unlink()
     with_audio = folder / "two-tracks.mp4"
     selected_streams = ["-map", "0:v", "-map", "0:a"] if without_alternate_subtitles else ["-map", "0"]
+    selected_audio_language = "und" if without_alternate_language_metadata else "jpn"
     RUN("ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(selected) + ".mp4",
         "-f", "lavfi", "-i", "sine=frequency=880:duration=24", *selected_streams, "-map", "1:a",
-        "-c", "copy", "-c:a:1", "aac", "-metadata:s:a:1", "language=jpn",
+        "-c", "copy", "-c:a:1", "aac", "-metadata:s:a:1", f"language={selected_audio_language}",
         "-disposition:a:1", "0", "-movflags", "+faststart", str(with_audio))
     with_audio.replace(str(selected) + ".mp4")
     for suffix in [".nfo", ".mp4", ".en.srt", ".fr.srt"]:
@@ -83,8 +84,10 @@ class FixtureControl(BaseHTTPRequestHandler):
         changes = {source: sorted(Path(path).name for path in paths - server.initial_tracks[source])
                    for source, paths in tracks.items()}
         edition = next(source for source in media["MediaSources"] if source["Id"] == server.edition)
-        audio = next((track for track in edition["MediaStreams"]
-                      if track["Type"] == "Audio" and track.get("Language") == "jpn"), None)
+        audio_tracks = [track for track in edition["MediaStreams"] if track["Type"] == "Audio"]
+        audio = next((track for track in audio_tracks if track.get("Language") == "jpn"), None)
+        if server.without_alternate_language_metadata and audio_tracks:
+            audio = audio_tracks[-1]
         sessions = server.administrator.request("/Sessions?" + urlencode({"DeviceId": DEVICE}))
         current = next((entry for entry in sessions if entry.get("NowPlayingItem")), None)
         play_state = current.get("PlayState", {}) if current else {}
@@ -137,12 +140,14 @@ class FixtureControl(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def serve(root, environment_path, plugin_source, french_default, without_alternate_subtitles):
+def serve(root, environment_path, plugin_source, french_default, without_alternate_subtitles, without_alternate_language_metadata):
     config, cache, media = (root / name for name in ("config", "cache", "media"))
     edl, subtitles = config / "plugins/Edl", config / "plugins/SubtitleFixture"
     for directory in (cache, edl, subtitles):
         directory.mkdir(parents=True)
-    folder, selected_file = prepare_media(media, french_default, without_alternate_subtitles)
+    without_alternate_subtitles = without_alternate_subtitles or without_alternate_language_metadata
+    folder, selected_file = prepare_media(media, french_default, without_alternate_subtitles,
+                                          without_alternate_language_metadata)
     build_plugin(plugin_source, edl, "mkdir /build && cp -R /source/src /build/ && "
                  "dotnet publish /build/src/Jellyfin.Plugin.Edl/Jellyfin.Plugin.Edl.csproj -c Release -o /out")
     build_plugin(NATIVE / "Integration/RemoteSubtitleProvider", subtitles,
@@ -194,10 +199,17 @@ def serve(root, environment_path, plugin_source, french_default, without_alterna
         exported = viewer.request(f"/Plugins/Edl/ByItem/{item_id}?mediaSourceId={source_id}")
         if exported.decode().strip() != "0 7 0":
             raise RuntimeError("Stock Jellyfin did not expose the distinct alternate edition EDL.")
-        audio = next(track for track in selected["MediaStreams"] if track["Type"] == "Audio" and track.get("Language") == "jpn")
+        audio_tracks = [track for track in selected["MediaStreams"] if track["Type"] == "Audio"]
+        if without_alternate_language_metadata:
+            if any(track.get("Language") not in (None, "", "und") for track in audio_tracks):
+                raise RuntimeError("The English fallback case requires no alternate audio language metadata.")
+            audio = audio_tracks[-1]
+        else:
+            audio = next(track for track in audio_tracks if track.get("Language") == "jpn")
         with ThreadingHTTPServer(("127.0.0.1", 0), FixtureControl) as control:
             control.administrator, control.viewer, control.item, control.viewer_id = administrator, viewer, item_id, viewer_id
             control.edition, control.audio_index = source_id, audio["Index"]
+            control.without_alternate_language_metadata = without_alternate_language_metadata
             control.fixture_key = secrets.token_urlsafe(18)
             control.initial_tracks = {source["Id"]: subtitle_paths(source) for source in title["MediaSources"]}
             control.initial_preferences = administrator.request(f"/Users/{viewer_id}")["Configuration"]
@@ -221,13 +233,15 @@ def main():
     subtitles = arguments.add_mutually_exclusive_group()
     subtitles.add_argument("--french-default", action="store_true", help="Give the exact alternate edition French-first subtitle metadata.")
     subtitles.add_argument("--without-alternate-subtitles", action="store_true", help="Start the exact alternate edition without subtitle tracks.")
+    subtitles.add_argument("--without-alternate-language-metadata", action="store_true",
+                           help="Start the exact alternate with no subtitle or recognized audio language metadata.")
     options = arguments.parse_args()
     def finish(_signal, _frame):
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, finish)
     with tempfile.TemporaryDirectory(prefix="moonfin-live-tvos-preplay-subtitles-") as temporary:
         serve(Path(temporary), options.environment_file, options.plugin_source, options.french_default,
-              options.without_alternate_subtitles)
+              options.without_alternate_subtitles, options.without_alternate_language_metadata)
 
 
 if __name__ == "__main__":
