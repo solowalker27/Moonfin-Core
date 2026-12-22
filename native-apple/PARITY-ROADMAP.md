@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV library card Favorites | Checking pinned Add to Favorites and Remove from Favorites for ordinary viewers | Verify exact authenticated mutation, visible state, Cancel and filter-aware focus. |
 | Jellyfin iPhone offline Matroska compatibility | Checking the optional Aether player path after stock Original container verification | Verify the exact authorized local file, no server playback, seek/Resume and embedded PGS where supported. |
-| Jellyfin Apple TV subtitle-search automatic language | Checking the pinned default from viewer preference and selected edition metadata | Verify precedence, locale tags, exact stock alternate lookup and unchanged preferences. Saved ordered searches follow. |
+| Jellyfin Apple TV saved subtitle-search languages | Checking the pinned device-local ordered list and at most five concurrent searches | Verify deduplication, persistence, exact edition and stale-result rejection, with automatic language when no list is configured. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV automatic subtitle-search language, `b85417372`. Fifteen signed checks verified viewer German and exact-alt French fallback, focus and Back, permission refusal, and the original English save with the seven-second EDL start. The signed iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin iPhone offline 4K PGS responsiveness, `015bc44ee`. Signed stock frame selection returned in under 0.34 ms on the playback actor, from 529–542 ms in the baseline. The real caption followed paused seek, and Off and Close discarded in-flight renders. Sixty-four hosted tests, signed text repair and an Apple TV build passed. Dedicated resources were retired.
 
