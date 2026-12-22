@@ -1,4 +1,7 @@
 import ImageIO
+#if os(tvOS)
+import Vision
+#endif
 import XCTest
 
 private func screenshotColor(in app: XCUIApplication, at point: CGPoint) throws -> [UInt8] {
@@ -7188,6 +7191,183 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(audio.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertEqual(audio.value as? String, selectedAudio)
+        let ended = try await waitForReceipt { $0.contains { $0.event == "stop" } }
+        let stops = ended.filter { $0.event == "stop" }
+        XCTAssertEqual(stops.count, 1)
+        XCTAssertEqual(stops.first?.source, source)
+        XCTAssertEqual(stops.first?.session, negotiation.session)
+    }
+
+    // Pinned Flutter's Details Subtitle action applies the selected edition's exact stream index.
+    @MainActor
+    func testAppleTVJellyfinNouveauPrePlaySubtitleUsesTheCurrentEditionAndExactStream() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let value = environment["MOONFIN_TV_JELLYFIN_TITLE_VERSIONS"],
+              let address = URL(string: value), address.host == "127.0.0.1",
+              let mode = environment["MOONFIN_TV_JELLYFIN_PREPLAY_SUBTITLE"] else {
+            throw XCTSkip("Run with the authenticated Apple TV Jellyfin pre-play subtitle fixture.")
+        }
+        struct Event: Decodable {
+            let event: String
+            let source: String?
+            let session: String?
+            let audio: Int?
+            let subtitle: Int?
+            let ticks: Int64?
+        }
+        struct Receipt: Decodable { let events: [Event] }
+        func receipt() async throws -> [Event] {
+            let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/title-versions"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data).events
+        }
+        func waitForReceipt(_ predicate: ([Event]) -> Bool) async throws -> [Event] {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var events = try await receipt()
+            while !predicate(events), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                events = try await receipt()
+            }
+            return events
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-resumePlayback", "YES", "-applyEDL", "YES"]
+        app.launch()
+        func move(to target: XCUIElement, directions: [XCUIRemote.Button]) {
+            for direction in directions where !hasTVPlaylistFocus(target) { remote.press(direction) }
+            XCTAssertTrue(hasTVPlaylistFocus(target), app.debugDescription)
+        }
+        let featured = element("catalog.featured", in: app)
+        XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
+        move(to: featured, directions: Array(repeating: .down, count: 6))
+        remote.press(.select)
+
+        let play = app.buttons["detail.play"].firstMatch
+        let version = app.buttons["detail.version"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(version.waitForExistence(timeout: 8), app.debugDescription)
+        move(to: version, directions: Array(repeating: .down, count: 7))
+        remote.press(.select)
+        let extended = app.buttons["Extended Cut"].firstMatch
+        XCTAssertTrue(extended.waitForExistence(timeout: 8), app.debugDescription)
+        move(to: extended, directions: [.down, .down, .down])
+        remote.press(.select)
+        XCTAssertTrue(extended.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(version.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(version.value as? String, "Extended Cut")
+
+        let subtitles = app.buttons["detail.subtitles"].firstMatch
+        XCTAssertTrue(subtitles.waitForExistence(timeout: 8),
+                      "Nouveau Details needs a pre-play Subtitle action for the selected Extended Cut.")
+        XCTAssertFalse(app.buttons["detail.premiere.subtitles"].exists, app.debugDescription)
+        move(to: subtitles, directions: [.down, .down, .right, .right])
+        XCTAssertEqual(subtitles.value as? String, "Automatic")
+        remote.press(.select)
+        let french = app.buttons["Extended French Captions"].firstMatch
+        let english = app.buttons["Extended English Captions"].firstMatch
+        let off = app.buttons["Off"].firstMatch
+        let automatic = app.buttons["Automatic"].firstMatch
+        XCTAssertTrue(french.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(automatic.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue((english.value as? String)?.contains("Embedded") == true, app.debugDescription)
+        XCTAssertTrue((french.value as? String)?.contains("External") == true, app.debugDescription)
+        XCTAssertLessThan(english.frame.minY, french.frame.minY, app.debugDescription)
+        XCTAssertFalse(app.buttons["Theatrical German Captions"].exists, app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(french.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(subtitles.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(subtitles.value as? String, "Automatic")
+
+        remote.press(.select)
+        XCTAssertTrue(french.waitForExistence(timeout: 8), app.debugDescription)
+        let firstChoice = mode == "off" ? off : french
+        move(to: firstChoice, directions: Array(repeating: .down, count: 5))
+        remote.press(.select)
+        XCTAssertTrue(french.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(subtitles.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(subtitles.value as? String, mode == "off" ? "Off" : "Extended French Captions")
+
+        remote.press(.select)
+        XCTAssertTrue(firstChoice.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(firstChoice.isSelected)
+        if mode == "automatic" {
+            move(to: automatic, directions: [.down, .down])
+            remote.press(.select)
+        } else {
+            remote.press(.menu)
+        }
+        XCTAssertTrue(firstChoice.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(subtitles.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+
+        let switchesEdition = mode == "edition-switch"
+        if switchesEdition {
+            move(to: version, directions: [.up, .left, .left, .up, .up])
+            remote.press(.select)
+            let theatrical = app.buttons["Theatrical Cut"].firstMatch
+            XCTAssertTrue(theatrical.waitForExistence(timeout: 8), app.debugDescription)
+            move(to: theatrical, directions: [.down, .down, .down])
+            remote.press(.select)
+            XCTAssertTrue(theatrical.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(version.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+            XCTAssertEqual(version.value as? String, "Theatrical Cut")
+            move(to: subtitles, directions: [.down, .down, .right, .right])
+            XCTAssertEqual(subtitles.value as? String, "Automatic")
+            remote.press(.select)
+            let german = app.buttons["Theatrical German Captions"].firstMatch
+            XCTAssertTrue(german.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(german.isSelected)
+            XCTAssertFalse(french.exists)
+            remote.press(.menu)
+            XCTAssertTrue(german.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(subtitles.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        }
+        let selected = mode == "explicit" ? "Extended French Captions" : mode == "off" ? "Off" : "Automatic"
+        XCTAssertEqual(subtitles.value as? String, selected)
+        let before = try await receipt()
+        XCTAssertTrue(before.isEmpty)
+        move(to: play, directions: [.up, .up, .left, .left, .left, .up, .left])
+        remote.press(.select)
+
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await waitForReceipt { $0.contains { $0.event == "start" } && $0.contains { $0.event == "stream" } }
+        let source = String(repeating: switchesEdition ? "a" : "b", count: 32)
+        let index: Int? = mode == "explicit" ? 9 : mode == "off" ? -1 : nil
+        let negotiations = playing.filter { $0.event == "negotiate" }
+        XCTAssertEqual(negotiations.count, 1)
+        let negotiation = try XCTUnwrap(negotiations.first)
+        XCTAssertEqual(negotiation.source, source)
+        XCTAssertEqual(negotiation.subtitle, index)
+        XCTAssertNil(negotiation.audio)
+        let stream = try XCTUnwrap(playing.first { $0.event == "stream" })
+        XCTAssertEqual(stream.source, source)
+        XCTAssertEqual(stream.subtitle, index)
+        XCTAssertEqual(stream.session, negotiation.session)
+        XCTAssertEqual(playing.filter { $0.event == "edl" }.compactMap(\.source), [source])
+        let start = try XCTUnwrap(playing.first { $0.event == "start" })
+        XCTAssertEqual(start.source, source)
+        XCTAssertEqual(start.session, negotiation.session)
+        XCTAssertEqual(Double(try XCTUnwrap(start.ticks)) / 10_000_000, switchesEdition ? 6 : 9, accuracy: 0.3)
+
+        if mode == "explicit" || mode == "off" {
+            let screenshot = XCUIScreen.main.screenshot()
+            let recognition = VNRecognizeTextRequest()
+            recognition.recognitionLevel = .accurate
+            try VNImageRequestHandler(data: screenshot.pngRepresentation).perform([recognition])
+            let text = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+            XCTAssertEqual(text.uppercased().contains("BONJOUR"), mode == "explicit", text)
+            let capture = XCTAttachment(screenshot: screenshot)
+            capture.name = mode == "explicit" ? "Extended French caption at source time" : "Extended caption off"
+            capture.lifetime = .keepAlways
+            add(capture)
+        }
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(subtitles.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(subtitles.value as? String, selected)
         let ended = try await waitForReceipt { $0.contains { $0.event == "stop" } }
         let stops = ended.filter { $0.event == "stop" }
         XCTAssertEqual(stops.count, 1)

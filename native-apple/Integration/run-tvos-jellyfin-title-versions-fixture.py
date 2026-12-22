@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve exact authorized Jellyfin title editions, audio renditions, and source-time reports."""
+"""Serve exact authorized Jellyfin title editions, track renditions, and source-time reports."""
 
 import argparse
 import json
@@ -38,6 +38,44 @@ AUDIO = {
 }
 
 
+SUBTITLES = {
+    STANDARD: [(9, "Theatrical German Captions", "ger", False, "HALLO")],
+    EXTENDED: [(9, "Extended French Captions", "fre", True, "BONJOUR"),
+               (4, "Extended English Captions", "eng", False, "HELLO")],
+}
+CAPTION_GLYPHS = {
+    "A": ("0110", "1001", "1001", "1111", "1001", "1001", "1001"),
+    "B": ("1110", "1001", "1001", "1110", "1001", "1001", "1110"),
+    "E": ("1111", "1000", "1000", "1110", "1000", "1000", "1111"),
+    "H": ("1001", "1001", "1001", "1111", "1001", "1001", "1001"),
+    "J": ("0011", "0001", "0001", "0001", "0001", "1001", "0110"),
+    "L": ("1000", "1000", "1000", "1000", "1000", "1000", "1111"),
+    "N": ("1001", "1101", "1101", "1011", "1011", "1001", "1001"),
+    "O": ("0110", "1001", "1001", "1001", "1001", "1001", "0110"),
+    "R": ("1110", "1001", "1001", "1110", "1010", "1001", "1001"),
+    "U": ("1001", "1001", "1001", "1001", "1001", "1001", "0110"),
+}
+
+
+def encode_caption(folder, source_id, video, cue):
+    # A portable bitmap keeps this real cue on the decoded video without libass or drawtext.
+    rows = [" ".join(CAPTION_GLYPHS[letter][row] for letter in cue) for row in range(7)]
+    pixels = bytes(255 if bit == "1" else 0 for row in rows for bit in row)
+    bitmap = folder / f"{cue}.pgm"
+    bitmap.write_bytes(f"P5\n{len(rows[0])} 7\n255\n".encode() + pixels)
+    input_video = folder / f"{source_id[0]}-caption-source.mp4"
+    input_video.write_bytes(video)
+    output_video = folder / f"{source_id[0]}-{cue}.mp4"
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", str(input_video),
+        "-loop", "1", "-framerate", "24", "-i", str(bitmap), "-filter_complex",
+        "[1:v]scale=iw*3:ih*3:flags=neighbor[caption];"
+        "[0:v][caption]overlay=(W-w)/2:H-h-20:enable='between(t,8,33)'[video]",
+        "-map", "[video]", "-map", "0:a:0", "-c:v", "libx264", "-preset", "ultrafast",
+        "-pix_fmt", "yuv420p", "-c:a", "copy", "-shortest", "-movflags", "+faststart", str(output_video),
+    ], check=True)
+    return output_video.read_bytes()
+
 def media(path, color, frequency):
     subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
                     f"color={color}:s=320x180:r=24", "-f", "lavfi", "-i",
@@ -58,25 +96,29 @@ class VersionsFixture(SHARED["Fixture"]):
                 return self.data({"events": list(self.server.events)})
         if route.path == "/System/Info/Public":
             return self.data({"ServerName": "Jellyfin Editions Fixture"})
-        if route.path in (f"/Videos/{ITEM}/stream", f"/Videos/{ITEM}/audio.mp4"):
+        if route.path in (f"/Videos/{ITEM}/stream", f"/Videos/{ITEM}/audio.mp4", f"/Videos/{ITEM}/subtitles.mp4"):
             source_id = query.get("MediaSourceId", [None])[0]
             session = query.get("PlaySessionId", [None])[0]
-            selected = route.path.endswith("/audio.mp4")
-            audio = query.get("AudioStreamIndex", [""])[0]
-            if selected:
-                index = int(audio) if audio.isdecimal() else None
+            audio = next(iter(query.get("AudioStreamIndex", [])), None)
+            subtitle = next(iter(query.get("SubtitleStreamIndex", [])), None)
+            index = int(audio) if audio is not None and audio.isdecimal() else None
+            subtitle_index = int(subtitle) if subtitle is not None and (subtitle == "-1" or subtitle.isdecimal()) else None
+            if route.path.endswith("/subtitles.mp4"):
+                rendition = self.server.subtitle_media.get((source_id, index, subtitle_index))
+                method = ["Encode"] if subtitle_index != -1 else None
+                matches_route = "Static" not in query and query.get("SubtitleMethod") == method
+            elif route.path.endswith("/audio.mp4"):
                 rendition = self.server.audio_media.get((source_id, index))
-                matches_route = "Static" not in query
+                matches_route = "Static" not in query and subtitle is None
             else:
-                index = None
                 rendition = self.server.versions.get(source_id)
-                matches_route = query.get("Static") == ["true"] and not audio
+                matches_route = query.get("Static") == ["true"] and audio is None and subtitle is None
             with self.server.lock:
-                allowed = (matches_route and rendition is not None and self.server.sessions.get(session) == (source_id, index)
-                           and query.get("api_key") == [TOKEN]
-                           and "SubtitleStreamIndex" not in query)
+                allowed = (matches_route and rendition is not None and query.get("api_key") == [TOKEN]
+                           and self.server.sessions.get(session) == (source_id, index, subtitle_index))
                 if allowed and self.command == "GET":
-                    self.server.events.append({"event": "stream", "source": source_id, "session": session, "audio": index})
+                    self.server.events.append({"event": "stream", "source": source_id, "session": session,
+                                               "audio": index, "subtitle": subtitle_index})
             return self.serve_movie(rendition) if allowed else self.reply(401)
         if not self.authorized():
             return self.reply(401)
@@ -107,10 +149,19 @@ class VersionsFixture(SHARED["Fixture"]):
         if route.path == f"/Items/{ITEM}/PlaybackInfo":
             source_id = body.get("MediaSourceId")
             audio = body.get("AudioStreamIndex")
+            subtitle = body.get("SubtitleStreamIndex")
             if (source_id not in (None, *SOURCES) or body.get("UserId") != USER
-                    or parse_qs(route.query).get("userId") != [USER] or "SubtitleStreamIndex" in body):
+                    or parse_qs(route.query).get("userId") != [USER]):
                 return self.reply(422)
-            if audio is None:
+            if subtitle is not None:
+                if ((source_id, audio, subtitle) not in self.server.subtitle_media
+                        or body.get("EnableDirectPlay") is not False or body.get("EnableDirectStream") is not False
+                        or body.get("AlwaysBurnInSubtitleWhenTranscoding", False) is not (subtitle != -1)):
+                    return self.reply(422)
+                video_codec = "copy" if subtitle == -1 else "h264"
+                sources = [{**self.server.sources[source_id], "SupportsDirectPlay": False,
+                            "TranscodingUrl": f"/Videos/{ITEM}/subtitles.mp4?VideoCodec={video_codec}&AudioCodec=aac"}]
+            elif audio is None:
                 if body.get("EnableDirectPlay") is not True:
                     return self.reply(422)
                 sources = list(self.server.sources.values())
@@ -122,8 +173,8 @@ class VersionsFixture(SHARED["Fixture"]):
                             "TranscodingUrl": f"/Videos/{ITEM}/audio.mp4?VideoCodec=copy&AudioCodec=aac"}]
             with self.server.lock:
                 session = f"edition-playback-{len(self.server.sessions) + 1}"
-                self.server.sessions[session] = (source_id or STANDARD, audio)
-                self.server.events.append({"event": "negotiate", "source": source_id, "session": session, "audio": audio})
+                self.server.sessions[session] = (source_id or STANDARD, audio, subtitle)
+                self.server.events.append({"event": "negotiate", "source": source_id, "session": session, "audio": audio, "subtitle": subtitle})
             return self.data({"PlaySessionId": session, "MediaSources": sources})
         events = {"/Sessions/Playing": "start", "/Sessions/Playing/Progress": "progress", "/Sessions/Playing/Stopped": "stop"}
         if route.path in events:
@@ -133,7 +184,7 @@ class VersionsFixture(SHARED["Fixture"]):
                 if authorized is None or authorized[0] != source_id or body.get("ItemId") != ITEM:
                     return self.reply(422)
                 self.server.events.append({"event": events[route.path], "source": source_id, "session": session,
-                                           "ticks": body.get("PositionTicks"), "audio": authorized[1]})
+                                           "ticks": body.get("PositionTicks"), "audio": authorized[1], "subtitle": authorized[2]})
             return self.reply(204)
         return self.reply(404)
 
@@ -145,6 +196,7 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--audio-tracks", action="store_true")
+    parser.add_argument("--subtitle-tracks", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-tv-title-versions-") as folder:
         scratch = Path(folder)
@@ -166,6 +218,23 @@ def main():
             else:
                 server.versions = {STANDARD: media(scratch / "theatrical.mp4", "navy", 440),
                                    EXTENDED: media(scratch / "extended.mp4", "teal", 880)}
+            server.subtitle_media = {}
+            if args.subtitle_tracks:
+                for source_id, tracks in SUBTITLES.items():
+                    server.sources[source_id].setdefault("MediaStreams", []).extend(
+                        {"Type": "Subtitle", "Index": index, "DisplayTitle": title, "Language": language,
+                         "Codec": "srt" if external else "mov_text", "DeliveryMethod": "external" if external else "embed",
+                         "IsTextSubtitleStream": True, "IsDefault": not external}
+                        for index, title, language, external, _ in tracks
+                    )
+                    audio_renditions = {None: server.versions[source_id]}
+                    audio_renditions.update((index, data) for (source, index), data in server.audio_media.items()
+                                            if source == source_id)
+                    for audio_index, data in audio_renditions.items():
+                        server.subtitle_media[(source_id, audio_index, -1)] = data
+                        for subtitle_index, _, _, _, cue in tracks:
+                            server.subtitle_media[(source_id, audio_index, subtitle_index)] = encode_caption(
+                                scratch, source_id, data, cue)
             server.title = {**TITLE, "MediaSources": list(server.sources.values())}
             server.lock = Lock()
             server.sessions = {}

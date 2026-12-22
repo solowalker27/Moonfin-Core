@@ -330,6 +330,7 @@ struct PlaybackInformation {
         var channelLayout: String?
         var isForced = false
         var isExternal: Bool?
+        var deliveryMethod: String?
 
         var resolution: String? {
             guard let width, let height, width > 0, height > 0 else { return nil }
@@ -353,7 +354,7 @@ struct PlaybackInformation {
             case language = "Language", profile = "Profile"
             case width = "Width", height = "Height", frameRate = "RealFrameRate", averageFrameRate = "AverageFrameRate"
             case range = "VideoRange", rangeType = "VideoRangeType", channels = "Channels", channelLayout = "ChannelLayout"
-            case isForced = "IsForced", isExternal = "IsExternal"
+            case isForced = "IsForced", isExternal = "IsExternal", deliveryMethod = "DeliveryMethod"
         }
 
         init(from decoder: Decoder) throws {
@@ -383,6 +384,7 @@ struct PlaybackInformation {
             channelLayout = name(.channelLayout)
             isForced = (try? fields.decode(Bool.self, forKey: .isForced)) ?? false
             isExternal = try? fields.decode(Bool.self, forKey: .isExternal)
+            deliveryMethod = name(.deliveryMethod)?.lowercased()
         }
     }
 }

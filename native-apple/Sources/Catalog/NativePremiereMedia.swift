@@ -126,6 +126,64 @@ struct JellyfinTVPreplayAudioPicker: View {
     }
 }
 
+struct JellyfinTVPreplaySubtitlePicker: View {
+    let sourceID: String
+    let tracks: [PlaybackInformation.Track]
+    @Binding var selection: PlaybackTrackSelection
+    @Environment(\.locale) private var locale
+
+    private var choices: [TVPreplayChoice<PlaybackSubtitleChoice>] {
+        let tracksByID = Dictionary(grouping: tracks, by: \.id)
+        let eligible = tracks.filter { tracksByID[$0.id]?.count == 1 }
+        let ordered = eligible.filter { !isExternal($0) } + eligible.filter { isExternal($0) }
+        let names = ordered.map { ($0, name(for: $0)) }
+        let tracksByName = Dictionary(grouping: names) { $0.1 }
+        return names.map { track, name in
+            let label = tracksByName[name]?.count == 1 ? name : String(localized: "\(name) (Track \(track.id))", locale: locale)
+            return TVPreplayChoice(id: .track(track.id), name: label, details: details(for: track))
+        }
+    }
+
+    var body: some View {
+        let choices = choices
+        if !choices.isEmpty {
+            let off = TVPreplayChoice<PlaybackSubtitleChoice>(id: .off, name: String(localized: "Off", locale: locale), details: nil)
+            TVPreplayChoicePicker("Subtitles", sheetTitle: LocalizedStringResource("Subtitle Track"), systemImage: "captions.bubble",
+                                  choices: [off] + choices, selection: Binding(
+                                    get: {
+                                        guard selection.sourceID == sourceID, selection.subtitles != .automatic else { return nil }
+                                        return selection.subtitles
+                                    },
+                                    set: { choice in
+                                        selection.changeSource(to: sourceID)
+                                        selection.subtitles = choice ?? .automatic
+                                    }
+                                  ))
+        }
+    }
+
+    private func name(for track: PlaybackInformation.Track) -> String {
+        let language = track.language.map { locale.localizedString(forLanguageCode: $0) ?? $0 }
+        return track.displayTitle ?? track.title ?? language ?? String(localized: "Track \(track.id)", locale: locale)
+    }
+
+    private func isExternal(_ track: PlaybackInformation.Track) -> Bool {
+        track.isExternal == true || track.deliveryMethod == "external"
+    }
+
+    private func details(for track: PlaybackInformation.Track) -> String {
+        let location: String
+        if isExternal(track) {
+            location = String(localized: "External", locale: locale)
+        } else if track.deliveryMethod == "embed" {
+            location = String(localized: "Embedded", locale: locale)
+        } else {
+            location = String(localized: "Internal", locale: locale)
+        }
+        return [track.codec, location].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
 private struct TVPreplayChoice<Value: Hashable>: Identifiable {
     let id: Value?
     let name: String

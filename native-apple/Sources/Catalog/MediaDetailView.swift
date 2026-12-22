@@ -867,6 +867,8 @@ struct MediaDetailView: View {
            canChoosePlaybackTracks, let details = premiereSourceDetails, let sourceID = details.sourceID {
             JellyfinTVPreplayAudioPicker(sourceID: sourceID, tracks: details.audio, selection: $trackSelection)
                 .accessibilityIdentifier("detail.audio")
+            JellyfinTVPreplaySubtitlePicker(sourceID: sourceID, tracks: details.subtitles, selection: $trackSelection)
+                .accessibilityIdentifier("detail.subtitles")
         }
         #endif
     }
