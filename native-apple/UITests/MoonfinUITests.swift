@@ -8793,7 +8793,7 @@ final class MoonfinUITests: XCTestCase {
         let directStartup = mode.hasPrefix("startup-")
         let manualSwitch = mode == "manual-track" || mode == "manual-off"
         let choosesOff = mode == "off" || mode == "startup-off" || mode == "manual-off"
-        let testsSeriesAudio = mode == "audio-user" || mode == "audio-cancel"
+        let testsSeriesAudio = ["audio-user", "audio-cancel", "audio-manual"].contains(mode)
         app.launchArguments = ["-resumePlayback", isPlayerCase || directStartup || manualSwitch || testsSeriesAudio ? "NO" : "YES",
                                "-applyEDL", "YES"]
         let remote = XCUIRemote.shared
@@ -8852,7 +8852,7 @@ final class MoonfinUITests: XCTestCase {
             let audio = app.buttons["detail.audio"].firstMatch
             let play = app.buttons["detail.play"].firstMatch
             let close = app.playerCloseControl
-            let transport = ["Episodes", "Playback Options", "Playback Timeline", "Playback Speed", "Speed",
+            let transport = ["Episodes", "Playback Options", "Playback Timeline", "Playback Speed", "Speed", "Quality",
                              "AVAudibleSettings", "AVLegibleSettings", "Playback Info"].map { app.cells[$0].firstMatch }
             let audible = app.cells["AVAudibleSettings"].firstMatch
             let audioLanguageMenu = app.cells.matching(identifier: "AVLanguagesMenu")
@@ -8886,9 +8886,7 @@ final class MoonfinUITests: XCTestCase {
                 }
                 XCTAssertTrue(languageRows("Japanese").firstMatch.waitForExistence(timeout: 6), app.debugDescription)
             }
-            func startAudioEpisode(item: String, source: String, seconds: Double) async throws {
-                move(to: play, directions: [.left, .up, .down, .left, .up])
-                remote.press(.select)
+            func verifyAudioEpisode(item: String, source: String, seconds: Double) async throws {
                 XCTAssertTrue(close.waitForExistence(timeout: 16), app.debugDescription)
                 let startDeadline = ContinuousClock.now + .seconds(12)
                 var active = try await receipt()
@@ -8900,6 +8898,11 @@ final class MoonfinUITests: XCTestCase {
                 XCTAssertEqual(active.activeSource, source)
                 XCTAssertEqual(Double(try XCTUnwrap(active.positionTicks)) / 10_000_000, seconds, accuracy: 1.1)
                 XCTAssertEqual(active.playMethod, "DirectPlay")
+            }
+            func startAudioEpisode(item: String, source: String, seconds: Double) async throws {
+                move(to: play, directions: [.left, .up, .down, .left, .up])
+                remote.press(.select)
+                try await verifyAudioEpisode(item: item, source: source, seconds: seconds)
             }
             func backFromAudioPlayback() {
                 for _ in 0..<3 where close.exists { remote.press(.menu) }
@@ -8915,30 +8918,60 @@ final class MoonfinUITests: XCTestCase {
             showNativeAudio()
             XCTAssertTrue(languageSelected("English"), app.debugDescription)
             focusAudioLanguage("Japanese")
-            if mode == "audio-user" {
+            let expectsJapanese = mode != "audio-cancel"
+            if expectsJapanese {
                 remote.press(.select)
                 if !languageRows("Japanese").firstMatch.exists { showNativeAudio() }
                 XCTAssertTrue(languageSelected("Japanese"), app.debugDescription)
             }
-            backFromAudioPlayback()
-            app.terminate()
-            app.launch()
-            openEpisode(secondID)
-            XCTAssertTrue(audio.waitForExistence(timeout: 10), app.debugDescription)
-            if mode == "audio-user" {
-                XCTAssertTrue((audio.value as? String)?.contains("Japanese") == true, app.debugDescription)
+            if mode == "audio-manual" {
+                for _ in 0..<2 where languageRows("Japanese").firstMatch.exists { remote.press(.menu) }
+                let episodes = app.cells["Episodes"].firstMatch
+                if !episodes.exists { remote.press(.up) }
+                XCTAssertTrue(episodes.waitForExistence(timeout: 8), app.debugDescription)
+                if !episodes.hasFocus { remote.press(.up) }
+                move(to: episodes, directions: Array(repeating: .left, count: 8))
+                remote.press(.select)
+                let current = element("playback.episodes.item.\(firstID)", in: app)
+                let next = element("playback.episodes.item.\(secondID)", in: app)
+                XCTAssertTrue(current.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(focused(current), app.debugDescription)
+                move(to: next, directions: Array(repeating: .down, count: 6))
+                remote.press(.select)
+                XCTAssertTrue(next.waitForNonExistence(timeout: 8), app.debugDescription)
+                try await verifyAudioEpisode(item: secondID, source: secondSource, seconds: 9)
             } else {
-                XCTAssertEqual(audio.value as? String, "Automatic")
+                backFromAudioPlayback()
+                app.terminate()
+                app.launch()
+                openEpisode(secondID)
+                XCTAssertTrue(audio.waitForExistence(timeout: 10), app.debugDescription)
+                if expectsJapanese {
+                    XCTAssertTrue((audio.value as? String)?.contains("Japanese") == true, app.debugDescription)
+                } else {
+                    XCTAssertEqual(audio.value as? String, "Automatic")
+                }
+                try await startAudioEpisode(item: secondID, source: secondSource, seconds: 9)
             }
-            try await startAudioEpisode(item: secondID, source: secondSource, seconds: 9)
-            remote.press(.playPause)
-            showNativeAudio()
-            XCTAssertTrue(languageSelected(mode == "audio-user" ? "Japanese" : "English"), app.debugDescription)
-            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-            attachment.name = "Stock Jellyfin Episode 2 native audio selection"
-            attachment.lifetime = .keepAlways
-            add(attachment)
+            if mode != "audio-manual" {
+                remote.press(.playPause)
+                showNativeAudio()
+                XCTAssertTrue(languageSelected(expectsJapanese ? "Japanese" : "English"), app.debugDescription)
+                let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                attachment.name = "Stock Jellyfin Episode 2 native audio selection"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            } else {
+                let playingAudio = app.buttons["playback.audioTracks"].firstMatch
+                let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS[c] %@", "Japanese"),
+                                                         object: playingAudio)
+                let outcome = await XCTWaiter().fulfillment(of: [selected], timeout: 8)
+                XCTAssertEqual(outcome, .completed, app.debugDescription)
+            }
             backFromAudioPlayback()
+            if mode == "audio-manual" {
+                XCTAssertTrue((audio.value as? String)?.contains("Japanese") == true, app.debugDescription)
+            }
             let stopped = try await receipt()
             XCTAssertTrue(stopped.preferencesUnchanged)
             return

@@ -177,9 +177,12 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
                     subtitles = [*subtitles, AMBIGUOUS_PRIMARY_STREAM]
                 source["MediaStreams"] = subtitles
             if getattr(self.server, "tv_next_up_audio", False) and item in NEXT_UP_AUDIO_STREAMS:
+                audio_streams = NEXT_UP_AUDIO_STREAMS[item]
+                if item == SECOND and getattr(self.server, "tv_manual_audio_ambiguous", False):
+                    audio_streams = [*audio_streams, (21, "jpn", "Japanese")]
                 source.setdefault("MediaStreams", []).extend(
                     {"Index": index, "Type": "Audio", "Codec": "aac", "Language": language, "Title": title,
-                     "IsDefault": language == "eng"} for index, language, title in NEXT_UP_AUDIO_STREAMS[item]
+                     "IsDefault": language == "eng"} for index, language, title in audio_streams
                 )
             return self.reply({"PlaySessionId": "session-" + item, "MediaSources": [source]})
         item = body.get("ItemId")
@@ -211,6 +214,9 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
         # The shared fixture's byte-serving method uses its own synthetic identifiers.
         alias = ALIASES[item]
         inherited = {**query, "MediaSourceId": ["source-" + alias], "PlaySessionId": ["session-" + alias]}
+        if (getattr(self.server, "tv_next_up_audio", False) and not headers_only
+                and query.get("api_key") == ["scope-fixture-token"] and query.get("Static") == ["true"]):
+            self.record("media", item, source=SOURCES[item], session="session-" + item)
         return super().stream(alias, inherited, headers_only)
 
 
@@ -247,6 +253,8 @@ def main():
                         help="Serve real English and reordered Japanese AAC tracks on the exact edited Next Up sources.")
     parser.add_argument("--tv-next-up-audio-choice-window", action="store_true",
                         help="Open the first audio fixture episode early enough to select a native track.")
+    parser.add_argument("--tv-manual-audio-ambiguous", action="store_true",
+                        help="Add a competing Japanese provider descriptor to the incoming audio source.")
     args = parser.parse_args()
     if args.tv_manual_primary_ambiguous and not args.tv_primary_next_up:
         parser.error("--tv-manual-primary-ambiguous requires --tv-primary-next-up")
@@ -258,6 +266,8 @@ def main():
         parser.error("--tv-next-up-audio requires edited --preview-windows")
     if args.tv_next_up_audio_choice_window and not args.tv_next_up_audio:
         parser.error("--tv-next-up-audio-choice-window requires --tv-next-up-audio")
+    if args.tv_manual_audio_ambiguous and not args.tv_next_up_audio:
+        parser.error("--tv-manual-audio-ambiguous requires --tv-next-up-audio")
     args.tv_secondary_captions |= args.tv_secondary_preferences
     if args.tv_clickpad_interval and (args.tv_timeline or args.tv_secondary_captions or args.preview_windows
                                      or args.still_watching or args.hold_stop or args.reject_stop):
@@ -288,6 +298,7 @@ def main():
             server.tv_primary_next_up = args.tv_primary_next_up
             server.tv_manual_primary_ambiguous = args.tv_manual_primary_ambiguous
             server.tv_next_up_audio = args.tv_next_up_audio
+            server.tv_manual_audio_ambiguous = args.tv_manual_audio_ambiguous
             if args.tv_next_up_audio:
                 reordered = SHARED["generate_movie"](Path(scratch) / "next.mp4", reverse=True, multitrack=True, duration=duration)
                 server.fixture_media = {ALIASES[SECOND]: (reordered, "video/mp4")}

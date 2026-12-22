@@ -453,9 +453,16 @@ struct QueuePlayerView: View {
             case .ordinary(var tracks):
                 guard queue.replaceSeason(with: requests, startingAt: choice.index) else { return }
                 if confirmsJellyfinStop {
-                    episodeSeriesStartup = restoredEpisodePrimarySubtitle(
+                    let subtitle = restoredEpisodePrimarySubtitle(
                         from: previous, to: picked, viewer: browser.profile, carrying: tracks.subtitle
-                    ).map { (queue.playbackID, $0, nil) }
+                    )
+                    #if os(tvOS)
+                    let audio = tracks.audio == nil
+                        ? restoredEpisodeAudio(from: previous, to: picked, viewer: browser.profile) : nil
+                    #else
+                    let audio: JellyfinSeriesAudioChoices.Startup? = nil
+                    #endif
+                    episodeSeriesStartup = subtitle == nil && audio == nil ? nil : (queue.playbackID, subtitle, audio)
                     tracks.subtitle = nil
                 }
                 pickedEpisodeTracks = carriesTracks && !tracks.isEmpty ? (queue.playbackID, tracks) : nil
@@ -943,10 +950,15 @@ struct QueuePlayerView: View {
     }
 
     private func restoredNextUpAudio() -> JellyfinSeriesAudioChoices.Startup? {
-        guard managesAppleTVJellyfinNextUp, !kidsModePolicy.enabled, episodeBrowserAccess(),
+        guard requiresJellyfinEpisodeStop, !kidsModePolicy.enabled, episodeBrowserAccess(),
               let viewer = episodeBrowserProfile, let successor = queue.upcoming.first else { return nil }
+        return restoredEpisodeAudio(from: queue.current, to: successor, viewer: viewer)
+    }
+
+    private func restoredEpisodeAudio(from current: PlaybackRequest, to next: PlaybackRequest, viewer: ServerSession)
+        -> JellyfinSeriesAudioChoices.Startup? {
         let data = UserDefaults.standard.data(forKey: JellyfinSeriesAudioChoices.storageKey) ?? Data()
-        return JellyfinSeriesAudioChoices(data: data).episodeStartup(from: queue.current, to: successor, viewer: viewer)
+        return JellyfinSeriesAudioChoices(data: data).episodeStartup(from: current, to: next, viewer: viewer)
     }
 
     private func restoredEpisodePrimarySubtitle(from current: PlaybackRequest, to next: PlaybackRequest, viewer: ServerSession,

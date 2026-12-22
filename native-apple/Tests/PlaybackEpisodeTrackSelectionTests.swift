@@ -79,6 +79,16 @@ final class PlaybackEpisodeTrackSelectionTests: XCTestCase {
     #if os(iOS) && targetEnvironment(simulator)
     @MainActor
     func testStockJellyfinIPhoneDeliberateSeriesAudioRendersTheRememberedExactSource() async throws {
+        try await verifyStockJellyfinIPhoneSeriesAudio(usesNextUp: false)
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneNextUpDecodesTheRememberedAudioAfterAnAcceptedStop() async throws {
+        try await verifyStockJellyfinIPhoneSeriesAudio(usesNextUp: true)
+    }
+
+    @MainActor
+    private func verifyStockJellyfinIPhoneSeriesAudio(usesNextUp: Bool) async throws {
         struct Episode: Decodable {
             let id: String
             let source: String
@@ -123,7 +133,7 @@ final class PlaybackEpisodeTrackSelectionTests: XCTestCase {
 
         let first = try await request(for: exact.first)
         var following = try await request(for: exact.second)
-        let current = NativePlayerSession(request: first)
+        let current = NativePlayerSession(request: first, observesNextUp: usesNextUp)
         defer { current.stop() }
         await current.start()
         current.player.pause()
@@ -150,11 +160,29 @@ final class PlaybackEpisodeTrackSelectionTests: XCTestCase {
         XCTAssertNil(current.updatedSeriesAudio(for: japanese.id, viewer: viewer, data: data))
         let manualFrequency = try await NativeEpisodeAudioMeter().decodeSelectedPart(of: item, language: "ja", time: 6)
         XCTAssertEqual(manualFrequency, 880, accuracy: 35)
-        await current.stopAndWaitForReporting()
-
         let saved = JellyfinSeriesAudioChoices(data: data)
-        following.jellyfinSeriesAudioStartup = try XCTUnwrap(saved.startup(for: scope, itemID: exact.second.id,
-                                                                          sourceID: exact.second.source))
+        if usesNextUp {
+            let duration = Double(try XCTUnwrap(first.runtimeTicks)) / 10_000_000
+            await current.seekFromNavigation(to: duration, reportsActivity: false)
+            let finished = try XCTUnwrap(current.finishedReport)
+            let accepted = await finished.stop.value
+            XCTAssertTrue(accepted)
+            following.mediaSourceID = nil
+            let unrelatedViewer = try seriesSubtitleViewer(viewer: "unrelated")
+            XCTAssertNil(saved.episodeStartup(from: first, to: following, viewer: unrelatedViewer))
+            XCTAssertNil(JellyfinSeriesAudioChoices(data: Data()).episodeStartup(from: first, to: following, viewer: viewer))
+            let unrelatedEpisode = try JSONDecoder().decode(MediaItem.self, from: Data("""
+            {"Id":"different-episode","Name":"Another episode","Type":"Episode","SeriesId":"different-series"}
+            """.utf8))
+            var unrelated = following
+            unrelated.episodeContext = PlaybackEpisodeContext(item: unrelatedEpisode)
+            XCTAssertNil(saved.episodeStartup(from: first, to: unrelated, viewer: viewer))
+            following.jellyfinSeriesAudioStartup = try XCTUnwrap(saved.episodeStartup(from: first, to: following, viewer: viewer))
+        } else {
+            await current.stopAndWaitForReporting()
+            following.jellyfinSeriesAudioStartup = try XCTUnwrap(saved.startup(for: scope, itemID: exact.second.id,
+                                                                              sourceID: exact.second.source))
+        }
         let successor = NativePlayerSession(request: following)
         defer { successor.stop() }
         await successor.start()
@@ -167,11 +195,35 @@ final class PlaybackEpisodeTrackSelectionTests: XCTestCase {
         let reused = try XCTUnwrap(providerAudio.first { $0.id == exact.first.audioIndex })
         XCTAssertEqual(PlaybackEpisodeTrackIdentity(language: reused.language, title: nil)?.language, "en")
         XCTAssertTrue(providerAudio.contains { PlaybackEpisodeTrackIdentity(language: $0.language, title: nil)?.language == "de" })
+        if usesNextUp {
+            let stream = PlaybackServer.Stream(url: viewer.baseURL, sourceID: exact.second.source,
+                                               sessionID: nil, liveStreamID: nil, runtime: nil, method: "DirectPlay",
+                                               information: successor.playbackInformation)
+            let startup = try XCTUnwrap(following.jellyfinSeriesAudioStartup)
+            XCTAssertEqual(startup.resolve(for: following, in: stream)?.language, "ja")
+            var incoming = following
+            var explicit = PlaybackTrackSelection()
+            explicit.changeSource(to: exact.second.source)
+            explicit.audioIndex = try XCTUnwrap(providerAudio.first { $0.id == exact.first.audioIndex }).id
+            incoming.trackSelection = explicit
+            XCTAssertNil(startup.resolve(for: incoming, in: stream))
+        }
         let restoredItem = try XCTUnwrap(successor.player.currentItem)
         let restoredLanguage = try await selectedLanguage(in: restoredItem)
         XCTAssertEqual(restoredLanguage, "ja")
         let restoredFrequency = try await NativeEpisodeAudioMeter().decodeSelectedPart(of: restoredItem, language: "ja", time: 9)
         XCTAssertEqual(restoredFrequency, 880, accuracy: 35)
+        if usesNextUp, #available(iOS 27, *) {
+            let live = NativeEpisodeAudioMeter()
+            try await live.observe(restoredItem, language: "ja")
+            successor.player.play()
+            let limit = ContinuousClock.now + .seconds(5)
+            while live.frequency == 0, ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            XCTAssertEqual(live.frequency, 880, accuracy: 65)
+            print("Stock iPhone Next Up live PCM: \(live.frequency) Hz on the authorized nine-second Direct Play source.")
+        }
         await successor.stopAndWaitForReporting()
 
         let stale = try XCTUnwrap(saved.startup(for: scope, itemID: exact.second.id, sourceID: exact.first.source))

@@ -104,16 +104,25 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
 
     @MainActor
     func testAppleTVStockJellyfinSeriesAudioRendersTheRememberedSourceTrack() async throws {
-        try await verifyStockSeriesAudio(usesQueuedStartup: false)
+        try await verifyStockSeriesAudio(route: .details)
     }
 
     @MainActor
     func testAppleTVStockJellyfinNextUpUsesTheRememberedAudioOnTheNegotiatedSource() async throws {
-        try await verifyStockSeriesAudio(usesQueuedStartup: true)
+        try await verifyStockSeriesAudio(route: .nextUp)
     }
 
     @MainActor
-    private func verifyStockSeriesAudio(usesQueuedStartup: Bool) async throws {
+    func testAppleTVStockJellyfinManualEpisodesUsesTheRememberedAudioAfterStop() async throws {
+        try await verifyStockSeriesAudio(route: .manualEpisodes)
+    }
+
+    private enum StockSeriesAudioRoute {
+        case details, nextUp, manualEpisodes
+    }
+
+    @MainActor
+    private func verifyStockSeriesAudio(route: StockSeriesAudioRoute) async throws {
         let env = ProcessInfo.processInfo.environment
         guard let rawAddress = env["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_URL"], let address = URL(string: rawAddress),
               address.host == "127.0.0.1", let user = env["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_USER"],
@@ -166,14 +175,23 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
         XCTAssertEqual(currentFrequency, 880, accuracy: 35)
         let saved = JellyfinSeriesAudioChoices(data: data)
         let scope = try XCTUnwrap(JellyfinSeriesAudioChoices.Scope(session: viewer, seriesID: series))
-        if usesQueuedStartup {
+        switch route {
+        case .details:
+            await current.stopAndWaitForReporting()
+        case .nextUp:
             let accepted = await current.confirmJellyfinStopForQueueSelection()
             XCTAssertTrue(accepted)
+        case .manualEpisodes:
+            guard case .ordinary = await current.stopForEpisodeSwitch(requiring: .confirmedJellyfin) else {
+                XCTFail("The exact old stock episode must accept the manual Episodes Stop.")
+                return
+            }
+        }
+        if route == .details {
+            following.jellyfinSeriesAudioStartup = saved.startup(for: scope, itemID: secondID, sourceID: secondSource)
+        } else {
             following.mediaSourceID = nil
             following.jellyfinSeriesAudioStartup = try XCTUnwrap(saved.episodeStartup(from: first, to: following, viewer: viewer))
-        } else {
-            await current.stopAndWaitForReporting()
-            following.jellyfinSeriesAudioStartup = saved.startup(for: scope, itemID: secondID, sourceID: secondSource)
         }
         let next = NativePlayerSession(request: following)
         defer { next.stop() }
@@ -1084,7 +1102,8 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
             throw XCTSkip("Seed only the disposable Apple TV Jellyfin Next Up fixture.")
         }
         let viewer = try seedAccount(address, name: "Jellyfin Next Up Fixture \(port)")
-        if let mode = environment["MOONFIN_JELLYFIN_TV_NEXT_UP_AUDIO_MODE"] {
+        if let mode = environment["MOONFIN_JELLYFIN_TV_NEXT_UP_AUDIO_MODE"]
+            ?? environment["MOONFIN_JELLYFIN_TV_MANUAL_EPISODE_AUDIO_MODE"] {
             let scope = try XCTUnwrap(JellyfinSeriesAudioChoices.Scope(session: viewer, seriesID: "gallery-first"))
             let tracks = try JSONDecoder().decode(PlaybackInformation.MediaStreams.self, from: Data("""
             [{"Type":"Audio","Index":1,"Language":"eng","Title":"English","Codec":"aac"},
