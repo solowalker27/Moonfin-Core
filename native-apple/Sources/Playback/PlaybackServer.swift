@@ -121,7 +121,8 @@ struct PlaybackServer {
     func resolve(forceTranscoding: Bool = false, initialTime: Double? = nil,
                  allowsMatroska: Bool = false, sourceID: String? = nil, quality: StreamingQuality? = nil,
                  timeout: TimeInterval = 180, googleCast: Bool = false,
-                 jellyfinBitmapSelection: PlaybackSubtitleChoice? = nil) async throws -> Stream {
+                 jellyfinBitmapSelection: PlaybackSubtitleChoice? = nil,
+                 preferringNativeJellyfinSubtitle: Bool = false) async throws -> Stream {
         if let recording = request.activeRecording {
             guard !googleCast, sourceID == nil, quality == nil, jellyfinBitmapSelection == nil else {
                 throw PlaybackFailure("The active recording cannot change streams.")
@@ -140,6 +141,10 @@ struct PlaybackServer {
             guard let requestedSource, let selectedSource = selection.sourceID,
                   selectedSource.caseInsensitiveCompare(requestedSource) == .orderedSame else { return nil }
             return selection
+        }
+        if preferringNativeJellyfinSubtitle, selectedTracks?.prefersNativeJellyfinSeriesSubtitle == true,
+           selectedTracks?.audioIndex == nil, request.serverKind == .jellyfin, !googleCast, !request.isLive, !request.isAudio {
+            selectedTracks = nil
         }
         if let jellyfinBitmapSelection, request.serverKind == .jellyfin, !googleCast, let requestedSource {
             var selection = selectedTracks ?? PlaybackTrackSelection()

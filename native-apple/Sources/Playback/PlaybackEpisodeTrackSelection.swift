@@ -124,11 +124,19 @@ struct JellyfinSeriesPrimarySubtitleChoices {
             guard request.serverKind == .jellyfin, request.isEpisode, request.localURL == nil,
                   request.serverURL == scope.serverURL, request.userID == scope.viewerID,
                   request.episodeContext?.seriesID == scope.seriesID, !request.accessToken.isEmpty,
-                  request.trackSelection?.subtitles.serverIndex == nil, stream.method == "DirectPlay",
+                  stream.method == "DirectPlay",
                   let sourceID = stream.sourceID, !sourceID.isEmpty,
                   request.mediaSourceID == nil || request.mediaSourceID?.caseInsensitiveCompare(sourceID) == .orderedSame
             else { return nil }
 
+            if let requested = request.trackSelection?.subtitles.serverIndex {
+                guard request.trackSelection?.prefersNativeJellyfinSeriesSubtitle == true,
+                      carried == nil, let saved,
+                      case .embedded(let identity) = selection(for: saved, in: stream),
+                      JellyfinSeriesPrimarySubtitleChoices.matchingEmbeddedTrack(identity, in: stream.information?.subtitles ?? []) == requested
+                else { return nil }
+                return Resolution(selection: .embedded(identity), carriesChoice: false)
+            }
             if let carried, let selection = selection(for: carried, in: stream) {
                 return Resolution(selection: selection, carriesChoice: true)
             }

@@ -23,6 +23,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     var plexSidecarSubtitle: PlexPreplayCaptions.Choice?
     var audioIndex: Int?
     var subtitles = PlaybackSubtitleChoice.automatic
+    var prefersNativeJellyfinSeriesSubtitle = false
 
     var isExplicit: Bool { (audioIndex ?? -1) >= 0 || subtitles.serverIndex != nil }
 
@@ -37,6 +38,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         plexSidecarSubtitle = nil
         audioIndex = nil
         subtitles = .automatic
+        prefersNativeJellyfinSeriesSubtitle = false
     }
 
     mutating func refreshAudioIndex(for id: String, before: [PlaybackInformation.Track], after: [PlaybackInformation.Track]) {
@@ -65,6 +67,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         }
         if case .track(let index) = subtitles, index < 0 || !subtitleIndices.contains(index) {
             selection.subtitles = .automatic
+            selection.prefersNativeJellyfinSeriesSubtitle = false
         }
         if selection.plexEmbeddedSubtitle?.id != selection.subtitles.serverIndex { selection.plexEmbeddedSubtitle = nil }
         if selection.plexSidecarSubtitle?.id != selection.subtitles.serverIndex { selection.plexSidecarSubtitle = nil }

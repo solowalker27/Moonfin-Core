@@ -132,6 +132,29 @@ def prepare_series_audio(media):
             exact_file_audio(file, language, frequency)
 
 
+def prepare_phone_embedded_captions(media):
+    series = SHARED["SMART_SERIES"]
+    season = media / "television" / f"{series} (2025)" / "Season 01"
+    for episode in (1, 2):
+        stem = season / f"{series} S01E{episode:02d}"
+        original = stem.with_suffix(".mp4")
+        french = season / "authored-french.srt"
+        german = season / "authored-german.srt"
+        french.write_text(f"1\n00:00:05,000 --> 00:01:55,000\nNative French dialogue {episode}\n")
+        german.write_text(f"1\n00:00:05,000 --> 00:01:55,000\nNative German decoy {episode}\n")
+        embedded = season / "phone-embedded-episode.mp4"
+        RUN("ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(original), "-i", str(french), "-i", str(german),
+            "-map", "0", "-map", "1:0", "-map", "2:0", "-c", "copy", "-c:s", "mov_text",
+            "-metadata:s:s:0", "language=fra", "-metadata:s:s:0", "handler_name=French",
+            "-metadata:s:s:1", "language=deu", "-metadata:s:s:1", "handler_name=German",
+            "-disposition:s:0", "0", "-disposition:s:1", "default", "-movflags", "+faststart", str(embedded))
+        embedded.replace(original)
+        french.unlink()
+        german.unlink()
+        Path(str(stem) + ".fr.forced.srt").write_text(
+            f"1\n00:00:05,000 --> 00:01:55,000\nForced French decoy {episode}\n")
+
+
 def prepare_phone_series_decoy(media):
     original = media / "television" / f"{SHARED['SMART_SERIES']} (2025)" / "Season 01"
     other = media / "television" / f"{PHONE_OTHER_SERIES} (2025)"
@@ -173,7 +196,7 @@ def phone_series_identity(administrator, address, viewer_id, details):
     }
 
 
-def primary_series_details(viewer, viewer_id, player_primary, series_audio=False):
+def primary_series_details(viewer, viewer_id, player_primary, series_audio=False, phone_embedded=False):
     series, episodes = viewer.wait_for_smart_series(viewer_id)
     library = next(row for row in viewer.request(f"/Users/{viewer_id}/Views")["Items"] if row["Name"] == "Moonfin Smart TV")
     seasons = viewer.request(f"/Shows/{series['Id']}/Seasons?" + urlencode({"userId": viewer_id}))["Items"]
@@ -201,11 +224,20 @@ def primary_series_details(viewer, viewer_id, player_primary, series_audio=False
             if len(japanese) != 1 or languages != expected or not audio[0].get("IsDefault"):
                 raise RuntimeError("Stock must expose a default English tone and the reindexed exact Japanese tone.")
             fixture[key].update(audioIndex=japanese[0]["Index"], audioName=japanese[0]["DisplayTitle"])
-        if player_primary:
+        if player_primary or phone_embedded:
             native = [track for track in tracks if track.get("IsExternal") is False and track.get("Language") in ("fra", "fre", "fr")]
             if len(native) != 1:
                 raise RuntimeError("Stock must expose one French embedded subtitle on both episodes.")
             fixture[key]["nativeName"] = native[0]["DisplayTitle"]
+            fixture[key]["nativeIndex"] = native[0]["Index"]
+            if phone_embedded:
+                forced_french = [track for track in tracks if track.get("IsForced") is True
+                                 and track.get("Language") in ("fra", "fre", "fr")]
+                if len(forced_french) != 1:
+                    raise RuntimeError("Stock must expose one same-language forced French decoy.")
+                fixture[key]["nativeForcedName"] = forced_french[0]["DisplayTitle"]
+    if phone_embedded and fixture["first"]["nativeIndex"] == fixture["second"]["nativeIndex"]:
+        raise RuntimeError("The selected embedded French subtitle must move to another provider stream index.")
     if fixture["first"]["fullIndex"] == fixture["second"]["fullIndex"]:
         raise RuntimeError("The fresh episode must move the matching caption to a different ordinal.")
     if series_audio and fixture["first"]["audioIndex"] == fixture["second"]["audioIndex"]:
@@ -355,7 +387,8 @@ class FixtureControl(BaseHTTPRequestHandler):
 
 
 def serve(root, environment_path, plugin_source, french_default, without_alternate_subtitles,
-          without_alternate_language_metadata, series_primary, player_primary, phone_primary, series_audio):
+          without_alternate_language_metadata, series_primary, player_primary, phone_primary, series_audio, phone_embedded):
+    phone_primary = phone_primary or phone_embedded
     series_primary = series_primary or player_primary or phone_primary or series_audio
     config, cache, media = (root / name for name in ("config", "cache", "media"))
     edl, subtitles = config / "plugins/Edl", config / "plugins/SubtitleFixture"
@@ -370,6 +403,8 @@ def serve(root, environment_path, plugin_source, french_default, without_alterna
         prepare_series_audio(media)
     if phone_primary:
         extend_phone_series_playback(media)
+        if phone_embedded:
+            prepare_phone_embedded_captions(media)
         prepare_phone_series_decoy(media)
     build_plugin(plugin_source, edl, "mkdir /build && cp -R /source/src /build/ && "
                  "dotnet publish /build/src/Jellyfin.Plugin.Edl/Jellyfin.Plugin.Edl.csproj -c Release -o /out")
@@ -443,7 +478,7 @@ def serve(root, environment_path, plugin_source, french_default, without_alterna
                                source=source_id, name=selected["Name"], audio=audio["DisplayTitle"],
                                control=f"http://127.0.0.1:{control.server_port}", key=control.fixture_key)
             if series_primary:
-                environment["primarySeries"] = primary_series_details(viewer, viewer_id, player_primary, series_audio)
+                environment["primarySeries"] = primary_series_details(viewer, viewer_id, player_primary, series_audio, phone_embedded)
             if phone_primary:
                 phones = phone_series_identity(administrator, address, viewer_id, environment["primarySeries"])
                 environment["primarySeries"].update(phones)
@@ -478,6 +513,8 @@ def main():
                            help="Add two exact phone episode choices, a different series and a different ordinary viewer.")
     subtitles.add_argument("--tvos-series-audio", action="store_true",
                            help="Add two episodes with EDL and independently decoded alternate audio tones.")
+    subtitles.add_argument("--iphone-series-embedded-primary", action="store_true",
+                           help="Add two real iPhone episodes with renumbered MOV_TEXT French and a forced French decoy.")
     options = arguments.parse_args()
     def finish(_signal, _frame):
         raise SystemExit(0)
@@ -486,7 +523,7 @@ def main():
         serve(Path(temporary), options.environment_file, options.plugin_source, options.french_default,
               options.without_alternate_subtitles, options.without_alternate_language_metadata,
               options.series_primary_subtitles, options.series_player_primary_subtitles,
-              options.iphone_series_primary_subtitles, options.tvos_series_audio)
+              options.iphone_series_primary_subtitles, options.tvos_series_audio, options.iphone_series_embedded_primary)
 
 
 if __name__ == "__main__":

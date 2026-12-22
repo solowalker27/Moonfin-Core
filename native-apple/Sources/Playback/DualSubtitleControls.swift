@@ -172,7 +172,11 @@ private struct PrimarySubtitlePicker: View {
                 session.turnPrimarySubtitlesOff()
                 onPrimarySeriesChoice?(.off)
             }
-        case .embedded(let id): session.selectEmbeddedSubtitle(id)
+        case .embedded(let id):
+            session.selectEmbeddedSubtitle(id)
+            #if os(iOS)
+            onPrimarySeriesChoice?(.embedded(id))
+            #endif
         case .localBitmap(let id): session.selectExternalSubtitle(id, explicitly: true)
         case .external(let id):
             if session.selectedBurnedSubtitleID != nil {

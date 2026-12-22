@@ -865,13 +865,17 @@ struct MoonfinLibraryShell: View {
         let startsInGroup = syncPlay?.group != nil && item.type != "TvChannel"
         var request = makeRequest(for: item, synchronized: startsInGroup, chapterStart: chapterStart)
         #if os(tvOS)
-        if restoresTVSeriesPrimarySubtitle, !startsInGroup, let session, request.matchesServerSession(session),
+        let restoresSeriesPrimarySubtitle = restoresTVSeriesPrimarySubtitle
+        #else
+        let restoresSeriesPrimarySubtitle = request.trackSelection?.prefersNativeJellyfinSeriesSubtitle == true
+        #endif
+        if restoresSeriesPrimarySubtitle, !startsInGroup, let session, accounts.active == session,
+           request.matchesServerSession(session),
            let series = request.episodeContext?.seriesID,
            let scope = JellyfinSeriesPrimarySubtitleChoices.Scope(session: session, seriesID: series),
            let data = UserDefaults.standard.data(forKey: JellyfinSeriesPrimarySubtitleChoices.storageKey) {
             request.jellyfinSeriesPrimarySubtitleStartup = JellyfinSeriesPrimarySubtitleChoices(data: data).startup(for: scope)
         }
-        #endif
         if let syncPlay, startsInGroup {
             Task {
                 let upcoming = item.type == "Episode" ? await catalog.episodeQueue(after: item) : []

@@ -1285,6 +1285,14 @@ struct MediaDetailView: View {
                 if choices.subtitles != .automatic, let captions, !captions.files.isEmpty {
                     choices.plexMultipartFiles = captions.files
                 }
+                #if os(iOS)
+                if let context = primarySeriesSubtitleContext, explicitPrimarySeriesSubtitleScope != context.source,
+                   choices.audioIndex == nil, details.container == "MP4", let index = choices.subtitles.serverIndex,
+                   details.subtitles.contains(where: { $0.id == index && $0.isExternal == false
+                       && $0.codec?.caseInsensitiveCompare("mov_text") == .orderedSame }) {
+                    choices.prefersNativeJellyfinSeriesSubtitle = true
+                }
+                #endif
                 selected.preferredMediaSourceID = choices.sourceID
                 selected.preferredTrackSelection = choices
             }

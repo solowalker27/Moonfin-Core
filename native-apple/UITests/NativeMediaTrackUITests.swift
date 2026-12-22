@@ -655,6 +655,9 @@ final class NativeMediaTrackUITests: XCTestCase {
                 let fullIndex: Int
                 let fullName: String
                 let forcedName: String
+                let nativeName: String?
+                let nativeIndex: Int?
+                let nativeForcedName: String?
             }
 
             struct Viewer: Decodable {
@@ -698,6 +701,11 @@ final class NativeMediaTrackUITests: XCTestCase {
         XCTAssertEqual(fixture.url.host(), "127.0.0.1")
         XCTAssertEqual(fixture.control.host(), "127.0.0.1")
         let series = fixture.primarySeries
+        let usesEmbedded = mode.hasPrefix("player-embedded")
+        let dismissesMenu = mode == "player-unchanged" || mode == "player-embedded-unchanged"
+        if usesEmbedded {
+            XCTAssertNotEqual(try XCTUnwrap(series.first.nativeIndex), try XCTUnwrap(series.second.nativeIndex))
+        }
         XCTAssertNotEqual(series.first.fullIndex, series.second.fullIndex)
         XCTAssertNotEqual(fixture.userID, series.guest.id)
         XCTAssertNotEqual(series.series, series.other.id)
@@ -773,7 +781,8 @@ final class NativeMediaTrackUITests: XCTestCase {
         openSeriesEpisode(series.first)
         XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"))
         showSubtitles()
-        XCTAssertTrue(app.buttons[series.first.forcedName].firstMatch.waitForExistence(timeout: 5))
+        let firstForced = usesEmbedded ? try XCTUnwrap(series.first.nativeForcedName) : series.first.forcedName
+        XCTAssertTrue(app.buttons[firstForced].firstMatch.waitForExistence(timeout: 5))
         tap(app.navigationBars["Subtitle Track"].buttons["Cancel"], in: app)
         XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"))
 
@@ -790,6 +799,26 @@ final class NativeMediaTrackUITests: XCTestCase {
                 CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)
             ).tap()
             XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        }
+
+        func captureRenderedCue(_ caption: String, rejecting decoy: String? = nil) async throws {
+            let deadline = ContinuousClock.now + .seconds(12)
+            while ContinuousClock.now < deadline {
+                let screenshot = XCUIScreen.main.screenshot()
+                let recognition = VNRecognizeTextRequest()
+                try VNImageRequestHandler(data: screenshot.pngRepresentation).perform([recognition])
+                let text = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                if text.localizedCaseInsensitiveContains(caption) {
+                    if let decoy { XCTAssertFalse(text.localizedCaseInsensitiveContains(decoy)) }
+                    let attachment = XCTAttachment(screenshot: screenshot)
+                    attachment.name = "Stock Jellyfin iPhone \(caption)"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            XCTFail("Stock Jellyfin must visibly render \(caption).")
         }
 
         let playerChoice = mode.hasPrefix("player-")
@@ -820,14 +849,21 @@ final class NativeMediaTrackUITests: XCTestCase {
             let primaryBeforeOpening = menu.value as? String
             tap(menu, in: app)
             let caption = app.staticTexts["playback.subtitleText"]
-            let full = app.buttons[series.first.fullName].firstMatch
-            if mode == "player-unchanged" {
+            let full = usesEmbedded
+                ? app.buttons.matching(NSPredicate(format: "label ==[c] %@", "French")).firstMatch
+                : app.buttons[series.first.fullName].firstMatch
+            if dismissesMenu {
                 XCTAssertTrue(full.waitForExistence(timeout: 8))
                 // Dismiss outside the system menu, clear of every subtitle choice.
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.45)).tap()
                 XCTAssertTrue(full.waitForNonExistence(timeout: 5))
                 XCTAssertTrue(awaitSelection(on: menu, containing: try XCTUnwrap(primaryBeforeOpening)))
                 XCTAssertFalse(caption.exists)
+            } else if usesEmbedded {
+                tap(full, in: app)
+                XCTAssertTrue(awaitSelection(on: menu, containing: "French"))
+                try await captureRenderedCue("Native French dialogue 1", rejecting: "Forced French decoy")
+                XCTAssertFalse(caption.exists, "The AVKit embedded cue must be visible without a Moonfin sidecar overlay.")
             } else {
                 tap(full, in: app)
                 XCTAssertTrue(caption.waitForExistence(timeout: 8))
@@ -874,13 +910,18 @@ final class NativeMediaTrackUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
         openSeriesEpisode(series.second)
-        let restored = selectsOff ? "Off" : mode == "player-unchanged" ? "Automatic" : series.second.fullName
+        let restored: String
+        if selectsOff { restored = "Off" }
+        else if dismissesMenu { restored = "Automatic" }
+        else if usesEmbedded { restored = try XCTUnwrap(series.second.nativeName) }
+        else { restored = series.second.fullName }
         XCTAssertTrue(awaitSelection(on: subtitles, containing: restored),
                       "Fresh iPhone Episode Details must restore only this viewer’s deliberate, exact series subtitle preference.")
-        if mode == "player-unchanged" { return }
+        if dismissesMenu { return }
         showSubtitles()
         XCTAssertTrue(app.buttons[restored].firstMatch.isSelected)
-        if !selectsOff { XCTAssertFalse(app.buttons[series.second.forcedName].firstMatch.isSelected) }
+        let secondForced = usesEmbedded ? try XCTUnwrap(series.second.nativeForcedName) : series.second.forcedName
+        if !selectsOff { XCTAssertFalse(app.buttons[secondForced].firstMatch.isSelected) }
         tap(app.navigationBars["Subtitle Track"].buttons["Cancel"], in: app)
 
         for _ in 0..<6 where !play.isHittable { app.swipeDown() }
@@ -894,22 +935,20 @@ final class NativeMediaTrackUITests: XCTestCase {
             let cue = app.staticTexts["playback.subtitleText"]
             XCTAssertFalse(cue.waitForExistence(timeout: 2))
             XCTAssertTrue(app.playerCloseControl.exists || app.buttons["playback.information.open"].exists)
-        } else {
-            let deadline = ContinuousClock.now + .seconds(12)
-            var captured: XCUIScreenshot?
-            while captured == nil, ContinuousClock.now < deadline {
-                let screenshot = XCUIScreen.main.screenshot()
-                let recognition = VNRecognizeTextRequest()
-                try VNImageRequestHandler(data: screenshot.pngRepresentation).perform([recognition])
-                let text = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-                if text.localizedCaseInsensitiveContains("Series full caption 2") { captured = screenshot }
-                else { try await Task.sleep(for: .milliseconds(200)) }
+        } else if usesEmbedded {
+            try await captureRenderedCue("Native French dialogue 2", rejecting: "Forced French decoy")
+            XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists)
+            let info = app.buttons["playback.information.open"]
+            if !info.isHittable {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.41)).tap()
             }
-            let image = try XCTUnwrap(captured, "Stock episode two must render the remembered full caption.")
-            let attachment = XCTAttachment(screenshot: image)
-            attachment.name = "Stock Jellyfin iPhone remembered full caption"
-            attachment.lifetime = .keepAlways
-            add(attachment)
+            tap(info, in: app)
+            let method = app.descendants(matching: .any)["playback.information.method"].firstMatch
+            XCTAssertTrue(method.waitForExistence(timeout: 8))
+            XCTAssertEqual(method.value as? String, "Direct Play")
+            tap(app.buttons["Done"], in: app)
+        } else {
+            try await captureRenderedCue("Series full caption 2")
         }
 
         closePlayer()
@@ -925,7 +964,7 @@ final class NativeMediaTrackUITests: XCTestCase {
             XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
         }
 
-        if mode == "track" || mode == "player-track" {
+        if mode == "track" || mode == "player-track" || mode == "player-embedded" {
             restoreHome()
             let other = series.other
             openEpisode(seriesID: other.id, seasonID: other.season, episodeID: other.episode, title: other.title)

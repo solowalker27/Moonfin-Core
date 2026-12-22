@@ -217,6 +217,46 @@ final class PlaybackInformationTests: XCTestCase {
         XCTAssertFalse(String(describing: information).contains("/private/folder"))
     }
 
+    func testVerifiedJellyfinEmbeddedSeriesProbeKeepsTheSourceAndCanFallBackToTheSameServerTrack() async throws {
+        let url = try XCTUnwrap(URL(string: "https://media.example.net/jellyfin"))
+        var selection = PlaybackTrackSelection()
+        selection.changeSource(to: "exact")
+        selection.subtitles = .track(7)
+        selection.prefersNativeJellyfinSeriesSubtitle = true
+        let playback = PlaybackRequest(title: "Episode", itemID: "episode", serverURL: url, userID: "viewer",
+                                       authorization: "test", accessToken: "token", usesJellyfinEDL: false,
+                                       mediaSourceID: "exact", isEpisode: true, serverKind: .jellyfin, trackSelection: selection)
+        let server = PlaybackServer(request: playback, baseURL: url, transport: { request in
+            let address = try XCTUnwrap(request.url)
+            let body = try XCTUnwrap(request.httpBody)
+            let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            XCTAssertEqual(payload["UserId"] as? String, "viewer")
+            XCTAssertEqual(payload["MediaSourceId"] as? String, "exact")
+            if payload["EnableDirectPlay"] as? Bool == true {
+                XCTAssertNil(payload["SubtitleStreamIndex"])
+                XCTAssertNil(payload["AlwaysBurnInSubtitleWhenTranscoding"])
+            } else {
+                XCTAssertEqual(payload["SubtitleStreamIndex"] as? Int, 7)
+                XCTAssertEqual(payload["AlwaysBurnInSubtitleWhenTranscoding"] as? Bool, true)
+            }
+            let reply = Data("""
+            {"PlaySessionId":"fixture","MediaSources":[
+              {"Id":"other","Container":"mp4","SupportsDirectPlay":true},
+              {"Id":"exact","Container":"mp4","SupportsDirectPlay":true,
+               "TranscodingUrl":"/jellyfin/Videos/episode/master.m3u8?MediaSourceId=exact&SubtitleStreamIndex=7&SubtitleMethod=Encode",
+               "MediaStreams":[{"Type":"Subtitle","Index":7,"Codec":"mov_text","Language":"fra","IsExternal":false}]}
+            ]}
+            """.utf8)
+            return (reply, try XCTUnwrap(HTTPURLResponse(url: address, statusCode: 200, httpVersion: nil, headerFields: nil)))
+        })
+        let native = try await server.resolve(preferringNativeJellyfinSubtitle: true)
+        XCTAssertEqual(native.sourceID, "exact")
+        XCTAssertEqual(native.information?.methodTitle, "Direct Play")
+        let negotiated = try await server.resolve()
+        XCTAssertEqual(negotiated.sourceID, native.sourceID)
+        XCTAssertEqual(negotiated.information?.methodTitle, "Transcoding")
+    }
+
     func testAVAssetSuppliesLocalVideoInformationWithoutAPlaybackInfoResponse() async throws {
         let local = try XCTUnwrap(Bundle.main.url(forResource: "Demo", withExtension: "mp4"))
         let information = await PlaybackInformation(method: "DirectPlay", localURL: local)

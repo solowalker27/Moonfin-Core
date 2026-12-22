@@ -413,6 +413,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var secondarySubtitleCues: PlaybackSubtitleCues?
     @ObservationIgnored private var nativeSubtitleSelection: (AVMediaSelectionGroup, AVMediaSelectionOption?)?
     @ObservationIgnored private var automaticMediaSelectionBeforeExplicitPlexSelection: Bool?
+    @ObservationIgnored private var disablesAutomaticMediaSelectionForRememberedJellyfinSubtitle = false
     @ObservationIgnored private var previousKeyboardSubtitle: Int?
     @ObservationIgnored private var recordedEpisodeTracks = PlaybackEpisodeTrackSelection()
     @ObservationIgnored private var finishedJellyfinPrimarySubtitle: PlaybackEpisodeTrackSelection.Subtitle?
@@ -561,6 +562,7 @@ final class NativePlayerSession {
         do {
             var resolved: PlaybackServer.Stream
             let resolvingServer: PlaybackServer?
+            var preparedSeriesItem: PreparedItem?
             let allowsMatroska = !transcode && allowsMatroskaNegotiation
             if let local = request.localURL {
                 resolvingServer = nil
@@ -573,8 +575,15 @@ final class NativePlayerSession {
                 let client = serverFactory(request, baseURL)
                 resolvingServer = client
                 server = client
-                resolved = try await client.resolve(forceTranscoding: transcode, initialTime: initialTime,
-                                                    allowsMatroska: allowsMatroska, sourceID: activeSourceID, quality: qualityOverride)
+                if !transcode, activeSourceID == nil, qualityOverride == nil,
+                   let seriesPlayback = try await prepareRememberedJellyfinSubtitle(using: client, attempt: attempt) {
+                    resolved = seriesPlayback.stream
+                    preparedSeriesItem = seriesPlayback.item
+                } else {
+                    guard generation == attempt, !Task.isCancelled else { return }
+                    resolved = try await client.resolve(forceTranscoding: transcode, initialTime: initialTime,
+                                                        allowsMatroska: allowsMatroska, sourceID: activeSourceID, quality: qualityOverride)
+                }
             } else {
                 throw PlaybackFailure("The video does not have a playable source.")
             }
@@ -611,7 +620,8 @@ final class NativePlayerSession {
                 stream = native
                 hasMultipleParts = native.hasMultipleParts
             }
-            await install(stream: resolved, policy: policy, initialTime: initialTime, attempt: attempt, restoresSeriesPrimarySubtitle: true)
+            await install(stream: resolved, policy: policy, initialTime: initialTime, attempt: attempt,
+                          preparedItem: preparedSeriesItem, restoresSeriesPrimarySubtitle: true)
             restoreSecondarySubtitle(attempt: attempt)
         } catch {
             guard generation == attempt, !Task.isCancelled else { return }
@@ -1390,6 +1400,9 @@ final class NativePlayerSession {
             guard selectedExternalSubtitle == id, sourceTracks.count == 1, sourceTracks == currentTracks else { return nil }
             choice = .track(id)
         case .embedded(let id):
+            #if os(iOS)
+            guard selectedEmbeddedSubtitle == id else { return nil }
+            #endif
             let embedded = embeddedSubtitleTracks.compactMap { track in track.episodeIdentity.map { (track.id, $0) } }
             guard selectedExternalSubtitle == nil,
                   let identity = embedded.first(where: { $0.0 == id })?.1, identity.match(in: embedded) == id,
@@ -1955,6 +1968,29 @@ final class NativePlayerSession {
         return PreparedItem(playerItem: certificate?.item ?? AVPlayerItem(url: stream.url), certificate: certificate)
     }
 
+    private func prepareRememberedJellyfinSubtitle(using server: PlaybackServer, attempt: Int) async throws
+        -> (stream: PlaybackServer.Stream, item: PreparedItem)? {
+        guard request.trackSelection?.prefersNativeJellyfinSeriesSubtitle == true,
+              let startup = request.jellyfinSeriesPrimarySubtitleStartup else { return nil }
+        let stream: PlaybackServer.Stream
+        do {
+            stream = try await server.resolve(preferringNativeJellyfinSubtitle: true)
+        } catch {
+            try Task.checkCancellation()
+            return nil
+        }
+        guard generation == attempt, !Task.isCancelled,
+              case .embedded(let identity) = startup.resolve(for: request, in: stream)?.selection,
+              let item = try? await prepareItem(for: stream),
+              await NativeMediaTracks.matchingEpisodeTrack(identity, kind: .legible, in: item.playerItem.asset) != nil,
+              generation == attempt, !Task.isCancelled else {
+            release(stream: stream, from: server)
+            try Task.checkCancellation()
+            return nil
+        }
+        return (stream, item)
+    }
+
     private func replaceNativeItem(with item: PreparedItem?) {
         let previous = certificatePlayback
         let previousHLS = protectedHLS
@@ -1962,6 +1998,10 @@ final class NativePlayerSession {
         protectedHLS = item?.hls
         player.allowsExternalPlayback = certificatePlayback == nil && protectedHLS == nil
         restoreAutomaticPlexMediaSelection()
+        if disablesAutomaticMediaSelectionForRememberedJellyfinSubtitle {
+            player.appliesMediaSelectionCriteriaAutomatically = true
+            disablesAutomaticMediaSelectionForRememberedJellyfinSubtitle = false
+        }
         #if os(tvOS)
         if let playerItem = item?.playerItem, request.serverKind == .jellyfin, request.serverURL != nil,
            request.localURL == nil, !request.isAudio, !request.isLive, !startsPaused, !request.title.isEmpty {
@@ -2033,8 +2073,20 @@ final class NativePlayerSession {
         guard attempt == generation, !Task.isCancelled else { return }
         pendingPlexEpisodeTracks = nil
         let item = prepared.playerItem
+        let appliesRememberedNativeSubtitle = request.trackSelection?.prefersNativeJellyfinSeriesSubtitle == true
+        var restoreAutomaticSubtitleSelection = false
+        if appliesRememberedNativeSubtitle, case .embedded(let track) = seriesSubtitle {
+            item.select(track.option, in: track.group)
+            if player.appliesMediaSelectionCriteriaAutomatically {
+                restoreAutomaticSubtitleSelection = true
+            }
+        }
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: request.isAudio ? .default : .moviePlayback)
         replaceNativeItem(with: prepared)
+        if restoreAutomaticSubtitleSelection {
+            disablesAutomaticMediaSelectionForRememberedJellyfinSubtitle = true
+            player.appliesMediaSelectionCriteriaAutomatically = false
+        }
         preparePlexEmbeddedSubtitle(preplaySubtitle, in: item)
         if allowsVideoPlaybackSpeed {
             player.defaultRate = videoSpeedSelection.speed.rawValue
@@ -2128,6 +2180,11 @@ final class NativePlayerSession {
                     rememberEpisodeSubtitle(.track(track.identity))
                 }
                 mediaTracks.synchronizeSelection(for: item)
+                if restoreAutomaticSubtitleSelection {
+                    let clock = item.currentTime()
+                    await item.seek(to: clock, toleranceBefore: .zero, toleranceAfter: .zero)
+                    guard attempt == generation, player.currentItem === item, !Task.isCancelled else { return }
+                }
             case .external(let id):
                 selectExternalSubtitle(id, explicitly: carriesChoice)
             }
