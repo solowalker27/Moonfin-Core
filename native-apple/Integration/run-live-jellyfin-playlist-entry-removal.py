@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify signed iPhone row removal on a disposable private Jellyfin playlist."""
+"""Verify signed native row removal on a disposable private Jellyfin playlist."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -25,6 +25,10 @@ PERSONAL_DIRECTORY_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                            "testStockJellyfinPersonalPlaylistsOpenDetailsAndReturnToTheDirectory")
 EDIT_PLAYLIST_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                       "testStockJellyfinEditPlaylistRejectsAmbiguousAndChangedEntries")
+TV_EDIT_PLAYLIST_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                         "testAppleTVStockJellyfinEditPlaylistRemovesOnlyTheConfirmedOccurrence")
+TV_EDIT_PLAYLIST_SEED = ("MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/"
+                         "testSeedAppleTVStockPlaylistRemovalViewerAndRevokeStaleProfile")
 USERNAME = "playlist-viewer"
 TARGET = "Evening Queue"
 OTHER = "Keep This List"
@@ -131,10 +135,30 @@ class PlaylistRelay(BROWSE["LibraryRelay"]):
                     return 403
                 key = server.playlist_reads[path]
                 server.receipt[key] += 1
+                holding = path == f"/Playlists/{server.target}/Items" and server.profile_read_armed
+                if holding:
+                    server.profile_read_armed = False
+                    server.receipt["profileReadHeld"] = True
+            if holding and not server.profile_read_release.wait(timeout=20):
+                return 504
         return None
+
+    def observe_response(self, path, query, body, status):
+        if self.command == "DELETE" and path == f"/Playlists/{self.server.target}/Items":
+            with self.server.lock:
+                self.server.receipt["deleteStatus"] = status
 
     def do_POST(self):
         server = self.server
+        if self.path in {"/fixture/hold-profile-read", "/fixture/release-profile-read"}:
+            if self.headers.get("X-Moonfin-Fixture-Key") != server.fixture_key:
+                return self.reply(404)
+            with server.lock:
+                if self.path.endswith("/hold-profile-read"):
+                    server.profile_read_armed = True
+                else:
+                    server.profile_read_release.set()
+            return self.reply(200, b'{}')
         if self.path != "/fixture/change-playlist":
             return self.exchange()
         if not server.stale_playlist or self.headers.get("X-Moonfin-Fixture-Key") != server.fixture_key:
@@ -158,12 +182,13 @@ class PlaylistRelay(BROWSE["LibraryRelay"]):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("device", help="A dedicated booted iPhone simulator identifier.")
+    parser.add_argument("device", help="A dedicated booted Apple simulator identifier.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--personal-directory", action="store_true", help="Open Playlist Details through the personal directory.")
     modes.add_argument("--edit-playlist", action="store_true", help="Exercise exact entries in the native Edit Playlist sheet.")
+    modes.add_argument("--tv-edit-playlist", action="store_true", help="Exercise exact private playlist entries with Apple TV remote.")
     options = parser.parse_args()
     result = options.result_bundle.resolve()
     if result.exists():
@@ -194,7 +219,16 @@ def main():
             viewer.authorization += ', Token="' + login["AccessToken"] + '"'
             user = login["User"]["Id"]
             target, other, ambiguous, removed_media, initial, separate, duplicate, stale, stale_initial = arrange_catalog(
-                root, administrator, viewer, user, edit_playlist=options.edit_playlist)
+                root, administrator, viewer, user, edit_playlist=options.edit_playlist or options.tv_edit_playlist)
+            if options.tv_edit_playlist:
+                peer, peer_id = BROWSE["ordinary_peer"](address, administrator, user)
+                peer_playlist = peer.request("/Playlists", "POST", {
+                    "Name": "Keep the Peer Queue", "Ids": [removed_media], "UserId": peer_id, "IsPublic": False,
+                })["Id"]
+                peer_initial = entries(peer, peer_id, peer_playlist)
+                if [item for item, _ in peer_initial] != [removed_media]:
+                    raise RuntimeError("Stock Jellyfin did not expose the peer's private playlist.")
+                peer_token = re.search(r'\bToken="([^"]+)"', peer.authorization)[1]
 
             with ThreadingHTTPServer(("127.0.0.1", 0), PlaylistRelay) as relay:
                 relay.upstream = urlsplit(address)
@@ -213,10 +247,12 @@ def main():
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.lock = Lock()
                 relay.released = Event()
+                relay.profile_read_armed = False
+                relay.profile_read_release = Event()
                 relay.tokens = set()
                 relay.receipt = dict(directoryReads=0, targetReads=0, ambiguousReads=0, confirmedEntries=[],
                                      unexpectedWrites=0, wrongViewerReads=0, playbackRequests=0,
-                                     staleReads=0, changedStock=False)
+                                     staleReads=0, changedStock=False, profileReadHeld=False, deleteStatus=None)
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
@@ -232,37 +268,50 @@ def main():
                     "TEST_RUNNER_MOONFIN_PLAYLIST_REMOVAL_AMBIGUOUS": duplicate[0][1],
                     "TEST_RUNNER_MOONFIN_PLAYLIST_REMOVAL_AMBIGUOUS_MIDDLE": duplicate[1][1],
                 })
-                test = TEST
+                scheme, tests = "MoonfinNative", [TEST]
                 if options.personal_directory:
-                    test = PERSONAL_DIRECTORY_TEST
+                    tests = [PERSONAL_DIRECTORY_TEST]
                 elif options.edit_playlist:
-                    test = EDIT_PLAYLIST_TEST
+                    tests = [EDIT_PLAYLIST_TEST]
+                elif options.tv_edit_playlist:
+                    scheme, tests = "MoonfinNativeTV", [TV_EDIT_PLAYLIST_SEED, TV_EDIT_PLAYLIST_TEST]
+                    environment.update(
+                        TEST_RUNNER_MOONFIN_PLAYLIST_REMOVAL_TARGET=target,
+                        TEST_RUNNER_MOONFIN_PLAYLIST_REMOVAL_MEDIA=removed_media,
+                        TEST_RUNNER_MOONFIN_PLAYLIST_REMOVAL_PEER=peer_id,
+                        TEST_RUNNER_MOONFIN_PLAYLIST_REMOVAL_PEER_TOKEN=peer_token,
+                    )
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                        "-scheme", "MoonfinNative", "-destination", "id=" + options.device,
+                        "-scheme", scheme, "-destination", "id=" + options.device,
                         "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                        "-only-testing:" + test,
+                        *("-only-testing:" + test for test in tests),
                         "-resultBundlePath", str(result),
                     ], env=environment, check=True)
                     summary = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result),
                     ]))
-                    if (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) != (1, 0, 0):
+                    if (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) != (len(tests), 0, 0):
                         raise RuntimeError("The signed playlist-entry test did not execute and pass.")
                     if entries(viewer, user, target) != initial[:2] or entries(viewer, user, other) != separate:
                         raise RuntimeError("The exact stock playlist readback did not preserve the other entries.")
                     if entries(viewer, user, ambiguous) != duplicate:
                         raise RuntimeError("The ambiguous stock playlist changed.")
-                    if options.edit_playlist and (not relay.receipt["changedStock"]
-                                                  or entries(viewer, user, stale) != stale_initial + stale_initial[:1]):
+                    if (options.edit_playlist or options.tv_edit_playlist) and (
+                        not relay.receipt["changedStock"] or entries(viewer, user, stale) != stale_initial + stale_initial[:1]
+                    ):
                         raise RuntimeError("The signed app changed the stock playlist with the stale selection.")
+                    if options.tv_edit_playlist and (not relay.receipt["profileReadHeld"]
+                                                      or entries(peer, peer_id, peer_playlist) != peer_initial):
+                        raise RuntimeError("The stale profile test or the peer's stock readback did not match.")
                     if viewer.request(f"/Users/{user}/Items/{removed_media}")["Name"] != REPEATED:
                         raise RuntimeError("The original stock title did not survive playlist entry removal.")
                     print("Stock readback preserved the same-name row, intervening title, other playlists, and original media.",
                           flush=True)
                 finally:
+                    relay.profile_read_release.set()
                     relay.shutdown()
                     thread.join()
                     print(json.dumps(relay.receipt, sort_keys=True), flush=True)

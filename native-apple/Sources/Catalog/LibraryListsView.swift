@@ -163,6 +163,14 @@ struct EditLibraryListView: View {
     @State private var pendingRemoval: RemovalSelection?
     @State private var saving = false
     @State private var error: String?
+    #if os(tvOS)
+    private enum EditorFocus: Hashable {
+        case row(Int)
+        case done
+    }
+
+    @FocusState private var editorFocus: EditorFocus?
+    #endif
 
     private struct RemovalSelection {
         let item: MediaItem
@@ -171,10 +179,16 @@ struct EditLibraryListView: View {
 
     private var requiresExactPlaylistRemoval: Bool {
         #if os(iOS)
-        return UIDevice.current.userInterfaceIdiom == .phone && kind == .playlist && client.server.session.kind == .jellyfin
-        #else
-        return false
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return false }
         #endif
+        return kind == .playlist && client.server.session.kind == .jellyfin
+    }
+
+    private var removalConfirmationTitle: LocalizedStringKey {
+        #if os(tvOS)
+        if requiresExactPlaylistRemoval { return LocalizedStringKey("Remove from Playlist") }
+        #endif
+        return "Remove from \(kind.singular)?"
     }
 
     var body: some View {
@@ -199,13 +213,18 @@ struct EditLibraryListView: View {
                                     moveButton("Move Up", symbol: "arrow.up", entries: entries, from: index, to: index - 1)
                                     moveButton("Move Down", symbol: "arrow.down", entries: entries, from: index, to: index + 1)
                                 }
-                                Button("Remove from \(kind.singular)", systemImage: "minus.circle", role: .destructive) {
+                                let removalTitle: LocalizedStringKey = kind == .playlist
+                                    ? LocalizedStringKey("Remove from Playlist") : "Remove from \(kind.singular)"
+                                Button(removalTitle, systemImage: "minus.circle", role: .destructive) {
                                     chooseRemoval(item)
                                 }
                                 .disabled(!canRemove(item, uniqueIDs: uniqueIDs))
                             }
                             .labelStyle(.iconOnly)
                             .disabled(saving)
+                            #if os(tvOS)
+                            .focused($editorFocus, equals: .row(index))
+                            #endif
                         }
                     }
                 } else if error == nil {
@@ -220,10 +239,14 @@ struct EditLibraryListView: View {
             .task { await reload() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }.disabled(saving)
+                    Button("Done") { dismiss() }
+                        .disabled(saving)
+                        #if os(tvOS)
+                        .focused($editorFocus, equals: .done)
+                        #endif
                 }
             }
-            .confirmationDialog("Remove from \(kind.singular)?", isPresented: Binding(
+            .confirmationDialog(removalConfirmationTitle, isPresented: Binding(
                 get: { pendingRemoval != nil },
                 set: { if !$0 { pendingRemoval = nil } }
             ), titleVisibility: .visible, presenting: pendingRemoval) { selection in
@@ -231,6 +254,9 @@ struct EditLibraryListView: View {
                     pendingRemoval = nil
                     remove(selection)
                 }
+                #if os(tvOS)
+                if requiresExactPlaylistRemoval { Button("Cancel", role: .cancel) {} }
+                #endif
             } message: { selection in
                 Text("Remove \(selection.item.name) from \(list.name)?")
             }
@@ -272,11 +298,23 @@ struct EditLibraryListView: View {
                 guard let removal = selection.occurrence, playlistRemovalScope == removal.scope,
                       isPlaylistRemovalCurrent(removal.scope),
                       let entries, removal.isPresent(in: entries) else { return }
+                #if os(tvOS)
+                let priorIndex = entries.firstIndex(where: removal.matches)
+                #endif
                 try await client.removePlaylistEntry(removal, from: list, whileCurrent: {
                     playlistRemovalScope == removal.scope && isPlaylistRemovalCurrent(removal.scope)
                 }) {
                     self.entries = $0
                 }
+                #if os(tvOS)
+                if let priorIndex {
+                    Task {
+                        await Task.yield()
+                        guard isPlaylistRemovalCurrent(removal.scope), let entries = self.entries else { return }
+                        editorFocus = entries.isEmpty ? .done : .row(min(priorIndex, entries.count - 1))
+                    }
+                }
+                #endif
             } else {
                 try await client.remove(entryID: selection.item.playlistEntryID, itemID: selection.item.id, from: list, kind: kind)
                 await reload()

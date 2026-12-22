@@ -62,7 +62,7 @@ struct MediaDetailView: View {
         }
     }
 
-    private enum TVPlaybackAction: Hashable { case primary, shuffle, playlistOrder }
+    private enum TVPlaybackAction: Hashable { case primary, shuffle, playlistOrder, moreActions }
     @FocusState private var tvPlaybackActionFocus: TVPlaybackAction?
     @State private var lastTVContainerPlaybackAction: TVPlaybackAction? = .primary
     @State private var collectionOffersResume = false
@@ -116,13 +116,20 @@ struct MediaDetailView: View {
 
     private var playlistRemovalScope: PlaylistEntryRemoval.Scope? {
         #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .phone, current.type == "Playlist", !kidsModePolicy.enabled,
-              let session = catalog.server?.session, session.kind == .jellyfin,
-              let accounts, accounts.active == session else { return nil }
-        return .init(session: session, profileRevision: accounts.activeProfileRevision, playlistID: current.id)
+        return editPlaylistRemovalScope
         #else
         return nil
         #endif
+    }
+
+    private var editPlaylistRemovalScope: PlaylistEntryRemoval.Scope? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
+        guard current.type == "Playlist", !kidsModePolicy.enabled,
+              let session = catalog.server?.session, session.kind == .jellyfin,
+              let accounts, accounts.active == session else { return nil }
+        return .init(session: session, profileRevision: accounts.activeProfileRevision, playlistID: current.id)
     }
 
     private var studioItems: [MediaItem] {
@@ -288,12 +295,17 @@ struct MediaDetailView: View {
             }
         }
         .sheet(isPresented: $editingList, onDismiss: {
-            Task { await load() }
+            Task {
+                await load()
+                #if os(tvOS)
+                if editPlaylistRemovalScope != nil { tvPlaybackActionFocus = .moreActions }
+                #endif
+            }
         }) {
             if kidsModePolicy.allows(.editLibrary), let server = catalog.server, let kind = LibraryListKind(item: current) {
                 EditLibraryListView(client: LibraryListsClient(server: server), list: current, kind: kind,
-                                    playlistRemovalScope: playlistRemovalScope,
-                                    isPlaylistRemovalCurrent: { playlistRemovalScope == $0 })
+                                    playlistRemovalScope: editPlaylistRemovalScope,
+                                    isPlaylistRemovalCurrent: { editPlaylistRemovalScope == $0 })
             }
         }
         .sheet(isPresented: $editingMetadata) {
@@ -1306,6 +1318,9 @@ struct MediaDetailView: View {
             }
             .buttonStyle(.bordered)
             .accessibilityIdentifier("detail.moreActions")
+            #if os(tvOS)
+            .focused($tvPlaybackActionFocus, equals: .moreActions)
+            #endif
         }
     }
 

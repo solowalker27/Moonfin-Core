@@ -230,6 +230,82 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVStockPlaylistRemovalViewerAndRevokeStaleProfile() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let origin = fixture["MOONFIN_PLAYLIST_REMOVAL_URL"],
+              let url = URL(string: origin), url.host == "127.0.0.1",
+              let key = fixture["MOONFIN_PLAYLIST_REMOVAL_KEY"],
+              let username = fixture["MOONFIN_PLAYLIST_REMOVAL_USER"],
+              let password = fixture["MOONFIN_PLAYLIST_REMOVAL_PASSWORD"],
+              let playlistID = fixture["MOONFIN_PLAYLIST_REMOVAL_TARGET"],
+              let entryID = fixture["MOONFIN_PLAYLIST_REMOVAL_SECOND"],
+              let peerID = fixture["MOONFIN_PLAYLIST_REMOVAL_PEER"],
+              let peerToken = fixture["MOONFIN_PLAYLIST_REMOVAL_PEER_TOKEN"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV Edit Playlist fixture.")
+        }
+        struct Receipt: Decodable {
+            let profileReadHeld: Bool
+            let confirmedEntries: [String]
+            let unexpectedWrites: Int
+        }
+        func request(_ route: String, post: Bool = false) async throws -> Data {
+            var request = URLRequest(url: url.appending(path: "fixture/" + route))
+            request.httpMethod = post ? "POST" : "GET"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func receipt() async throws -> Receipt {
+            try JSONDecoder().decode(Receipt.self, from: await request("state"))
+        }
+
+        let viewer = try await MediaServer.signIn(baseURL: url, kind: .jellyfin, username: username, password: password,
+                                                  deviceID: "fixture-playlist-removal-tv")
+        try seedAccount(viewer)
+        let accounts = Accounts(demo: false, defaults: .standard)
+        try accounts.add(viewer)
+        let peer = ServerSession(baseURL: url, serverName: viewer.serverName, kind: .jellyfin, userID: peerID,
+                                 userName: "Independent Library Viewer", token: peerToken, deviceID: viewer.deviceID)
+        let client = LibraryListsClient(server: MediaServer(session: viewer))
+        let lists = try await client.lists(.playlist)
+        let playlist = try XCTUnwrap(lists.first { $0.id == playlistID })
+        let entries = try await client.entries(in: playlist, kind: .playlist)
+        let entry = try XCTUnwrap(entries.first { $0.playlistEntryID == entryID })
+        let scope = PlaylistEntryRemoval.Scope(session: viewer, profileRevision: accounts.activeProfileRevision,
+                                               playlistID: playlistID)
+        let removal = try XCTUnwrap(PlaylistEntryRemoval(scope: scope, playlist: playlist, entry: entry))
+        _ = try await request("hold-profile-read", post: true)
+        let operation = Task {
+            try await client.removePlaylistEntry(removal, from: playlist, whileCurrent: {
+                accounts.active == scope.session && accounts.activeProfileRevision == scope.profileRevision
+            }, updateEntries: { _ in
+                XCTFail("A revoked playlist confirmation must not publish rows into the current profile.")
+            })
+        }
+        defer { operation.cancel() }
+        let deadline = ContinuousClock.now + .seconds(8)
+        var state = try await receipt()
+        while !state.profileReadHeld && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(150))
+            state = try await receipt()
+        }
+        XCTAssertTrue(state.profileReadHeld, "Hold the real stock playlist read before changing the profile.")
+        try accounts.add(peer)
+        XCTAssertEqual(accounts.active, peer)
+        try accounts.add(viewer)
+        accounts.remove(peer)
+        XCTAssertEqual(accounts.active, viewer)
+        XCTAssertNotEqual(accounts.activeProfileRevision, scope.profileRevision)
+        _ = try await request("release-profile-read", post: true)
+        try await operation.value
+
+        let finished = try await receipt()
+        XCTAssertTrue(finished.confirmedEntries.isEmpty)
+        XCTAssertEqual(finished.unexpectedWrites, 0)
+    }
+
+    @MainActor
     func testAppleTVJellyfinPlaylistShufflePlanKeepsExactAuthorizedEntries() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_PLAYLIST_WATCHED_PREFIX"] == "1" else {
             throw XCTSkip("Run with the Jellyfin playlist fixture in watched-prefix mode.")

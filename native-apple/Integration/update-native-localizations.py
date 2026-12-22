@@ -74,6 +74,7 @@ INTERPOLATED_TRANSLATION_KEYS = {
     "Open %@": ("friendsOpenItem", "{title}"),
     "Requested by %@": ("requestedByName", "{name}"),
     "Season %@": ("seasonNumber", "{number}"),
+    "Remove %@ from %@?": ("removeFromPlaylistConfirm", ("{item}", "{playlist}")),
     "Delete %@": ("savedMediaDeleteSeason", "{season}"),
     "You: %@": ("chatYouSaid", "{text}"),
     "Take back the request you sent to %@?": ("friendsCancelRequestBody", "{name}"),
@@ -108,10 +109,14 @@ def format_translation(value, text):
     if not isinstance(text, str) or not text.strip():
         return None
     if value in INTERPOLATED_TRANSLATION_KEYS:
-        _, placeholder = INTERPOLATED_TRANSLATION_KEYS[value]
-        if text.count(placeholder) != 1:
-            return None
-        text = text.replace(placeholder, "%@")
+        _, placeholders = INTERPOLATED_TRANSLATION_KEYS[value]
+        if isinstance(placeholders, str):
+            placeholders = (placeholders,)
+        for position, placeholder in enumerate(placeholders, start=1):
+            if text.count(placeholder) != 1:
+                return None
+            specifier = "%@" if len(placeholders) == 1 else f"%{position}$@"
+            text = text.replace(placeholder, specifier)
     return None if re.search(r"[{}]", text) else text
 
 

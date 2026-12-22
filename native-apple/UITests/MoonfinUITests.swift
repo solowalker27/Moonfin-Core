@@ -4651,6 +4651,181 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(returned.filter { $0.event == "negotiate" }.map(\.item), [expected])
     }
 
+    // The pinned playlist removal confirms a selected playlist entry before sending its occurrence key.
+    @MainActor
+    func testAppleTVStockJellyfinEditPlaylistRemovesOnlyTheConfirmedOccurrence() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let origin = fixture["MOONFIN_PLAYLIST_REMOVAL_URL"],
+              let url = URL(string: origin), url.host == "127.0.0.1",
+              let key = fixture["MOONFIN_PLAYLIST_REMOVAL_KEY"],
+              let selected = fixture["MOONFIN_PLAYLIST_REMOVAL_SECOND"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV Edit Playlist fixture.")
+        }
+        continueAfterFailure = false
+        struct Receipt: Decodable {
+            let profileReadHeld: Bool
+            let changedStock: Bool
+            let staleReads: Int
+            let confirmedEntries: [String]
+            let deleteStatus: Int?
+            let unexpectedWrites: Int
+            let wrongViewerReads: Int
+            let playbackRequests: Int
+        }
+        struct StockChange: Decodable { let changed: Bool }
+        func request(_ route: String, post: Bool = false) async throws -> Data {
+            var request = URLRequest(url: url.appending(path: "fixture/" + route))
+            request.httpMethod = post ? "POST" : "GET"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func receipt() async throws -> Receipt {
+            try JSONDecoder().decode(Receipt.self, from: await request("state"))
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        func detailTitle(_ name: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "detail.style.", name)).firstMatch
+        }
+        let directory = detailTitle("Playlists")
+        let more = element("detail.moreActions", in: app)
+        let playlistRows = app.cells.containing(.staticText, identifier: "Twice Featured")
+        let playlistActions = playlistRows.buttons
+        let removeActionTitle = "Remove from Playlist"
+        let confirm = app.buttons["Remove"].firstMatch
+        let repeated = "Repeated Media Queue"
+        let changed = "Changed Queue"
+        let evening = "Evening Queue"
+        func focused(_ control: XCUIElement) -> Bool { hasTVPlaylistFocus(control) }
+        func expectFocus(_ control: XCUIElement) {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(control) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, app.debugDescription)
+        }
+        func menuFocused(_ label: String) -> Bool {
+            let row = app.cells.containing(.other, identifier: label).firstMatch
+            return focused(row) || focused(app.buttons[label].firstMatch)
+        }
+        func moveToMenuItem(_ label: String, maximumDownPresses: Int = 8) -> Bool {
+            for step in 0...maximumDownPresses {
+                if menuFocused(label) { return true }
+                if step < maximumDownPresses { remote.press(.down) }
+            }
+            return false
+        }
+        func openEditor(_ name: String) {
+            XCTAssertTrue(detailTitle(name).waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertTrue(more.waitForExistence(timeout: timeout), app.debugDescription)
+            let play = element("detail.play-container", in: app)
+            let shuffle = element("detail.shuffle-container", in: app)
+            for _ in 0..<5 where !focused(play) && !focused(shuffle) && !focused(more) { remote.press(.down) }
+            for _ in 0..<5 where !focused(more) { remote.press(.right) }
+            expectFocus(more)
+            remote.press(.select)
+            XCTAssertTrue(moveToMenuItem("Edit Playlist"), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertTrue(playlistActions.firstMatch.waitForExistence(timeout: timeout), app.debugDescription)
+        }
+        func openFromDirectory(_ name: String, direction: XCUIRemote.Button) {
+            XCTAssertTrue(directory.waitForExistence(timeout: timeout), app.debugDescription)
+            let row = element(name, in: app)
+            XCTAssertTrue(row.waitForExistence(timeout: timeout), app.debugDescription)
+            for _ in 0..<6 where !focused(row) { remote.press(direction) }
+            expectFocus(row)
+            remote.press(.select)
+            openEditor(name)
+        }
+        func closeEditor(_ name: String) {
+            remote.press(.menu)
+            XCTAssertTrue(app.navigationBars[name].waitForNonExistence(timeout: timeout), app.debugDescription)
+            XCTAssertTrue(detailTitle(name).exists)
+            expectFocus(more)
+            remote.press(.menu)
+            XCTAssertTrue(directory.waitForExistence(timeout: timeout), app.debugDescription)
+            expectFocus(element(name, in: app))
+        }
+        func openRowMenu(_ index: Int) {
+            let action = playlistActions.element(boundBy: index)
+            let row = playlistRows.element(boundBy: index)
+            func entryFocused() -> Bool { focused(action) || focused(row) }
+            for _ in 0..<7 {
+                if entryFocused() { break }
+                remote.press(.down)
+            }
+            if !focused(action) && focused(row) { remote.press(.right) }
+            XCTAssertTrue(entryFocused(), app.debugDescription)
+            remote.press(.select)
+            let movement = element(index == 0 ? "Move Down" : "Move Up", in: app)
+            XCTAssertTrue(movement.waitForExistence(timeout: timeout), app.debugDescription)
+        }
+        func chooseRemoval(row index: Int, from name: String) {
+            openRowMenu(index)
+            XCTAssertTrue(moveToMenuItem(removeActionTitle), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(confirm.waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertTrue(app.staticTexts["Remove Twice Featured from " + name + "?"].exists, app.debugDescription)
+        }
+        func confirmRemoval() {
+            if !focused(confirm) { remote.press(.right) }
+            expectFocus(confirm)
+            remote.press(.select)
+        }
+
+        openTVSavedTitleList("Playlists", named: repeated, in: app, remote: remote)
+        defer { app.terminate() }
+        openEditor(repeated)
+        XCTAssertEqual(playlistActions.count, 2)
+        openRowMenu(1)
+        XCTAssertFalse(moveToMenuItem(removeActionTitle, maximumDownPresses: 4),
+                       "An ambiguous stock occurrence must never have an actionable removal.")
+        remote.press(.menu)
+        XCTAssertTrue(element("Move Up", in: app).waitForNonExistence(timeout: timeout), app.debugDescription)
+        closeEditor(repeated)
+
+        openFromDirectory(changed, direction: .left)
+        chooseRemoval(row: 0, from: changed)
+        let beforeChange = try await receipt()
+        let stockChange = try await request("change-playlist", post: true)
+        XCTAssertTrue(try JSONDecoder().decode(StockChange.self, from: stockChange).changed)
+        confirmRemoval()
+        XCTAssertTrue(playlistActions.element(boundBy: 1).waitForExistence(timeout: timeout), app.debugDescription)
+        let afterChange = try await receipt()
+        XCTAssertTrue(afterChange.changedStock)
+        XCTAssertGreaterThan(afterChange.staleReads, beforeChange.staleReads)
+        XCTAssertTrue(afterChange.confirmedEntries.isEmpty)
+        XCTAssertEqual(afterChange.unexpectedWrites, 0)
+        closeEditor(changed)
+
+        openFromDirectory(evening, direction: .right)
+        XCTAssertEqual(playlistActions.count, 2)
+        chooseRemoval(row: 1, from: evening)
+        remote.press(.menu)
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: timeout), app.debugDescription)
+        XCTAssertEqual(playlistActions.count, 2)
+        let cancelled = try await receipt()
+        XCTAssertTrue(cancelled.confirmedEntries.isEmpty)
+        XCTAssertEqual(cancelled.unexpectedWrites, 0)
+
+        chooseRemoval(row: 1, from: evening)
+        confirmRemoval()
+        XCTAssertTrue(playlistActions.element(boundBy: 1).waitForNonExistence(timeout: timeout), app.debugDescription)
+        XCTAssertEqual(playlistActions.count, 1)
+        let intervening = app.cells.containing(.staticText, identifier: "Between Features").buttons.firstMatch
+        expectFocus(intervening)
+        closeEditor(evening)
+
+        let final = try await receipt()
+        XCTAssertTrue(final.profileReadHeld)
+        XCTAssertEqual(final.confirmedEntries, [selected])
+        XCTAssertEqual(final.deleteStatus, 204)
+        XCTAssertEqual(final.unexpectedWrites, 0)
+        XCTAssertEqual(final.wrongViewerReads, 0)
+        XCTAssertEqual(final.playbackRequests, 0)
+    }
+
     // Pinned item_detail_screen.dart _AlbumActions shuffles a copy of all displayed tracks.
     @MainActor
     func testAppleTVJellyfinPlaylistShufflePlaysOneTitleAndRestoresFocus() async throws {

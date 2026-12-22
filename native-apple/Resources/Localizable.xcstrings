@@ -149838,6 +149838,41 @@
         }
       }
     },
+    "Remove %@ from %@?": {
+      "extractionState": "manual",
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vols eliminar %1$@ de %2$@?"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Poistetaanko %1$@ %2$@:sta?"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retirer %1$@ de %2$@ ?"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rimuovere %1$@ da %2$@?"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%2$@ listesinden %1$@ kaldırılsın mı?"
+          }
+        }
+      }
+    },
     "Remove %@ from your friends? You can add them again later.": {
       "extractionState": "manual",
       "localizations": {
