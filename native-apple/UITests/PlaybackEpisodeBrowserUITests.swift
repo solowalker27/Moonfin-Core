@@ -10,6 +10,9 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             let item: String
             let ticks: Int64?
             let paused: Bool?
+            let source: String?
+            let session: String?
+            let subtitle: Int?
         }
 
         let events: [Event]
@@ -3324,6 +3327,125 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         expectValue("A Later Tide", on: app.buttons["playback.queue"])
         tap(app.revealPlayerCloseControl())
         XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8))
+    }
+
+    // Flutter playback_manager_carry_tracks_test.dart distinguishes an explicit current choice from automatic selection.
+    func testJellyfinIPhoneNextUpCarriesTheExactFullSubtitleAcrossTheHeldStop() async throws {
+        try await verifyJellyfinIPhoneNextUpPrimarySubtitle(fixture: "MOONFIN_IPHONE_JELLYFIN_NEXT_UP_FULL_URL")
+    }
+
+    func testJellyfinIPhoneNextUpCarriesExplicitOffWithoutLoadingACaption() async throws {
+        try await verifyJellyfinIPhoneNextUpPrimarySubtitle(fixture: "MOONFIN_IPHONE_JELLYFIN_NEXT_UP_OFF_URL", turnsOff: true)
+    }
+
+    func testJellyfinIPhoneNextUpRefusalNeverOpensTheSuccessor() async throws {
+        try await verifyJellyfinIPhoneNextUpPrimarySubtitle(fixture: "MOONFIN_IPHONE_JELLYFIN_NEXT_UP_REFUSED_URL", refusesStop: true)
+    }
+
+    private func verifyJellyfinIPhoneNextUpPrimarySubtitle(fixture name: String, turnsOff: Bool = false,
+                                                         refusesStop: Bool = false) async throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("Run the native iPhone workflow.") }
+        let address = try fixture(name)
+        let first = "11111111111111111111111111111111"
+        let next = "22222222222222222222222222222222"
+        let source = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let nextSource = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        let playing = ["negotiate/\(first)", "start/\(first)"]
+        let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: true, nextUpTimeout: 0, nextUpDisplay: "extended")
+        defer { app.terminate() }
+        let starting = try await receipt(at: address) { $0.transport == playing }
+        XCTAssertEqual(starting.events.last { $0.event == "start" }?.source, source)
+        XCTAssertEqual(starting.events.last { $0.event == "start" }?.ticks, 780_000_000)
+        try await setTransportPaused(true, in: app, at: address)
+
+        let subtitles = app.buttons["playback.externalSubtitles"]
+        let english = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "English Dialogue")).firstMatch
+        let cue = app.staticTexts["playback.subtitleText"]
+        func showCaptions() {
+            for _ in 0..<3 where !subtitles.isHittable {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60)).tap()
+            }
+            tap(subtitles)
+            XCTAssertTrue(english.waitForExistence(timeout: 5))
+        }
+        showCaptions()
+        tap(english)
+        XCTAssertTrue(cue.waitForExistence(timeout: 8))
+        XCTAssertEqual(cue.label, "Current English dialogue")
+        let oldCaption = try await receipt(at: address)
+        XCTAssertEqual(oldCaption.events.last { $0.event == "subtitle" }?.subtitle, 23)
+        if turnsOff {
+            showCaptions()
+            let off = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Off")).firstMatch
+            if off.waitForExistence(timeout: 2) { off.tap() }
+            else {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: 0.22)).tap()
+            }
+            expectValue("Off", on: subtitles)
+            XCTAssertTrue(cue.waitForNonExistence(timeout: 5))
+        }
+
+        jumpToPreviewChapter(1, in: app)
+        let play = app.buttons["playback.next-up.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 8))
+        let before = try await receipt(at: address)
+        XCTAssertEqual(before.transport, playing)
+        XCTAssertFalse(before.events.contains { $0.event == "stopping" || $0.item == next })
+        tap(play)
+        let stopping = try await receipt(at: address) { state in
+            state.events.contains { $0.item == first && $0.event == (refusesStop ? "stop-rejected" : "stopping") }
+        }
+        let oldStop = try XCTUnwrap(stopping.events.first { $0.event == "stopping" })
+        XCTAssertEqual(oldStop.item, first)
+        XCTAssertEqual(oldStop.source, source)
+        XCTAssertEqual(oldStop.session, "session-\(first)")
+        XCTAssertEqual(oldStop.ticks, 1_200_000_000)
+        XCTAssertEqual(stopping.transport, playing)
+        XCTAssertFalse(stopping.events.contains { $0.item == next })
+
+        if refusesStop {
+            let refusal = app.alerts["Playback Unavailable"]
+            XCTAssertTrue(refusal.waitForExistence(timeout: 8), "An unaccepted Stop must never open a new Jellyfin source.")
+            tap(refusal.buttons["Close Player"])
+            XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8))
+            let closed = try await receipt(at: address)
+            XCTAssertFalse(closed.events.contains { $0.item == next })
+            return
+        }
+
+        try await releaseNextUpStop(at: address)
+        let changed = try await receipt(at: address) { $0.transport.last == "start/\(next)" }
+        XCTAssertEqual(changed.transport, playing + ["stop/\(first)", "negotiate/\(next)", "start/\(next)"])
+        let started = try XCTUnwrap(changed.events.last { $0.event == "start" })
+        XCTAssertEqual(started.session, "session-\(next)")
+        XCTAssertEqual(started.source, nextSource)
+        XCTAssertEqual(started.ticks, 90_000_000)
+        XCTAssertTrue(changed.events.contains { $0.event == "edl" && $0.item == next && $0.source == nextSource })
+        if turnsOff {
+            try await Task.sleep(for: .seconds(2))
+            try await setTransportPaused(true, in: app, at: address)
+            let moving = try await receipt(at: address) { state in
+                state.events.contains { $0.event == "progress" && $0.item == next && $0.paused == true
+                    && ($0.ticks ?? 0) > 100_000_000 }
+            }
+            XCTAssertFalse(moving.events.contains { $0.event == "subtitle" && $0.item == next })
+            XCTAssertFalse(cue.exists)
+        } else {
+            XCTAssertTrue(cue.waitForExistence(timeout: 10), "The exact English dialogue must appear on the negotiated successor.")
+            XCTAssertEqual(cue.label, "Successor English dialogue")
+            let selected = try await receipt(at: address)
+            let successorCaptions = selected.events.filter { $0.event == "subtitle" && $0.item == next }
+            XCTAssertEqual(successorCaptions.map(\.source), [nextSource])
+            XCTAssertEqual(successorCaptions.map(\.subtitle), [37])
+            let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            screenshot.name = "iPhone Jellyfin next episode renders full English"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+        }
+        tap(app.revealPlayerCloseControl())
+        XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8))
+        let closed = try await receipt(at: address) { $0.transport.last == "stop/\(next)" }
+        XCTAssertEqual(closed.transport, changed.transport + ["stop/\(next)"])
     }
 
     func testDismissingZeroTimeoutWithAutoplayOffKeepsTheEditedEpisodeAndCanClose() async throws {

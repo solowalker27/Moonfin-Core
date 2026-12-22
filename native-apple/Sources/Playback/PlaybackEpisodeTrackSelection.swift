@@ -104,7 +104,6 @@ struct JellyfinSeriesPrimarySubtitleChoices {
         case track(TrackIdentity)
     }
 
-    #if os(tvOS)
     struct Startup {
         enum Selection: Equatable {
             case off
@@ -161,13 +160,17 @@ struct JellyfinSeriesPrimarySubtitleChoices {
         saved[scope].map { Startup(scope: scope, saved: $0, carried: nil) }
     }
 
-    func nextUpStartup(from current: PlaybackRequest, to next: PlaybackRequest, viewer: ServerSession,
-                       carrying subtitle: PlaybackEpisodeTrackSelection.Subtitle?) -> Startup? {
+    static func nextUpScope(from current: PlaybackRequest, to next: PlaybackRequest, viewer: ServerSession) -> Scope? {
         guard current.isEpisode, next.isEpisode, current.localURL == nil, next.localURL == nil,
               !current.isLive, !current.isAudio, !next.isLive, !next.isAudio,
               current.matchesServerSession(viewer), next.matchesServerSession(viewer), current.itemID != next.itemID,
-              let seriesID = current.episodeContext?.seriesID, seriesID == next.episodeContext?.seriesID,
-              let scope = Scope(session: viewer, seriesID: seriesID) else { return nil }
+              let seriesID = current.episodeContext?.seriesID, seriesID == next.episodeContext?.seriesID else { return nil }
+        return Scope(session: viewer, seriesID: seriesID)
+    }
+
+    func nextUpStartup(from current: PlaybackRequest, to next: PlaybackRequest, viewer: ServerSession,
+                       carrying subtitle: PlaybackEpisodeTrackSelection.Subtitle?) -> Startup? {
+        guard let scope = Self.nextUpScope(from: current, to: next, viewer: viewer) else { return nil }
         let carried: Choice?
         switch subtitle {
         case .off: carried = .off
@@ -178,7 +181,6 @@ struct JellyfinSeriesPrimarySubtitleChoices {
         guard carried != nil || saved != nil else { return nil }
         return Startup(scope: scope, saved: saved, carried: carried)
     }
-    #endif
 
     private var saved: [Scope: Choice]
 

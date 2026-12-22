@@ -121,12 +121,9 @@ final class NativePlayerSession {
 
     var finishedReport: PlaybackFinishReport? {
         guard isFinished, let reportTask else { return nil }
-        var report = PlaybackFinishReport(stop: reportTask, plexFile: finishedPlexNextUpFile, plexTracks: finishedPlexNextUpTracks,
-                                          plexSplitChild: finishedPlexNextUpSplitChild)
-        #if os(tvOS)
-        report.jellyfinPrimarySubtitle = finishedJellyfinPrimarySubtitle
-        #endif
-        return report
+        return PlaybackFinishReport(stop: reportTask, plexFile: finishedPlexNextUpFile, plexTracks: finishedPlexNextUpTracks,
+                                    plexSplitChild: finishedPlexNextUpSplitChild,
+                                    jellyfinPrimarySubtitle: finishedJellyfinPrimarySubtitle)
     }
     private(set) var isCinemaPrerollPlaying = false
     private(set) var prompt: Prompt?
@@ -418,9 +415,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var automaticMediaSelectionBeforeExplicitPlexSelection: Bool?
     @ObservationIgnored private var previousKeyboardSubtitle: Int?
     @ObservationIgnored private var recordedEpisodeTracks = PlaybackEpisodeTrackSelection()
-    #if os(tvOS)
     @ObservationIgnored private var finishedJellyfinPrimarySubtitle: PlaybackEpisodeTrackSelection.Subtitle?
-    #endif
     @ObservationIgnored private var pendingEpisodeTracks: PlaybackEpisodeTrackSelection?
     @ObservationIgnored private var pendingPlexEpisodeTracks: PlaybackEpisodeTrackSelection?
     @ObservationIgnored private var keepsDirectSplitPrimarySubtitlesOff = false
@@ -1731,9 +1726,7 @@ final class NativePlayerSession {
         finishedPlexNextUpFile = nil
         finishedPlexNextUpSplitChild = nil
         finishedPlexNextUpTracks = nil
-        #if os(tvOS)
         finishedJellyfinPrimarySubtitle = nil
-        #endif
         keepsDirectSplitPrimarySubtitlesOff = false
         recordedCappedPlexAudio = nil
         recordedCappedPlexSubtitle = nil
@@ -2004,14 +1997,10 @@ final class NativePlayerSession {
             prompt = .playback(error.localizedDescription, canTranscode: canTranscode)
             return
         }
-        #if os(tvOS)
         let resolvedSeriesSubtitle = restoresSeriesPrimarySubtitle
             ? request.jellyfinSeriesPrimarySubtitleStartup?.resolve(for: request, in: stream) : nil
         let seriesSubtitle = await PreparedSeriesPrimarySubtitle(resolvedSeriesSubtitle?.selection, asset: prepared.playerItem.asset)
         let appliesSeriesSubtitle = seriesSubtitle != nil
-        #else
-        let appliesSeriesSubtitle = false
-        #endif
         guard attempt == generation, !Task.isCancelled else { return }
         pendingPlexEpisodeTracks = nil
         let item = prepared.playerItem
@@ -2095,7 +2084,6 @@ final class NativePlayerSession {
                 selectExternalSubtitle(preferred)
             }
         }
-        #if os(tvOS)
         if let seriesSubtitle, attempt == generation, player.currentItem === item, !Task.isCancelled {
             let carriesChoice = resolvedSeriesSubtitle?.carriesChoice == true
             switch seriesSubtitle {
@@ -2114,7 +2102,6 @@ final class NativePlayerSession {
                 selectExternalSubtitle(id, explicitly: carriesChoice)
             }
         }
-        #endif
         if shouldPlay && appliesStartupTracks { player.play() }
         isLoading = false
         if request.isLive { refreshLiveTVTimeShift() }
@@ -2162,7 +2149,6 @@ final class NativePlayerSession {
         player.appliesMediaSelectionCriteriaAutomatically = false
     }
 
-    #if os(tvOS)
     private enum PreparedSeriesPrimarySubtitle {
         case off(PreparedNativeSubtitleOff)
         case external(Int)
@@ -2184,7 +2170,6 @@ final class NativePlayerSession {
             }
         }
     }
-    #endif
 
     private enum PreparedNativeSubtitleOff {
         case externalOnly
@@ -3424,9 +3409,7 @@ final class NativePlayerSession {
             return
         }
         cancelAudiobookSleep()
-        #if os(tvOS)
         finishedJellyfinPrimarySubtitle = jellyfinPrimarySubtitleForNextUp()
-        #endif
         finishedPlexNextUpFile = verifiedPlexNextUpFile
         finishedPlexNextUpSplitChild = verifiedPlexNextUpSplitChild
         if finishedPlexNextUpFile != nil {
@@ -3460,7 +3443,6 @@ final class NativePlayerSession {
         marker = nil
     }
 
-    #if os(tvOS)
     private func jellyfinPrimarySubtitleForNextUp() -> PlaybackEpisodeTrackSelection.Subtitle? {
         guard observesNextUp, startedReporting, permitsEpisodeTracks, request.serverKind == .jellyfin,
               remoteSubtitleTarget != nil, let stream, let item = player.currentItem,
@@ -3485,7 +3467,6 @@ final class NativePlayerSession {
             return nil
         }
     }
-    #endif
 
     private func beginReporting(at time: Double) {
         let shouldReport = server != nil && stream != nil

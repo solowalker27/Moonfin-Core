@@ -27,8 +27,8 @@ struct QueuePlayerView: View {
     @State private var queue: PlaybackQueue
     #if os(tvOS)
     @FocusState private var nextUpPlayFocused: Bool
-    @State private var nextUpPrimarySubtitle: (playbackID: UUID, startup: JellyfinSeriesPrimarySubtitleChoices.Startup)?
     #endif
+    @State private var nextUpPrimarySubtitle: (playbackID: UUID, startup: JellyfinSeriesPrimarySubtitleChoices.Startup)?
     @State private var stillWatching = StillWatchingState()
     @State private var showsQueue = false
     @State private var playlistQueueStop: (playbackID: UUID, perform: NativePlayerView.QueueSelectionStop)?
@@ -158,13 +158,11 @@ struct QueuePlayerView: View {
     }
 
     private var currentPlaybackRequest: PlaybackRequest {
-        #if os(tvOS)
         if let nextUpPrimarySubtitle, nextUpPrimarySubtitle.playbackID == queue.playbackID {
             var request = queue.current
             request.jellyfinSeriesPrimarySubtitleStartup = nextUpPrimarySubtitle.startup
             return request
         }
-        #endif
         return queue.current
     }
 
@@ -288,7 +286,7 @@ struct QueuePlayerView: View {
                 Text("Jellyfin couldn’t confirm that the previous audiobook file stopped.")
             } else if requiresCollectionCompletionStop {
                 Text("Jellyfin couldn’t confirm that the current title stopped.")
-            } else if managesAppleTVJellyfinNextUp {
+            } else if requiresJellyfinEpisodeStop {
                 Text("Jellyfin couldn’t confirm that the previous episode stopped.")
             } else {
                 Text("Plex couldn’t confirm that the previous episode stopped.")
@@ -374,9 +372,7 @@ struct QueuePlayerView: View {
             nextUpTransition = nil
         }
         .onChange(of: queue.playbackID) { _, current in
-            #if os(tvOS)
             if nextUpPrimarySubtitle?.playbackID != current { nextUpPrimarySubtitle = nil }
-            #endif
             if finishedStopReport?.playbackID != current { finishedStopReport = nil }
             if nextUpPreview?.playbackID != current { nextUpPreview = nil }
             dismissedPreview = false
@@ -859,7 +855,7 @@ struct QueuePlayerView: View {
         if afterPreviewCountdown || plexFile != nil || queue.requiresSplitNextUpProof || mixed != nil {
             attemptedTimedNextUp = prompt
         }
-        let requiresJellyfinStop = managesAppleTVJellyfinNextUp || requiresAudiobookStop || requiresCollectionCompletionStop
+        let requiresJellyfinStop = requiresJellyfinEpisodeStop || requiresAudiobookStop || requiresCollectionCompletionStop
         let requiresSuccessfulStop = attemptedTimedNextUp == prompt || requiresJellyfinStop
         guard let stopReport = finishedStopReport, stopReport.playbackID == prompt.playbackID else {
             if requiresJellyfinStop { playbackStopUnconfirmed = true }
@@ -882,29 +878,38 @@ struct QueuePlayerView: View {
             if let mixed {
                 queue.advance(prompt, requiringMixedPlexTarget: mixed)
             } else {
-                #if os(tvOS)
                 let primarySubtitle = restoredNextUpPrimarySubtitle(carrying: stopReport.report.jellyfinPrimarySubtitle)
-                #endif
                 guard queue.advance(prompt, requiring: plexFile, requiringPlexSplit: plexSplit,
                                     carryingPlexTracks: stopReport.report.tracks(matching: previousPlexFile)) else { return }
-                #if os(tvOS)
                 nextUpPrimarySubtitle = primarySubtitle.map { (queue.playbackID, $0) }
-                #endif
             }
         })
     }
 
-    #if os(tvOS)
+    private var requiresJellyfinEpisodeStop: Bool {
+        managesAppleTVJellyfinNextUp || managesIPhoneJellyfinEpisodeNextUp
+    }
+
+    private var managesIPhoneJellyfinEpisodeNextUp: Bool {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, queue.current.supportsTimedNextUpPreview,
+              queue.current.serverKind == .jellyfin, episodeBrowserAccess(),
+              let viewer = episodeBrowserProfile, let successor = queue.upcoming.first else { return false }
+        return JellyfinSeriesPrimarySubtitleChoices.nextUpScope(from: queue.current, to: successor, viewer: viewer) != nil
+        #else
+        false
+        #endif
+    }
+
     private func restoredNextUpPrimarySubtitle(carrying subtitle: PlaybackEpisodeTrackSelection.Subtitle?)
         -> JellyfinSeriesPrimarySubtitleChoices.Startup? {
-        guard managesAppleTVJellyfinNextUp, !kidsModePolicy.enabled, episodeBrowserAccess(),
+        guard requiresJellyfinEpisodeStop, !kidsModePolicy.enabled, episodeBrowserAccess(),
               let viewer = episodeBrowserProfile, let successor = queue.upcoming.first else { return nil }
         let data = UserDefaults.standard.data(forKey: JellyfinSeriesPrimarySubtitleChoices.storageKey) ?? Data()
         return JellyfinSeriesPrimarySubtitleChoices(data: data).nextUpStartup(
             from: queue.current, to: successor, viewer: viewer, carrying: subtitle
         )
     }
-    #endif
 
     private func resolveStillWatching(continueWatching: Bool) {
         switch stillWatching.resolve(continueWatching: continueWatching, current: queue.nextUp) {
