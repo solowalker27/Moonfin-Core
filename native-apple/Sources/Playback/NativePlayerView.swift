@@ -344,7 +344,7 @@ struct NativePlayerView: View {
         #else
         let showsNavigationButton = offersNavigation
         #endif
-        let hasPlaybackInformation = session.playbackInformation != nil
+        let hasPlaybackInformation = session.playbackInformation != nil && !usesTVNativePlaybackInformation
         let showsNowPlaying = showsAudioNowPlaying
         let playerActionsTopInset: CGFloat = usesPictureInPictureSurface ? 44 : 0
         let usesAVKitVideoActions = self.usesAVKitVideoActions
@@ -1115,6 +1115,8 @@ struct NativePlayerView: View {
                                    onOpenTimeline: offersTVJellyfinTimeline ? openPlaybackNavigation : nil,
                                    onOpenExternalSubtitles: canOpenTVExternalSubtitles ? openTVExternalSubtitles : nil,
                                    onOpenQueue: tvPlaylistQueueAction,
+                                   onOpenPlaybackInformation: usesTVNativePlaybackInformation
+                                     ? { showsPlaybackInformation = true } : nil,
                                    liveChannels: liveChannels,
                                    onOpenLiveChannels: liveChannels != nil && session.canSwitchLiveChannel && channelSwitch == nil
                                      ? { showsLiveChannels = true } : nil,
@@ -1125,6 +1127,15 @@ struct NativePlayerView: View {
         } else {
             VideoPlayer(player: session.player)
         }
+        #endif
+    }
+
+    private var usesTVNativePlaybackInformation: Bool {
+        #if os(tvOS)
+        isStandaloneJellyfinVideo && session.playbackInformation != nil && !hasCompatibilityPlayback && !session.isLoading
+            && !session.isFinished && !isPresentingNextUp && session.prompt == nil && session.request.cinemaPreroll == nil
+        #else
+        false
         #endif
     }
 

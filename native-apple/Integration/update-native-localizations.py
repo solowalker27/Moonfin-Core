@@ -61,6 +61,7 @@ TRANSLATION_KEYS = {
     "Add to Favorites": "contextMenuAddToFavorites",
     "Remove from Favorites": "contextMenuRemoveFromFavorites",
     "View Details": "trackActionViewDetails",
+    "Playback Info": "playbackInformation",
 }
 INTERPOLATED_TRANSLATION_KEYS = {
     "Version %@": ("versionNumber", "{number}"),

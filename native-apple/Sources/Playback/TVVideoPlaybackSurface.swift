@@ -12,6 +12,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var onOpenTimeline: (() -> Void)?
     var onOpenExternalSubtitles: (() -> Void)?
     var onOpenQueue: (() -> Void)?
+    var onOpenPlaybackInformation: (() -> Void)?
     var onOpenChapters: (() -> Void)?
     var liveChannels: LiveChannels? = nil
     var onOpenLiveChannels: (() -> Void)? = nil
@@ -47,6 +48,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         coordinator.onOpenTimeline = onOpenTimeline
         coordinator.onOpenExternalSubtitles = onOpenExternalSubtitles
         coordinator.onOpenQueue = onOpenQueue
+        coordinator.onOpenPlaybackInformation = onOpenPlaybackInformation
         coordinator.onOpenChapters = onOpenChapters
         coordinator.onOpenLiveChannels = onOpenLiveChannels
         coordinator.onOpenLiveGuide = onOpenLiveGuide
@@ -58,6 +60,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                                               showsEpisodes: onOpenEpisodes != nil, showsTimeline: onOpenTimeline != nil,
                                               showsExternalSubtitles: onOpenExternalSubtitles != nil,
                                               showsQueue: onOpenQueue != nil,
+                                              showsPlaybackInformation: onOpenPlaybackInformation != nil,
                                               showsChapters: onOpenChapters != nil,
                                               showsLiveChannels: onOpenLiveChannels != nil,
                                               showsLiveGuide: onOpenLiveGuide != nil, liveFavorite: liveFavorite)
@@ -90,8 +93,15 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                 coordinator?.onOpenQueue?()
             })
         }
-        if playbackOptions.count > 1 {
-            // Keep both choices reachable within AVKit's visible transport slots.
+        let playbackInformation: UIAction? = configuration.showsPlaybackInformation
+            ? UIAction(title: String(localized: "Playback Info"), image: UIImage(systemName: "info.circle"),
+                       identifier: UIAction.Identifier("playback.information.open")) { [weak coordinator] _ in
+                coordinator?.onOpenPlaybackInformation?()
+            } : nil
+        let groupsPlaybackOptions = playbackOptions.count > 1
+        if groupsPlaybackOptions {
+            if let playbackInformation { playbackOptions.append(playbackInformation) }
+            // Keep the choices reachable within AVKit's visible transport slots.
             items.append(UIMenu(title: String(localized: "Playback Options"), image: UIImage(systemName: "slider.horizontal.3"),
                                 identifier: UIMenu.Identifier("playback.options"), children: playbackOptions))
         } else if let action = playbackOptions.first {
@@ -139,6 +149,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                                 identifier: UIMenu.Identifier("playback.speed"), options: .singleSelection,
                                 children: choices))
         }
+        if !groupsPlaybackOptions, let playbackInformation { items.append(playbackInformation) }
         controller.transportBarCustomMenuItems = items
     }
 
@@ -171,6 +182,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let showsTimeline: Bool
         let showsExternalSubtitles: Bool
         let showsQueue: Bool
+        let showsPlaybackInformation: Bool
         let showsChapters: Bool
         let showsLiveChannels: Bool
         let showsLiveGuide: Bool
@@ -185,6 +197,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var onOpenTimeline: (() -> Void)?
         var onOpenExternalSubtitles: (() -> Void)?
         var onOpenQueue: (() -> Void)?
+        var onOpenPlaybackInformation: (() -> Void)?
         var onOpenChapters: (() -> Void)?
         var onOpenLiveChannels: (() -> Void)?
         var onOpenLiveGuide: (() -> Void)?
