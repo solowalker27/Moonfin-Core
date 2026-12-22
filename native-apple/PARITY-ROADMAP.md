@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Playback Info | Checking the pinned playback diagnostics and native remote entry | Verify reachable source and delivery details, real EDL position and unchanged session after Back. |
 | Jellyfin iPhone Nouveau pre-play Search Subtitles | Checking the pinned permission and exact edition route from primary Subtitles | Verify alternate-only download, earlier audio choice, no-caption entry, denied or revoked access and Back before playback. |
-| Jellyfin Apple TV primary subtitle series preference | Checking pinned persistence from a deliberate Details choice | Verify exact authorized series and viewer, explicit Off, fresh episode matching, EDL clock and ambiguity handling. |
+| Jellyfin Apple TV in-player primary subtitle series preference | Checking pinned persistence from an explicit player choice | Verify exact saved caption or Off after a new episode or launch, original EDL clock, and narrow viewer and series scope. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Episode Details primary subtitle preference, `9312929f7`. Signed stock Jellyfin restored the exact full cue after relaunch and index renumber, excluded the forced decoy, and preserved the original EDL clock. Explicit Off, current-episode Automatic, Movie and signed iPhone build regressions passed. Dedicated resources were retired.
 
 - Jellyfin iPhone Nouveau pre-play Subtitles, `21393a279`. Six signed authenticated cases verified real French pixels, Off, Automatic, exact index collision isolation, unaffected Audio and Premiere, original EDL and single Back. Twenty hosted cases and the signed Apple TV build passed. Dedicated resources were retired.
 
