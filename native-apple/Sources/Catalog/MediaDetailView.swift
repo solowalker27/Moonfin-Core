@@ -862,6 +862,13 @@ struct MediaDetailView: View {
         }
         #endif
         if detailStyle != .premiere { mediaVersionPicker }
+        #if os(tvOS)
+        if detailStyle == .nouveau, catalog.server?.session.kind == .jellyfin,
+           canChoosePlaybackTracks, let details = premiereSourceDetails, let sourceID = details.sourceID {
+            JellyfinTVPreplayAudioPicker(sourceID: sourceID, tracks: details.audio, selection: $trackSelection)
+                .accessibilityIdentifier("detail.audio")
+        }
+        #endif
     }
 
     private var canChooseVersion: Bool {

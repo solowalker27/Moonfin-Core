@@ -6800,6 +6800,160 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [focused], timeout: timeout), .completed, app.debugDescription)
     }
 
+    // Pinned Flutter's Details Audio action applies the selected edition's exact stream index.
+    @MainActor
+    func testAppleTVJellyfinNouveauPrePlayAudioUsesTheCurrentEditionAndExactStream() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let value = environment["MOONFIN_TV_JELLYFIN_TITLE_VERSIONS"],
+              let address = URL(string: value), address.host == "127.0.0.1",
+              let mode = environment["MOONFIN_TV_JELLYFIN_PREPLAY_AUDIO"] else {
+            throw XCTSkip("Run with the authenticated Apple TV Jellyfin pre-play audio fixture.")
+        }
+        struct Event: Decodable {
+            let event: String
+            let source: String?
+            let session: String?
+            let audio: Int?
+            let ticks: Int64?
+        }
+        struct Receipt: Decodable { let events: [Event] }
+        func receipt() async throws -> [Event] {
+            let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/title-versions"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data).events
+        }
+        func waitForReceipt(_ predicate: ([Event]) -> Bool) async throws -> [Event] {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var events = try await receipt()
+            while !predicate(events), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                events = try await receipt()
+            }
+            return events
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-resumePlayback", "YES", "-applyEDL", "YES"]
+        app.launch()
+        func move(to target: XCUIElement, directions: [XCUIRemote.Button]) {
+            for direction in directions where !hasTVPlaylistFocus(target) { remote.press(direction) }
+            XCTAssertTrue(hasTVPlaylistFocus(target), app.debugDescription)
+        }
+        let featured = element("catalog.featured", in: app)
+        XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
+        move(to: featured, directions: Array(repeating: .down, count: 6))
+        remote.press(.select)
+
+        let play = app.buttons["detail.play"].firstMatch
+        let version = app.buttons["detail.version"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(version.waitForExistence(timeout: 8), app.debugDescription)
+        move(to: version, directions: Array(repeating: .down, count: 7))
+        remote.press(.select)
+        let extended = app.buttons["Extended Cut"].firstMatch
+        XCTAssertTrue(extended.waitForExistence(timeout: 8), app.debugDescription)
+        move(to: extended, directions: [.down, .down, .down])
+        remote.press(.select)
+        XCTAssertTrue(extended.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(version.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(version.value as? String, "Extended Cut")
+
+        let audio = app.buttons["detail.audio"].firstMatch
+        XCTAssertTrue(audio.waitForExistence(timeout: 8), "Nouveau Details needs a pre-play Audio action for the active edition's two tracks.")
+        XCTAssertFalse(app.buttons["detail.premiere.audio"].exists, app.debugDescription)
+        move(to: audio, directions: [.down, .down, .right])
+        XCTAssertEqual(audio.value as? String, "Automatic")
+        remote.press(.select)
+        let japanese = app.buttons["Extended Japanese"].firstMatch
+        XCTAssertTrue(japanese.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["Extended English"].exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["Theatrical German"].exists, app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(japanese.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(audio.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(audio.value as? String, "Automatic")
+
+        remote.press(.select)
+        XCTAssertTrue(japanese.waitForExistence(timeout: 8), app.debugDescription)
+        move(to: japanese, directions: [.down, .down, .down])
+        remote.press(.select)
+        XCTAssertTrue(japanese.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(audio.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(audio.value as? String, "Extended Japanese")
+        remote.press(.select)
+        XCTAssertTrue(japanese.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(japanese.isSelected)
+        let switchesEdition = mode == "edition-switch"
+        let automatic = app.buttons["Automatic"].firstMatch
+        if mode == "automatic" {
+            move(to: automatic, directions: [.down, .down])
+            remote.press(.select)
+        } else {
+            remote.press(.menu)
+        }
+        XCTAssertTrue(japanese.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(audio.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+
+        if switchesEdition {
+            move(to: version, directions: [.up, .left, .up])
+            remote.press(.select)
+            let theatrical = app.buttons["Theatrical Cut"].firstMatch
+            XCTAssertTrue(theatrical.waitForExistence(timeout: 8), app.debugDescription)
+            move(to: theatrical, directions: [.down, .down, .down])
+            remote.press(.select)
+            XCTAssertTrue(theatrical.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(version.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+            XCTAssertEqual(version.value as? String, "Theatrical Cut")
+            move(to: audio, directions: [.down, .down, .right])
+            XCTAssertEqual(audio.value as? String, "Automatic")
+            remote.press(.select)
+            let german = app.buttons["Theatrical German"].firstMatch
+            XCTAssertTrue(german.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(german.isSelected)
+            XCTAssertFalse(japanese.exists)
+            remote.press(.menu)
+            XCTAssertTrue(german.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(audio.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        }
+        let selectedAudio = mode == "explicit" ? "Extended Japanese" : "Automatic"
+        XCTAssertEqual(audio.value as? String, selectedAudio)
+        let before = try await receipt()
+        XCTAssertTrue(before.isEmpty)
+        move(to: play, directions: [.up, .up, .left, .left, .up, .left])
+        remote.press(.select)
+
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await waitForReceipt { $0.contains { $0.event == "start" } && $0.contains { $0.event == "stream" } }
+        let source = String(repeating: switchesEdition ? "a" : "b", count: 32)
+        let index: Int? = mode == "explicit" ? 13 : nil
+        let negotiations = playing.filter { $0.event == "negotiate" }
+        XCTAssertEqual(negotiations.count, 1)
+        let negotiation = try XCTUnwrap(negotiations.first)
+        XCTAssertEqual(negotiation.source, source)
+        XCTAssertEqual(negotiation.audio, index)
+        let stream = try XCTUnwrap(playing.first { $0.event == "stream" })
+        XCTAssertEqual(stream.source, source)
+        XCTAssertEqual(stream.audio, index)
+        XCTAssertEqual(stream.session, negotiation.session)
+        XCTAssertEqual(playing.filter { $0.event == "edl" }.compactMap(\.source), [source])
+        let start = try XCTUnwrap(playing.first { $0.event == "start" })
+        XCTAssertEqual(start.source, source)
+        XCTAssertEqual(start.session, negotiation.session)
+        XCTAssertEqual(Double(try XCTUnwrap(start.ticks)) / 10_000_000, switchesEdition ? 6 : 9, accuracy: 0.3)
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(audio.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(audio.value as? String, selectedAudio)
+        let ended = try await waitForReceipt { $0.contains { $0.event == "stop" } }
+        let stops = ended.filter { $0.event == "stop" }
+        XCTAssertEqual(stops.count, 1)
+        XCTAssertEqual(stops.first?.source, source)
+        XCTAssertEqual(stops.first?.session, negotiation.session)
+    }
+
     // Pinned Flutter's Select Version dialog distinguishes the exact media sources before playback.
     @MainActor
     func testAppleTVJellyfinVersionPickerKeepsExactEditionAndEDLClock() async throws {

@@ -59,44 +59,16 @@ struct JellyfinTVMediaVersionPicker: View {
     let sources: [MediaItem.Source]
     @Binding var selection: String?
     @Environment(\.locale) private var locale
-    @State private var showsVersions = false
-    @FocusState private var versionButtonFocused: Bool
 
-    private var choices: [TVMediaVersionChoice] {
-        [TVMediaVersionChoice(id: .automatic, name: String(localized: "Automatic", locale: locale), details: nil)]
-            + sources.enumerated().map { index, source in
-                TVMediaVersionChoice(id: .source(source.id), name: name(for: source, at: index), details: details(for: source))
-            }
-    }
-
-    private var currentVersion: TVMediaVersionChoice {
-        let choices = choices
-        let selected = selection.map(TVMediaVersionChoice.ID.source) ?? .automatic
-        return choices.first { $0.id == selected } ?? choices[0]
+    private var choices: [TVPreplayChoice<String>] {
+        sources.enumerated().map { index, source in
+            TVPreplayChoice(id: source.id, name: name(for: source, at: index), details: details(for: source))
+        }
     }
 
     var body: some View {
-        Button {
-            showsVersions = true
-        } label: {
-            HStack {
-                Label("Version", systemImage: "film.stack")
-                Text(currentVersion.name).foregroundStyle(.secondary)
-            }
-        }
-        .buttonStyle(.bordered)
-        .accessibilityLabel("Version")
-        .accessibilityValue(currentVersion.name)
-        .focused($versionButtonFocused)
-        .sheet(isPresented: $showsVersions, onDismiss: { versionButtonFocused = true }) {
-            JellyfinTVMediaVersionSheet(choices: choices, selected: currentVersion.id) { choice in
-                switch choice {
-                case .automatic: selection = nil
-                case let .source(id): selection = id
-                }
-                showsVersions = false
-            }
-        }
+        TVPreplayChoicePicker("Version", sheetTitle: LocalizedStringResource("Select Version"), systemImage: "film.stack",
+                              choices: choices, selection: $selection)
     }
 
     private func name(for source: MediaItem.Source, at index: Int) -> String {
@@ -117,36 +89,109 @@ struct JellyfinTVMediaVersionPicker: View {
     }
 }
 
-private struct TVMediaVersionChoice: Identifiable {
-    enum ID: Hashable { case automatic, source(String) }
-    let id: ID
+struct JellyfinTVPreplayAudioPicker: View {
+    let sourceID: String
+    let tracks: [PlaybackInformation.Track]
+    @Binding var selection: PlaybackTrackSelection
+    @Environment(\.locale) private var locale
+
+    private var choices: [TVPreplayChoice<Int>] {
+        let tracksByID = Dictionary(grouping: tracks, by: \.id)
+        let eligible = tracks.filter { tracksByID[$0.id]?.count == 1 }
+        let names = eligible.map { ($0, name(for: $0)) }
+        let tracksByName = Dictionary(grouping: names) { $0.1 }
+        return names.map { track, name in
+            let label = tracksByName[name]?.count == 1 ? name : String(localized: "\(name) (Track \(track.id))", locale: locale)
+            return TVPreplayChoice(id: track.id, name: label, details: track.codec)
+        }
+    }
+
+    var body: some View {
+        let choices = choices
+        if choices.count > 1 {
+            TVPreplayChoicePicker("Audio", sheetTitle: LocalizedStringResource("Audio Track"), systemImage: "waveform",
+                                  choices: choices, selection: Binding(
+                                    get: { selection.sourceID == sourceID ? selection.audioIndex : nil },
+                                    set: { index in
+                                        selection.changeSource(to: sourceID)
+                                        selection.audioIndex = index
+                                    }
+                                  ))
+        }
+    }
+
+    private func name(for track: PlaybackInformation.Track) -> String {
+        let language = track.language.map { locale.localizedString(forLanguageCode: $0) ?? $0 }
+        return track.displayTitle ?? track.title ?? language ?? String(localized: "Track \(track.id)", locale: locale)
+    }
+}
+
+private struct TVPreplayChoice<Value: Hashable>: Identifiable {
+    let id: Value?
     let name: String
     let details: String?
 }
 
-private struct JellyfinTVMediaVersionSheet: View {
-    let choices: [TVMediaVersionChoice]
-    let selected: TVMediaVersionChoice.ID
-    let select: (TVMediaVersionChoice.ID) -> Void
+private struct TVPreplayChoicePicker<Value: Hashable>: View {
+    let title: LocalizedStringKey
+    let sheetTitle: LocalizedStringResource
+    let systemImage: String
+    let choices: [TVPreplayChoice<Value>]
+    @Binding var selection: Value?
+    @Environment(\.locale) private var locale
+    @State private var showsChoices = false
+    @FocusState private var buttonFocused: Bool
 
-    private var choicesInDisplayOrder: [TVMediaVersionChoice] {
-        guard let active = choices.first(where: { $0.id == selected }) else { return choices }
-        // Apple TV enters the list at its first row. Keep the current edition within immediate reach.
-        return [active] + choices.filter { $0.id != selected }
+    init(_ title: LocalizedStringKey, sheetTitle: LocalizedStringResource, systemImage: String,
+         choices: [TVPreplayChoice<Value>], selection: Binding<Value?>) {
+        self.title = title
+        self.sheetTitle = sheetTitle
+        self.systemImage = systemImage
+        self.choices = choices
+        _selection = selection
+    }
+
+    private var automatic: TVPreplayChoice<Value> {
+        TVPreplayChoice(id: nil, name: String(localized: "Automatic", locale: locale), details: nil)
+    }
+
+    private var current: TVPreplayChoice<Value> {
+        choices.first { $0.id == selection } ?? automatic
+    }
+
+    private var choicesInDisplayOrder: [TVPreplayChoice<Value>] {
+        // Apple TV enters the list at its first row.
+        [current] + ([automatic] + choices).filter { $0.id != current.id }
     }
 
     var body: some View {
-        NavigationStack {
-            List(choicesInDisplayOrder) { choice in
-                row(choice)
+        Button {
+            showsChoices = true
+        } label: {
+            HStack {
+                Label(title, systemImage: systemImage)
+                Text(current.name).foregroundStyle(.secondary)
             }
-            .navigationTitle("Select Version")
+        }
+        .buttonStyle(.bordered)
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(current.name)
+        .focused($buttonFocused)
+        .sheet(isPresented: $showsChoices, onDismiss: { buttonFocused = true }) {
+            NavigationStack {
+                List(choicesInDisplayOrder) { choice in
+                    row(choice)
+                }
+                .navigationTitle(Text(sheetTitle))
+            }
         }
     }
 
-    private func row(_ choice: TVMediaVersionChoice) -> some View {
-        Button {
-            select(choice.id)
+    private func row(_ choice: TVPreplayChoice<Value>) -> some View {
+        let isSelected = choice.id == current.id
+        return Button {
+            selection = choice.id
+            showsChoices = false
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
@@ -156,14 +201,14 @@ private struct JellyfinTVMediaVersionSheet: View {
                     }
                 }
                 Spacer()
-                if choice.id == selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+                if isSelected { Image(systemName: "checkmark").accessibilityHidden(true) }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(choice.name)
         .accessibilityValue(choice.details ?? "")
-        .accessibilityAddTraits(choice.id == selected ? .isSelected : [])
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 #endif
