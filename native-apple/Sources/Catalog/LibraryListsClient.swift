@@ -137,6 +137,59 @@ struct LibraryListsClient {
         return try JSONDecoder().decode(MediaPage.self, from: response).items
     }
 
+    @MainActor
+    func ownedPrivatePlaylists(whileCurrent: @MainActor () -> Bool) async throws -> [MediaItem] {
+        guard whileCurrent() else { throw CancellationError() }
+        var eligible: [MediaItem] = []
+        for list in try await lists(.playlist) {
+            try Task.checkCancellation()
+            guard whileCurrent() else { throw CancellationError() }
+            if try await isOwnedPrivatePlaylist(list) { eligible.append(list) }
+        }
+        return eligible
+    }
+
+    @MainActor
+    func addMovieToOwnedPrivatePlaylist(_ item: MediaItem, list: MediaItem, whileCurrent: @MainActor () -> Bool) async throws {
+        guard whileCurrent() else { throw CancellationError() }
+        let movie = try await server.item(item.id)
+        guard movie.type == "Movie", movie.id.caseInsensitiveCompare(item.id) == .orderedSame else {
+            throw MediaServerError.invalidResponse
+        }
+        try Task.checkCancellation()
+        guard whileCurrent() else { throw CancellationError() }
+        guard try await isOwnedPrivatePlaylist(list) else { throw MediaServerError.http(403) }
+        try Task.checkCancellation()
+        guard whileCurrent() else { throw CancellationError() }
+        try await add(item, to: list, kind: .playlist)
+    }
+
+    private func isOwnedPrivatePlaylist(_ list: MediaItem) async throws -> Bool {
+        guard server.session.kind == .jellyfin, list.type == "Playlist", !list.id.isEmpty else { return false }
+        struct Visibility: Decodable {
+            let openAccess: Bool?
+            let isPublic: Bool?
+
+            enum CodingKeys: String, CodingKey {
+                case openAccess = "OpenAccess"
+                case isPublic = "IsPublic"
+            }
+        }
+
+        let path = ["Playlists", list.id]
+        do {
+            let data = try await server.send(server.request(path: path))
+            let visibility = try JSONDecoder().decode(Visibility.self, from: data)
+            guard (visibility.openAccess ?? visibility.isPublic) == false else { return false }
+            try Task.checkCancellation()
+            // Jellyfin reserves the playlist users collection for the owner.
+            _ = try await server.send(server.request(path: path + ["Users"]))
+            return true
+        } catch MediaServerError.http(403), MediaServerError.http(404) {
+            return false
+        }
+    }
+
     func entries(in list: MediaItem, kind: LibraryListKind) async throws -> [MediaItem] {
         switch kind {
         case .playlist:

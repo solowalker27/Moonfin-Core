@@ -15,7 +15,9 @@ import tempfile
 from threading import Event, Lock, Thread
 import time
 from unicodedata import combining, normalize
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import Request, urlopen
 
 
 NATIVE = Path(__file__).resolve().parents[1]
@@ -38,6 +40,8 @@ TV_LIBRARY_CARD_WATCHED_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                 "testAppleTVJellyfinMovieCardWatchStateIsScopedAndPreservesBrowseFocus")
 TV_LIBRARY_CARD_FAVORITE_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                  "testAppleTVJellyfinMovieCardFavoritesAreScopedAndPreserveBrowseFocus")
+TV_LIBRARY_CARD_PLAYLIST_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                                 "testAppleTVJellyfinMovieCardAddsToAnExistingPrivatePlaylist")
 TV_TYPED_FOLDER_DEFAULTS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                 "testAppleTVJellyfinMixedAndHomeVideosDefaultToFoldersAndSaveOwnFlatOverrides")
 TV_TYPED_FOLDER_DEFAULTS_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
@@ -422,6 +426,67 @@ def arrange_library_card_play(root, administrator, viewer, viewer_id):
     raise RuntimeError("Stock Jellyfin did not expose both selectable movies and their ordinary viewer sources.")
 
 
+def ordinary_peer(address, administrator, viewer_id):
+    name, password = "Independent Library Viewer", secrets.token_urlsafe(18)
+    administrator.request("/Users/New", "POST", {"Name": name, "Password": password})
+    peer = DVR["Jellyfin"](address)
+    login = peer.request("/Users/AuthenticateByName", "POST", {"Username": name, "Pw": password})
+    if login["User"]["Policy"]["IsAdministrator"] or login["User"]["Id"] == viewer_id:
+        raise RuntimeError("The second library-state snapshot requires a distinct ordinary viewer.")
+    peer.authorization += ', Token="' + login["AccessToken"] + '"'
+    return peer, login["User"]["Id"]
+
+
+def arrange_library_card_playlists(address, administrator, viewer, viewer_id, movies):
+    peer, peer_id = ordinary_peer(address, administrator, viewer_id)
+
+    def create(account, user_id, name, first, public=False):
+        return account.request("/Playlists", "POST", {
+            "Name": name, "Ids": [first], "UserId": user_id, "IsPublic": public, "OpenAccess": public,
+        })["Id"]
+
+    selected = create(viewer, viewer_id, "Evening Features", movies["FRESH"])
+    second = create(viewer, viewer_id, "Afternoon Features", movies["DECOY"])
+    public = create(viewer, viewer_id, "Public Movie Queue", movies["DECOY"], public=True)
+    peer_list = create(peer, peer_id, "Private Peer Queue", movies["FRESH"])
+    def flags(account, playlist):
+        metadata = account.request(f"/Playlists/{playlist}")
+        return metadata.get("OpenAccess", metadata.get("IsPublic"))
+
+    for playlist in (selected, second):
+        if flags(viewer, playlist) is not False or not isinstance(viewer.request(f"/Playlists/{playlist}/Users"), list):
+            raise RuntimeError("Stock Jellyfin did not prove the viewer's private playlist ownership.")
+    if flags(viewer, public) is not True or flags(peer, peer_list) is not False:
+        raise RuntimeError("Stock Jellyfin did not distinguish the public and private playlists.")
+    owner_only = Request(f"{address}/Playlists/{peer_list}/Users", headers={"Authorization": viewer.authorization})
+    try:
+        with urlopen(owner_only, timeout=15):
+            pass
+    except HTTPError as error:
+        if error.code not in (403, 404):
+            raise
+    else:
+        raise RuntimeError("The active viewer could read the private peer playlist's owner-only users.")
+
+    def playlist_items(account, user_id, playlist_id):
+        query = urlencode({"UserId": user_id})
+        return [entry["Id"] for entry in account.request(f"/Playlists/{playlist_id}/Items?{query}")["Items"]]
+
+    def readback():
+        source = viewer.request(f"/UserItems/{movies['RESUME']}/UserData")
+        return dict(selected=playlist_items(viewer, viewer_id, selected),
+                    other=playlist_items(viewer, viewer_id, second),
+                    public=playlist_items(viewer, viewer_id, public),
+                    peer=playlist_items(peer, peer_id, peer_list),
+                    watched=source["Played"], favorite=source["IsFavorite"], bookmark=source["PlaybackPositionTicks"])
+
+    initial = readback()
+    if initial != dict(selected=[movies["FRESH"]], other=[movies["DECOY"]], public=[movies["DECOY"]],
+                       peer=[movies["FRESH"]], watched=False, favorite=False, bookmark=180_000_000):
+        raise RuntimeError("Stock playlist entries and the selected movie's initial state did not match the fixture.")
+    return dict(PLAYLIST=selected, OTHER_PLAYLIST=second, PUBLIC_PLAYLIST=public, PEER_PLAYLIST=peer_list), initial, readback
+
+
 class LibraryRelay(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -547,6 +612,26 @@ class TVLibraryCardPlaybackRelay(LibraryRelay):
             })
 
 
+class TVLibraryCardPlaylistRelay(TVLibraryCardPlaybackRelay):
+    do_DELETE = LibraryRelay.exchange
+
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        server = self.server
+        token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+        authorized = bool(token and token[1] in server.tokens)
+        with server.lock:
+            if self.command == "GET" and (path == f"/Users/{server.viewer_id}/Items"
+                    and query.get("includeitemtypes") == "Playlist"):
+                server.receipt["lists"].append(dict(authorized=authorized, status=status))
+            elif self.command == "GET" and path.startswith("/Playlists/"):
+                server.receipt["playlistReads"].append(dict(path=path, authorized=authorized, status=status))
+            elif self.command in {"POST", "DELETE"} and path.startswith("/Playlists"):
+                server.receipt["writes"].append(dict(method=self.command, path=path, status=status,
+                                                     item=query.get("ids"), authorized=authorized and "userid" not in query,
+                                                     readback=server.playlist_readback()))
+
+
 class TVLibraryCardMutationRelay(TVLibraryCardPlaybackRelay):
     do_DELETE = LibraryRelay.exchange
 
@@ -632,6 +717,7 @@ def main():
     mode.add_argument("--tv-library-card-play", action="store_true", help="Exercise Apple TV Movie grid and list context playback.")
     mode.add_argument("--tv-library-card-watched", action="store_true", help="Exercise Apple TV Movie card watched state.")
     mode.add_argument("--tv-library-card-favorite", action="store_true", help="Exercise Apple TV Movie card Favorites.")
+    mode.add_argument("--tv-library-card-playlist", action="store_true", help="Exercise Apple TV Movie card Add to Playlist.")
     options = parser.parse_args()
     card_mutation = options.tv_library_card_watched or options.tv_library_card_favorite
     result = options.result_bundle.resolve()
@@ -648,6 +734,8 @@ def main():
         fixture, test, handler = "library-clear-filters", CLEAR_FILTERS_TEST, FilterRelay
     elif options.tv_library_card_play:
         fixture, test, handler = "tv-library-card-play", TV_LIBRARY_CARD_PLAY_TEST, TVLibraryCardPlaybackRelay
+    elif options.tv_library_card_playlist:
+        fixture, test, handler = "tv-library-card-playlist", TV_LIBRARY_CARD_PLAYLIST_TEST, TVLibraryCardPlaylistRelay
     elif options.tv_library_card_watched:
         fixture, test, handler = "tv-library-card-watched", TV_LIBRARY_CARD_WATCHED_TEST, TVLibraryCardMutationRelay
     elif options.tv_library_card_favorite:
@@ -690,17 +778,14 @@ def main():
             viewer_id = login["User"]["Id"]
             if options.tv_letter_index or options.tv_library_search:
                 fixture_values = arrange_catalog(root, administrator, viewer, viewer_id, alphabet=True)
-            elif options.tv_library_card_play or card_mutation:
+            elif options.tv_library_card_play or options.tv_library_card_playlist or card_mutation:
                 fixture_values = arrange_library_card_play(root, administrator, viewer, viewer_id)
+                if options.tv_library_card_playlist:
+                    playlists, initial_membership, playlist_readback = arrange_library_card_playlists(
+                        address, administrator, viewer, viewer_id, fixture_values)
+                    fixture_values.update(playlists)
                 if card_mutation:
-                    peer_name = "Independent Library Viewer"
-                    peer_password = secrets.token_urlsafe(18)
-                    administrator.request("/Users/New", "POST", {"Name": peer_name, "Password": peer_password})
-                    peer = DVR["Jellyfin"](address)
-                    peer_login = peer.request("/Users/AuthenticateByName", "POST", {"Username": peer_name, "Pw": peer_password})
-                    if peer_login["User"]["Policy"]["IsAdministrator"] or peer_login["User"]["Id"] == viewer_id:
-                        raise RuntimeError("The second library-state snapshot requires a distinct ordinary viewer.")
-                    peer.authorization += ', Token="' + peer_login["AccessToken"] + '"'
+                    peer, _ = ordinary_peer(address, administrator, viewer_id)
                     target = f"/UserItems/{fixture_values['RESUME']}/UserData"
                     sibling = f"/UserItems/{fixture_values['FRESH']}/UserData"
                     outside_title = f"/UserItems/{fixture_values['DECOY']}/UserData"
@@ -753,10 +838,13 @@ def main():
                     relay.receipt["letterPages"] = []
                     if options.tv_letter_index:
                         relay.released.set()
-                elif options.tv_library_card_play or card_mutation:
+                elif options.tv_library_card_play or options.tv_library_card_playlist or card_mutation:
                     relay.owned, relay.other = fixture_values["OWNED"], fixture_values["OTHER"]
                     relay.receipt["transport"] = []
                     relay.released.set()
+                    if options.tv_library_card_playlist:
+                        relay.playlist_readback = playlist_readback
+                        relay.receipt.update(writes=[], lists=[], playlistReads=[], initialMembership=initial_membership)
                     if card_mutation:
                         relay.mutation_readback = mutation_readback
                         relay.source_readback = source_readback
@@ -774,6 +862,8 @@ def main():
                 print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
                 if options.tv_letter_index or options.tv_library_search:
                     print("Stock ordinary-viewer browse proved two full pages and the eligible Zulu title at offset 120.", flush=True)
+                elif options.tv_library_card_playlist:
+                    print("Stock Jellyfin verified private playlist ownership, the public decoy, and exact initial membership.", flush=True)
                 elif card_mutation:
                     print(f"Stock Jellyfin verified both ordinary viewers and their exact {state_field} states.", flush=True)
                 elif options.tv_library_card_play:
@@ -799,7 +889,7 @@ def main():
                 })
                 tv = any((options.tv_letter_index, options.tv_clear_filters, options.tv_library_search,
                           options.tv_folders, options.tv_folder_view, options.tv_typed_folder_defaults,
-                          options.tv_library_card_play, card_mutation))
+                          options.tv_library_card_play, options.tv_library_card_playlist, card_mutation))
                 scheme = "MoonfinNativeTV" if tv else "MoonfinNative"
                 tests = [test]
                 if options.tv_letter_index or options.tv_library_search:
@@ -812,7 +902,7 @@ def main():
                     tests.append(TV_FOLDER_VIEW_SEED)
                 if options.tv_typed_folder_defaults:
                     tests.append(TV_TYPED_FOLDER_DEFAULTS_SEED)
-                if options.tv_library_card_play or card_mutation:
+                if options.tv_library_card_play or options.tv_library_card_playlist or card_mutation:
                     tests.append(TV_LIBRARY_CARD_PLAY_SEED)
                 try:
                     subprocess.run([

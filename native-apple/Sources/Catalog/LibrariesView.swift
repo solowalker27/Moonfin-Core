@@ -544,6 +544,13 @@ struct LibraryItemsView: View {
         let search: LibraryBrowseTextQuery?
     }
 
+    private struct MoviePlaylistSelection: Identifiable {
+        let movie: MediaItem
+        let card: MovieCardSelection
+
+        var id: String { movie.id }
+    }
+
     private enum MovieCardMutation {
         case watched(Bool)
         case favorite(Bool)
@@ -574,6 +581,8 @@ struct LibraryItemsView: View {
     @State private var moviePlaybackTask: Task<Void, Never>?
     @State private var moviePlaybackReturn: MovieCardSelection?
     @State private var movieCardTask: Task<Void, Never>?
+    @State private var moviePlaylist: MoviePlaylistSelection?
+    @State private var moviePlaylistReturn: MovieCardSelection?
     @State private var movieCardError: (title: LocalizedStringKey, message: String)?
     @State private var deferredTVLetter: (letter: String, query: Query)?
     #endif
@@ -819,6 +828,14 @@ struct LibraryItemsView: View {
             Button("OK", role: .cancel) {}
         } message: { error in
             Text(error.message)
+        }
+        .sheet(item: $moviePlaylist, onDismiss: restoreMoviePlaylistFocus) { selection in
+            if let server = catalog.server, authorizesMovieCard(selection.card) {
+                AddToLibraryListView(client: LibraryListsClient(server: server), kind: .playlist, item: selection.movie,
+                                     privatePlaylistIsCurrent: {
+                    moviePlaylist?.card == selection.card && authorizesMovieCard(selection.card)
+                })
+            }
         }
         .onDisappear { movieCardTask?.cancel() }
         .task(id: tvPlaybackIsPresented) {
@@ -1068,6 +1085,25 @@ struct LibraryItemsView: View {
             moviePlaybackTask = nil
         }
     }
+    private func selectMoviePlaylist(for item: MediaItem, scope: LibraryBrowseTextQuery.Scope) {
+        let selection = MovieCardSelection(itemID: item.id, scope: scope, search: activeSearch)
+        guard authorizesMovieCard(selection), kidsModePolicy.allows(.editLibrary),
+              moviePlaylist == nil, movieCardTask == nil, !tvPlaybackIsPresented else { return }
+        moviePlaylistReturn = selection
+        moviePlaylist = MoviePlaylistSelection(movie: item, card: selection)
+    }
+
+    private func restoreMoviePlaylistFocus() {
+        guard let selection = moviePlaylistReturn else { return }
+        moviePlaylistReturn = nil
+        guard authorizesMovieCard(selection) else { return }
+        browseFocus = nil
+        Task {
+            await Task.yield()
+            if authorizesMovieCard(selection) { browseFocus = .title(selection.itemID) }
+        }
+    }
+
     private func updateMovieCard(_ mutation: MovieCardMutation, item: MediaItem, scope: LibraryBrowseTextQuery.Scope) {
         let selection = MovieCardSelection(itemID: item.id, scope: scope, search: activeSearch)
         guard authorizesMovieCard(selection), movieCardTask == nil else { return }
@@ -1159,6 +1195,12 @@ struct LibraryItemsView: View {
                         updateMovieCard(.favorite(!favorite), item: movie, scope: scope)
                     }
                     .disabled(movieCardTask != nil)
+                    if kidsModePolicy.allows(.editLibrary) {
+                        Button("Add to Playlist", systemImage: "music.note.list") {
+                            selectMoviePlaylist(for: movie, scope: scope)
+                        }
+                        .disabled(movieCardTask != nil)
+                    }
                 }
             }
             .id(item.id)

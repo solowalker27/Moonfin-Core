@@ -46,6 +46,10 @@ struct AddToLibraryListView: View {
     let client: LibraryListsClient
     let kind: LibraryListKind
     let item: MediaItem
+    var privatePlaylistIsCurrent: (@MainActor () -> Bool)? = nil
+
+    private var selectsPrivatePlaylist: Bool { privatePlaylistIsCurrent != nil }
+    private var isCurrent: Bool { privatePlaylistIsCurrent?() ?? true }
 
     @State private var lists: [MediaItem]?
     @State private var newName = ""
@@ -55,35 +59,52 @@ struct AddToLibraryListView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("New \(kind.singular)") {
-                    TextField("\(kind.singular) Name", text: $newName)
-                        .accessibilityIdentifier("library-list.name")
-                    Button("Create and Add", systemImage: "plus") {
-                        save { try await client.create(kind, name: newName, item: item) }
+                if !selectsPrivatePlaylist {
+                    Section("New \(kind.singular)") {
+                        TextField("\(kind.singular) Name", text: $newName)
+                            .accessibilityIdentifier("library-list.name")
+                        Button("Create and Add", systemImage: "plus") {
+                            save { try await client.create(kind, name: newName, item: item) }
+                        }
+                        .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving)
                     }
-                    .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving)
                 }
-                Section("Existing \(kind.title)") {
+                Section {
                     if let lists {
                         if lists.isEmpty {
-                            Text("No \(kind.title.lowercased()) yet").foregroundStyle(.secondary)
+                            let label: LocalizedStringKey = selectsPrivatePlaylist
+                                ? LocalizedStringKey("No playlists found") : "No \(kind.title.lowercased()) yet"
+                            Text(label).foregroundStyle(.secondary)
                         }
                         ForEach(lists) { list in
                             Button(list.name, systemImage: kind.icon) {
-                                save { try await client.add(item, to: list, kind: kind) }
+                                save {
+                                    if let privatePlaylistIsCurrent {
+                                        try await client.addMovieToOwnedPrivatePlaylist(item, list: list, whileCurrent: privatePlaylistIsCurrent)
+                                    } else {
+                                        try await client.add(item, to: list, kind: kind)
+                                    }
+                                }
                             }
                             .disabled(saving)
+                            .accessibilityIdentifier("library-list.item.\(list.id)")
                         }
                     } else if error == nil {
                         ProgressView()
                     }
+                } header: {
+                    if selectsPrivatePlaylist { Text("Playlists") }
+                    else { Text("Existing \(kind.title)") }
                 }
                 if let error {
                     Section { Text(error).foregroundStyle(.secondary) }
-                    if lists == nil { Button("Reload \(kind.title)") { Task { await fetchLists() } } }
+                    if lists == nil {
+                        let retryTitle: LocalizedStringKey = selectsPrivatePlaylist ? LocalizedStringKey("Try Again") : "Reload \(kind.title)"
+                        Button(retryTitle) { Task { await fetchLists() } }
+                    }
                 }
             }
-            .navigationTitle("Add to \(kind.singular)")
+            .navigationTitle(selectsPrivatePlaylist ? LocalizedStringKey("Add to Playlist") : "Add to \(kind.singular)")
             .task { await fetchLists() }
             .interactiveDismissDisabled(saving)
             .toolbar {
@@ -96,24 +117,35 @@ struct AddToLibraryListView: View {
     }
 
     private func fetchLists() async {
+        guard isCurrent else { return }
         error = nil
-        do { lists = try await client.lists(kind) }
-        catch where Task.isCancelled {}
-        catch { self.error = error.localizedDescription }
+        do {
+            if let privatePlaylistIsCurrent {
+                let available = try await client.ownedPrivatePlaylists(whileCurrent: privatePlaylistIsCurrent)
+                guard !Task.isCancelled, isCurrent else { return }
+                lists = available
+            } else {
+                lists = try await client.lists(kind)
+            }
+        } catch is CancellationError {
+        } catch where !Task.isCancelled && isCurrent {
+            self.error = error.localizedDescription
+        } catch {}
     }
 
     private func save(_ work: @escaping () async throws -> Void) {
-        guard !saving else { return }
+        guard !saving, isCurrent else { return }
         saving = true
         error = nil
         Task {
             defer { saving = false }
             do {
                 try await work()
-                dismiss()
-            } catch {
+                if isCurrent { dismiss() }
+            } catch is CancellationError {
+            } catch where isCurrent {
                 self.error = error.localizedDescription
-            }
+            } catch {}
         }
     }
 }
