@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV library card watched state | Checking pinned Mark Watched and Mark Unwatched for ordinary viewers | Verify exact user and title mutation, visible state, Cancel, and focus/query restoration. |
 | Jellyfin iPhone embedded and larger offline bitmap subtitles | Checking the signed PGS footprint and supported Original containers | Exercise larger native frames, delayed rendering and stale cue rejection. Verify embedded extraction on playable local media where supported. |
-| Jellyfin Apple TV pre-play Search Subtitles | Checking the pinned authorized remote subtitle route | Verify an eligible viewer, exact selected edition, explicit download, then cue identity and Back before or after playback. |
+| Jellyfin Apple TV subtitle-search language selection | Checking a focusable native language list and pinned search preferences | Verify readable Siri Remote choices, selection and Cancel, correct-language search, and Back to the exact edition. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Nouveau pre-play Search Subtitles, `07ca6dd6e`. Nine signed stock checks verified the authorized alternate-only download, no writes on denied, cancelled or revoked access, and correct Japanese audio after a stream renumber. The real downloaded cue rendered on the seven-second EDL start and Back restored the same Details. The signed iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin iPhone offline PGS captions, `1db39539b`. Signed stock Jellyfin verified real bitmap pixels from the exact alternate MP4 sidecar, Off at the same paused position, untouched Original and existing French text, and zero server reads during playback. Sixty-two hosted checks, stock text and Original regressions, and a signed Apple TV build passed. Dedicated resources were retired.
 
