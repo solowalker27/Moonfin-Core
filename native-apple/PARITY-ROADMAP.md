@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV mixed and home-video Folder View | Checking the pinned library defaults and Sort and Filter toggle | Confirm exact immediate folders by default, a scoped flat override, relaunch persistence and Back. |
 | Jellyfin iPhone downloaded-show Play Next Unwatched | Checking the pinned Downloads group action after shipping the local season Queue | Confirm the exact selection rule and exercise owned local files, bookmarks and Back with the server unavailable. |
-| Jellyfin Apple TV pre-play Audio | Translating the pinned exact-edition audio picker | Verify explicit track, source-clock playback, Cancel, Back and unrelated edition isolation. |
+| Jellyfin Apple TV pre-play primary Subtitle | Checking the pinned exact-edition subtitle selector and Off behavior | Exercise exact cues, source-clock playback, Cancel, Back and edition isolation. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Nouveau pre-play Audio, `ceb683758`. Eight signed authenticated cases verified the exact selected rendition, same-edition Automatic, an edition change with a reused stream index, EDL timing, Cancel and Back focus, and the original Version workflow. Dedicated resources were retired.
 
 - Jellyfin Apple TV Movies Folder View, `a17e1e838`. Eight signed stock checks verified switching between flat and immediate-folder browse, exact Back, relaunch persistence, peer-library isolation, restored flat alphabet, Search and Clear Filters. Dedicated resources were retired.
 
