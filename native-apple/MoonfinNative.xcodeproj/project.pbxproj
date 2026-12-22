@@ -1510,8 +1510,10 @@
 		88A0837804B6B784C0C8A985 /* ChatEmoji16.txt in Resources */ = {isa = PBXBuildFile; fileRef = 668D21CCD899AF247DED9CCD /* ChatEmoji16.txt */; };
 		996514BE18C6B5A646AA652C /* AchievementEmojiPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C4CCC7E3A5C79F5C9683D27 /* AchievementEmojiPicker.swift */; };
 		4B8D175A53F24AB7B321CF6F /* JellyfinTVNextUpFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69F5107E6AC3429E8F615AC0 /* JellyfinTVNextUpFixtureTests.swift */; };
+		D1C9B8AE7A53481CB47C879C /* NativeEpisodeAudioMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3A3B3A895E540F6BE8AFF26 /* NativeEpisodeAudioMeter.swift */; };
 		5519D2BA95D1E5038B68600C /* SiloTVChapterFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1777045AC9B90BDE4E2D39B2 /* SiloTVChapterFixtureTests.swift */; };
 		58C206435F3F4A70A203B2D7 /* JellyfinTVNextUpFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69F5107E6AC3429E8F615AC0 /* JellyfinTVNextUpFixtureTests.swift */; };
+		D0B0EB13365547718F45FD41 /* NativeEpisodeAudioMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3A3B3A895E540F6BE8AFF26 /* NativeEpisodeAudioMeter.swift */; };
 		8EAC598386E19BC7AC9E33F1 /* SiloTVChapterFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1777045AC9B90BDE4E2D39B2 /* SiloTVChapterFixtureTests.swift */; };
 		280C31A62BBA07422EAAE5FB /* PGSSubtitles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50B5033D344A44B3C1BD8B44 /* PGSSubtitles.swift */; };
 		4C41943F243EE0A24CD00584 /* PGSSubtitles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50B5033D344A44B3C1BD8B44 /* PGSSubtitles.swift */; };
@@ -2492,6 +2494,7 @@
 		668D21CCD899AF247DED9CCD /* ChatEmoji16.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = ChatEmoji16.txt; sourceTree = "<group>"; };
 		7C4CCC7E3A5C79F5C9683D27 /* AchievementEmojiPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AchievementEmojiPicker.swift; sourceTree = "<group>"; };
 		69F5107E6AC3429E8F615AC0 /* JellyfinTVNextUpFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JellyfinTVNextUpFixtureTests.swift; sourceTree = "<group>"; };
+		F3A3B3A895E540F6BE8AFF26 /* NativeEpisodeAudioMeter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeEpisodeAudioMeter.swift; sourceTree = "<group>"; };
 		1777045AC9B90BDE4E2D39B2 /* SiloTVChapterFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiloTVChapterFixtureTests.swift; sourceTree = "<group>"; };
 		50B5033D344A44B3C1BD8B44 /* PGSSubtitles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PGSSubtitles.swift; sourceTree = "<group>"; };
 		63EA7E08C57B17D8979D2784 /* PGSSubtitleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PGSSubtitleTests.swift; sourceTree = "<group>"; };
@@ -2976,6 +2979,7 @@
 				63A075BEA1F76D8AE90504D0 /* SiloPlaybackSubtitleTests.swift */,
 				B2137BF81DE7B56250695836 /* SiloPlaybackTests.swift */,
 				69F5107E6AC3429E8F615AC0 /* JellyfinTVNextUpFixtureTests.swift */,
+				F3A3B3A895E540F6BE8AFF26 /* NativeEpisodeAudioMeter.swift */,
 				EB02AC7F3E46107871926682 /* JellyfinTVTopShelfTests.swift */,
 				1777045AC9B90BDE4E2D39B2 /* SiloTVChapterFixtureTests.swift */,
 				50F3D7739D3E50448DF1533C /* SiloRemoteSubtitleTests.swift */,
@@ -5377,6 +5381,7 @@
 				85C780068EC945E08A684C50 /* SiloPlaybackSubtitleTests.swift in Sources */,
 				B0C1CCF52B5AED7C1775F75B /* SiloPlaybackTests.swift in Sources */,
 				4B8D175A53F24AB7B321CF6F /* JellyfinTVNextUpFixtureTests.swift in Sources */,
+				D1C9B8AE7A53481CB47C879C /* NativeEpisodeAudioMeter.swift in Sources */,
 				5519D2BA95D1E5038B68600C /* SiloTVChapterFixtureTests.swift in Sources */,
 				D549031CE9CE7AF2A45BEF2E /* SiloRemoteSubtitleTests.swift in Sources */,
 				3658A463B0B711EA5180E262 /* SiloSeasonQueueTests.swift in Sources */,
@@ -5519,6 +5524,7 @@
 				B43A81DE7E5B41E8FF6A580A /* NativeGameControllerStartTests.swift in Sources */,
 				CB55C93E9022DE63830780F4 /* ScreensaverTests.swift in Sources */,
 				58C206435F3F4A70A203B2D7 /* JellyfinTVNextUpFixtureTests.swift in Sources */,
+				D0B0EB13365547718F45FD41 /* NativeEpisodeAudioMeter.swift in Sources */,
 				4F3FCCD8738DF5EC34CB8219 /* JellyfinTVTopShelfTests.swift in Sources */,
 				8EAC598386E19BC7AC9E33F1 /* SiloTVChapterFixtureTests.swift in Sources */,
 			);

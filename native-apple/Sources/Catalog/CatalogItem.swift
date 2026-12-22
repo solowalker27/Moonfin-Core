@@ -134,6 +134,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     var mediaStreams: PlaybackInformation.MediaStreams?
     var preferredMediaSourceID: String?
     var preferredTrackSelection: PlaybackTrackSelection?
+    var jellyfinSeriesAudioStartup: JellyfinSeriesAudioChoices.Startup?
     var playlistEntryID: String?
     var parentID: String?
     var guid: String?

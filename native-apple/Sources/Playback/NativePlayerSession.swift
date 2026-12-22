@@ -1352,6 +1352,18 @@ final class NativePlayerSession {
     }
 
     #if os(tvOS)
+    func updatedSeriesAudio(for option: AVMediaSelectionOption?, in group: AVMediaSelectionGroup,
+                            viewer: ServerSession, data: Data) -> Data? {
+        guard request.isEpisode, request.matchesServerSession(viewer), let episode = request.episodeContext,
+              let scope = JellyfinSeriesAudioChoices.Scope(session: viewer, seriesID: episode.seriesID),
+              let target = remoteSubtitleTarget, request.mediaSourceID == nil
+                || request.mediaSourceID?.caseInsensitiveCompare(target.sourceID) == .orderedSame,
+              let item = player.currentItem, let tracks = stream?.information?.audio,
+              let identity = mediaTracks.selectedSeriesAudioIdentity(option, in: group, for: item) else { return nil }
+        var choices = JellyfinSeriesAudioChoices(data: data)
+        return choices.remember(identity, for: scope, in: tracks) ? choices.data : nil
+    }
+
     func primarySeriesSubtitleAction(_ option: AVMediaSelectionOption?,
                                      in group: AVMediaSelectionGroup) -> PrimarySeriesSubtitleAction? {
         guard let item = player.currentItem else { return nil }
@@ -2011,6 +2023,12 @@ final class NativePlayerSession {
         let resolvedSeriesSubtitle = restoresSeriesPrimarySubtitle
             ? request.jellyfinSeriesPrimarySubtitleStartup?.resolve(for: request, in: stream) : nil
         let seriesSubtitle = await PreparedSeriesPrimarySubtitle(resolvedSeriesSubtitle?.selection, asset: prepared.playerItem.asset)
+        let seriesAudio: NativeMediaTracks.EpisodeTrackMatch?
+        if restoresSeriesPrimarySubtitle, let identity = request.jellyfinSeriesAudioStartup?.resolve(for: request, in: stream) {
+            seriesAudio = await NativeMediaTracks.matchingEpisodeTrack(identity, kind: .audible, in: prepared.playerItem.asset)
+        } else {
+            seriesAudio = nil
+        }
         let appliesSeriesSubtitle = seriesSubtitle != nil
         guard attempt == generation, !Task.isCancelled else { return }
         pendingPlexEpisodeTracks = nil
@@ -2041,7 +2059,8 @@ final class NativePlayerSession {
         watchLiveStream(stream, autoplay: shouldPlay)
 
         let hasPreplayTracks = stream.usesPlexPreplaySubtitle || preplayAudio != nil
-        let appliesStartupTracks = hasPreplayTracks || carriedAudio != nil || episodeEmbedded != nil || carriedSubtitleOff != nil
+        let startupAudio = carriedAudio ?? seriesAudio
+        let appliesStartupTracks = hasPreplayTracks || startupAudio != nil || episodeEmbedded != nil || carriedSubtitleOff != nil
             || appliesSeriesSubtitle
         if position.playerTime > 0 || appliesStartupTracks {
             await seek(to: position, autoplay: shouldPlay && !appliesStartupTracks)
@@ -2075,10 +2094,10 @@ final class NativePlayerSession {
                 selectExternalSubtitle(preferred)
             }
         }
-        if let carriedAudio {
-            item.select(carriedAudio.option, in: carriedAudio.group)
-            if item.currentMediaSelection.selectedMediaOption(in: carriedAudio.group) == carriedAudio.option {
-                recordedEpisodeTracks.audio = carriedAudio.identity
+        if let startupAudio {
+            item.select(startupAudio.option, in: startupAudio.group)
+            if carriedAudio != nil, item.currentMediaSelection.selectedMediaOption(in: startupAudio.group) == startupAudio.option {
+                recordedEpisodeTracks.audio = startupAudio.identity
             }
             mediaTracks.synchronizeSelection(for: item)
         }

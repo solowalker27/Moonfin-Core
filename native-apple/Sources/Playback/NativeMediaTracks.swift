@@ -127,6 +127,16 @@ final class NativeMediaTracks {
     }
 
     #if os(tvOS)
+    func selectedSeriesAudioIdentity(_ option: AVMediaSelectionOption?, in group: AVMediaSelectionGroup,
+                                     for item: AVPlayerItem) -> PlaybackEpisodeTrackIdentity? {
+        guard self.item === item, let audio, audio.selection == group, let option,
+              let index = audio.options.firstIndex(of: option),
+              item.currentMediaSelection.selectedMediaOption(in: group) == option,
+              let identity = audio.tracks[index].episodeIdentity else { return nil }
+        let choices = audio.tracks.compactMap { track in track.episodeIdentity.map { (track.id, $0) } }
+        return identity.match(in: choices) == audio.tracks[index].id ? identity : nil
+    }
+
     func primarySeriesSubtitleAction(_ option: AVMediaSelectionOption?, in group: AVMediaSelectionGroup,
                                      for item: AVPlayerItem) -> PrimarySeriesSubtitleAction? {
         guard self.item === item, let embeddedSubtitles, embeddedSubtitles.selection == group else { return nil }

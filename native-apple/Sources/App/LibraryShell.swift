@@ -955,6 +955,7 @@ struct MoonfinLibraryShell: View {
                 request.pauseDescription = PlaybackPauseDescription(overview: item.overview, tagline: item.taglines?.first)
             }
             request.trackSelection = item.preferredTrackSelection
+            request.jellyfinSeriesAudioStartup = item.jellyfinSeriesAudioStartup
             request.episodeContext = PlaybackEpisodeContext(item: item)
             if request.serverKind == .plex, let source = item.mediaSources?.first,
                request.mediaSourceID == nil || request.mediaSourceID == source.id {

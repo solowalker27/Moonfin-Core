@@ -173,6 +173,7 @@ targets:
       - Tests/LiveTVChannelPickerTests.swift
       - Tests/LiveTVPlayerGuideTests.swift
       - Tests/JellyfinTVNextUpFixtureTests.swift
+      - Tests/NativeEpisodeAudioMeter.swift
       - Tests/JellyfinTVTopShelfTests.swift
       - Tests/SiloTVChapterFixtureTests.swift
       - Tests/NativeGameControllerStartTests.swift

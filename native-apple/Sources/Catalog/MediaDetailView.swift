@@ -45,6 +45,10 @@ struct MediaDetailView: View {
     @FocusState private var focusedSpotlightCard: NativeTitleSection?
     @State private var approvedPreplaySubtitleSearch: ApprovedPreplaySubtitleSearch?
     @AppStorage(JellyfinSeriesPrimarySubtitleChoices.storageKey) private var primarySeriesSubtitleChoices = Data()
+    #if os(tvOS)
+    @AppStorage(JellyfinSeriesAudioChoices.storageKey) private var seriesAudioChoices = Data()
+    @State private var explicitTVSeriesAudioScope: PreplaySubtitleScope?
+    #endif
     @State private var explicitPrimarySeriesSubtitleScope: PreplaySubtitleScope?
 
     private struct ApprovedPreplaySubtitleSearch {
@@ -265,6 +269,9 @@ struct MediaDetailView: View {
         .onChange(of: premiereSourceDetails?.sourceID, initial: true) { _, sourceID in
             trackSelection.changeSource(to: sourceID)
             explicitPrimarySeriesSubtitleScope = nil
+            #if os(tvOS)
+            explicitTVSeriesAudioScope = nil
+            #endif
         }
         .onChange(of: premiereSourceDetails?.plexPreplayCaptions) { resetTrackSelection() }
         .onChange(of: premiereSourceDetails?.plexPreplayAudio) { resetTrackSelection() }
@@ -574,6 +581,29 @@ struct MediaDetailView: View {
         }
         return selection
     }
+
+    #if os(tvOS)
+    private var rememberedTVSeriesAudioIndex: Int? {
+        guard let context = primarySeriesSubtitleContext, explicitTVSeriesAudioScope != context.source,
+              let details = premiereSourceDetails else { return nil }
+        return JellyfinSeriesAudioChoices(data: seriesAudioChoices).restored(for: context.series, in: details.audio)
+    }
+
+    private func tvPreplayAudioSelection(sourceID: String) -> Binding<Int?> {
+        let itemID = current.id
+        let context = primarySeriesSubtitleContext
+        return Binding(
+            get: { (trackSelection.sourceID == sourceID ? trackSelection.audioIndex : nil) ?? rememberedTVSeriesAudioIndex },
+            set: { index in
+                guard current.id == itemID, premiereSourceDetails?.sourceID == sourceID,
+                      primarySeriesSubtitleContext?.source == context?.source else { return }
+                trackSelection.changeSource(to: sourceID)
+                trackSelection.audioIndex = index
+                explicitTVSeriesAudioScope = context?.source
+            }
+        )
+    }
+    #endif
 
     private func selectPreplayPrimarySubtitle(_ choice: PlaybackSubtitleChoice, itemID: String, sourceID: String,
                                          in scope: PreplaySubtitleScope?) {
@@ -1041,7 +1071,7 @@ struct MediaDetailView: View {
         #elseif os(tvOS)
         if detailStyle == .nouveau, catalog.server?.session.kind == .jellyfin,
            canChoosePlaybackTracks, let details = premiereSourceDetails, let sourceID = details.sourceID {
-            JellyfinTVPreplayAudioPicker(sourceID: sourceID, tracks: details.audio, selection: $trackSelection)
+            JellyfinTVPreplayAudioPicker(tracks: details.audio, selection: tvPreplayAudioSelection(sourceID: sourceID))
                 .accessibilityIdentifier("detail.audio")
             let itemID = current.id
             let scope = preplaySubtitleScope
@@ -1229,6 +1259,14 @@ struct MediaDetailView: View {
     private var itemForPlayback: MediaItem {
         var selected = current
         selected.preferredMediaSourceID = mediaSourceID
+        #if os(tvOS)
+        if let context = primarySeriesSubtitleContext, trackSelection.audioIndex == nil, rememberedTVSeriesAudioIndex != nil {
+            selected.jellyfinSeriesAudioStartup = JellyfinSeriesAudioChoices(data: seriesAudioChoices).startup(
+                for: context.series, itemID: current.id, sourceID: context.source.sourceID
+            )
+            selected.preferredMediaSourceID = context.source.sourceID
+        }
+        #endif
         if canChoosePlaybackTracks, let details = premiereSourceDetails {
             let captions = details.plexPreplayCaptions
             let plexAudio = details.plexPreplayAudio

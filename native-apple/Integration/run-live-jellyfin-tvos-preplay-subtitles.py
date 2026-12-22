@@ -110,6 +110,28 @@ def extend_phone_series_playback(media):
             sidecar.write_text(cues.replace("00:00:21,000", "00:01:55,000"))
 
 
+def prepare_series_audio(media):
+    season = media / "television" / f"{SHARED['SMART_SERIES']} (2025)" / "Season 01"
+    for episode in (1, 2):
+        file = (season / f"{SHARED['SMART_SERIES']} S01E{episode:02d}").with_suffix(".mp4")
+        replacement = season / "series-audio.mp4"
+        choices = [("eng", 440), ("jpn", 880)]
+        if episode == 2:
+            choices.insert(1, ("deu", 660))
+        args = ["-stream_loop", "-1", "-i", str(file)]
+        for _, frequency in choices:
+            args.extend(["-f", "lavfi", "-i", f"sine=frequency={frequency}:duration=90"])
+        args.extend(["-map", "0:v", "-c:v", "copy"])
+        for index, (language, _) in enumerate(choices):
+            args.extend(["-map", f"{index + 1}:a", f"-metadata:s:a:{index}", f"language={language}",
+                         f"-disposition:a:{index}", "default" if index == 0 else "0"])
+        RUN("ffmpeg", "-nostdin", "-loglevel", "error", *args, "-c:a", "aac", "-t", "90",
+            "-movflags", "+faststart", str(replacement))
+        replacement.replace(file)
+        for language, frequency in choices:
+            exact_file_audio(file, language, frequency)
+
+
 def prepare_phone_series_decoy(media):
     original = media / "television" / f"{SHARED['SMART_SERIES']} (2025)" / "Season 01"
     other = media / "television" / f"{PHONE_OTHER_SERIES} (2025)"
@@ -151,7 +173,7 @@ def phone_series_identity(administrator, address, viewer_id, details):
     }
 
 
-def primary_series_details(viewer, viewer_id, player_primary):
+def primary_series_details(viewer, viewer_id, player_primary, series_audio=False):
     series, episodes = viewer.wait_for_smart_series(viewer_id)
     library = next(row for row in viewer.request(f"/Users/{viewer_id}/Views")["Items"] if row["Name"] == "Moonfin Smart TV")
     seasons = viewer.request(f"/Shows/{series['Id']}/Seasons?" + urlencode({"userId": viewer_id}))["Items"]
@@ -171,6 +193,14 @@ def primary_series_details(viewer, viewer_id, player_primary):
             raise RuntimeError("Stock did not export the distinct authorized episode EDL.")
         fixture[key] = {"id": episode["Id"], "source": source["Id"], "fullIndex": complete[0]["Index"],
                         "fullName": complete[0]["DisplayTitle"], "forcedName": forced[0]["DisplayTitle"]}
+        if series_audio:
+            audio = [track for track in source["MediaStreams"] if track["Type"] == "Audio"]
+            japanese = [track for track in audio if track.get("Language") == "jpn"]
+            expected = ["eng", "jpn"] if ordinal == 1 else ["eng", "deu", "jpn"]
+            languages = ["deu" if track.get("Language") == "ger" else track.get("Language") for track in audio]
+            if len(japanese) != 1 or languages != expected or not audio[0].get("IsDefault"):
+                raise RuntimeError("Stock must expose a default English tone and the reindexed exact Japanese tone.")
+            fixture[key].update(audioIndex=japanese[0]["Index"], audioName=japanese[0]["DisplayTitle"])
         if player_primary:
             native = [track for track in tracks if track.get("IsExternal") is False and track.get("Language") in ("fra", "fre", "fr")]
             if len(native) != 1:
@@ -178,15 +208,18 @@ def primary_series_details(viewer, viewer_id, player_primary):
             fixture[key]["nativeName"] = native[0]["DisplayTitle"]
     if fixture["first"]["fullIndex"] == fixture["second"]["fullIndex"]:
         raise RuntimeError("The fresh episode must move the matching caption to a different ordinal.")
+    if series_audio and fixture["first"]["audioIndex"] == fixture["second"]["audioIndex"]:
+        raise RuntimeError("The fresh episode must reindex Japanese audio after inserting the German tone.")
     return fixture
 
 
-def exact_file_audio(file):
+def exact_file_audio(file, language=None, expected_frequency=880):
     # Jellyfin's reported stream positions include its external sidecars. Verify the
     # actual source stream selected by FFmpeg using the original MP4 namespace.
     metadata = json.loads(RUN("ffprobe", "-v", "error", "-select_streams", "a",
                               "-show_entries", "stream=index:stream_tags=language", "-of", "json", str(file), capture=True))
-    audio = metadata["streams"][-1]
+    audio = (metadata["streams"][-1] if language is None else
+             next(track for track in metadata["streams"] if track["tags"].get("language") == language))
     samples = array("h", subprocess.check_output([
         "ffmpeg", "-nostdin", "-v", "error", "-i", str(file), "-map", f"0:{audio['index']}",
         "-t", "2", "-ac", "1", "-ar", "8000", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1",
@@ -195,8 +228,8 @@ def exact_file_audio(file):
         samples.byteswap()
     crossings = sum(left <= 0 < right for left, right in zip(samples, samples[1:]))
     frequency = round(crossings * 8000 / len(samples))
-    if abs(frequency - 880) > 1:
-        raise RuntimeError(f"The fixture audio decoded to {frequency} Hz instead of 880 Hz.")
+    if abs(frequency - expected_frequency) > 1:
+        raise RuntimeError(f"The fixture audio decoded to {frequency} Hz instead of {expected_frequency} Hz.")
     return audio["index"], frequency
 
 
@@ -256,6 +289,7 @@ class FixtureControl(BaseHTTPRequestHandler):
             "changedFiles": changes, "activeItem": current["NowPlayingItem"]["Id"] if current else None,
             "activeSource": play_state.get("MediaSourceId"), "positionTicks": play_state.get("PositionTicks"),
             "paused": play_state.get("IsPaused"),
+            "playMethod": play_state.get("PlayMethod"),
             "preferencesUnchanged": user["Configuration"] == server.initial_preferences,
             "itemPositionTicks": selected_item.get("UserData", {}).get("PlaybackPositionTicks", 0),
             "originalAudioIndex": server.audio_index, "editionAudioIndex": audio["Index"] if audio else None,
@@ -321,8 +355,8 @@ class FixtureControl(BaseHTTPRequestHandler):
 
 
 def serve(root, environment_path, plugin_source, french_default, without_alternate_subtitles,
-          without_alternate_language_metadata, series_primary, player_primary, phone_primary):
-    series_primary = series_primary or player_primary or phone_primary
+          without_alternate_language_metadata, series_primary, player_primary, phone_primary, series_audio):
+    series_primary = series_primary or player_primary or phone_primary or series_audio
     config, cache, media = (root / name for name in ("config", "cache", "media"))
     edl, subtitles = config / "plugins/Edl", config / "plugins/SubtitleFixture"
     for directory in (cache, edl, subtitles):
@@ -332,6 +366,8 @@ def serve(root, environment_path, plugin_source, french_default, without_alterna
                                           without_alternate_language_metadata, series_primary)
     if series_primary:
         prepare_primary_series(media, player_primary)
+    if series_audio:
+        prepare_series_audio(media)
     if phone_primary:
         extend_phone_series_playback(media)
         prepare_phone_series_decoy(media)
@@ -407,7 +443,7 @@ def serve(root, environment_path, plugin_source, french_default, without_alterna
                                source=source_id, name=selected["Name"], audio=audio["DisplayTitle"],
                                control=f"http://127.0.0.1:{control.server_port}", key=control.fixture_key)
             if series_primary:
-                environment["primarySeries"] = primary_series_details(viewer, viewer_id, player_primary)
+                environment["primarySeries"] = primary_series_details(viewer, viewer_id, player_primary, series_audio)
             if phone_primary:
                 phones = phone_series_identity(administrator, address, viewer_id, environment["primarySeries"])
                 environment["primarySeries"].update(phones)
@@ -440,6 +476,8 @@ def main():
                            help="Add two episodes with real external and AVKit-selectable primary subtitles.")
     subtitles.add_argument("--iphone-series-primary-subtitles", action="store_true",
                            help="Add two exact phone episode choices, a different series and a different ordinary viewer.")
+    subtitles.add_argument("--tvos-series-audio", action="store_true",
+                           help="Add two episodes with EDL and independently decoded alternate audio tones.")
     options = arguments.parse_args()
     def finish(_signal, _frame):
         raise SystemExit(0)
@@ -448,7 +486,7 @@ def main():
         serve(Path(temporary), options.environment_file, options.plugin_source, options.french_default,
               options.without_alternate_subtitles, options.without_alternate_language_metadata,
               options.series_primary_subtitles, options.series_player_primary_subtitles,
-              options.iphone_series_primary_subtitles)
+              options.iphone_series_primary_subtitles, options.tvos_series_audio)
 
 
 if __name__ == "__main__":

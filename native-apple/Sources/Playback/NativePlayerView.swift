@@ -6,6 +6,9 @@ struct NativePlayerView: View {
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(Accounts.self) private var accounts: Accounts?
     @AppStorage(JellyfinSeriesPrimarySubtitleChoices.storageKey) private var primarySeriesSubtitleChoices = Data()
+    #if os(tvOS)
+    @AppStorage(JellyfinSeriesAudioChoices.storageKey) private var seriesAudioChoices = Data()
+    #endif
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     @AppStorage(CaptionProfiles.alternateKey) private var hdrCaptionAppearanceData = Data()
     @AppStorage(CaptionProfiles.separateHDRKey) private var separatesHDRCaptionAppearance = false
@@ -1209,7 +1212,7 @@ struct NativePlayerView: View {
                                    onSelectLiveFavorite: { if tvFavoriteChannel != nil { liveChannelFavorite.select() } },
                                    onSelectLiveChannel: liveChannels != nil ? switchToLiveChannel : nil,
                                    onSelectMediaOption: isStandaloneJellyfinVideo && session.request.isEpisode
-                                     ? rememberTVNativeSeriesSubtitle : nil)
+                                     ? rememberTVNativeSeriesTrack : nil)
         } else {
             VideoPlayer(player: session.player)
         }
@@ -1313,9 +1316,13 @@ struct NativePlayerView: View {
         rememberPrimarySeriesSubtitle(action, for: viewer)
     }
 
-    private func rememberTVNativeSeriesSubtitle(_ option: AVMediaSelectionOption?, in group: AVMediaSelectionGroup) {
-        guard let action = session.primarySeriesSubtitleAction(option, in: group) else { return }
-        rememberTVPrimarySeriesSubtitle(action)
+    private func rememberTVNativeSeriesTrack(_ option: AVMediaSelectionOption?, in group: AVMediaSelectionGroup) {
+        if let action = session.primarySeriesSubtitleAction(option, in: group) {
+            rememberTVPrimarySeriesSubtitle(action)
+        } else if isStandaloneJellyfinVideo, !isPresentingNextUp, !kidsModePolicy.enabled, let viewer = accounts?.active,
+                  let choices = session.updatedSeriesAudio(for: option, in: group, viewer: viewer, data: seriesAudioChoices) {
+            seriesAudioChoices = choices
+        }
     }
 
     private func openTVExternalSubtitles() {

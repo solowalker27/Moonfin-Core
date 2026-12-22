@@ -29,6 +29,7 @@ struct PlaybackRequest: Identifiable {
     var musicAlbum: String?
     #endif
     var jellyfinSeriesPrimarySubtitleStartup: JellyfinSeriesPrimarySubtitleChoices.Startup?
+    var jellyfinSeriesAudioStartup: JellyfinSeriesAudioChoices.Startup?
     var unpauseRewind: PlaybackRewindInterval = .disabled
     var cinemaPreroll: CinemaPreroll? = nil
     var trackSelection: PlaybackTrackSelection? = nil

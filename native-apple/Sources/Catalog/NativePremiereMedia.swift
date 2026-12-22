@@ -308,9 +308,8 @@ struct JellyfinTVMediaVersionPicker: View {
 }
 
 struct JellyfinTVPreplayAudioPicker: View {
-    let sourceID: String
     let tracks: [PlaybackInformation.Track]
-    @Binding var selection: PlaybackTrackSelection
+    @Binding var selection: Int?
     @Environment(\.locale) private var locale
 
     private var choices: [TVPreplayChoice<Int>] {
@@ -323,13 +322,7 @@ struct JellyfinTVPreplayAudioPicker: View {
         let choices = choices
         if choices.count > 1 {
             TVPreplayChoicePicker("Audio", sheetTitle: LocalizedStringResource("Audio Track"), systemImage: "waveform",
-                                  choices: choices, selection: Binding(
-                                    get: { selection.sourceID == sourceID ? selection.audioIndex : nil },
-                                    set: { index in
-                                        selection.changeSource(to: sourceID)
-                                        selection.audioIndex = index
-                                    }
-                                  )) { _ in EmptyView() }
+                                  choices: choices, selection: $selection) { _ in EmptyView() }
         }
     }
 

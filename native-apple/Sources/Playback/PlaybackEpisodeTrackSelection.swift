@@ -56,7 +56,7 @@ enum PrimarySeriesSubtitleAction {
 struct JellyfinSeriesPrimarySubtitleChoices {
     static let storageKey = "tvJellyfinPrimarySubtitleChoiceBySeries"
 
-    struct Scope: Codable, Hashable {
+    struct Scope: Codable, Hashable, Sendable {
         let serverURL: URL
         let viewerID: String
         let seriesID: String
@@ -230,5 +230,65 @@ struct JellyfinSeriesPrimarySubtitleChoices {
             guard track.kind == .subtitle, byID[track.id]?.count == 1, let identity = TrackIdentity(track) else { return nil }
             return (track.id, identity)
         }
+    }
+}
+
+struct JellyfinSeriesAudioChoices {
+    static let storageKey = "tvJellyfinAudioChoiceBySeries"
+    typealias Scope = JellyfinSeriesPrimarySubtitleChoices.Scope
+
+    struct Startup: Hashable, Sendable {
+        let scope: Scope
+        let itemID: String
+        let sourceID: String
+        fileprivate let identity: PlaybackEpisodeTrackIdentity
+
+        func resolve(for request: PlaybackRequest, in stream: PlaybackServer.Stream) -> PlaybackEpisodeTrackIdentity? {
+            guard request.serverKind == .jellyfin, request.isEpisode, !request.isAudio, !request.isLive, request.localURL == nil,
+                  request.serverURL == scope.serverURL, request.userID == scope.viewerID, !request.accessToken.isEmpty,
+                  request.episodeContext?.seriesID == scope.seriesID, request.itemID == itemID,
+                  request.trackSelection?.audioIndex == nil, stream.method == "DirectPlay",
+                  request.mediaSourceID?.caseInsensitiveCompare(sourceID) == .orderedSame,
+                  stream.sourceID?.caseInsensitiveCompare(sourceID) == .orderedSame,
+                  let matched = JellyfinSeriesAudioChoices.match(identity, in: stream.information?.audio ?? [])
+            else { return nil }
+            return JellyfinSeriesAudioChoices.identity(of: matched)
+        }
+    }
+
+    private var saved: [Scope: PlaybackEpisodeTrackIdentity]
+
+    init(data: Data) {
+        saved = (try? JSONDecoder().decode([Scope: PlaybackEpisodeTrackIdentity].self, from: data)) ?? [:]
+    }
+
+    var data: Data { (try? JSONEncoder().encode(saved)) ?? Data() }
+
+    mutating func remember(_ native: PlaybackEpisodeTrackIdentity, for scope: Scope, in tracks: [PlaybackInformation.Track]) -> Bool {
+        guard let match = Self.match(native, in: tracks), let identity = Self.identity(of: match),
+              saved[scope] != identity else { return false }
+        saved[scope] = identity
+        return true
+    }
+
+    func restored(for scope: Scope, in tracks: [PlaybackInformation.Track]) -> Int? {
+        saved[scope].flatMap { Self.match($0, in: tracks)?.id }
+    }
+
+    func startup(for scope: Scope, itemID: String, sourceID: String) -> Startup? {
+        guard !itemID.isEmpty, !sourceID.isEmpty, let identity = saved[scope] else { return nil }
+        return Startup(scope: scope, itemID: itemID, sourceID: sourceID, identity: identity)
+    }
+
+    private static func match(_ identity: PlaybackEpisodeTrackIdentity, in tracks: [PlaybackInformation.Track]) -> PlaybackInformation.Track? {
+        let audio = tracks.filter { $0.kind == .audio }
+        let candidates = audio.compactMap { track in Self.identity(of: track).map { (track.id, $0) } }
+        guard let id = identity.match(in: candidates) else { return nil }
+        let matched = audio.filter { $0.id == id }
+        return matched.count == 1 ? matched.first : nil
+    }
+
+    private static func identity(of track: PlaybackInformation.Track) -> PlaybackEpisodeTrackIdentity? {
+        PlaybackEpisodeTrackIdentity(language: track.language, title: track.title ?? track.displayTitle)
     }
 }
