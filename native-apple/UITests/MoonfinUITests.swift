@@ -5985,6 +5985,207 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertFalse(result.exists)
     }
 
+    // context_action_play_test.dart keeps normal Select in Details and starts the focused item from its menu.
+    @MainActor
+    func testAppleTVJellyfinMovieLibraryContextStartsTheExactGridOrListMovie() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"],
+              let libraryID = fixture["MOONFIN_BROWSE_SEARCH_OWNED"],
+              let resumeID = fixture["MOONFIN_BROWSE_SEARCH_RESUME"],
+              let playID = fixture["MOONFIN_BROWSE_SEARCH_FRESH"],
+              let outsideID = fixture["MOONFIN_BROWSE_SEARCH_DECOY"],
+              let resumeSource = fixture["MOONFIN_BROWSE_SEARCH_RESUME_SOURCE"],
+              let playSource = fixture["MOONFIN_BROWSE_SEARCH_FRESH_SOURCE"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV library playback fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Event: Decodable, Equatable {
+                let event: String
+                let item: String
+                let authorized: Bool
+                let position: Int64?
+                let source: String?
+                let session: String?
+                let status: Int
+            }
+            let transport: [Event]
+            let wrongViewer: Int
+            let serverSearches: Int
+            let outsidePages: Int
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func waitForReceipt(_ ready: ([Receipt.Event]) -> Bool) async throws -> [Receipt.Event] {
+            let deadline = ContinuousClock.now + .seconds(18)
+            var events = try await receipt().transport
+            while !ready(events), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                events = try await receipt().transport
+            }
+            XCTAssertTrue(ready(events), "\(events)")
+            return events
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            let host = control.otherElements.firstMatch
+            return control.hasFocus || (host.exists && host.hasFocus)
+        }
+        func expectFocus(_ control: XCUIElement) {
+            let predicate = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(control) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [predicate], timeout: timeout), .completed, app.debugDescription)
+        }
+        let home = element("Home", in: app)
+        let libraries = element("Libraries", in: app)
+        XCTAssertTrue(libraries.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<5 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        XCTAssertTrue(libraries.hasFocus, app.debugDescription)
+        let library = app.cells["Playback Archive"].firstMatch
+        let libraryLink = element("catalog.library.\(libraryID)", in: app)
+        if !library.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(library.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(libraryLink.exists)
+        for _ in 0..<6 where !focused(library) && !focused(libraryLink) { remote.press(.down) }
+        XCTAssertTrue(focused(library) || focused(libraryLink), app.debugDescription)
+        remote.press(.select)
+
+        let libraryBar = app.navigationBars["Playback Archive"]
+        let resumeCard = element("catalog.item.\(resumeID)", in: app)
+        let freshCard = element("catalog.item.\(playID)", in: app)
+        let outside = element("catalog.item.\(outsideID)", in: app)
+        let search = app.textFields["catalog.library.search"].firstMatch
+        let genres = element("catalog.genres", in: app)
+        let options = element("catalog.view-options", in: app)
+        let jump = element("catalog.alphabet.jump", in: app)
+        let query = "Amber"
+        func headerFocused() -> Bool { [search, genres, options, jump].contains(where: focused) }
+        for _ in 0..<5 where !headerFocused() { remote.press(.up) }
+        for _ in 0..<5 where !focused(search) { remote.press(.right) }
+        XCTAssertTrue(focused(search), app.debugDescription)
+        remote.press(.select)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: timeout), app.debugDescription)
+        search.typeText(query)
+        remote.press(.menu)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(resumeCard.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(freshCard.exists)
+        XCTAssertFalse(outside.exists)
+
+        let close = app.playerCloseControl
+        let details = app.navigationBars["Details"]
+        let bodyPlay = element("detail.play", in: app)
+        for _ in 0..<6 where !focused(resumeCard) && !focused(freshCard) { remote.press(.down) }
+        if focused(freshCard) { remote.press(.left) }
+        XCTAssertTrue(focused(resumeCard), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(bodyPlay.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(details.exists)
+        XCTAssertTrue(app.staticTexts["Amber Matinee"].exists)
+        XCTAssertFalse(close.exists)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: timeout), app.debugDescription)
+        expectFocus(resumeCard)
+        XCTAssertEqual(search.value as? String, query)
+        let beforeMenu = try await receipt()
+        XCTAssertTrue(beforeMenu.transport.isEmpty)
+
+        func openAction(_ label: String, on card: XCUIElement) -> XCUIElement {
+            XCTAssertTrue(focused(card), app.debugDescription)
+            remote.press(.select, forDuration: 1)
+            let action = element(label, in: app)
+            XCTAssertTrue(action.waitForExistence(timeout: timeout),
+                          "The library card needs its native contextual \(label) action. \(app.debugDescription)")
+            XCTAssertFalse(details.exists, "Holding Select opens an action on the card itself.")
+            return action
+        }
+        func selectAction(_ label: String, _ action: XCUIElement) {
+            let row = app.cells.containing(.other, identifier: label).firstMatch
+            func actionFocused() -> Bool { focused(action) || (row.exists && row.hasFocus) }
+            for _ in 0..<5 where !actionFocused() { remote.press(.down) }
+            XCTAssertTrue(actionFocused(), app.debugDescription)
+            remote.press(.select)
+        }
+        let cancelResume = openAction("Resume", on: resumeCard)
+        remote.press(.menu)
+        XCTAssertTrue(cancelResume.waitForNonExistence(timeout: timeout), app.debugDescription)
+        expectFocus(resumeCard)
+        XCTAssertEqual(search.value as? String, query)
+        XCTAssertFalse(close.exists)
+        let afterCancel = try await receipt()
+        XCTAssertEqual(afterCancel.transport, beforeMenu.transport, "Dismissing context must not negotiate or start playback.")
+
+        func verifyPlayback(_ id: String, source: String, opening: Int64, card: XCUIElement, after count: Int) async throws -> [Receipt.Event] {
+            XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+            let started = try await waitForReceipt { events in
+                events.dropFirst(count).contains { $0.event == "progress" && ($0.position ?? 0) > opening }
+            }
+            let events = started.dropFirst(count)
+            XCTAssertEqual(events.filter { $0.event == "negotiate" }.map(\.item), [id])
+            let start = try XCTUnwrap(events.first { $0.event == "start" })
+            XCTAssertEqual(start.position, opening)
+            XCTAssertEqual(start.item, id)
+            XCTAssertEqual(start.source, source)
+            XCTAssertEqual(start.status, 204)
+            XCTAssertNotNil(start.session)
+            XCTAssertTrue(events.contains { $0.event == "stream" && $0.item == id && (200..<300).contains($0.status) })
+            remote.press(.menu)
+            XCTAssertTrue(close.waitForNonExistence(timeout: timeout), app.debugDescription)
+            XCTAssertTrue(libraryBar.exists)
+            XCTAssertFalse(details.exists)
+            expectFocus(card)
+            XCTAssertEqual(search.value as? String, query)
+            let ended = try await waitForReceipt { events in
+                events.dropFirst(count).contains { $0.event == "stop" }
+            }
+            let stopped = try XCTUnwrap(ended.dropFirst(count).first { $0.event == "stop" })
+            XCTAssertEqual(stopped.session, start.session)
+            XCTAssertEqual(stopped.item, id)
+            XCTAssertEqual(stopped.source, source)
+            XCTAssertEqual(stopped.status, 204)
+            XCTAssertTrue(ended.dropFirst(count).allSatisfy { $0.item == id && $0.authorized })
+            return ended
+        }
+
+        selectAction("Resume", openAction("Resume", on: resumeCard))
+        let grid = try await verifyPlayback(resumeID, source: resumeSource, opening: 180_000_000,
+                                            card: resumeCard, after: 0)
+
+        for _ in 0..<6 where !headerFocused() { remote.press(.up) }
+        for _ in 0..<3 where !focused(options) && focused(search) { remote.press(.left) }
+        for _ in 0..<3 where !focused(options) { remote.press(.right) }
+        XCTAssertTrue(focused(options), app.debugDescription)
+        remote.press(.select)
+        let list = element("List", in: app)
+        XCTAssertTrue(list.waitForExistence(timeout: timeout), app.debugDescription)
+        selectAction("List", list)
+        XCTAssertTrue(freshCard.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertGreaterThan(freshCard.frame.width, resumeCard.frame.height * 2)
+        XCTAssertEqual(search.value as? String, query)
+        for _ in 0..<7 where !focused(freshCard) { remote.press(.down) }
+        XCTAssertTrue(focused(freshCard), app.debugDescription)
+        selectAction("Play", openAction("Play", on: freshCard))
+        _ = try await verifyPlayback(playID, source: playSource, opening: 0, card: freshCard, after: grid.count)
+        let final = try await receipt()
+        XCTAssertEqual(final.transport.filter { $0.event == "start" }.map(\.item), [resumeID, playID])
+        XCTAssertEqual(final.transport.filter { $0.event == "stop" }.map(\.item), [resumeID, playID])
+        XCTAssertEqual(final.serverSearches, 0)
+        XCTAssertEqual(final.outsidePages, 0)
+        XCTAssertEqual(final.wrongViewer, 0)
+    }
+
     // The reference defaults untyped/mixed and home-video libraries to separate direct directories.
     @MainActor
     func testAppleTVJellyfinMixedAndHomeVideosDefaultToFoldersAndSaveOwnFlatOverrides() async throws {

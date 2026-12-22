@@ -62,6 +62,14 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinLibraryCardPlaybackViewer() async throws {
+        try await seedAppleTVStockLibraryPreferences(libraryKey: "MOONFIN_BROWSE_SEARCH_OWNED")
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "resumePlayback")
+        defaults.removeObject(forKey: PlaybackRewindPreferences.resumeStorageKey)
+    }
+
+    @MainActor
     func testSeedAppleTVJellyfinLetterIndexViewer() async throws {
         try await seedAppleTVStockLibraryPreferences(libraryKey: "MOONFIN_BROWSE_SEARCH_OWNED", year: 2025)
     }

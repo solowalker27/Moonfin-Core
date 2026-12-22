@@ -30,6 +30,10 @@ CLEAR_FILTERS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                       "testStockJellyfinClearFiltersRestoresOnlyTheSelectedLibrary")
 TV_LETTER_INDEX_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                         "testAppleTVJellyfinAlphabetJumpsToAFilteredTitleAndReturnsToTheIndex")
+TV_LIBRARY_CARD_PLAY_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                            "testAppleTVJellyfinMovieLibraryContextStartsTheExactGridOrListMovie")
+TV_LIBRARY_CARD_PLAY_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
+                            "testSeedAppleTVJellyfinLibraryCardPlaybackViewer")
 TV_TYPED_FOLDER_DEFAULTS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                 "testAppleTVJellyfinMixedAndHomeVideosDefaultToFoldersAndSaveOwnFlatOverrides")
 TV_TYPED_FOLDER_DEFAULTS_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
@@ -365,15 +369,69 @@ def arrange_tv_clear_filters(root, administrator, viewer, viewer_id):
     raise RuntimeError("Stock Jellyfin did not expose the scoped Year and Tags combination.")
 
 
+def arrange_library_card_play(root, administrator, viewer, viewer_id):
+    template = root / "playback-template.mp4"
+    subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+        "color=c=navy:s=320x180:r=24:d=60", "-f", "lavfi", "-i",
+        "anullsrc=channel_layout=stereo:sample_rate=48000", "-shortest", "-c:v", "libx264",
+        "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(template),
+    ], check=True)
+    resume_title, play_title, outside_title = "Amber Matinee", "Amber Preview", "Amber Outside"
+    for key, library, titles in (
+        ("playback", "Playback Archive", (resume_title, play_title)),
+        ("outside", "Outside Playback Archive", (outside_title,)),
+    ):
+        for title in titles:
+            path = root / "media" / key / f"{title} (2025)"
+            path.mkdir(parents=True)
+            os.link(template, path / f"{path.name}.mp4")
+            (path / f"{path.name}.nfo").write_text(
+                f"<movie><title>{title}</title><year>2025</year></movie>\n"
+            )
+        administrator.add_library(library, "movies", "/media/" + key)
+    administrator.request("/Library/Refresh", "POST")
+
+    def films(library):
+        query = urlencode({"ParentId": library, "Recursive": "true", "IncludeItemTypes": "Movie"})
+        return {item["Name"]: item["Id"] for item in viewer.request(f"/Users/{viewer_id}/Items?{query}")["Items"]}
+
+    for _ in range(55):
+        views = {item["Name"]: item["Id"] for item in viewer.request(f"/Users/{viewer_id}/Views")["Items"]}
+        owned = views.get("Playback Archive")
+        other = views.get("Outside Playback Archive")
+        if owned and other:
+            movies, outside = films(owned), films(other)
+            if movies.keys() == {resume_title, play_title} and outside.keys() == {outside_title}:
+                resume, play = [viewer.request(f"/Users/{viewer_id}/Items/{movies[name]}?Fields=MediaSources")
+                                for name in (resume_title, play_title)]
+                if resume.get("MediaSources") and play.get("MediaSources"):
+                    bookmark = f"/UserItems/{resume['Id']}/UserData"
+                    viewer.request(bookmark, "POST", {"PlaybackPositionTicks": 180_000_000})
+                    stored = viewer.request(bookmark)["PlaybackPositionTicks"]
+                    if stored != 180_000_000:
+                        raise RuntimeError("Stock Jellyfin did not persist the ordinary viewer's exact bookmark.")
+                    return dict(OWNED=owned, OTHER=other, RESUME=resume["Id"], FRESH=play["Id"],
+                                RESUME_SOURCE=resume["MediaSources"][0]["Id"], FRESH_SOURCE=play["MediaSources"][0]["Id"],
+                                DECOY=outside[outside_title])
+        time.sleep(1)
+    raise RuntimeError("Stock Jellyfin did not expose both selectable movies and their ordinary viewer sources.")
+
+
 class LibraryRelay(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, status, body=b"", content_type="application/json"):
+    def reply(self, status, body=b"", content_type="application/json", headers=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
+        length = headers.get("Content-Length", str(len(body))) if self.command == "HEAD" and headers else str(len(body))
+        self.send_header("Content-Length", length)
         self.send_header("Cache-Control", "no-store")
+        if headers:
+            for name in ("Accept-Ranges", "Content-Range"):
+                if name in headers:
+                    self.send_header(name, headers[name])
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -402,20 +460,26 @@ class LibraryRelay(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         connection = HTTPConnection(server.upstream.hostname, server.upstream.port, timeout=20)
         try:
-            connection.request(self.command, self.path, self.rfile.read(length) if length else None, headers)
+            request_body = self.rfile.read(length) if length else None
+            connection.request(self.command, self.path, request_body, headers)
             response = connection.getresponse()
             body = response.read()
+            self.observe_response(route.path, query, request_body, response.status)
             if response.status == 200 and route.path == "/Users/AuthenticateByName":
                 sign_in = json.loads(body)
                 if sign_in["User"]["Id"] == server.viewer_id and not sign_in["User"]["Policy"]["IsAdministrator"]:
                     with server.lock:
                         server.tokens.add(sign_in["AccessToken"])
             try:
-                return self.reply(response.status, body, response.getheader("Content-Type", "application/octet-stream"))
+                return self.reply(response.status, body, response.getheader("Content-Type", "application/octet-stream"),
+                                  response.headers)
             except (BrokenPipeError, ConnectionResetError):
                 return
         finally:
             connection.close()
+
+    def observe_response(self, path, query, body, status):
+        pass
 
     def is_viewer(self, path):
         token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
@@ -450,6 +514,33 @@ class LibraryRelay(BaseHTTPRequestHandler):
     do_GET = exchange
     do_POST = exchange
     do_HEAD = exchange
+
+
+class TVLibraryCardPlaybackRelay(LibraryRelay):
+    def observe_response(self, path, query, body, status):
+        parts = path.strip("/").split("/")
+        event = {
+            "/Sessions/Playing": "start",
+            "/Sessions/Playing/Progress": "progress",
+            "/Sessions/Playing/Stopped": "stop",
+        }.get(path)
+        if event is not None:
+            payload = json.loads(body)
+            item = payload["ItemId"]
+        elif len(parts) == 3 and parts[0] == "Items" and parts[2] == "PlaybackInfo":
+            event, item, payload = "negotiate", parts[1], {}
+        elif len(parts) >= 3 and parts[0].lower() == "videos" and self.command == "GET":
+            event, item, payload = "stream", parts[1], {}
+        else:
+            return
+        token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+        token_value = token[1] if token else query.get("api_key")
+        with self.server.lock:
+            self.server.receipt["transport"].append({
+                "event": event, "item": item, "authorized": token_value in self.server.tokens, "status": status,
+                "position": payload.get("PositionTicks"), "source": payload.get("MediaSourceId"),
+                "session": payload.get("PlaySessionId"),
+            })
 
 
 class TVAlphabetRelay(LibraryRelay):
@@ -505,6 +596,7 @@ def main():
     mode.add_argument("--tv-folders", action="store_true", help="Exercise Apple TV direct stock folder browsing.")
     mode.add_argument("--tv-folder-view", action="store_true", help="Exercise saved Apple TV Movies Folder View.")
     mode.add_argument("--tv-typed-folder-defaults", action="store_true", help="Exercise default and saved Apple TV Mixed and Home Videos Folder View.")
+    mode.add_argument("--tv-library-card-play", action="store_true", help="Exercise Apple TV Movie grid and list context playback.")
     options = parser.parse_args()
     result = options.result_bundle.resolve()
     if result.exists():
@@ -518,6 +610,8 @@ def main():
         fixture, test, handler = "tv-clear-filters", TV_CLEAR_FILTERS_TEST, FilterRelay
     elif options.clear_filters:
         fixture, test, handler = "library-clear-filters", CLEAR_FILTERS_TEST, FilterRelay
+    elif options.tv_library_card_play:
+        fixture, test, handler = "tv-library-card-play", TV_LIBRARY_CARD_PLAY_TEST, TVLibraryCardPlaybackRelay
     elif options.tv_typed_folder_defaults:
         fixture, test, handler = "tv-typed-folder-defaults", TV_TYPED_FOLDER_DEFAULTS_TEST, FolderRelay
     elif options.tv_folder_view:
@@ -556,6 +650,8 @@ def main():
             viewer_id = login["User"]["Id"]
             if options.tv_letter_index or options.tv_library_search:
                 fixture_values = arrange_catalog(root, administrator, viewer, viewer_id, alphabet=True)
+            elif options.tv_library_card_play:
+                fixture_values = arrange_library_card_play(root, administrator, viewer, viewer_id)
             elif options.tv_clear_filters:
                 filter_ids = arrange_tv_clear_filters(root, administrator, viewer, viewer_id)
                 fixture_values = {"TV_CLEAR_" + key: value for key, value in filter_ids.items()}
@@ -587,6 +683,10 @@ def main():
                     relay.receipt["letterPages"] = []
                     if options.tv_letter_index:
                         relay.released.set()
+                elif options.tv_library_card_play:
+                    relay.owned, relay.other = fixture_values["OWNED"], fixture_values["OTHER"]
+                    relay.receipt["transport"] = []
+                    relay.released.set()
                 elif options.clear_filters or options.tv_clear_filters:
                     relay.known_parents = {filter_ids[key]: key.lower() for key in ("SELECTED", "OUTSIDE")}
                 elif options.folder_view or options.tv_folder_view or options.tv_typed_folder_defaults:
@@ -600,6 +700,8 @@ def main():
                 print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
                 if options.tv_letter_index or options.tv_library_search:
                     print("Stock ordinary-viewer browse proved two full pages and the eligible Zulu title at offset 120.", flush=True)
+                elif options.tv_library_card_play:
+                    print("Stock ordinary viewer verified the two exact playable Movies and the persisted 18-second bookmark.", flush=True)
                 elif options.tv_clear_filters:
                     print("Stock viewer verified Year 2024, an empty Year plus Tags combination, and an outside decoy.", flush=True)
                 elif options.clear_filters:
@@ -618,7 +720,8 @@ def main():
                     **{"TEST_RUNNER_MOONFIN_BROWSE_SEARCH_" + key: value for key, value in fixture_values.items()},
                 })
                 tv = any((options.tv_letter_index, options.tv_clear_filters, options.tv_library_search,
-                          options.tv_folders, options.tv_folder_view, options.tv_typed_folder_defaults))
+                          options.tv_folders, options.tv_folder_view, options.tv_typed_folder_defaults,
+                          options.tv_library_card_play))
                 scheme = "MoonfinNativeTV" if tv else "MoonfinNative"
                 tests = [test]
                 if options.tv_letter_index or options.tv_library_search:
@@ -631,6 +734,8 @@ def main():
                     tests.append(TV_FOLDER_VIEW_SEED)
                 if options.tv_typed_folder_defaults:
                     tests.append(TV_TYPED_FOLDER_DEFAULTS_SEED)
+                if options.tv_library_card_play:
+                    tests.append(TV_LIBRARY_CARD_PLAY_SEED)
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,

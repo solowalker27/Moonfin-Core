@@ -530,12 +530,22 @@ struct LibraryItemsView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     #else
+    @Environment(\.catalogPlayLibraryMovie) private var catalogPlayLibraryMovie
+    @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     private enum BrowseFocus: Hashable {
         case alphabet
         case title(String)
     }
 
+    private struct MoviePlaybackSelection: Equatable {
+        let itemID: String
+        let scope: LibraryBrowseTextQuery.Scope
+        let search: LibraryBrowseTextQuery?
+    }
+
     @FocusState private var browseFocus: BrowseFocus?
+    @State private var moviePlaybackTask: Task<Void, Never>?
+    @State private var moviePlaybackReturn: MoviePlaybackSelection?
     @State private var deferredTVLetter: (letter: String, query: Query)?
     #endif
     @AppStorage(LibraryBrowsingPreferences.storageKey) private var browsingData = Data()
@@ -772,7 +782,23 @@ struct LibraryItemsView: View {
             showsAlphabetPicker = false
             scrollTarget = nil
         }
-        .onDisappear { cancelBrowseWork() }
+        #if os(tvOS)
+        .task(id: tvPlaybackIsPresented) {
+            guard let selection = moviePlaybackReturn else { return }
+            browseFocus = nil
+            guard !tvPlaybackIsPresented else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            moviePlaybackReturn = nil
+            if authorizesMoviePlayback(selection) { browseFocus = .title(selection.itemID) }
+        }
+        #endif
+        .onDisappear {
+            cancelBrowseWork()
+            #if os(tvOS)
+            moviePlaybackTask?.cancel()
+            #endif
+        }
     }
 
     @ViewBuilder private var browseActions: some View {
@@ -927,14 +953,14 @@ struct LibraryItemsView: View {
         case .grid:
             LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing, alignment: .top)], spacing: 22) {
                 ForEach(items) { item in
-                    browseTile(id: item.id) { MediaTile(catalog: catalog, item: item, open: open) }
+                    browseTile(item) { MediaTile(catalog: catalog, item: item, open: open) }
                 }
             }
         case .list:
             LazyVStack(spacing: 8) {
                 ForEach(items) { item in
                     let current = catalog.resolved(item)
-                    browseTile(id: item.id) {
+                    browseTile(current) {
                         Button {
                             open(current)
                         } label: {
@@ -976,16 +1002,46 @@ struct LibraryItemsView: View {
     private func focusTVAlphabet() {
         browseFocus = .alphabet
     }
+
+    private func authorizesMoviePlayback(_ selection: MoviePlaybackSelection) -> Bool {
+        searchScope == selection.scope && activeSearch == selection.search &&
+            visibleItems.contains { $0.id == selection.itemID && $0.type == "Movie" }
+    }
+
+    private func startMoviePlayback(_ item: MediaItem, scope: LibraryBrowseTextQuery.Scope) {
+        guard let catalogPlayLibraryMovie, let session = scope.query.session,
+              !tvPlaybackIsPresented, moviePlaybackTask == nil else { return }
+        let selection = MoviePlaybackSelection(itemID: item.id, scope: scope, search: activeSearch)
+        let intent = NativeMediaBarActivation.Intent(item: item, accountID: session.accountID, source: .libraryMovie) {
+            authorizesMoviePlayback(selection)
+        }
+        guard intent.eligible(policy: kidsModePolicy) else { return }
+        moviePlaybackReturn = selection
+        moviePlaybackTask = Task {
+            if !(await catalogPlayLibraryMovie(intent)) { moviePlaybackReturn = nil }
+            moviePlaybackTask = nil
+        }
+    }
     #endif
 
-    private func browseTile<Content: View>(id: String, @ViewBuilder content: () -> Content) -> some View {
+    private func browseTile<Content: View>(_ item: MediaItem, @ViewBuilder content: () -> Content) -> some View {
         #if os(tvOS)
         content()
-            .focused($browseFocus, equals: .title(id))
+            .focused($browseFocus, equals: .title(item.id))
             .onExitCommand(perform: returnsToTVAlphabet ? focusTVAlphabet : nil)
-            .id(id)
+            .contextMenu {
+                if catalogPlayLibraryMovie != nil, library?.collectionType?.lowercased() == "movies",
+                   let scope = searchScope,
+                   let movie = NativeMediaBarActivation.libraryPlayableMovie(catalog.resolved(item), policy: kidsModePolicy) {
+                    let hasBookmark = (movie.userData?.positionTicks ?? 0) > 0 && movie.userData?.played != true
+                    let title: LocalizedStringKey = hasBookmark ? "Resume" : "Play"
+                    Button(title, systemImage: "play.fill") { startMoviePlayback(movie, scope: scope) }
+                        .accessibilityIdentifier("catalog.library.play")
+                }
+            }
+            .id(item.id)
         #else
-        content().id(id)
+        content().id(item.id)
         #endif
     }
 

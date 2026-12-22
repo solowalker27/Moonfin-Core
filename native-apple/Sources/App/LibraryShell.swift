@@ -788,6 +788,9 @@ struct MoonfinLibraryShell: View {
             let favorites = item.id == LibrariesView.favorites.id
             LibraryItemsView(catalog: catalog, library: favorites ? nil : item,
                              initialFilter: favorites ? .favorite : .all, open: open)
+                #if os(tvOS)
+                .environment(\.catalogPlayLibraryMovie, playMovieFromLibrary)
+                #endif
         } else if item.type == "Studio" {
             if !kidsModePolicy.enabled {
                 LibraryItemsView(catalog: catalog, library: nil, open: open, studio: item)
@@ -828,6 +831,19 @@ struct MoonfinLibraryShell: View {
     private func play(_ item: MediaItem) {
         play(item, chapterStart: nil)
     }
+
+    #if os(tvOS)
+    private func playMovieFromLibrary(_ intent: NativeMediaBarActivation.Intent) async -> Bool {
+        guard let session, session.kind == .jellyfin, accounts.active == session,
+              catalog.server?.session == session, playback == nil, syncPlay?.group == nil,
+              intent.eligible(policy: kidsModePolicy) else { return false }
+        guard let movie = try? await catalog.details(for: intent.item), !Task.isCancelled,
+              accounts.active == session, catalog.server?.session == session, playback == nil, syncPlay?.group == nil,
+              intent.take(authorized: movie, accountID: session.accountID, policy: kidsModePolicy) else { return false }
+        play(movie)
+        return playback != nil
+    }
+    #endif
 
     private func playFromChapter(_ item: MediaItem, startTicks: Int64) {
         guard !kidsModePolicy.enabled, let session, accounts.active == session else { return }
@@ -1510,6 +1526,7 @@ extension EnvironmentValues {
     #if os(tvOS)
     @Entry var opensJellyfinTVTitleLink = false
     @Entry var tvPlaybackIsPresented = false
+    @Entry var catalogPlayLibraryMovie: (@MainActor (NativeMediaBarActivation.Intent) async -> Bool)? = nil
     @Entry var tvGuidePlaybackReturn: LiveTVGuidePlaybackReturn?
     #endif
 }
