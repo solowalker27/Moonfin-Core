@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Timeline seek previews | Checking pinned Jellyfin Trickplay and existing native public transport | Verify actual authorized selected-edition frames, preview without seek, and deliberate original-clock seek or Back. |
 | Jellyfin iPhone Episode Details primary subtitle preference | Checking pinned per-series memory behind the normal subtitle picker | Verify exact authorized series and viewer, explicit Off and unique match on a fresh episode with the original EDL clock. |
-| Jellyfin Apple TV direct episode subtitle restoration | Checking the pinned startup preference when Details is bypassed | Verify stable saved subtitle or Off on the next authorized episode, preserved EDL time, and no automatic preference writes. |
+| Jellyfin Apple TV Next Up subtitle restoration | Checking pinned saved preference across accepted episode handoff | Verify current explicit choice precedence, exact next source and cue or Off, accepted Stop and EDL clock. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV focused episode caption restoration, `f3ab77b52`. Signed stock Jellyfin verified direct card Play/Pause restores a full caption or Off, with an exact later source and nine-second EDL start. Back restored the card, five hosted tests and the signed iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin iPhone pre-play subtitle search languages, `8d2247099`. Nine signed stock cases verified ordered preferences, deliberate Save and Cancel, exact authorized alternate results, temporary and automatic language, refusal and visible caption with preserved Japanese audio. Eleven hosted and six signed Apple TV checks passed. Dedicated resources were retired.
 
