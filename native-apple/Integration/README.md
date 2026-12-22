@@ -573,6 +573,8 @@ After building the signed iPhone tests, run `python3 native-apple/Integration/ru
 
 Add `--repair-text` for the signed hosted check on a completed alternate Mobile download. The ordinary stock Jellyfin viewer keeps its existing external sidecar, extracts the exact alternate’s embedded MOV_TEXT cue, and plays it from local storage. The check covers the once-per-run attempt and recovery on relaunch.
 
+Run `python3 native-apple/Integration/run-offline-pgs-fixture.py --device SIMULATOR_ID --xctestrun TEST_PRODUCT --seed-result SEED.xcresult --result RESULT.xcresult` to verify a signed ordinary Jellyfin viewer's alternate MP4 Original with repaired PGS. The fixture checks the exact stock `.pgssub` bytes, a retained text caption, visible bitmap pixels after local Resume, Off at the same paused source clock, and Close to Downloads with the stock provider gated.
+
 ## Jellyfin Saved Shows season fixture
 
 Run `python3 native-apple/Integration/run-saved-show-seasons-fixture.py --device SIMULATOR_ID --xctestrun TEST_PRODUCT --seed-result SEED.xcresult --result RESULT.xcresult` with the signed iPhone test product, Docker, and FFmpeg. The hosted seed downloads playable Originals under two ordinary stock viewers. The signed UI verifies Specials, single-season presentation, the whole-show episode count, an exact saved Resume, and returning to the chosen season.

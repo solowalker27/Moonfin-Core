@@ -396,6 +396,65 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
     }
 
     // test/offline/download_subtitle_repair_test.dart and the embedded text extraction rules in download_service.dart.
+    // test/offline/download_subtitle_repair_test.dart keeps an existing sidecar and requests the exact missing PGS stream.
+    @MainActor
+    func testSeedStockAlternateOriginalForOfflinePGS() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_EDITION_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              environment["MOONFIN_EDITION_PGS_GATE"] != nil else {
+            throw XCTSkip("Run the disposable stock offline PGS fixture.")
+        }
+        continueAfterFailure = false
+        let user = try XCTUnwrap(environment["MOONFIN_EDITION_USER"])
+        let password = try XCTUnwrap(environment["MOONFIN_EDITION_PASSWORD"])
+        let session = try await MediaServer.signIn(baseURL: url, kind: .jellyfin, username: user,
+                                                   password: password, deviceID: "offline-pgs-seed")
+        XCTAssertEqual(session.userID, environment["MOONFIN_EDITION_PGS_OWNER"])
+        let itemID = try XCTUnwrap(environment["MOONFIN_EDITION_ITEM"])
+        let sourceID = try XCTUnwrap(environment["MOONFIN_EDITION_PGS_SOURCE"])
+        let textID = try XCTUnwrap(environment["MOONFIN_EDITION_PGS_TEXT"].flatMap(Int.init))
+        XCTAssertNotEqual(itemID, sourceID)
+        let server = MediaServer(session: session)
+        let media = try await server.item(itemID)
+        let source = try XCTUnwrap(media.mediaSources?.first { $0.id == sourceID })
+        XCTAssertEqual(source.id, sourceID)
+        let library = DownloadLibrary.production
+        let request = try server.downloadRequest(for: itemID, mediaSourceID: sourceID, downloadFileItemID: sourceID)
+        library.download(itemID: itemID, title: media.name, accountID: session.accountID, request: request,
+                         runtimeTicks: media.runtimeTicks, mediaType: media.type, mediaSourceID: sourceID,
+                         useBackgroundTransfer: false)
+        let deadline = ContinuousClock.now + .seconds(30)
+        while library.items(for: session.accountID).isEmpty, library.error == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let saved = try XCTUnwrap(library.items(for: session.accountID).first, library.error ?? "The alternate MP4 must download.")
+        XCTAssertEqual(saved.itemID, itemID)
+        XCTAssertEqual(saved.mediaSourceID, sourceID)
+        XCTAssertEqual(library.file(for: saved).pathExtension, "mp4")
+        let asset = AVURLAsset(url: library.file(for: saved))
+        let playable = try await asset.load(.isPlayable)
+        XCTAssertTrue(playable)
+
+        let client = PlaybackSubtitleClient(baseURL: session.baseURL, authorization: session.authorization,
+                                            itemID: itemID, mediaSourceID: sourceID)
+        let before = try await client.loadData(trackID: textID)
+        XCTAssertEqual(try PlaybackSubtitleCues.readable(before).text(at: 3), "Z Alternate caption")
+        await library.restoreOfflineSubtitles(accountID: session.accountID) { _, stored in
+            XCTAssertTrue(stored.isEmpty)
+            return [OfflineSubtitleDownload(id: textID, title: "Kept alternate French", data: before)]
+        }
+        let reopened = DownloadLibrary(folder: library.folder)
+        let current = try XCTUnwrap(reopened.items(for: session.accountID).first)
+        XCTAssertEqual(reopened.offlineSubtitles(for: current).map(\.id), [textID])
+        reopened.savePosition(30_000_000, for: current)
+        await reopened.refreshOfflinePlaybackProgress(session: session, includeSynced: false)
+        await reopened.restoreOfflineSubtitles(session: session)
+        let repaired = try XCTUnwrap(reopened.items(for: session.accountID).first)
+        let kept = try XCTUnwrap(reopened.offlineSubtitles(for: repaired).first { $0.id == textID }?.localFile)
+        XCTAssertEqual(try Data(contentsOf: kept), before)
+        XCTAssertEqual(repaired.resumeTicks, 30_000_000)
+    }
+
     @MainActor
     func testStockJellyfinRepairsEmbeddedTextForTheDownloadedAlternate() async throws {
         continueAfterFailure = false

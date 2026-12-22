@@ -336,6 +336,9 @@ final class NativePlayerSession {
     @ObservationIgnored private var subtitleLoad: Task<Void, Never>?
     @ObservationIgnored private var subtitleObserver: Any?
     @ObservationIgnored private var subtitleCues: PlaybackSubtitleCues?
+    @ObservationIgnored private var bitmapSubtitleCues: PGSSubtitleTimeline?
+    @ObservationIgnored private var bitmapFrameIndex: Int?
+    private(set) var subtitleBitmap: PGSSubtitleFrame?
     @ObservationIgnored private var secondarySubtitleLoad: Task<Void, Never>?
     @ObservationIgnored private var secondarySubtitleCues: PlaybackSubtitleCues?
     @ObservationIgnored private var nativeSubtitleSelection: (AVMediaSelectionGroup, AVMediaSelectionOption?)?
@@ -1080,6 +1083,11 @@ final class NativePlayerSession {
         case automatic, explicit, plexEpisode(fallback: Int?)
     }
 
+    private enum PrimaryExternalSubtitle {
+        case text(PlaybackSubtitleCues)
+        case bitmap(PGSSubtitleTimeline)
+    }
+
     private func selectExternalSubtitle(_ trackID: Int?, mode: ExternalSubtitleSelection) {
         if trackID != nil, selectedBurnedSubtitleID != nil { return }
         subtitleLoad?.cancel()
@@ -1109,7 +1117,15 @@ final class NativePlayerSession {
         subtitleLoad = Task {
             do {
                 let isCarriedPlexSRT = if case .plexEpisode = mode { true } else { false }
-                let cues = try await loadExternalSubtitle(track, verifiedPlexSidecar: isCarriedPlexSRT || keepsNativeSubtitlesOff)
+                let content: PrimaryExternalSubtitle
+                if track.savedFormat == .pgs {
+                    guard request.localURL != nil, request.serverKind == .jellyfin, let file = track.localFile else {
+                        throw PlaybackFailure("The selected subtitle is unavailable.")
+                    }
+                    content = .bitmap(try await PGSSubtitleTimeline.load(from: file))
+                } else {
+                    content = .text(try await loadExternalSubtitle(track, verifiedPlexSidecar: isCarriedPlexSRT || keepsNativeSubtitlesOff))
+                }
                 let group: AVMediaSelectionGroup?
                 if keepsNativeSubtitlesOff {
                     group = try await playerItem.asset.loadMediaSelectionGroup(for: .legible)
@@ -1128,7 +1144,10 @@ final class NativePlayerSession {
                     nativeSubtitleSelection = (group, playerItem.currentMediaSelection.selectedMediaOption(in: group))
                     playerItem.select(nil, in: group)
                 }
-                setExternalSubtitle(cues)
+                switch content {
+                case .text(let cues): setExternalSubtitle(cues)
+                case .bitmap(let cues): setExternalSubtitle(nil, bitmap: cues)
+                }
                 if let plexEpisodeIdentity, !keepsNativeSubtitlesOff {
                     recordedEpisodeTracks.subtitle = .track(plexEpisodeIdentity)
                 }
@@ -1336,14 +1355,17 @@ final class NativePlayerSession {
         }
     }
 
-    func setExternalSubtitle(_ cues: PlaybackSubtitleCues?) {
+    func setExternalSubtitle(_ cues: PlaybackSubtitleCues?, bitmap: PGSSubtitleTimeline? = nil) {
         subtitleCues = cues
+        bitmapSubtitleCues = bitmap
+        bitmapFrameIndex = nil
+        subtitleBitmap = nil
         updateSubtitleObserver()
     }
 
     private func updateSubtitleObserver() {
         updateSubtitleText()
-        if subtitleCues == nil, secondarySubtitleCues == nil {
+        if subtitleCues == nil, secondarySubtitleCues == nil, bitmapSubtitleCues == nil {
             if let subtitleObserver {
                 player.removeTimeObserver(subtitleObserver)
                 self.subtitleObserver = nil
@@ -1358,11 +1380,13 @@ final class NativePlayerSession {
     private func updateSubtitleText() {
         var primary: String?
         var secondary: String?
-        if !seeking, !isFinished, prompt == nil, subtitleCues != nil || secondarySubtitleCues != nil {
+        var frameIndex: Int?
+        if !seeking, !isFinished, prompt == nil, subtitleCues != nil || secondarySubtitleCues != nil || bitmapSubtitleCues != nil {
             let playerTime = currentTime
             let position = timeline.resolve(playerTime: playerTime)
             if !position.isFinished, position.playerTime <= playerTime {
                 primary = subtitleCues?.text(at: position.mediaTime - Double(primarySubtitleDelayMilliseconds) / 1_000)
+                frameIndex = bitmapSubtitleCues?.frameIndex(at: position.mediaTime - Double(primarySubtitleDelayMilliseconds) / 1_000)
                 secondary = secondarySubtitleCues?.text(
                     at: SecondarySubtitleRules.cueTime(mediaTime: position.mediaTime, delay: secondarySubtitleDelay)
                 )
@@ -1370,6 +1394,10 @@ final class NativePlayerSession {
         }
         if primary != subtitleText { subtitleText = primary }
         if secondary != secondarySubtitleText { secondarySubtitleText = secondary }
+        if frameIndex != bitmapFrameIndex {
+            bitmapFrameIndex = frameIndex
+            subtitleBitmap = frameIndex.flatMap { bitmapSubtitleCues?.renderFrame($0) }
+        }
     }
 
     #if os(iOS)

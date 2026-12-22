@@ -908,7 +908,9 @@ final class DownloadLibrary {
     func restoreOfflineSubtitles(session: ServerSession) async {
         guard session.kind == .jellyfin || session.kind == .emby else { return }
         let client = OfflineSubtitleClient(server: MediaServer(session: session))
-        await restoreOfflineSubtitles(accountID: session.accountID, fetch: client.captions)
+        await restoreOfflineSubtitles(accountID: session.accountID) { item, stored in
+            try await client.captions(for: item, localFile: file(for: item), excluding: stored)
+        }
     }
 
     func restoreOfflineSubtitles(
@@ -922,9 +924,10 @@ final class DownloadLibrary {
             do {
                 let stored = Set(offlineSubtitles(for: item).map(\.id))
                 let incoming = try await fetch(item, stored)
+                let readable = await OfflineSubtitleDownload.readable(incoming)
                 try Task.checkCancellation()
                 guard let index = currentDownload(matching: item) else { continue }
-                try saveOfflineSubtitles(incoming, at: index)
+                try saveOfflineSubtitles(readable, at: index)
                 checkedCaptionFiles.insert(item.fileName)
             } catch where Task.isCancelled {
                 return
@@ -937,14 +940,15 @@ final class DownloadLibrary {
     private func saveOfflineSubtitles(_ incoming: [OfflineSubtitleDownload], at index: Int) throws {
         let item = items[index]
         let available = offlineSubtitles(for: item)
-        var saved = available.map { OfflineSubtitleRecord(id: $0.id, title: $0.title) }
+        var saved = available.map { OfflineSubtitleRecord(id: $0.id, title: $0.title,
+                                                         format: $0.savedFormat == .text ? nil : $0.savedFormat) }
         var known = Set(saved.map(\.id))
         var written: [URL] = []
         do {
             for subtitle in incoming where !known.contains(subtitle.id) {
-                let record = OfflineSubtitleRecord(id: subtitle.id, title: subtitle.title)
-                guard let destination = record.file(in: folder, beside: item),
-                      (try? PlaybackSubtitleCues.readable(subtitle.data)) != nil else { continue }
+                let record = OfflineSubtitleRecord(id: subtitle.id, title: subtitle.title,
+                                                   format: subtitle.format == .text ? nil : subtitle.format)
+                guard let destination = record.file(in: folder, beside: item) else { continue }
                 try subtitle.data.write(to: destination, options: .atomic)
                 known.insert(record.id)
                 saved.append(record)

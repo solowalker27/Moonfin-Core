@@ -253,6 +253,14 @@ struct NativePlayerView: View {
         self.reserveCinemaSkip = reserveCinemaSkip
     }
 
+    private var captionVideoGravity: AVLayerVideoGravity {
+        #if os(iOS)
+        videoFitMode.gravity
+        #else
+        .resizeAspect
+        #endif
+    }
+
     var body: some View {
         playerBody
             #if os(tvOS)
@@ -651,7 +659,7 @@ struct NativePlayerView: View {
         .overlay(alignment: .bottom) {
             NativeSubtitleOverlay(session: session, primaryAppearance: CaptionProfiles(
                 standard: captionAppearanceData, alternate: hdrCaptionAppearanceData, separateHDR: separatesHDRCaptionAppearance
-            ).appearance(isHDR: session.playbackInformation?.usesHDRCaptionProfile == true))
+            ).appearance(isHDR: session.playbackInformation?.usesHDRCaptionProfile == true), videoGravity: captionVideoGravity)
         }
         .overlay(alignment: .top) {
             if showsPrimarySubtitleDelay {

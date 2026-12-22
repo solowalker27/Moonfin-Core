@@ -113,5 +113,27 @@ final class OfflineSubtitleTests: XCTestCase {
         XCTAssertEqual(OfflineSubtitleSource(movie: movie, sourceID: nil)?.tracks.map(\.id), [2])
         XCTAssertNil(OfflineSubtitleSource(movie: movie, sourceID: "removed"))
     }
+
+    func testExternalPGSRequiresAnExactSavedEditionAndStaysOutOfOnlineTextTracks() throws {
+        let response = Data(#"""
+        {"Id":"movie","Name":"Film","Type":"Movie","MediaSources":[
+          {"Id":"primary","MediaStreams":[
+            {"Type":"Subtitle","IsExternal":true,"Index":1,"Codec":"PGSSUB","Language":"ger"}]},
+          {"Id":"alternate","MediaStreams":[
+            {"Type":"Subtitle","IsExternal":true,"Index":1,"Codec":"pgssub","Language":"eng"},
+            {"Type":"Subtitle","IsExternal":false,"Index":2,"Codec":"pgssub","SupportsExternalStream":true},
+            {"Type":"Subtitle","IsExternal":true,"Index":4,"Codec":"subrip","Language":"fre"}]}
+        ]}
+        """#.utf8)
+        let movie = try JSONDecoder().decode(MediaItem.self, from: response)
+        let selected = try XCTUnwrap(OfflineSubtitleSource(movie: movie, sourceID: "alternate", includeExternalPGS: true))
+        XCTAssertEqual(selected.tracks.map(\.id), [4, 1])
+        XCTAssertEqual(selected.tracks.last?.savedFormat, .pgs)
+        XCTAssertEqual(selected.tracks.last?.sourceLanguage, "eng")
+        XCTAssertEqual(selected.tracks.last?.supportsSecondary, false)
+        XCTAssertEqual(movie.mediaSources?.last?.subtitleStreams?.tracks.map(\.id), [4])
+        XCTAssertEqual(OfflineSubtitleSource(movie: movie, sourceID: nil, includeExternalPGS: true)?.tracks.map(\.id), [])
+        XCTAssertNil(OfflineSubtitleSource(movie: movie, sourceID: "missing", includeExternalPGS: true))
+    }
 }
 #endif

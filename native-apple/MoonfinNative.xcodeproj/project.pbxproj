@@ -1513,6 +1513,9 @@
 		5519D2BA95D1E5038B68600C /* SiloTVChapterFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1777045AC9B90BDE4E2D39B2 /* SiloTVChapterFixtureTests.swift */; };
 		58C206435F3F4A70A203B2D7 /* JellyfinTVNextUpFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69F5107E6AC3429E8F615AC0 /* JellyfinTVNextUpFixtureTests.swift */; };
 		8EAC598386E19BC7AC9E33F1 /* SiloTVChapterFixtureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1777045AC9B90BDE4E2D39B2 /* SiloTVChapterFixtureTests.swift */; };
+		280C31A62BBA07422EAAE5FB /* PGSSubtitles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50B5033D344A44B3C1BD8B44 /* PGSSubtitles.swift */; };
+		4C41943F243EE0A24CD00584 /* PGSSubtitles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50B5033D344A44B3C1BD8B44 /* PGSSubtitles.swift */; };
+		3726494B75F8DD9E8957D9D1 /* PGSSubtitleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63EA7E08C57B17D8979D2784 /* PGSSubtitleTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -2490,6 +2493,8 @@
 		7C4CCC7E3A5C79F5C9683D27 /* AchievementEmojiPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AchievementEmojiPicker.swift; sourceTree = "<group>"; };
 		69F5107E6AC3429E8F615AC0 /* JellyfinTVNextUpFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JellyfinTVNextUpFixtureTests.swift; sourceTree = "<group>"; };
 		1777045AC9B90BDE4E2D39B2 /* SiloTVChapterFixtureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SiloTVChapterFixtureTests.swift; sourceTree = "<group>"; };
+		50B5033D344A44B3C1BD8B44 /* PGSSubtitles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PGSSubtitles.swift; sourceTree = "<group>"; };
+		63EA7E08C57B17D8979D2784 /* PGSSubtitleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PGSSubtitleTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -2732,6 +2737,7 @@
 				DE5D15F0E707A3FB4AC58367 /* ExternalChartLibraryIndexTests.swift */,
 				9C2EE29B7BBB17D1192B05B8 /* ExternalChartsTests.swift */,
 				BFF7F08E6962F115255152C1 /* ExternalHomeRowTests.swift */,
+				63EA7E08C57B17D8979D2784 /* PGSSubtitleTests.swift */,
 				48B783573FE68277F6C0A3F3 /* ExternalSubtitleTests.swift */,
 				16EEA2046DC6D0A766B1B0F1 /* FeaturedMediaBarTests.swift */,
 				75410BAD9AB62BE1B3271BF2 /* FederatedHomeGenresTests.swift */,
@@ -3064,6 +3070,7 @@
 				8F91510A52775B0600FF4061 /* PlaybackRewindPreferences.swift */,
 				BDED85D6E1DAF8C7532359D6 /* PlaybackServer.swift */,
 				AD5FB8B0E7F6D2A1C5C01973 /* PlaybackSkipPreferences.swift */,
+				50B5033D344A44B3C1BD8B44 /* PGSSubtitles.swift */,
 				932745F7CAD7B68C14C02EFC /* PlaybackSubtitles.swift */,
 				7747690D4BB000D4AC4FFD3E /* PlaybackTrackSelection.swift */,
 				A52E1ABE2CC4F66CA790A9C4 /* PlaybackUpcomingEpisode.swift */,
@@ -4415,6 +4422,7 @@
 				37FD7E57F4987EB6D4123BB1 /* PlaybackRewindPreferences.swift in Sources */,
 				4DB250F53683354DEE30B6A0 /* PlaybackServer.swift in Sources */,
 				7FC9730AB9730DE2A92F1F52 /* PlaybackSkipPreferences.swift in Sources */,
+				280C31A62BBA07422EAAE5FB /* PGSSubtitles.swift in Sources */,
 				574802C7123C68FF103EDBB8 /* PlaybackSubtitles.swift in Sources */,
 				35B594FD80659C36029B0258 /* PlaybackTrackSelection.swift in Sources */,
 				1005D3597A4C5F82B6A6A98D /* PlaybackUpcomingEpisode.swift in Sources */,
@@ -4893,6 +4901,7 @@
 				58F37971BC06929B556900BE /* PlaybackRewindPreferences.swift in Sources */,
 				1B20B98C263696D57BF83423 /* PlaybackServer.swift in Sources */,
 				F89C5722C6F06158C65172CD /* PlaybackSkipPreferences.swift in Sources */,
+				4C41943F243EE0A24CD00584 /* PGSSubtitles.swift in Sources */,
 				466CBC76FF672F242C186644 /* PlaybackSubtitles.swift in Sources */,
 				8B1C7184F7C9F961F53152EC /* PlaybackTrackSelection.swift in Sources */,
 				45DFD9B32DE33D33A3E47813 /* PlaybackUpcomingEpisode.swift in Sources */,
@@ -5129,6 +5138,7 @@
 				48708610396C3F0161390432 /* ExternalChartLibraryIndexTests.swift in Sources */,
 				1F0E94BF5F365424C271303F /* ExternalChartsTests.swift in Sources */,
 				1C7C0B44282E57D3A1FE4AC1 /* ExternalHomeRowTests.swift in Sources */,
+				3726494B75F8DD9E8957D9D1 /* PGSSubtitleTests.swift in Sources */,
 				EDAD73F8CF724920DA31CCE2 /* ExternalSubtitleTests.swift in Sources */,
 				52C4C5A7B5EF9F64E7A41F60 /* FeaturedMediaBarTests.swift in Sources */,
 				36CC79BCFE1841FA9DCDFD40 /* FederatedHomeGenresTests.swift in Sources */,

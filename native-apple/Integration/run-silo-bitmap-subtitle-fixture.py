@@ -23,7 +23,7 @@ MANIFEST = f"{HLS}/main.m3u8?st=bitmap-signed"
 WIDTH, HEIGHT = 320, 240
 
 
-def write_bitmap(path, display_times=(0.25,)):
+def write_bitmap(path, display_times=(0.25,), clear_time=59):
     glyphs = (
         ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
         ("01111", "10000", "10000", "10111", "10001", "10001", "01111"),
@@ -57,7 +57,7 @@ def write_bitmap(path, display_times=(0.25,)):
             segment(time, 0x80),
         ])
     empty = pack(">HHBHBBBB", WIDTH, HEIGHT, 0x10, len(display_times), 0x00, 0, 0, 0)
-    path.write_bytes(b"".join(display_sets + [segment(59, 0x16, empty), segment(59, 0x80)]))
+    path.write_bytes(b"".join(display_sets + [segment(clear_time, 0x16, empty), segment(clear_time, 0x80)]))
 
 
 def make_renditions(source, bitmap, plain, burned):

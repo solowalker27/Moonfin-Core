@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 struct NativeAudioTrackMenu: View {
@@ -337,34 +338,71 @@ struct TVExternalSubtitleControls: View {
 struct NativeSubtitleOverlay: View {
     let session: NativePlayerSession
     let primaryAppearance: CaptionAppearance
+    var videoGravity: AVLayerVideoGravity = .resizeAspect
     @AppStorage(SecondarySubtitleAppearance.storageKey) private var stored = Data()
 
     var body: some View {
-        if session.subtitleText != nil || session.secondarySubtitleText != nil {
-            let appearance = SecondarySubtitleAppearance(data: stored)
-            GeometryReader { geometry in
-                if let secondary = session.secondarySubtitleText, session.selectedExternalSubtitle == nil {
-                    // Leave room for an AVKit caption whose placement is managed by the system.
-                    secondaryText(secondary, appearance: appearance)
-                        .padding(.top, 68 + geometry.size.height * appearance.renderedSeparation)
+        ZStack {
+            if let frame = session.subtitleBitmap { bitmapOverlay(frame) }
+            if session.subtitleText != nil || session.secondarySubtitleText != nil {
+                let appearance = SecondarySubtitleAppearance(data: stored)
+                GeometryReader { geometry in
+                    if let secondary = session.secondarySubtitleText,
+                       session.selectedExternalSubtitle == nil || session.subtitleBitmap != nil {
+                        // Native and image captions have their own positioning.
+                        secondaryText(secondary, appearance: appearance)
+                            .padding(.top, 68 + geometry.size.height * appearance.renderedSeparation)
+                            .padding(.horizontal)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    } else {
+                        VStack(spacing: appearance.spacing(forHeight: geometry.size.height)) {
+                            if let secondary = session.secondarySubtitleText {
+                                secondaryText(secondary, appearance: appearance)
+                            }
+                            if let primary = session.subtitleText {
+                                NativeCaptionText(text: primary, appearance: primaryAppearance)
+                                    .accessibilityIdentifier("playback.subtitleText")
+                            }
+                        }
                         .padding(.horizontal)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                } else {
-                    VStack(spacing: appearance.spacing(forHeight: geometry.size.height)) {
-                        if let secondary = session.secondarySubtitleText {
-                            secondaryText(secondary, appearance: appearance)
-                        }
-                        if let primary = session.subtitleText {
-                            NativeCaptionText(text: primary, appearance: primaryAppearance)
-                                .accessibilityIdentifier("playback.subtitleText")
-                        }
+                        .padding(.bottom, 44 + geometry.size.height * primaryAppearance.renderedOffset)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     }
-                    .padding(.horizontal)
-                    .padding(.bottom, 44 + geometry.size.height * primaryAppearance.renderedOffset)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 }
             }
-            .allowsHitTesting(false)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func bitmapOverlay(_ frame: PGSSubtitleFrame) -> some View {
+        GeometryReader { geometry in
+            let viewport = CGRect(origin: .zero, size: geometry.size)
+            let presentation = session.player.currentItem?.presentationSize ?? .zero
+            let videoSize = presentation.width > 0 && presentation.height > 0 ? presentation : frame.canvasSize
+            let video = videoRect(size: videoSize, in: viewport)
+            let scaleX = video.width / frame.canvasSize.width
+            let scaleY = video.height / frame.canvasSize.height
+            ForEach(Array(frame.pictures.enumerated()), id: \.offset) { _, picture in
+                Image(picture.image, scale: 1, label: Text("Subtitles"))
+                    .resizable()
+                    .frame(width: picture.bounds.width * scaleX, height: picture.bounds.height * scaleY)
+                    .position(x: video.minX + picture.bounds.midX * scaleX, y: video.minY + picture.bounds.midY * scaleY)
+                    .accessibilityIdentifier("playback.subtitleBitmap")
+            }
+        }
+        .clipped()
+    }
+
+    private func videoRect(size: CGSize, in viewport: CGRect) -> CGRect {
+        switch videoGravity {
+        case .resize:
+            return viewport
+        case .resizeAspectFill:
+            let scale = max(viewport.width / size.width, viewport.height / size.height)
+            let width = size.width * scale, height = size.height * scale
+            return CGRect(x: viewport.midX - width / 2, y: viewport.midY - height / 2, width: width, height: height)
+        default:
+            return AVMakeRect(aspectRatio: size, insideRect: viewport)
         }
     }
 

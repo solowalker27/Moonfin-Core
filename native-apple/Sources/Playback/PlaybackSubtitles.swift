@@ -1,5 +1,12 @@
 import Foundation
 
+enum SavedSubtitleFormat: String, Codable, Hashable, Sendable {
+    case text, pgs
+
+    var fileExtension: String { self == .pgs ? "pgssub" : "js" }
+    var maximumBytes: Int { self == .pgs ? PGSSubtitleTimeline.maximumBytes : PlaybackSubtitleCues.maximumBytes }
+}
+
 enum TextSubtitleFormat: Hashable, Sendable {
     case subrip, webvtt, ass
 
@@ -29,6 +36,7 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
     var episodeIdentity: PlaybackEpisodeTrackIdentity? = nil
     var sourceLanguage: String? = nil
     var secondaryRestoreMetadata: SecondarySubtitleRestoreMetadata? = nil
+    var savedFormat: SavedSubtitleFormat = .text
 
     func matchesSourceMetadata(of other: PlaybackSubtitleTrack) -> Bool {
         if let plexSource, let otherSource = other.plexSource { return plexSource == otherSource }
@@ -39,13 +47,15 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
     struct MediaStreams: Decodable, Hashable, Sendable {
         let tracks: [PlaybackSubtitleTrack]
         let extractableEmbeddedText: [PlaybackSubtitleTrack]
+        let externalPGS: [PlaybackSubtitleTrack]
 
         init(from decoder: Decoder) throws {
             let entries = (try? decoder.singleValueContainer().decode([Entry].self)) ?? []
             var seen = Set<Int>()
-            tracks = entries.filter(\.isExternal).compactMap(\.track).filter { seen.insert($0.id).inserted }
-            extractableEmbeddedText = entries.filter { !$0.isExternal }.compactMap(\.track)
-                .filter { seen.insert($0.id).inserted }
+            let external = entries.filter(\.isExternal).compactMap(\.track)
+            tracks = external.filter { $0.savedFormat == .text && seen.insert($0.id).inserted }
+            extractableEmbeddedText = entries.filter { !$0.isExternal }.compactMap(\.track).filter { seen.insert($0.id).inserted }
+            externalPGS = external.filter { $0.savedFormat == .pgs && seen.insert($0.id).inserted }
         }
     }
 
@@ -76,10 +86,11 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
             let delivery = (try? fields.decode(String.self, forKey: .deliveryMethod))?.lowercased()
             isExternal = (try? fields.decode(Bool.self, forKey: .isExternal)) == true || delivery == "external"
             let codec = (try? fields.decode(String.self, forKey: .codec))?.lowercased()
+            let isPGS = ["pgssub", "pgs", "hdmv_pgs_subtitle"].contains(codec ?? "")
             let knownTextCodec = codec.map(Self.textCodecs.contains) == true
             let isText = (try? fields.decode(Bool.self, forKey: .isText)) == true || knownTextCodec
             let canExtractText = knownTextCodec && (try? fields.decode(Bool.self, forKey: .supportsExternal)) == true
-            guard (isExternal && isText) || (!isExternal && canExtractText) else {
+            guard (isExternal ? (isPGS || isText) : canExtractText) else {
                 track = nil
                 return
             }
@@ -108,7 +119,8 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
                                           supportsSecondary: codec.map(Self.secondaryCodecs.contains) == true,
                                           serverPath: text(.path), episodeIdentity:
                                             PlaybackEpisodeTrackIdentity(language: language, title: title ?? displayTitle, isForced: isForced),
-                                          sourceLanguage: language, secondaryRestoreMetadata: restoreMetadata)
+                                          sourceLanguage: language, secondaryRestoreMetadata: restoreMetadata,
+                                          savedFormat: isPGS ? .pgs : .text)
         }
     }
 }
@@ -344,17 +356,31 @@ struct PlaybackSubtitleClient {
     }
 
     func loadData(trackID: Int) async throws -> Data {
-        let path = ["Videos", itemID, mediaSourceID, "Subtitles", String(trackID), "Stream.js"]
+        let request = try subtitleRequest(trackID: trackID, tail: ["Stream.js"])
+        let (data, response) = try await transport(request)
+        guard response.statusCode == 200, data.count <= PlaybackSubtitleCues.maximumBytes else {
+            throw PlaybackFailure("The server could not provide the subtitle text.")
+        }
+        return data
+    }
+
+    func loadPGSData(trackID: Int) async throws -> Data {
+        let request = try subtitleRequest(trackID: trackID, tail: ["0", "Stream.pgssub"])
+        let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+        guard response.statusCode == 200 else { throw MediaServerError.http(response.statusCode) }
+        return try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
+                                                     limit: PGSSubtitleTimeline.maximumBytes,
+                                                     oversizedError: PlaybackFailure("The selected subtitle is unavailable."))
+    }
+
+    private func subtitleRequest(trackID: Int, tail: [String]) throws -> URLRequest {
+        let path = ["Videos", itemID, mediaSourceID, "Subtitles", String(trackID)] + tail
         guard trackID >= 0, path.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
             throw PlaybackFailure("The subtitle does not have a valid stream address.")
         }
         let url = path.reduce(baseURL) { $0.appending(component: $1) }
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.setValue(authorization, forHTTPHeaderField: "Authorization")
-        let (data, response) = try await transport(request)
-        guard response.statusCode == 200, data.count <= PlaybackSubtitleCues.maximumBytes else {
-            throw PlaybackFailure("The server could not provide the subtitle text.")
-        }
-        return data
+        return request
     }
 }
