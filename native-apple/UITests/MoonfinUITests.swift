@@ -9472,6 +9472,215 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(stops.first?.session, negotiation.session)
     }
 
+    // The pinned tvOS OSD previews both directions with a staged target before committing one source seek.
+    @MainActor
+    func testAppleTVStockJellyfinTimelinePreviewsEarlierWithoutSeeking() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard fixture["MOONFIN_TV_SEEK_PREVIEW"] == "1",
+              let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"],
+              let item = fixture["MOONFIN_TV_PLAYBACK_INFO_ITEM"], let source = fixture["MOONFIN_TV_PLAYBACK_INFO_SOURCE"],
+              let edition = fixture["MOONFIN_TV_PLAYBACK_INFO_CUT"], !edition.isEmpty else {
+            throw XCTSkip("Run with the disposable stock Jellyfin exact-edition Trickplay fixture.")
+        }
+        struct Event: Decodable {
+            let event: String
+            let item: String
+            let source: String?
+            let session: String?
+            let ticks: Int64?
+            let paused: Bool?
+            let sheet: String?
+            let status: Int
+            let authorized: Bool
+        }
+        struct Receipt: Decodable { let events: [Event] }
+        func receipt() async throws -> [Event] {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data).events
+        }
+        func until(_ predicate: ([Event]) -> Bool) async throws -> [Event] {
+            let deadline = ContinuousClock.now + .seconds(16)
+            var events = try await receipt()
+            while !predicate(events), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(120))
+                events = try await receipt()
+            }
+            XCTAssertTrue(predicate(events), "\(events)")
+            return events
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0",
+                               "-playback.skipBackSeconds", "10", "-playback.skipForwardSeconds", "10"]
+        app.launch()
+        defer { app.terminate() }
+        func focused(_ control: XCUIElement) -> Bool {
+            if hasTVPlaylistFocus(control) { return true }
+            guard control.exists, control.elementType == .button else { return false }
+            let label = control.identifier.isEmpty ? control.label : control.identifier
+            return app.cells.containing(.button, identifier: label).allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+        func select(_ control: XCUIElement, directions: [XCUIRemote.Button]) {
+            XCTAssertTrue(control.waitForExistence(timeout: 8), app.debugDescription)
+            for direction in directions where !focused(control) { remote.press(direction) }
+            XCTAssertTrue(focused(control), app.debugDescription)
+            remote.press(.select)
+        }
+
+        let featured = element("catalog.featured", in: app)
+        XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
+        let card = featured.label.contains("Playback Diagnostics Fixture") && !featured.label.contains("Unplayed")
+            ? featured : element("catalog.item.\(item)", in: app)
+        select(card, directions: Array(repeating: .down, count: 7))
+        let version = app.buttons["detail.version"].firstMatch
+        select(version, directions: Array(repeating: .down, count: 7))
+        let choice = app.buttons[edition].firstMatch
+        select(choice, directions: Array(repeating: .down, count: 6))
+        XCTAssertTrue(choice.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(version.value as? String, edition)
+        select(app.buttons["detail.play"].firstMatch, directions: [.up, .left, .left, .up, .left])
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 16), app.debugDescription)
+        let opened = try await until { $0.contains { $0.event == "start" } }
+        let started = try XCTUnwrap(opened.first { $0.event == "start" })
+        let session = try XCTUnwrap(started.session)
+        XCTAssertEqual(started.source, source)
+        XCTAssertEqual(Double(try XCTUnwrap(started.ticks)) / 10_000_000, 35, accuracy: 0.4)
+        XCTAssertTrue(opened.contains { $0.event == "edl" && $0.source == source && $0.status == 200 })
+        remote.press(.playPause)
+        let paused = try await until { $0.contains { $0.event == "progress" && $0.session == session && $0.paused == true } }
+        let anchor = try XCTUnwrap(paused.last { $0.event == "progress" && $0.session == session && $0.paused == true }?.ticks)
+        let sourceSeconds = Double(anchor) / 10_000_000
+        XCTAssertTrue((35..<39).contains(sourceSeconds))
+
+        let speed = app.cells["Playback Speed"].firstMatch
+        let elapsed = element("playback.timeline.elapsed", in: app)
+        let preview = app.images["playback.timeline.preview"].firstMatch
+        let earlier = app.buttons["playback.timeline.previewEarlier"].firstMatch
+        let later = app.buttons["playback.timeline.skipForward"].firstMatch
+        let jump = app.buttons["Jump to Position"].firstMatch
+        func openTimeline() {
+            if !speed.exists { remote.press(.up) }
+            XCTAssertTrue(speed.waitForExistence(timeout: 8), app.debugDescription)
+            let options = app.cells["Playback Options"].firstMatch
+            let standalone = app.cells["Playback Timeline"].firstMatch
+            let usesOptions = options.exists
+            let target = usesOptions ? options : standalone
+            let transport = [target, speed, app.cells["Playback Info"].firstMatch, app.cells["Quality"].firstMatch,
+                             app.cells["AVLegibleSettings"].firstMatch, app.cells["AVAudibleSettings"].firstMatch]
+            for direction in [XCUIRemote.Button.up, .up, .down, .up] where !transport.contains(where: focused) {
+                remote.press(direction)
+            }
+            for _ in 0..<8 where !focused(target) {
+                guard let current = transport.first(where: focused) else { break }
+                remote.press(current.frame.midX < target.frame.midX ? .right : .left)
+            }
+            XCTAssertTrue(focused(target), app.debugDescription)
+            remote.press(.select)
+            if usesOptions {
+                let action = app.cells.containing(.staticText, identifier: "Playback Timeline").firstMatch
+                select(action, directions: Array(repeating: .down, count: 7))
+            }
+            XCTAssertTrue(elapsed.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(preview.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func elapsedSeconds() -> Int {
+            elapsed.label.split(separator: ":").compactMap { Int(String($0)) }.reduce(0) { $0 * 60 + $1 }
+        }
+        func assertPreviewColor(channel: Int) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            var RGB: [UInt8] = []
+            while ContinuousClock.now < deadline {
+                if preview.exists, preview.frame.width > 0, preview.frame.height > 0 {
+                    RGB = try screenshotColor(in: app, at: CGPoint(x: preview.frame.midX, y: preview.frame.midY))
+                    let other = RGB.enumerated().filter { $0.offset != channel }.map { Int($0.element) }.max() ?? 0
+                    let dominant = Int(RGB[channel])
+                    // The tvOS sheet blends the displayed sprite with its material.
+                    if dominant > other + 45 && dominant * 3 > other * 5 { return }
+                }
+                try await Task.sleep(for: .milliseconds(160))
+            }
+            XCTFail("The authorized Trickplay sprite did not render color channel \(channel): \(RGB). \(app.debugDescription)")
+        }
+        func dismissTimeline() {
+            remote.press(.menu)
+            XCTAssertTrue(elapsed.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(close.exists, "A single Back should return to the same player.")
+        }
+        func assertNoSeek(after before: [Event]) async throws {
+            let after = try await receipt()
+            XCTAssertTrue(after.dropFirst(before.count).allSatisfy { event in
+                if event.event == "progress" {
+                    return event.session == session && event.paused == true && abs((event.ticks ?? 0) - anchor) < 2_500_000
+                }
+                return !["start", "stop", "negotiate"].contains(event.event)
+            })
+        }
+
+        openTimeline()
+        let beginning = elapsedSeconds()
+        XCTAssertLessThanOrEqual(abs(beginning - Int(sourceSeconds)), 1)
+        try await assertPreviewColor(channel: 2)
+        let beforeForward = try await receipt()
+        select(later, directions: Array(repeating: .down, count: 8))
+        XCTAssertEqual(elapsedSeconds(), beginning + 10)
+        try await assertPreviewColor(channel: 0)
+        dismissTimeline()
+        try await assertNoSeek(after: beforeForward)
+
+        openTimeline()
+        XCTAssertEqual(elapsedSeconds(), beginning)
+        try await assertPreviewColor(channel: 2)
+        XCTAssertTrue(earlier.waitForExistence(timeout: 6),
+                      "The Timeline needs an earlier Trickplay preview that does not immediately seek. \(app.debugDescription)")
+        let beforeEarlier = try await receipt()
+        select(earlier, directions: Array(repeating: .down, count: 8))
+        XCTAssertEqual(elapsedSeconds(), beginning - 10)
+        try await assertPreviewColor(channel: 1)
+        dismissTimeline()
+        try await assertNoSeek(after: beforeEarlier)
+
+        openTimeline()
+        XCTAssertEqual(elapsedSeconds(), beginning, "Closing a staged preview must restore the original source clock.")
+        select(earlier, directions: Array(repeating: .down, count: 8))
+        try await assertPreviewColor(channel: 1)
+        let beforeJump = try await receipt()
+        select(jump, directions: Array(repeating: .down, count: 8))
+        XCTAssertTrue(elapsed.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(close.exists)
+        let expected = anchor - 100_000_000
+        let jumped = try await until { events in
+            events.dropFirst(beforeJump.count).contains {
+                $0.event == "progress" && $0.session == session && $0.paused == true && abs(($0.ticks ?? 0) - expected) < 2_500_000
+            }
+        }
+        XCTAssertEqual(jumped.filter { $0.event == "start" }.count, 1)
+        XCTAssertFalse(jumped.contains { $0.event == "stop" })
+        for _ in 0..<3 where close.exists { remote.press(.menu) }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        let final = try await until { $0.contains { $0.event == "stop" } }
+        let stop = try XCTUnwrap(final.first { $0.event == "stop" })
+        XCTAssertEqual(final.filter { $0.event == "stop" }.count, 1)
+        XCTAssertEqual(stop.session, session)
+        XCTAssertEqual(stop.source, source)
+        XCTAssertEqual(stop.status, 204)
+        XCTAssertEqual(stop.paused, true)
+        XCTAssertLessThan(abs((stop.ticks ?? 0) - expected), 2_500_000)
+        func normalized(_ value: String) -> String { value.replacingOccurrences(of: "-", with: "").lowercased() }
+        XCTAssertTrue(final.allSatisfy {
+            normalized($0.item) == normalized(item) && $0.authorized
+                && ($0.source == nil || $0.source.map(normalized) == normalized(source))
+        })
+        let sprites = final.filter { $0.event == "preview" }
+        XCTAssertFalse(sprites.isEmpty)
+        XCTAssertTrue(sprites.allSatisfy { $0.source.map(normalized) == normalized(source) && $0.status == 200 })
+    }
+
     // Pinned Flutter's Select Version dialog distinguishes the exact media sources before playback.
     @MainActor
     func testAppleTVJellyfinVersionPickerKeepsExactEditionAndEDLClock() async throws {

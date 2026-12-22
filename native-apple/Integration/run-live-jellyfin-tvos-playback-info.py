@@ -28,6 +28,8 @@ OTHER_CUT = "Unplayed Cut"
 EDL = "0 4 0\n"
 TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinPlaybackInformationKeepsThePausedSource"
 QUALITY_TEST = "MoonfinNativeTVUITests/StreamingQualityUITests/testStockJellyfinQualityResolvesOnlyThePlayingEdition"
+PREVIEW_TEST = "MoonfinNativeTVUITests/MoonfinUITests/testAppleTVStockJellyfinTimelinePreviewsEarlierWithoutSeeking"
+PREVIEW_EDL = "0 12 0\n"
 
 
 class DiagnosticRelay(LIBRARY["LibraryRelay"]):
@@ -80,7 +82,9 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
         elif path == "/Videos/ActiveEncodings" and self.command == "DELETE":
             event, item, source, report = "encoderRelease", self.server.fixture_item, None, {}
         elif len(fields) >= 3 and fields[0].lower() == "videos" and self.command == "GET":
-            if fields[-1].endswith(".m3u8"):
+            if len(fields) == 5 and fields[2] == "Trickplay":
+                event = "preview"
+            elif fields[-1].endswith(".m3u8"):
                 event = "hls"
             elif fields[-1].startswith("stream"):
                 event = "stream"
@@ -98,16 +102,18 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
                 "ticks": report.get("PositionTicks"), "paused": report.get("IsPaused"),
                 "bitrate": report.get("MaxStreamingBitrate") if event == "negotiate" else None,
                 "videoBitrate": int(query["videobitrate"]) if event == "hls" and query.get("videobitrate", "").isdigit() else None,
+                "sheet": fields[-1] if event == "preview" else None,
                 "method": report.get("PlayMethod"), "status": status,
                 "videoStreamCopy": query.get("allowvideostreamcopy") if event == "hls" else None,
                 "authorized": token_value in self.server.tokens,
             })
 
 
-def write_movie(output, codec, size, high_bitrate=False, duration=48):
+def write_movie(output, codec, size, high_bitrate=False, duration=48, color=None, preview_bands=False):
+    video = f"color=c={color}:s={size}:r=24:d={duration}" if color else f"testsrc2=size={size}:rate=24:duration={duration}"
     arguments = [
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2",
-        "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=24:duration={duration}",
+        "-f", "lavfi", "-i", video,
         "-f", "lavfi", "-i", f"sine=frequency=550:duration={duration}",
         "-c:v", codec, "-pix_fmt", "yuv420p", "-c:a", "aac",
     ]
@@ -118,10 +124,14 @@ def write_movie(output, codec, size, high_bitrate=False, duration=48):
                       "-x264-params", "nal-hrd=cbr:force-cfr=1"]
     if output.suffix == ".mp4":
         arguments += ["-movflags", "+faststart"]
+    if preview_bands:
+        arguments += ["-vf",
+                      "drawbox=c=lime:t=fill:enable='gte(t,20)*lt(t,30)',"
+                      "drawbox=c=blue:t=fill:enable='gte(t,30)*lt(t,40)'"]
     subprocess.run([*arguments, str(output)], check=True)
 
 
-def arrange_media(media, mode, quality_stop=None):
+def arrange_media(media, mode, quality_stop=None, seek_preview=False):
     for name in (TITLE, DECOY):
         folder = media / f"{name} (2025)"
         folder.mkdir(parents=True)
@@ -131,24 +141,79 @@ def arrange_media(media, mode, quality_stop=None):
         stem = folder.name
         if name == TITLE and mode == "direct":
             stem += f" - {SELECTED_CUT}"
-            write_movie(folder / f"{folder.name} - {OTHER_CUT}.mp4", "libx264", "320x180")
+            write_movie(folder / f"{folder.name} - {OTHER_CUT}.mp4", "libx264", "320x180",
+                        duration=64 if seek_preview else 48, color="magenta" if seek_preview else None)
         testing_quality = name == TITLE and quality_stop is not None
-        duration = 70 if testing_quality and quality_stop == "refused" else 48
-        write_movie(folder / f"{stem}.{extension}", codec, "640x360", high_bitrate=testing_quality, duration=duration)
+        testing_preview = name == TITLE and seek_preview
+        duration = 64 if testing_preview else 70 if testing_quality and quality_stop == "refused" else 48
+        write_movie(folder / f"{stem}.{extension}", codec, "640x360", high_bitrate=testing_quality, duration=duration,
+                    color="red" if testing_preview else None, preview_bands=testing_preview)
         metadata = f"<movie><title>{name}</title><year>2025</year></movie>\n"
         for movie in folder.glob(f"*.{extension}"):
             movie.with_suffix(".nfo").write_text(metadata)
         if name == TITLE:
             sidecar = folder / "edl"
             sidecar.mkdir()
-            (sidecar / f"{stem}.edl").write_text(EDL)
+            (sidecar / f"{stem}.edl").write_text(PREVIEW_EDL if seek_preview else EDL)
             (folder / f"{stem}.en.srt").write_text("1\n00:00:05,000 --> 00:00:12,000\nKnown source\n")
 
 
-def arrange_viewer(address, mode, quality_stop=None):
+def assert_stock_previews(administrator, viewer, user_id, item, selected, alternate):
+    tasks = administrator.request("/ScheduledTasks")
+    extraction = next(task for task in tasks if "Trickplay" in task["Name"] and "Generate" in task["Name"])
+    try:
+        administrator.request(f"/ScheduledTasks/Running/{extraction['Id']}", "POST")
+    except RuntimeError as error:
+        if "HTTP 409" not in str(error):
+            raise
+    def normalized(identifier):
+        return identifier.replace("-", "").lower()
+    for _ in range(45):
+        data = viewer.request(f"/Users/{user_id}/Items/{item}?Fields=MediaSources,Trickplay")
+        versions = {normalized(version): widths for version, widths in data.get("Trickplay", {}).items()}
+        if all(normalized(version) in versions for version in (selected, alternate)):
+            break
+        sleep(1)
+    else:
+        raise RuntimeError(f"Stock Jellyfin did not publish Trickplay for both exact editions: {list(versions)}")
+
+    def tile(version, seconds):
+        widths = versions[normalized(version)]
+        grid = min(widths.values(), key=lambda value: (abs(value["Width"] - 320), value["Width"]))
+        index = seconds * 1000 // grid["Interval"]
+        width, height = grid["Width"], grid["Height"]
+        columns, rows = grid["TileWidth"], grid["TileHeight"]
+        assert 0 <= index < grid["ThumbnailCount"]
+        sheet, offset = divmod(index, columns * rows)
+        sprite = viewer.request(f"/Videos/{item}/Trickplay/{width}/{sheet}.jpg?" + urlencode({"mediaSourceId": version}))
+        x, y = offset % columns * width, offset // columns * height
+        color = subprocess.check_output([
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
+            "-vf", f"crop={width}:{height}:{x}:{y},scale=1:1", "-frames:v", "1",
+            "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
+        ], input=sprite)
+        assert len(color) == 3
+        return list(color)
+
+    initial, earlier, other = tile(selected, 35), tile(selected, 25), tile(alternate, 25)
+    assert initial[2] > max(initial[:2]) + 100, initial
+    assert earlier[1] > max(earlier[0], earlier[2]) + 100, earlier
+    assert min(other[0], other[2]) > other[1] + 100, other
+    print(json.dumps({"stockPreviewPixels": {"selected35": initial, "selected25": earlier, "alternate25": other}}), flush=True)
+
+
+def arrange_viewer(address, mode, quality_stop=None, seek_preview=False):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
-    administrator.add_library("Playback Diagnostics", "movies", "/media")
+    if seek_preview:
+        library_query = urlencode({"name": "Playback Diagnostics", "collectionType": "movies", "refreshLibrary": "false"})
+        administrator.request("/Library/VirtualFolders?" + library_query, "POST", {"LibraryOptions": {
+            "PathInfos": [{"Path": "/media"}], "EnableInternetProviders": False, "EnableRealtimeMonitor": False,
+            "EnableTrickplayImageExtraction": True, "ExtractTrickplayImagesDuringLibraryScan": True,
+            "SaveTrickplayWithMedia": False,
+        }})
+    else:
+        administrator.add_library("Playback Diagnostics", "movies", "/media")
     configuration = administrator.request("/System/Configuration")
     configuration["MinResumeDurationSeconds"] = 0
     administrator.request("/System/Configuration", "POST", configuration)
@@ -190,10 +255,15 @@ def arrange_viewer(address, mode, quality_stop=None):
     assert video["Codec"] == ("mpeg4" if mode == "encode" else "h264")
     assert source["Container"] == ("mp4" if mode == "direct" else "mkv")
     export = viewer.request(f"/Plugins/Edl/ByItem/{item_id}?" + urlencode({"mediaSourceId": source_id}))
-    assert export.decode().splitlines() == EDL.splitlines()
+    expected_edl = PREVIEW_EDL if seek_preview else EDL
+    assert export.decode().splitlines() == expected_edl.splitlines()
+    if seek_preview:
+        alternate, = [entry["Id"] for entry in sources if OTHER_CUT in entry["Name"]]
+        assert_stock_previews(administrator, viewer, user["Id"], item_id, source_id, alternate)
     bookmark = f"/UserItems/{item_id}/UserData"
-    viewer.request(bookmark, "POST", {"PlaybackPositionTicks": 20_000_000})
-    assert viewer.request(bookmark)["PlaybackPositionTicks"] == 20_000_000
+    bookmark_ticks = 350_000_000 if seek_preview else 20_000_000
+    viewer.request(bookmark, "POST", {"PlaybackPositionTicks": bookmark_ticks})
+    assert viewer.request(bookmark)["PlaybackPositionTicks"] == bookmark_ticks
     library = next(library["Id"] for library in viewer.request(f"/Users/{user['Id']}/Views")["Items"]
                    if library["Name"] == "Playback Diagnostics")
     version = administrator.request("/System/Info/Public")["Version"]
@@ -214,22 +284,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
     parser.add_argument("--mode", choices=("direct", "remux", "encode"), default="direct")
-    parser.add_argument("--quality-stop", choices=("held", "refused"),
-                        help="Exercise a quality replan holding or refusing the original exact Stop.")
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--quality-stop", choices=("held", "refused"),
+                          help="Exercise a quality replan holding or refusing the original exact Stop.")
+    scenario.add_argument("--seek-preview", action="store_true",
+                          help="Exercise staged backward Trickplay and source-time commit for the selected edition.")
     parser.add_argument("--plugin-build", type=Path, required=True, help="Output of the local Jellyfin EDL plugin build")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     arguments = parser.parse_args()
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
-    if arguments.quality_stop and arguments.mode != "direct":
-        parser.error("--quality-stop starts with the exact eligible Direct Play edition.")
+    if (arguments.quality_stop or arguments.seek_preview) and arguments.mode != "direct":
+        parser.error("This workflow starts with the exact eligible Direct Play edition.")
     if arguments.result_bundle.exists():
         parser.error("--result-bundle must point to a new test result.")
 
     with TemporaryDirectory(prefix="moonfin-tv-playback-info-") as temporary:
         root = Path(temporary)
-        arrange_media(root / "media", arguments.mode, arguments.quality_stop)
+        arrange_media(root / "media", arguments.mode, arguments.quality_stop, arguments.seek_preview)
         shutil.copytree(arguments.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -242,7 +315,7 @@ def main():
         try:
             port = subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             address = "http://" + port
-            password, viewer, library, item, source, cut = arrange_viewer(address, arguments.mode, arguments.quality_stop)
+            password, viewer, library, item, source, cut = arrange_viewer(address, arguments.mode, arguments.quality_stop, arguments.seek_preview)
             with ThreadingHTTPServer(("127.0.0.1", 0), DiagnosticRelay) as relay:
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
@@ -267,6 +340,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_CUT": cut,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
                     "TEST_RUNNER_MOONFIN_TV_QUALITY_STOP": arguments.quality_stop or "",
+                    "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW": "1" if arguments.seek_preview else "",
                 })
                 try:
                     subprocess.run([
@@ -275,7 +349,7 @@ def main():
                         "-derivedDataPath", str(arguments.derived_data), "-resultBundlePath", str(arguments.result_bundle),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-",
                         "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"],
-                        "-only-testing:" + (QUALITY_TEST if arguments.quality_stop else TEST),
+                        "-only-testing:" + (QUALITY_TEST if arguments.quality_stop else PREVIEW_TEST if arguments.seek_preview else TEST),
                     ], env=env, check=True)
                     result = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(arguments.result_bundle),

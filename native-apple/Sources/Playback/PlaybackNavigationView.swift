@@ -42,7 +42,13 @@ struct PlaybackNavigationView: View {
                         Slider(value: $position, in: 0...duration) { Text("Playback Position") }
                             .accessibilityValue(Duration.seconds(position).formatted(.time(pattern: .hourMinuteSecond)))
                         #endif
-                        if seeksBackwardOnSelect { skipBackwardButton }
+                        if seeksBackwardOnSelect {
+                            skipBackwardButton
+                            if preview != nil {
+                                Button("Preview Earlier", systemImage: "backward.frame", action: previewEarlier)
+                                    .accessibilityIdentifier("playback.timeline.previewEarlier")
+                            }
+                        }
                         HStack {
                             if !seeksBackwardOnSelect { skipBackwardButton }
                             Button(playbackSkips.forward.title(for: .forward), systemImage: playbackSkips.forward.symbol(for: .forward)) {
@@ -114,14 +120,18 @@ struct PlaybackNavigationView: View {
 
     private var skipBackwardButton: some View {
         Button(playbackSkips.backward.title(for: .backward), systemImage: playbackSkips.backward.symbol(for: .backward)) {
-            let offset = playbackSkips.offset(for: .backward)
             if seeksBackwardOnSelect {
+                let offset = playbackSkips.offset(for: .backward)
                 seekAndDismiss { await session.seekRelative(by: offset) }
             } else {
-                position = max(0, position + offset)
+                previewEarlier()
             }
         }
         .accessibilityIdentifier("playback.timeline.skipBack")
+    }
+
+    private func previewEarlier() {
+        position = max(0, position + playbackSkips.offset(for: .backward))
     }
 
     private var preview: PlaybackPreview? { session.navigation.preview(at: position) }
