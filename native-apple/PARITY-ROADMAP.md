@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV library card Play and Resume | Checking the pinned ordinary title context action | Verify deliberate remote Play or Resume, exact source bookmark, one Back to the focused card and unchanged query. |
+| Jellyfin Apple TV library card watched state | Checking pinned Mark Watched and Mark Unwatched for ordinary viewers | Verify exact user and title mutation, visible state, Cancel, and focus/query restoration. |
 | Jellyfin iPhone offline bitmap subtitles | Checking exact source-scoped PGS sidecar delivery and local player support | Verify real stock caption bytes, signed offline rendering and Off, with the original local bookmark and file intact. |
 | Jellyfin Apple TV pre-play Search Subtitles | Checking the pinned authorized remote subtitle route | Verify an eligible viewer, exact selected edition, explicit download, then cue identity and Back before or after playback. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV library Movie Play and Resume, `4ba3c6894`. Nine signed stock checks verified grid Resume from 18 seconds, list Play from zero, exact Stop, one Back to the same card and query, pure Cancel, short Select Details and adjacent navigation regressions. Dedicated resources were retired.
 
 - Jellyfin Apple TV Nouveau pre-play Subtitles, `003825fd7`. Twelve signed authenticated cases verified the visible French cue, Off, Automatic, an edition switch with a colliding stream index, the original EDL starts, and the Audio and Version regressions. Dedicated resources were retired.
 
