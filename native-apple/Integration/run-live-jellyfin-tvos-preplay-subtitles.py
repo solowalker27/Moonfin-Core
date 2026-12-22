@@ -29,8 +29,8 @@ def build_plugin(source, destination, command):
         "mcr.microsoft.com/dotnet/sdk:10.0", "sh", "-c", command)
 
 
-def prepare_media(media, french_default, without_alternate_subtitles, without_alternate_language_metadata):
-    SHARED["fixture_media"](media, False, False)
+def prepare_media(media, french_default, without_alternate_subtitles, without_alternate_language_metadata, series_primary):
+    SHARED["fixture_media"](media, series_primary, False)
     folder = media / f"movies/{TITLE} (2025)"
     original = folder / folder.name
     editions = [folder / f"{folder.name} - {name}" for name in ("A Theatrical", "Z Extended")]
@@ -54,6 +54,52 @@ def prepare_media(media, french_default, without_alternate_subtitles, without_al
     for suffix in [".nfo", ".mp4", ".en.srt", ".fr.srt"]:
         Path(str(original) + suffix).unlink()
     return folder, selected
+
+
+def prepare_primary_series(media):
+    series = SHARED["SMART_SERIES"]
+    season = media / "television" / f"{series} (2025)" / "Season 01"
+    (season / "edl").mkdir()
+    for episode in (1, 2):
+        stem = season / f"{series} S01E{episode:02d}"
+        (season / "edl" / f"{stem.name}.edl").write_text("0 9 0\n" if episode == 2 else "0 6 0\n")
+        if episode == 2:
+            Path(str(stem) + ".de.srt").write_text("1\n00:00:05,000 --> 00:00:21,000\nSeries German decoy 2\n")
+        for suffix, cue in [(".en.srt", f"Series full caption {episode}"), (".en.forced.srt", f"Series forced decoy {episode}")]:
+            Path(str(stem) + suffix).write_text(f"1\n00:00:05,000 --> 00:00:21,000\n{cue}\n")
+        if episode == 2:
+            media_file = stem.with_suffix(".mp4")
+            with_audio = season / "second-audio.mp4"
+            RUN("ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(media_file),
+                "-f", "lavfi", "-i", "sine=frequency=880:duration=24", "-map", "0", "-map", "1:a",
+                "-c", "copy", "-c:a:1", "aac", "-metadata:s:a:1", "language=jpn",
+                "-disposition:a:1", "0", "-movflags", "+faststart", str(with_audio))
+            with_audio.replace(media_file)
+
+
+def primary_series_details(viewer, viewer_id):
+    series, episodes = viewer.wait_for_smart_series(viewer_id)
+    library = next(row for row in viewer.request(f"/Users/{viewer_id}/Views")["Items"] if row["Name"] == "Moonfin Smart TV")
+    seasons = viewer.request(f"/Shows/{series['Id']}/Seasons?" + urlencode({"userId": viewer_id}))["Items"]
+    fixture = {"library": library["Id"], "series": series["Id"], "season": seasons[0]["Id"]}
+    for ordinal, key in [(1, "first"), (2, "second")]:
+        episode = exact_media(viewer, viewer_id, episodes[ordinal]["Id"])
+        if episode["SeriesId"] != series["Id"]:
+            raise RuntimeError("The caption fixture must use two episodes in the same authorized series.")
+        source = episode["MediaSources"][0]
+        tracks = [track for track in source["MediaStreams"] if track["Type"] == "Subtitle"]
+        complete = [track for track in tracks if track.get("IsForced") is not True and track.get("Language") in ("eng", "en")]
+        forced = [track for track in tracks if track.get("IsForced") is True and track.get("Language") in ("eng", "en")]
+        if len(complete) != 1 or len(forced) != 1:
+            raise RuntimeError("Stock must expose one full and one forced English subtitle per episode.")
+        requested = f"/Plugins/Edl/ByItem/{episode['Id']}?" + urlencode({"mediaSourceId": source["Id"]})
+        if viewer.request(requested).decode().strip() != ("0 6 0" if ordinal == 1 else "0 9 0"):
+            raise RuntimeError("Stock did not export the distinct authorized episode EDL.")
+        fixture[key] = {"id": episode["Id"], "source": source["Id"], "fullIndex": complete[0]["Index"],
+                        "fullName": complete[0]["DisplayTitle"], "forcedName": forced[0]["DisplayTitle"]}
+    if fixture["first"]["fullIndex"] == fixture["second"]["fullIndex"]:
+        raise RuntimeError("The fresh episode must move the matching caption to a different ordinal.")
+    return fixture
 
 
 def set_permission(administrator, viewer_id, allowed):
@@ -140,14 +186,16 @@ class FixtureControl(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def serve(root, environment_path, plugin_source, french_default, without_alternate_subtitles, without_alternate_language_metadata):
+def serve(root, environment_path, plugin_source, french_default, without_alternate_subtitles, without_alternate_language_metadata, series_primary):
     config, cache, media = (root / name for name in ("config", "cache", "media"))
     edl, subtitles = config / "plugins/Edl", config / "plugins/SubtitleFixture"
     for directory in (cache, edl, subtitles):
         directory.mkdir(parents=True)
     without_alternate_subtitles = without_alternate_subtitles or without_alternate_language_metadata
     folder, selected_file = prepare_media(media, french_default, without_alternate_subtitles,
-                                          without_alternate_language_metadata)
+                                          without_alternate_language_metadata, series_primary)
+    if series_primary:
+        prepare_primary_series(media)
     build_plugin(plugin_source, edl, "mkdir /build && cp -R /source/src /build/ && "
                  "dotnet publish /build/src/Jellyfin.Plugin.Edl/Jellyfin.Plugin.Edl.csproj -c Release -o /out")
     build_plugin(NATIVE / "Integration/RemoteSubtitleProvider", subtitles,
@@ -161,7 +209,7 @@ def serve(root, environment_path, plugin_source, french_default, without_alterna
     try:
         address = "http://" + RUN("docker", "port", container, "8096/tcp", capture=True).strip()
         administrator = JELLYFIN(address)
-        administrator.setup(False, False)
+        administrator.setup(series_primary, False)
         password = secrets.token_urlsafe(18)
         user = administrator.request("/Users/New", "POST", {"Name": VIEWER, "Password": password})
         set_permission(administrator, user["Id"], True)
@@ -216,6 +264,8 @@ def serve(root, environment_path, plugin_source, french_default, without_alterna
             environment = dict(url=address, user=VIEWER, password=password, userID=viewer_id, item=item_id,
                                source=source_id, name=selected["Name"], audio=audio["DisplayTitle"],
                                control=f"http://127.0.0.1:{control.server_port}", key=control.fixture_key)
+            if series_primary:
+                environment["primarySeries"] = primary_series_details(viewer, viewer_id)
             descriptor = os.open(environment_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(descriptor, "w") as output:
                 json.dump(environment, output)
@@ -235,13 +285,16 @@ def main():
     subtitles.add_argument("--without-alternate-subtitles", action="store_true", help="Start the exact alternate edition without subtitle tracks.")
     subtitles.add_argument("--without-alternate-language-metadata", action="store_true",
                            help="Start the exact alternate with no subtitle or recognized audio language metadata.")
+    subtitles.add_argument("--series-primary-subtitles", action="store_true",
+                           help="Add two real episodes with distinct source EDLs and moved primary subtitle ordinals.")
     options = arguments.parse_args()
     def finish(_signal, _frame):
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, finish)
     with tempfile.TemporaryDirectory(prefix="moonfin-live-tvos-preplay-subtitles-") as temporary:
         serve(Path(temporary), options.environment_file, options.plugin_source, options.french_default,
-              options.without_alternate_subtitles, options.without_alternate_language_metadata)
+              options.without_alternate_subtitles, options.without_alternate_language_metadata,
+              options.series_primary_subtitles)
 
 
 if __name__ == "__main__":

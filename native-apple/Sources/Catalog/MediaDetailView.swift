@@ -44,6 +44,8 @@ struct MediaDetailView: View {
     @Environment(\.opensJellyfinTVTitleLink) private var opensJellyfinTVTitleLink
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     @State private var approvedPreplaySubtitleSearch: ApprovedPreplaySubtitleSearch?
+    @AppStorage(JellyfinSeriesPrimarySubtitleChoices.storageKey) private var primarySeriesSubtitleChoices = Data()
+    @State private var explicitPrimarySeriesSubtitleScope: PreplaySubtitleScope?
 
     private struct ApprovedPreplaySubtitleSearch {
         let scope: PreplaySubtitleScope
@@ -258,6 +260,9 @@ struct MediaDetailView: View {
         .onChange(of: item.id) { resetTrackSelection() }
         .onChange(of: premiereSourceDetails?.sourceID, initial: true) { _, sourceID in
             trackSelection.changeSource(to: sourceID)
+            #if os(tvOS)
+            explicitPrimarySeriesSubtitleScope = nil
+            #endif
         }
         .onChange(of: premiereSourceDetails?.plexPreplayCaptions) { resetTrackSelection() }
         .onChange(of: premiereSourceDetails?.plexPreplayAudio) { resetTrackSelection() }
@@ -535,6 +540,54 @@ struct MediaDetailView: View {
         return .init(session: session, profileRevision: accounts.activeProfileRevision, itemID: current.id, sourceID: sourceID)
     }
 
+    private struct PrimarySeriesSubtitleContext {
+        let source: PreplaySubtitleScope
+        let series: JellyfinSeriesPrimarySubtitleChoices.Scope
+    }
+
+    private var usesPrimarySeriesSubtitles: Bool {
+        current.type == "Episode" && detailStyle == .nouveau && catalog.server?.session.kind == .jellyfin
+    }
+
+    private var primarySeriesSubtitleContext: PrimarySeriesSubtitleContext? {
+        guard usesPrimarySeriesSubtitles, let source = preplaySubtitleScope,
+              mediaSourceID == nil || mediaSourceID == source.sourceID,
+              current.mediaSources?.filter({ $0.id == source.sourceID }).count == 1,
+              let seriesID = current.seriesID,
+              let series = JellyfinSeriesPrimarySubtitleChoices.Scope(session: source.session, seriesID: seriesID) else { return nil }
+        return .init(source: source, series: series)
+    }
+
+    private var tvPlaybackTrackSelection: PlaybackTrackSelection {
+        guard usesPrimarySeriesSubtitles else { return trackSelection }
+        var selection = trackSelection
+        selection.changeSource(to: premiereSourceDetails?.sourceID)
+        guard let context = primarySeriesSubtitleContext, let details = premiereSourceDetails else {
+            selection.subtitles = .automatic
+            return selection
+        }
+        if explicitPrimarySeriesSubtitleScope != context.source {
+            selection.subtitles = JellyfinSeriesPrimarySubtitleChoices(data: primarySeriesSubtitleChoices)
+                .restored(for: context.series, in: details.subtitles) ?? .automatic
+        }
+        return selection
+    }
+
+    private func selectTVPrimarySubtitle(_ choice: PlaybackSubtitleChoice, itemID: String, sourceID: String,
+                                         in scope: PreplaySubtitleScope?) {
+        guard current.id == itemID, preplaySubtitleScope == scope, canChoosePlaybackTracks,
+              let details = premiereSourceDetails, details.sourceID == sourceID else { return }
+        if case .track(let id) = choice, details.subtitles.filter({ $0.id == id }).count != 1 { return }
+        trackSelection.changeSource(to: sourceID)
+        trackSelection.subtitles = choice
+        guard let context = primarySeriesSubtitleContext else { return }
+        explicitPrimarySeriesSubtitleScope = context.source
+        var choices = JellyfinSeriesPrimarySubtitleChoices(data: primarySeriesSubtitleChoices)
+        if choices.remember(choice, for: context.series, in: details.subtitles) {
+            primarySeriesSubtitleChoices = choices.data
+        }
+    }
+
     private var preplaySubtitleDownload: JellyfinTVPreplaySubtitleDownload? {
         guard let scope = preplaySubtitleScope, let approval = approvedPreplaySubtitleSearch, approval.scope == scope,
               let edition = premiereSourceDetails, edition.sourceID == scope.sourceID else { return nil }
@@ -567,6 +620,7 @@ struct MediaDetailView: View {
         selection.subtitles = .track(track.id)
         fetched = refreshed
         trackSelection = selection
+        if let context = primarySeriesSubtitleContext { explicitPrimarySeriesSubtitleScope = context.source }
         return true
     }
     #endif
@@ -574,6 +628,9 @@ struct MediaDetailView: View {
     private func resetTrackSelection() {
         trackSelection = PlaybackTrackSelection()
         trackSelection.changeSource(to: premiereSourceDetails?.sourceID)
+        #if os(tvOS)
+        explicitPrimarySeriesSubtitleScope = nil
+        #endif
     }
 
     private var hasPremiereSections: Bool {
@@ -982,7 +1039,10 @@ struct MediaDetailView: View {
            canChoosePlaybackTracks, let details = premiereSourceDetails, let sourceID = details.sourceID {
             JellyfinTVPreplayAudioPicker(sourceID: sourceID, tracks: details.audio, selection: $trackSelection)
                 .accessibilityIdentifier("detail.audio")
-            JellyfinTVPreplaySubtitlePicker(sourceID: sourceID, tracks: details.subtitles, selection: $trackSelection,
+            let itemID = current.id
+            let scope = preplaySubtitleScope
+            JellyfinTVPreplaySubtitlePicker(tracks: details.subtitles, selection: tvPlaybackTrackSelection.subtitles,
+                                           select: { selectTVPrimarySubtitle($0, itemID: itemID, sourceID: sourceID, in: scope) },
                                            remoteDownload: preplaySubtitleDownload)
                 .accessibilityIdentifier("detail.subtitles")
         }
@@ -1171,7 +1231,12 @@ struct MediaDetailView: View {
             let isPlex = catalog.server?.session.kind == .plex
             let audio = isPlex ? plexAudio?.choices.map(\.id) ?? [] : details.audio.map(\.id)
             let subtitles = isPlex ? captions?.choices.map(\.id) ?? [] : details.subtitles.map(\.id)
-            if var choices = trackSelection.validated(for: details.sourceID, audio: audio, subtitles: subtitles) {
+            #if os(tvOS)
+            let selectedTracks = tvPlaybackTrackSelection
+            #else
+            let selectedTracks = trackSelection
+            #endif
+            if var choices = selectedTracks.validated(for: details.sourceID, audio: audio, subtitles: subtitles) {
                 choices.plexPartID = plexAudio?.partID ?? captions?.partID
                 choices.plexAudioChoice = plexAudio?.choices.first { $0.id == choices.audioIndex }
                 if choices.plexAudioChoice != nil { choices.plexMultipartFiles = plexAudio?.files ?? [] }

@@ -5,6 +5,70 @@ import XCTest
 @testable import MoonfinNative
 
 final class JellyfinTVNextUpFixtureTests: XCTestCase {
+    private func primarySeriesTestSession(user: String = "viewer", host: String = "first.fixture.invalid") throws -> ServerSession {
+        let address = try XCTUnwrap(URL(string: "https://\(host)"))
+        return .init(baseURL: address, serverName: "Fixture", kind: .jellyfin, userID: user,
+                     userName: "Viewer", token: "fixture-token", deviceID: "fixture-device")
+    }
+
+    private func primarySeriesTestTracks(_ entries: [(Int, String?, String, Bool)]) throws -> [PlaybackInformation.Track] {
+        let streams = entries.map { index, language, title, forced in
+            var track: [String: Any] = ["Type": "Subtitle", "Index": index, "Codec": "srt", "Title": title, "IsForced": forced]
+            track["Language"] = language
+            return track
+        }
+        let data = try JSONSerialization.data(withJSONObject: streams)
+        return try JSONDecoder().decode(PlaybackInformation.MediaStreams.self, from: data).tracks
+    }
+
+    func testTVPrimarySeriesSubtitleRestoresTheFullChoiceOnADifferentOrdinalAndRejectsAmbiguity() throws {
+        let session = try primarySeriesTestSession()
+        let scope = try XCTUnwrap(JellyfinSeriesPrimarySubtitleChoices.Scope(session: session, seriesID: "series"))
+        let earlier = try primarySeriesTestTracks([(8, "eng", "English", false)])
+        var saved = JellyfinSeriesPrimarySubtitleChoices(data: Data())
+        XCTAssertTrue(saved.remember(.track(8), for: scope, in: earlier))
+        let reloaded = JellyfinSeriesPrimarySubtitleChoices(data: saved.data)
+
+        let later = try primarySeriesTestTracks([(8, "eng", "English (Forced)", true), (12, "en", "English", false)])
+        XCTAssertEqual(reloaded.restored(for: scope, in: later), .track(12))
+        let ambiguous = try primarySeriesTestTracks([(8, "eng", "English (Forced)", true),
+                                                     (12, "en", "English", false), (17, "eng", "English", false)])
+        XCTAssertNil(reloaded.restored(for: scope, in: ambiguous))
+        XCTAssertFalse(saved.remember(.track(17), for: scope, in: ambiguous))
+        XCTAssertEqual(saved.restored(for: scope, in: later), .track(12))
+        let wrongEdition = try primarySeriesTestTracks([(8, "fra", "French", false), (12, "eng", "English (Forced)", true)])
+        XCTAssertNil(reloaded.restored(for: scope, in: wrongEdition))
+        let duplicateOrdinal = try primarySeriesTestTracks([(12, "en", "English", false), (12, "fra", "French", false)])
+        XCTAssertNil(reloaded.restored(for: scope, in: duplicateOrdinal))
+    }
+
+    func testTVPrimarySeriesSubtitleKeepsOffScopedToTheExactViewerServerAndSeries() throws {
+        let session = try primarySeriesTestSession()
+        let scope = try XCTUnwrap(JellyfinSeriesPrimarySubtitleChoices.Scope(session: session, seriesID: "series"))
+        var saved = JellyfinSeriesPrimarySubtitleChoices(data: Data())
+        XCTAssertTrue(saved.remember(.off, for: scope, in: []))
+        XCTAssertFalse(saved.remember(.automatic, for: scope, in: []))
+        let restored = JellyfinSeriesPrimarySubtitleChoices(data: saved.data)
+        XCTAssertEqual(restored.restored(for: scope, in: []), .off)
+        let otherViewer = try primarySeriesTestSession(user: "guest")
+        let otherHost = try primarySeriesTestSession(host: "second.fixture.invalid")
+        for (account, series) in [(session, "another-series"), (otherViewer, "series"), (otherHost, "series")] {
+            let unrelated = try XCTUnwrap(JellyfinSeriesPrimarySubtitleChoices.Scope(session: account, seriesID: series))
+            XCTAssertNil(restored.restored(for: unrelated, in: []))
+        }
+    }
+
+    func testTVPrimarySeriesSubtitleRestoresUntypedCaptionsByTheirExactUniqueTitle() throws {
+        let scope = try XCTUnwrap(JellyfinSeriesPrimarySubtitleChoices.Scope(session: primarySeriesTestSession(), seriesID: "series"))
+        let before = try primarySeriesTestTracks([(4, nil, " Essentials ", false)])
+        var saved = JellyfinSeriesPrimarySubtitleChoices(data: Data())
+        XCTAssertTrue(saved.remember(.track(4), for: scope, in: before))
+        let after = try primarySeriesTestTracks([(4, nil, "Other", false), (61, "und", "ESSENTIALS", false)])
+        XCTAssertEqual(saved.restored(for: scope, in: after), .track(61))
+        let withoutKnownTitle = try primarySeriesTestTracks([(4, nil, "Wrong", false)])
+        XCTAssertNil(saved.restored(for: scope, in: withoutKnownTitle))
+    }
+
     private actor SavedSubtitleSearchTransport {
         let holdResults: Bool
         var started: [String] = []

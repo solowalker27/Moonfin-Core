@@ -13,7 +13,7 @@ struct PlaybackEpisodeTrackSelection: Equatable {
     var isEmpty: Bool { audio == nil && subtitle == nil }
 }
 
-struct PlaybackEpisodeTrackIdentity: Hashable, Sendable {
+struct PlaybackEpisodeTrackIdentity: Codable, Hashable, Sendable {
     let language: String
     let title: String?
     let isForced: Bool
@@ -24,9 +24,13 @@ struct PlaybackEpisodeTrackIdentity: Hashable, Sendable {
         guard let code = Locale.Language(identifier: canonical).languageCode?.identifier.lowercased(),
               !["und", "mul", "mis", "zxx"].contains(code) else { return nil }
         self.language = code
-        self.title = title?.trimmingCharacters(in: .whitespacesAndNewlines)
-            .folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+        self.title = Self.normalizedTitle(title)
         self.isForced = isForced
+    }
+
+    static func normalizedTitle(_ title: String?) -> String? {
+        title?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
     }
 
     static func namesForcedSubtitles(_ title: String?) -> Bool {
@@ -42,3 +46,99 @@ struct PlaybackEpisodeTrackIdentity: Hashable, Sendable {
         return sameKind.count == 1 ? sameKind.first?.id : nil
     }
 }
+
+#if os(tvOS)
+struct JellyfinSeriesPrimarySubtitleChoices {
+    static let storageKey = "tvJellyfinPrimarySubtitleChoiceBySeries"
+
+    struct Scope: Codable, Hashable {
+        let serverURL: URL
+        let viewerID: String
+        let seriesID: String
+
+        init?(session: ServerSession, seriesID: String) {
+            guard session.kind == .jellyfin, !session.userID.isEmpty, !session.token.isEmpty, !seriesID.isEmpty else { return nil }
+            serverURL = session.baseURL
+            viewerID = session.userID
+            self.seriesID = seriesID
+        }
+    }
+
+    private enum TrackIdentity: Codable, Equatable {
+        case tagged(PlaybackEpisodeTrackIdentity)
+        case untagged(title: String, isForced: Bool)
+
+        init?(_ track: PlaybackInformation.Track) {
+            let title = track.title ?? track.displayTitle
+            let isForced = track.isForced || PlaybackEpisodeTrackIdentity.namesForcedSubtitles(title)
+            if let identity = PlaybackEpisodeTrackIdentity(language: track.language, title: title, isForced: isForced) {
+                self = .tagged(identity)
+            } else if let title = PlaybackEpisodeTrackIdentity.normalizedTitle(title), !title.isEmpty {
+                self = .untagged(title: title, isForced: isForced)
+            } else {
+                return nil
+            }
+        }
+
+        func match(in candidates: [(id: Int, identity: Self)]) -> Int? {
+            switch self {
+            case .tagged(let identity):
+                return identity.match(in: candidates.compactMap { candidate in
+                    guard case .tagged(let tagged) = candidate.identity else { return nil }
+                    return (candidate.id, tagged)
+                })
+            case .untagged:
+                let matching = candidates.filter { $0.identity == self }
+                return matching.count == 1 ? matching.first?.id : nil
+            }
+        }
+    }
+
+    private enum Choice: Codable, Equatable {
+        case off
+        case track(TrackIdentity)
+    }
+
+    private var saved: [Scope: Choice]
+
+    init(data: Data) {
+        saved = (try? JSONDecoder().decode([Scope: Choice].self, from: data)) ?? [:]
+    }
+
+    var data: Data { (try? JSONEncoder().encode(saved)) ?? Data() }
+
+    mutating func remember(_ selection: PlaybackSubtitleChoice, for scope: Scope, in tracks: [PlaybackInformation.Track]) -> Bool {
+        let choice: Choice
+        switch selection {
+        case .automatic:
+            return false
+        case .off:
+            choice = .off
+        case .track(let id):
+            let candidates = Self.candidates(in: tracks)
+            guard let candidate = candidates.first(where: { $0.id == id }),
+                  candidate.identity.match(in: candidates) == id else { return false }
+            choice = .track(candidate.identity)
+        }
+        guard saved[scope] != choice else { return false }
+        saved[scope] = choice
+        return true
+    }
+
+    func restored(for scope: Scope, in tracks: [PlaybackInformation.Track]) -> PlaybackSubtitleChoice? {
+        switch saved[scope] {
+        case .off: return .off
+        case .track(let identity): return identity.match(in: Self.candidates(in: tracks)).map(PlaybackSubtitleChoice.track)
+        case nil: return nil
+        }
+    }
+
+    private static func candidates(in tracks: [PlaybackInformation.Track]) -> [(id: Int, identity: TrackIdentity)] {
+        let byID = Dictionary(grouping: tracks.filter { $0.kind == .subtitle }, by: \.id)
+        return tracks.compactMap { track in
+            guard track.kind == .subtitle, byID[track.id]?.count == 1, let identity = TrackIdentity(track) else { return nil }
+            return (track.id, identity)
+        }
+    }
+}
+#endif

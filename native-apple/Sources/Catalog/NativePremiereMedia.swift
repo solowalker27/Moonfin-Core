@@ -301,9 +301,9 @@ struct JellyfinTVPreplayAudioPicker: View {
 }
 
 struct JellyfinTVPreplaySubtitlePicker: View {
-    let sourceID: String
     let tracks: [PlaybackInformation.Track]
-    @Binding var selection: PlaybackTrackSelection
+    let selection: PlaybackSubtitleChoice
+    let select: (PlaybackSubtitleChoice) -> Void
     var remoteDownload: JellyfinTVPreplaySubtitleDownload?
     @Environment(\.locale) private var locale
 
@@ -319,14 +319,8 @@ struct JellyfinTVPreplaySubtitlePicker: View {
             let off = TVPreplayChoice<PlaybackSubtitleChoice>(id: .off, name: String(localized: "Off", locale: locale), details: nil)
             TVPreplayChoicePicker("Subtitles", sheetTitle: LocalizedStringResource("Subtitle Track"), systemImage: "captions.bubble",
                                   choices: [off] + choices, selection: Binding(
-                                    get: {
-                                        guard selection.sourceID == sourceID, selection.subtitles != .automatic else { return nil }
-                                        return selection.subtitles
-                                    },
-                                    set: { choice in
-                                        selection.changeSource(to: sourceID)
-                                        selection.subtitles = choice ?? .automatic
-                                    }
+                                    get: { selection == .automatic ? nil : selection },
+                                    set: { select($0 ?? .automatic) }
                                   )) { pickerIsPresented in
                 if let remoteDownload {
                     JellyfinTVPreplaySubtitleDownloadButton(download: remoteDownload) {
