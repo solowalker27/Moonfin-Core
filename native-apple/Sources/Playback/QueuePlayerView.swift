@@ -480,12 +480,8 @@ struct QueuePlayerView: View {
                     let subtitle = restoredEpisodePrimarySubtitle(
                         from: previous, to: picked, viewer: browser.profile, carrying: tracks.subtitle
                     )
-                    #if os(tvOS)
                     let audio = tracks.audio == nil
                         ? restoredEpisodeAudio(from: previous, to: picked, viewer: browser.profile) : nil
-                    #else
-                    let audio: JellyfinSeriesAudioChoices.Startup? = nil
-                    #endif
                     episodeSeriesStartup = subtitle == nil && audio == nil ? nil : (queue.playbackID, subtitle, audio)
                     tracks.subtitle = nil
                 }

@@ -3358,8 +3358,9 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
                                                  refusesStop: true)
     }
 
-    private func verifyJellyfinIPhoneNextUpAudio(fixture name: String, selectsAudio: Bool = true,
-                                                refusesStop: Bool = false) async throws {
+    private func verifyJellyfinIPhoneNextUpAudio(fixture name: String, selectsAudio: Bool = true, refusesStop: Bool = false,
+                                                manual: Bool = false, usesSavedAudio: Bool = false,
+                                                ambiguousAudio: Bool = false) async throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("Run the native iPhone workflow.") }
         let address = try fixture(name)
         let first = "11111111111111111111111111111111"
@@ -3367,7 +3368,20 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let currentSource = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         let nextSource = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         let baseline = ["negotiate/\(first)", "start/\(first)"]
-        let app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: true, nextUpTimeout: 0, nextUpDisplay: "extended")
+        let app: XCUIApplication
+        if usesSavedAudio {
+            continueAfterFailure = false
+            app = XCUIApplication()
+            app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                                   "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "YES", "-applyEDL", "YES"]
+            app.launch()
+            let featured = app.buttons["catalog.featured"]
+            XCTAssertTrue(featured.waitForExistence(timeout: 12))
+            tap(featured)
+            tap(app.buttons["detail.play-container"])
+        } else {
+            app = openPlayer(at: address, provider: "Jellyfin", nextUpAutoplay: !manual, nextUpTimeout: 0, nextUpDisplay: "extended")
+        }
         defer { app.terminate() }
         let opened = try await receipt(at: address) { $0.transport == baseline }
         let initial = try XCTUnwrap(opened.events.last { $0.event == "start" })
@@ -3396,8 +3410,25 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             expectValue("English", on: menu)
         }
 
-        jumpToPreviewChapter(1, in: app)
-        let play = app.buttons["playback.next-up.play"]
+        let play: XCUIElement
+        if manual {
+            let picker = app.navigationBars["Episodes"]
+            openEpisodesSheet(in: app)
+            XCTAssertTrue(picker.waitForExistence(timeout: 8))
+            play = app.buttons["playback.episodes.item.\(next)"]
+            XCTAssertTrue(play.waitForExistence(timeout: 8))
+            tap(picker.buttons["Done"])
+            XCTAssertTrue(picker.waitForNonExistence(timeout: 8))
+            let dismissed = try await receipt(at: address)
+            XCTAssertEqual(dismissed.transport, baseline)
+            XCTAssertFalse(dismissed.events.contains { $0.event == "stopping" || $0.item == next })
+            revealAudio()
+            expectValue(selectsAudio ? "Japanese" : "English", on: menu)
+            openEpisodesSheet(in: app)
+        } else {
+            jumpToPreviewChapter(1, in: app)
+            play = app.buttons["playback.next-up.play"]
+        }
         XCTAssertTrue(play.waitForExistence(timeout: 8))
         let preview = try await receipt(at: address)
         XCTAssertEqual(preview.transport, baseline)
@@ -3410,18 +3441,35 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(stop.item, first)
         XCTAssertEqual(stop.source, currentSource)
         XCTAssertEqual(stop.session, "session-\(first)")
-        XCTAssertEqual(stop.ticks, 1_200_000_000)
+        if manual {
+            let ticks = try XCTUnwrap(stop.ticks)
+            XCTAssertGreaterThanOrEqual(ticks, 780_000_000)
+            XCTAssertLessThan(ticks, 1_140_000_000)
+            XCTAssertEqual(stop.paused, true)
+        } else {
+            XCTAssertEqual(stop.ticks, 1_200_000_000)
+        }
         XCTAssertEqual(waiting.transport, baseline)
         XCTAssertFalse(waiting.events.contains { $0.item == next })
 
         if refusesStop {
             let alert = app.alerts["Playback Unavailable"]
             XCTAssertTrue(alert.waitForExistence(timeout: 8))
-            tap(alert.buttons["Close Player"])
+            if manual {
+                tap(alert.buttons["OK"])
+                revealAudio()
+                expectValue("Japanese", on: menu)
+                let retained = try await receipt(at: address)
+                XCTAssertEqual(retained.transport, baseline)
+                XCTAssertFalse(retained.events.contains { $0.item == next })
+                app.typeKey("h", modifierFlags: [])
+            } else {
+                tap(alert.buttons["Close Player"])
+            }
             XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8))
             let closed = try await receipt(at: address)
-            XCTAssertEqual(closed.transport, baseline)
             XCTAssertFalse(closed.events.contains { $0.item == next })
+            if !manual { XCTAssertEqual(closed.transport, baseline) }
             return
         }
 
@@ -3439,15 +3487,39 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
                 && $0.session == "session-\(next)" }
         }
         XCTAssertTrue(decoded.events.contains { $0.event == "media" && $0.item == first && $0.source == currentSource })
-        let expected = selectsAudio ? "Japanese" : "English"
+        let expected = (selectsAudio || usesSavedAudio) && !ambiguousAudio ? "Japanese" : "English"
         revealAudio()
         expectValue(expected, on: menu)
-        print("Jellyfin iPhone Next Up selected \(expected) on the exact Direct Play successor at \(playing.ticks ?? 0) source ticks.")
+        let route = manual ? "Episodes" : "Next Up"
+        print("Jellyfin iPhone \(route) selected \(expected) on the exact Direct Play successor at \(playing.ticks ?? 0) source ticks.")
 
-        tap(app.revealPlayerCloseControl())
+        if manual {
+            app.typeKey("h", modifierFlags: [])
+        } else {
+            tap(app.revealPlayerCloseControl())
+        }
         XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8))
         let closed = try await receipt(at: address) { $0.transport.last == "stop/\(next)" }
         XCTAssertEqual(closed.transport, changed.transport + ["stop/\(next)"])
+    }
+
+    func testJellyfinIPhoneEpisodePickerRestoresRememberedSeriesAudioAfterAnAcceptedStop() async throws {
+        try await verifyJellyfinIPhoneNextUpAudio(fixture: "MOONFIN_IPHONE_JELLYFIN_MANUAL_AUDIO_SAVED_URL",
+                                                 selectsAudio: false, manual: true, usesSavedAudio: true)
+    }
+
+    func testJellyfinIPhoneEpisodePickerPreservesItsDeliberateCurrentAudioChoice() async throws {
+        try await verifyJellyfinIPhoneNextUpAudio(fixture: "MOONFIN_IPHONE_JELLYFIN_MANUAL_AUDIO_LIVE_URL", manual: true)
+    }
+
+    func testJellyfinIPhoneEpisodePickerKeepsTheDefaultForAmbiguousSavedAudio() async throws {
+        try await verifyJellyfinIPhoneNextUpAudio(fixture: "MOONFIN_IPHONE_JELLYFIN_MANUAL_AUDIO_AMBIGUOUS_URL",
+                                                 selectsAudio: false, manual: true, usesSavedAudio: true, ambiguousAudio: true)
+    }
+
+    func testJellyfinIPhoneEpisodePickerRefusedStopKeepsTheOriginalAudioAndSource() async throws {
+        try await verifyJellyfinIPhoneNextUpAudio(fixture: "MOONFIN_IPHONE_JELLYFIN_MANUAL_AUDIO_REFUSED_URL",
+                                                 refusesStop: true, manual: true)
     }
 
     // Flutter episode_browser_test.dart selects the exact listed episode, resumes it, and carries the explicit tracks.

@@ -88,7 +88,39 @@ final class PlaybackEpisodeTrackSelectionTests: XCTestCase {
     }
 
     @MainActor
-    private func verifyStockJellyfinIPhoneSeriesAudio(usesNextUp: Bool) async throws {
+    func testStockJellyfinIPhoneManualEpisodeDecodesTheDurableAudioAfterAnAcceptedStop() async throws {
+        try await verifyStockJellyfinIPhoneSeriesAudio(usesNextUp: false, usesManualEpisodes: true)
+    }
+
+    @MainActor
+    func testSeedJellyfinIPhoneEpisodePickerDurableAudio() throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_IPHONE_JELLYFIN_MANUAL_AUDIO_SEED_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Use the exact authenticated Jellyfin Episodes Audio fixture.")
+        }
+        let viewer = ServerSession(baseURL: address.appending(path: "scope"), serverName: "Jellyfin Episodes Audio",
+                                   kind: .jellyfin, userID: "fixture", userName: "Viewer", token: "scope-fixture-token",
+                                   deviceID: "fixture-iphone-manual-audio")
+        let scope = try XCTUnwrap(JellyfinSeriesAudioChoices.Scope(session: viewer, seriesID: "gallery-first"))
+        let defaults = UserDefaults.standard
+        defaults.set("useThisProfile", forKey: "startupAccountBehavior")
+        defaults.set(viewer.accountID, forKey: "preferredStartupAccount")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(true, forKey: "finishedWelcome")
+        let accounts = Accounts(demo: false, defaults: defaults)
+        try accounts.add(viewer)
+        XCTAssertEqual(accounts.active, viewer)
+        let tracks = try JSONDecoder().decode(PlaybackInformation.MediaStreams.self, from: Data("""
+        [{"Type":"Audio","Index":2,"Language":"jpn","Title":"Japanese","Codec":"aac"}]
+        """.utf8)).tracks
+        let japanese = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "ja", title: "Japanese"))
+        var memory = JellyfinSeriesAudioChoices(data: Data())
+        XCTAssertTrue(memory.remember(japanese, for: scope, in: tracks))
+        defaults.set(memory.data, forKey: JellyfinSeriesAudioChoices.storageKey)
+    }
+
+    @MainActor
+    private func verifyStockJellyfinIPhoneSeriesAudio(usesNextUp: Bool, usesManualEpisodes: Bool = false) async throws {
         struct Episode: Decodable {
             let id: String
             let source: String
@@ -103,6 +135,8 @@ final class PlaybackEpisodeTrackSelectionTests: XCTestCase {
             let url: URL
             let user: String
             let password: String
+            let control: URL
+            let key: String
             let primarySeries: Series
         }
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_IPHONE_STOCK_SERIES_AUDIO_FIXTURE"] else {
@@ -150,23 +184,42 @@ final class PlaybackEpisodeTrackSelectionTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(75))
         }
         let japanese = try XCTUnwrap(current.audioTracks.first { $0.episodeIdentity?.language == "ja" })
-        XCTAssertNil(current.updatedSeriesAudio(for: japanese.id, viewer: viewer, data: Data()))
-        current.selectAudioTrack(japanese.id)
-        let changedLanguage = try await selectedLanguage(in: item)
-        XCTAssertEqual(changedLanguage, "ja")
-        let unrelated = try seriesSubtitleViewer(viewer: "other")
-        XCTAssertNil(current.updatedSeriesAudio(for: japanese.id, viewer: unrelated, data: Data()))
-        let data = try XCTUnwrap(current.updatedSeriesAudio(for: japanese.id, viewer: viewer, data: Data()))
-        XCTAssertNil(current.updatedSeriesAudio(for: japanese.id, viewer: viewer, data: data))
-        let manualFrequency = try await NativeEpisodeAudioMeter().decodeSelectedPart(of: item, language: "ja", time: 6)
-        XCTAssertEqual(manualFrequency, 880, accuracy: 35)
-        let saved = JellyfinSeriesAudioChoices(data: data)
-        if usesNextUp {
-            let duration = Double(try XCTUnwrap(first.runtimeTicks)) / 10_000_000
-            await current.seekFromNavigation(to: duration, reportsActivity: false)
-            let finished = try XCTUnwrap(current.finishedReport)
-            let accepted = await finished.stop.value
-            XCTAssertTrue(accepted)
+        let saved: JellyfinSeriesAudioChoices
+        var manualFrequency: Double?
+        if usesManualEpisodes {
+            var memory = JellyfinSeriesAudioChoices(data: Data())
+            let identity = try XCTUnwrap(japanese.episodeIdentity)
+            let provider = try XCTUnwrap(current.playbackInformation?.audio)
+            XCTAssertTrue(memory.remember(identity, for: scope, in: provider))
+            saved = memory
+            XCTAssertNil(current.episodeTrackSelection.audio)
+        } else {
+            XCTAssertNil(current.updatedSeriesAudio(for: japanese.id, viewer: viewer, data: Data()))
+            current.selectAudioTrack(japanese.id)
+            let changedLanguage = try await selectedLanguage(in: item)
+            XCTAssertEqual(changedLanguage, "ja")
+            let unrelated = try seriesSubtitleViewer(viewer: "other")
+            XCTAssertNil(current.updatedSeriesAudio(for: japanese.id, viewer: unrelated, data: Data()))
+            let data = try XCTUnwrap(current.updatedSeriesAudio(for: japanese.id, viewer: viewer, data: Data()))
+            XCTAssertNil(current.updatedSeriesAudio(for: japanese.id, viewer: viewer, data: data))
+            let frequency = try await NativeEpisodeAudioMeter().decodeSelectedPart(of: item, language: "ja", time: 6)
+            XCTAssertEqual(frequency, 880, accuracy: 35)
+            manualFrequency = frequency
+            saved = JellyfinSeriesAudioChoices(data: data)
+        }
+        if usesNextUp || usesManualEpisodes {
+            if usesManualEpisodes {
+                guard case .ordinary(let currentTracks) = await current.stopForEpisodeSwitch(requiring: .confirmedJellyfin) else {
+                    return XCTFail("Stock Jellyfin must accept the precise old manual episode Stop.")
+                }
+                XCTAssertNil(currentTracks.audio)
+            } else {
+                let duration = Double(try XCTUnwrap(first.runtimeTicks)) / 10_000_000
+                await current.seekFromNavigation(to: duration, reportsActivity: false)
+                let finished = try XCTUnwrap(current.finishedReport)
+                let accepted = await finished.stop.value
+                XCTAssertTrue(accepted)
+            }
             following.mediaSourceID = nil
             let unrelatedViewer = try seriesSubtitleViewer(viewer: "unrelated")
             XCTAssertNil(saved.episodeStartup(from: first, to: following, viewer: unrelatedViewer))
@@ -195,7 +248,7 @@ final class PlaybackEpisodeTrackSelectionTests: XCTestCase {
         let reused = try XCTUnwrap(providerAudio.first { $0.id == exact.first.audioIndex })
         XCTAssertEqual(PlaybackEpisodeTrackIdentity(language: reused.language, title: nil)?.language, "en")
         XCTAssertTrue(providerAudio.contains { PlaybackEpisodeTrackIdentity(language: $0.language, title: nil)?.language == "de" })
-        if usesNextUp {
+        if usesNextUp || usesManualEpisodes {
             let stream = PlaybackServer.Stream(url: viewer.baseURL, sourceID: exact.second.source,
                                                sessionID: nil, liveStreamID: nil, runtime: nil, method: "DirectPlay",
                                                information: successor.playbackInformation)
@@ -213,7 +266,7 @@ final class PlaybackEpisodeTrackSelectionTests: XCTestCase {
         XCTAssertEqual(restoredLanguage, "ja")
         let restoredFrequency = try await NativeEpisodeAudioMeter().decodeSelectedPart(of: restoredItem, language: "ja", time: 9)
         XCTAssertEqual(restoredFrequency, 880, accuracy: 35)
-        if usesNextUp, #available(iOS 27, *) {
+        if (usesNextUp || usesManualEpisodes), #available(iOS 27, *) {
             let live = NativeEpisodeAudioMeter()
             try await live.observe(restoredItem, language: "ja")
             successor.player.play()
@@ -222,7 +275,7 @@ final class PlaybackEpisodeTrackSelectionTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(150))
             }
             XCTAssertEqual(live.frequency, 880, accuracy: 65)
-            print("Stock iPhone Next Up live PCM: \(live.frequency) Hz on the authorized nine-second Direct Play source.")
+            print("Stock iPhone \(usesManualEpisodes ? "Episodes" : "Next Up") live PCM: \(live.frequency) Hz on the authorized nine-second Direct Play source.")
         }
         await successor.stopAndWaitForReporting()
 
@@ -237,7 +290,17 @@ final class PlaybackEpisodeTrackSelectionTests: XCTestCase {
         let unchangedLanguage = try await selectedLanguage(in: unchangedItem)
         XCTAssertEqual(unchangedLanguage, "en")
         await sameEpisode.stopAndWaitForReporting()
-        print("Stock iPhone decoded English \(initialFrequency), deliberate Japanese \(manualFrequency), restored Japanese \(restoredFrequency) Hz at exact source clocks.")
+        if usesManualEpisodes {
+            struct Receipt: Decodable { let preferencesUnchanged: Bool }
+            XCTAssertEqual(fixture.control.host(), "127.0.0.1")
+            var request = URLRequest(url: fixture.control.appending(path: "fixture/phone-series-state"))
+            request.setValue(fixture.key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            XCTAssertTrue(try JSONDecoder().decode(Receipt.self, from: data).preferencesUnchanged)
+        }
+        if let manualFrequency { print("Stock iPhone decoded deliberate Japanese at \(manualFrequency) Hz.") }
+        print("Stock iPhone decoded default English at \(initialFrequency) Hz and restored Japanese at \(restoredFrequency) Hz on the exact source clocks.")
     }
 
     @MainActor
