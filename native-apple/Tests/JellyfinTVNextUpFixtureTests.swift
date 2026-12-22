@@ -128,11 +128,11 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
     }
 
     func testSavedSubtitleDownloadLanguagesNormalizeInSelectionOrderAndCapAtFive() {
-        let languages = JellyfinTVSavedSubtitleSearchLanguages.selected(in: " ger, fra, DEU , ,invalid,en,fin,ara,jpn")
+        let languages = JellyfinSavedSubtitleSearchLanguages.selected(in: " ger, fra, DEU , ,invalid,en,fin,ara,jpn")
         XCTAssertEqual(languages, ["deu", "fra", "eng", "fin", "ara"])
-        XCTAssertEqual(JellyfinTVSavedSubtitleSearchLanguages.requestCodes(for: languages), ["ger", "fre", "eng", "fin", "ara"])
-        XCTAssertEqual(JellyfinTVSavedSubtitleSearchLanguages.selected(in: "   "), [])
-        XCTAssertTrue(JellyfinTVSavedSubtitleSearchLanguages.choices.contains("sqi"))
+        XCTAssertEqual(JellyfinSavedSubtitleSearchLanguages.requestCodes(for: languages), ["ger", "fre", "eng", "fin", "ara"])
+        XCTAssertEqual(JellyfinSavedSubtitleSearchLanguages.selected(in: "   "), [])
+        XCTAssertTrue(JellyfinSavedSubtitleSearchLanguages.choices.contains("sqi"))
     }
 
     func testSavedSubtitleSearchStartsAuthorizedRequestsInParallelAndReturnsPickerOrder() async throws {

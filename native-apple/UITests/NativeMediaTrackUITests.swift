@@ -697,7 +697,14 @@ final class NativeMediaTrackUITests: XCTestCase {
             XCTAssertEqual(state.editionAudioIndex, state.originalAudioIndex)
         }
 
-        _ = try await controlData("prefer-french", method: "POST")
+        let viewerLanguage: String
+        switch mode {
+        case "primary-language": viewerLanguage = "prefer-german"
+        case "metadata-language": viewerLanguage = "prefer-auto"
+        case "audio-language", "english-language": viewerLanguage = "prefer-none"
+        default: viewerLanguage = "prefer-french"
+        }
+        _ = try await controlData(viewerLanguage, method: "POST")
         if mode == "denied" { _ = try await controlData("revoke", method: "POST") }
 
         continueAfterFailure = false
@@ -722,6 +729,9 @@ final class NativeMediaTrackUITests: XCTestCase {
                 postponePasswordSave.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             }
             XCTAssertTrue(passwordSave.waitForNonExistence(timeout: 5))
+        }
+        if mode.hasPrefix("saved-") {
+            try configureJellyfinPhoneSubtitleLanguages(in: app)
         }
         tap(destination("Search", in: app), in: app)
         let search = app.searchFields.firstMatch
@@ -761,21 +771,70 @@ final class NativeMediaTrackUITests: XCTestCase {
         let results = app.navigationBars["Download Subtitles"]
         let french = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Moonfin integration French subtitle")).firstMatch
         XCTAssertTrue(results.waitForExistence(timeout: 8))
-        XCTAssertTrue(french.waitForExistence(timeout: 12))
+        let language = app.buttons["subtitle.search.language"].firstMatch
+        let german = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Moonfin integration German subtitle")).firstMatch
+        let english = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Moonfin integration subtitle")).firstMatch
+        var appliedMode = mode
+        if mode.hasPrefix("saved-") {
+            XCTAssertTrue(language.waitForExistence(timeout: 8))
+            XCTAssertEqual(language.value as? String, "Saved Languages")
+            XCTAssertTrue(german.waitForExistence(timeout: 12))
+            XCTAssertTrue(french.exists)
+            XCTAssertTrue(english.exists)
+            XCTAssertLessThan(german.frame.minY, french.frame.minY)
+            XCTAssertLessThan(french.frame.minY, english.frame.minY)
+            try await assertNoWrite()
+
+            tap(language, in: app)
+            let selected = app.buttons["subtitle.search.language.saved"].firstMatch
+            XCTAssertTrue(selected.waitForExistence(timeout: 8))
+            XCTAssertTrue(selected.isSelected)
+            tap(app.buttons["subtitle.search.language.eng"].firstMatch, in: app)
+            XCTAssertTrue(awaitSelection(on: language, containing: "English"))
+            XCTAssertTrue(english.waitForExistence(timeout: 10))
+            XCTAssertFalse(german.exists)
+            XCTAssertFalse(french.exists)
+            try await assertNoWrite()
+
+            tap(results.buttons["Close"], in: app)
+            XCTAssertTrue(results.waitForNonExistence(timeout: 10))
+            tap(download, in: app)
+            XCTAssertTrue(awaitSelection(on: language, containing: "Saved Languages"))
+            XCTAssertTrue(german.waitForExistence(timeout: 12))
+            XCTAssertTrue(french.exists)
+            appliedMode = String(mode.dropFirst("saved-".count))
+        } else if mode.hasSuffix("-language") {
+            let expected: (name: String, result: XCUIElement)
+            switch mode {
+            case "primary-language": expected = ("German", german)
+            case "metadata-language": expected = ("French", french)
+            case "audio-language": expected = ("Japanese", app.staticTexts["No Subtitles Found"].firstMatch)
+            default: expected = ("English", english)
+            }
+            XCTAssertTrue(language.waitForExistence(timeout: 8))
+            XCTAssertEqual(language.value as? String, expected.name)
+            XCTAssertTrue(expected.result.waitForExistence(timeout: 12))
+            XCTAssertEqual([german, french, english].filter(\.exists).count, mode == "audio-language" ? 0 : 1)
+            try await assertNoWrite()
+            appliedMode = "cancel"
+        }
+        if appliedMode != "cancel" || mode == "cancel" || mode == "saved-cancel" {
+            XCTAssertTrue(french.waitForExistence(timeout: 12))
+        }
         try await assertNoWrite()
-        if mode == "cancel" {
+        if appliedMode == "cancel" {
             tap(results.buttons["Close"], in: app)
         } else {
-            if mode == "revoked" { _ = try await controlData("revoke", method: "POST") }
+            if appliedMode == "revoked" { _ = try await controlData("revoke", method: "POST") }
             tap(french, in: app)
-            if mode == "revoked" {
+            if appliedMode == "revoked" {
                 let refusal = app.staticTexts["This account doesn’t have permission for that action."].firstMatch
                 XCTAssertTrue(refusal.waitForExistence(timeout: 8))
                 tap(results.buttons["Close"], in: app)
             }
         }
         XCTAssertTrue(results.waitForNonExistence(timeout: 16))
-        if mode == "cancel" || mode == "revoked" {
+        if appliedMode == "cancel" || appliedMode == "revoked" {
             XCTAssertTrue(picker.waitForExistence(timeout: 8))
             tap(picker.buttons["Cancel"], in: app)
             XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"))
@@ -849,6 +908,65 @@ final class NativeMediaTrackUITests: XCTestCase {
         XCTAssertNil(ended.activeItem)
         XCTAssertGreaterThanOrEqual(ended.itemPositionTicks, 70_000_000)
         print("Exact stock French caption, same alternate EDL start at \(started.positionTicks ?? 0) ticks, Japanese stream mapped from \(saved.originalAudioIndex) to \(audioIndex) and FFmpeg delivered physical stream \(playing.japaneseFileAudioIndex) at 880 Hz. One Back matched.")
+    }
+
+
+    @MainActor
+    private func configureJellyfinPhoneSubtitleLanguages(in app: XCUIApplication) throws {
+        let settings = destination("Settings", in: app)
+        func openLanguageSettings() {
+            tap(settings, in: app)
+            let finder = app.searchFields["Search settings"].firstMatch
+            tap(finder, in: app)
+            finder.typeText("Subtitle Download Languages")
+            let result = app.buttons["settings.search.result.subtitle-download-languages"].firstMatch
+            XCTAssertTrue(result.waitForExistence(timeout: 8),
+                          "iPhone Playback settings needs a searchable Subtitle Download Languages destination.")
+            tap(result, in: app)
+        }
+        func row(_ code: String) -> XCUIElement { app.buttons["settings.subtitleDownloadLanguages.choice.\(code)"].firstMatch }
+
+        let title = app.navigationBars["Subtitle Download Languages"]
+        let summary = app.staticTexts["settings.subtitleDownloadLanguages.summary"].firstMatch
+        let save = app.buttons["settings.subtitleDownloadLanguages.save"].firstMatch
+        let cancel = title.buttons["Cancel"].firstMatch
+        let arabic = row("ara")
+        openLanguageSettings()
+        XCTAssertTrue(summary.waitForExistence(timeout: 8))
+        XCTAssertEqual(summary.label, "Automatic")
+        XCTAssertFalse(save.isEnabled)
+        tap(arabic, in: app)
+        XCTAssertTrue(arabic.isSelected)
+        tap(cancel, in: app)
+        XCTAssertTrue(title.waitForNonExistence(timeout: 8))
+
+        openLanguageSettings()
+        XCTAssertTrue(summary.waitForExistence(timeout: 8))
+        XCTAssertEqual(summary.label, "Automatic")
+        XCTAssertFalse(arabic.isSelected)
+        for code in ["deu", "fra", "eng", "fin", "ara"] {
+            let choice = row(code)
+            tap(choice, in: app)
+            XCTAssertTrue(choice.isSelected)
+        }
+        let danish = row("dan")
+        XCTAssertTrue(danish.exists)
+        XCTAssertFalse(danish.isEnabled)
+        let selectedNames = summary.label
+        var position = selectedNames.startIndex
+        for name in ["German", "French", "English", "Finnish", "Arabic"] {
+            let match = try XCTUnwrap(selectedNames.range(of: name, range: position..<selectedNames.endIndex), selectedNames)
+            position = match.upperBound
+        }
+        tap(save, in: app)
+        XCTAssertTrue(title.waitForNonExistence(timeout: 8))
+
+        openLanguageSettings()
+        XCTAssertTrue(summary.waitForExistence(timeout: 8))
+        XCTAssertEqual(summary.label, selectedNames)
+        XCTAssertFalse(save.isEnabled)
+        tap(cancel, in: app)
+        XCTAssertTrue(title.waitForNonExistence(timeout: 8))
     }
 
     @MainActor

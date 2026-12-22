@@ -48,6 +48,26 @@ final class SettingsSearchTests: XCTestCase {
         }
     }
 
+    func testSubtitleDownloadLanguagesReflectTheExactPlatformAndProvider() {
+        let revision = UUID()
+        func offers(_ scope: SettingsSearchIndex.Scope) -> Bool {
+            results("Subtitle Download Languages", scope).contains { $0.route == .subtitleDownloadLanguages }
+        }
+        let phone = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .mobile,
+                                               phoneSubtitleDownloadLanguages: true)
+        let tablet = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .mobile)
+        let tv = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .tv)
+        let emby = SettingsSearchIndex.Scope(profileRevision: revision, kind: .emby, platform: .mobile,
+                                               phoneSubtitleDownloadLanguages: true)
+        let restricted = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, kidsMode: true,
+                                                     platform: .mobile, phoneSubtitleDownloadLanguages: true)
+        XCTAssertTrue(offers(phone))
+        XCTAssertFalse(offers(tablet))
+        XCTAssertTrue(offers(tv))
+        XCTAssertFalse(offers(emby))
+        XCTAssertFalse(offers(restricted))
+    }
+
     func testRetiredProfilesAndLostPermissionsCannotOpenExistingSearchResults() throws {
         let revision = UUID()
         let admin = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .mobile,

@@ -319,7 +319,7 @@ struct TVExternalSubtitleControls: View {
     let initialDownloadLanguage: String
     let isDownloadCurrent: @MainActor (RemoteSubtitleDownloadTarget) -> Bool
     var onPrimarySeriesChoice: ((TVPrimarySeriesSubtitleAction) -> Void)?
-    @AppStorage(JellyfinTVSavedSubtitleSearchLanguages.storageKey) private var savedSubtitleSearchLanguages = ""
+    @AppStorage(JellyfinSavedSubtitleSearchLanguages.storageKey) private var savedSubtitleSearchLanguages = ""
     @Environment(\.dismiss) private var dismiss
     @State private var subtitleDownload: RemoteSubtitleDownloadTarget?
     @FocusState private var downloadFocused: Bool

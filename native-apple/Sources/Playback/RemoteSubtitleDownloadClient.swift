@@ -98,10 +98,9 @@ struct RemoteSubtitleDownloadClient: Sendable {
         return try await searchAuthorized(language: language)
     }
 
-    #if os(tvOS)
     func searchSavedLanguages(_ languages: [String]) async throws -> [RemoteSubtitleResult] {
         guard server.session.kind == .jellyfin, jellyfinEditionParentID != nil,
-              (1...JellyfinTVSavedSubtitleSearchLanguages.limit).contains(languages.count),
+              (1...JellyfinSavedSubtitleSearchLanguages.limit).contains(languages.count),
               languages.allSatisfy(Self.isSearchLanguage) else { throw MediaServerError.invalidURL }
         guard try await hasPermission() else { throw MediaServerError.http(403) }
         try Task.checkCancellation()
@@ -128,7 +127,6 @@ struct RemoteSubtitleDownloadClient: Sendable {
         if matches.isEmpty, let firstError { throw firstError }
         return matches
     }
-    #endif
 
     private static func isSearchLanguage(_ language: String) -> Bool {
         (2...3).contains(language.utf8.count) && language.utf8.allSatisfy { (97...122).contains($0) }

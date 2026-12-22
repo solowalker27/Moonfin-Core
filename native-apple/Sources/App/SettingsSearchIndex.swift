@@ -49,6 +49,7 @@ enum SettingsSearchIndex {
         var demo = false
         var kidsMode = false
         let platform: Platform
+        var phoneSubtitleDownloadLanguages = false
         var verified: Set<Feature> = []
 
         func permits(_ route: Route) -> Bool {
@@ -65,7 +66,8 @@ enum SettingsSearchIndex {
             case .calendar: return kind != nil && verified.contains(.calendar)
             case .screensaver: return verified.contains(.screensaver)
             case .topShelf: return platform == .tv && kind == .jellyfin && !demo
-            case .secondarySubtitles, .subtitleDownloadLanguages: return platform == .tv && kind == .jellyfin && !demo
+            case .secondarySubtitles: return platform == .tv && kind == .jellyfin && !demo
+            case .subtitleDownloadLanguages: return (platform == .tv || phoneSubtitleDownloadLanguages) && kind == .jellyfin && !demo
             case .downloads: return platform == .mobile
             case .videoTimeline, .musicPlaybackTime: return platform == .mobile && (demo || kind != nil)
             case .cinemaMode: return demo || CinemaModePlan.supports(kind)

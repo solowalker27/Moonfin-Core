@@ -12,8 +12,8 @@ struct MoonfinSettingsView: View {
     @AppStorage(NativeHomeRowsStyle.storageKey) private var homeRowsStyle = NativeHomeRowsStyle.classic
     #if os(tvOS)
     @AppStorage(JellyfinTVTopShelfMode.storageKey) private var topShelfMode = JellyfinTVTopShelfMode.latestMedia
-    @AppStorage(JellyfinTVSavedSubtitleSearchLanguages.storageKey) private var savedSubtitleSearchLanguages = ""
     #endif
+    @AppStorage(JellyfinSavedSubtitleSearchLanguages.storageKey) private var savedSubtitleSearchLanguages = ""
     @AppStorage(NativeMediaBarPreferences.storageKey) private var mediaBarData = Data()
     @AppStorage(NativeDetailStylePreferences.storageKey) private var detailStyleData = Data()
     @AppStorage(NativeBuiltInTheme.storageKey) private var builtInTheme = NativeBuiltInTheme.moonfin
@@ -102,7 +102,16 @@ struct MoonfinSettingsView: View {
         let platform = SettingsSearchIndex.Scope.Platform.tv
         #endif
         return .init(profileRevision: accounts.activeProfileRevision, kind: active?.kind, demo: demo,
-                     kidsMode: kidsModePolicy.enabled || accounts.kidsMode.isEnabled, platform: platform, verified: verified)
+                     kidsMode: kidsModePolicy.enabled || accounts.kidsMode.isEnabled, platform: platform,
+                     phoneSubtitleDownloadLanguages: offersPhoneSubtitleDownloadLanguages, verified: verified)
+    }
+
+    private var offersPhoneSubtitleDownloadLanguages: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
     }
 
     private var mediaBarMode: Binding<NativeMediaBarMode> {
@@ -420,11 +429,9 @@ struct MoonfinSettingsView: View {
         case .skipSegments: return AnyView(skipSegmentSettings)
         case .subtitles: return AnyView(CaptionSettingsView())
         case .subtitleDownloadLanguages:
-            #if os(tvOS)
-            if let account = accounts.active, account.kind == .jellyfin {
-                return AnyView(tvSubtitleDownloadLanguageSettings(for: account))
+            if let account = accounts.active {
+                return AnyView(subtitleDownloadLanguageSettings(for: account))
             }
-            #endif
             return AnyView(ContentUnavailableView("Setting Unavailable", systemImage: "lock"))
         case .secondarySubtitles:
             #if os(tvOS)
@@ -668,16 +675,16 @@ struct MoonfinSettingsView: View {
         }
     }
 
-    #if os(tvOS)
-    private func tvSubtitleDownloadLanguageSettings(for account: ServerSession) -> TVSubtitleDownloadLanguagesSettings {
+    private func subtitleDownloadLanguageSettings(for account: ServerSession) -> SubtitleDownloadLanguagesSettings {
         let revision = accounts.activeProfileRevision
-        return TVSubtitleDownloadLanguagesSettings(saved: JellyfinTVSavedSubtitleSearchLanguages.selected(in: savedSubtitleSearchLanguages)) {
+        return SubtitleDownloadLanguagesSettings(saved: JellyfinSavedSubtitleSearchLanguages.selected(in: savedSubtitleSearchLanguages)) {
             guard !kidsModePolicy.enabled, accounts.active == account, accounts.activeProfileRevision == revision else { return false }
             savedSubtitleSearchLanguages = $0.joined(separator: ",")
             return true
         }
     }
 
+    #if os(tvOS)
     private var topShelfSettings: some View {
         Section("Apple TV Home Screen") { topShelfPicker }
     }
@@ -885,20 +892,22 @@ struct MoonfinSettingsView: View {
             } label: {
                 Label("Subtitle Appearance", systemImage: "captions.bubble")
             }
-            #if os(tvOS)
-            if let account = accounts.active, account.kind == .jellyfin {
+            if searchScope.permits(.subtitleDownloadLanguages), let account = accounts.active {
                 NavigationLink {
-                    tvSubtitleDownloadLanguageSettings(for: account)
+                    subtitleDownloadLanguageSettings(for: account)
                 } label: {
                     LabeledContent {
-                        Text(JellyfinTVSavedSubtitleSearchLanguages.summary(
-                            for: JellyfinTVSavedSubtitleSearchLanguages.selected(in: savedSubtitleSearchLanguages), locale: locale
+                        Text(JellyfinSavedSubtitleSearchLanguages.summary(
+                            for: JellyfinSavedSubtitleSearchLanguages.selected(in: savedSubtitleSearchLanguages), locale: locale
                         ))
                     } label: {
                         Label("Subtitle Download Languages", systemImage: "captions.bubble.fill")
                     }
                 }
                 .accessibilityIdentifier("settings.playback.subtitleDownloadLanguages")
+            }
+            #if os(tvOS)
+            if let account = accounts.active, account.kind == .jellyfin {
                 NavigationLink {
                     tvSecondarySubtitleSettings(for: account)
                 } label: {
