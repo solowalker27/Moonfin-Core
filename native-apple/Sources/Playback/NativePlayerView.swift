@@ -4,6 +4,10 @@ import SwiftUI
 struct NativePlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.kidsModePolicy) private var kidsModePolicy
+    #if os(tvOS)
+    @Environment(Accounts.self) private var accounts: Accounts?
+    @AppStorage(JellyfinSeriesPrimarySubtitleChoices.storageKey) private var primarySeriesSubtitleChoices = Data()
+    #endif
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     @AppStorage(CaptionProfiles.alternateKey) private var hdrCaptionAppearanceData = Data()
     @AppStorage(CaptionProfiles.separateHDRKey) private var separatesHDRCaptionAppearance = false
@@ -772,7 +776,8 @@ struct NativePlayerView: View {
         .sheet(isPresented: $showsTVExternalSubtitles) {
             TVExternalSubtitleControls(session: session, downloadTarget: canDownloadSubtitles ? subtitleSource : nil,
                                        initialDownloadLanguage: approvedSubtitleSearch?.initialLanguage ?? "eng",
-                                       isDownloadCurrent: { canDownloadSubtitles && subtitleSource == $0 })
+                                       isDownloadCurrent: { canDownloadSubtitles && subtitleSource == $0 },
+                                       onPrimarySeriesChoice: rememberTVPrimarySeriesSubtitle)
         }
         .onChange(of: canOpenTVExternalSubtitles) { _, available in
             if !available { showsTVExternalSubtitles = false }
@@ -1123,7 +1128,9 @@ struct NativePlayerView: View {
                                    onOpenLiveGuide: canOpenGuide ? { showsLiveGuide = true } : nil,
                                    liveFavorite: liveFavorite,
                                    onSelectLiveFavorite: { if tvFavoriteChannel != nil { liveChannelFavorite.select() } },
-                                   onSelectLiveChannel: liveChannels != nil ? switchToLiveChannel : nil)
+                                   onSelectLiveChannel: liveChannels != nil ? switchToLiveChannel : nil,
+                                   onSelectMediaOption: isStandaloneJellyfinVideo && session.request.isEpisode
+                                     ? rememberTVNativeSeriesSubtitle : nil)
         } else {
             VideoPlayer(player: session.player)
         }
@@ -1184,6 +1191,17 @@ struct NativePlayerView: View {
         isStandaloneJellyfinVideo && !session.request.accessToken.isEmpty && !session.isLoading && !session.isFinished
             && !isPresentingNextUp && session.prompt == nil && !session.isSwitchingBurnedSubtitle
             && (!session.externalSubtitleTracks.isEmpty || canDownloadSubtitles)
+    }
+
+    private func rememberTVPrimarySeriesSubtitle(_ action: TVPrimarySeriesSubtitleAction) {
+        guard isStandaloneJellyfinVideo, !kidsModePolicy.enabled, let viewer = accounts?.active,
+              let choices = session.updatedPrimarySeriesSubtitles(for: action, viewer: viewer, data: primarySeriesSubtitleChoices) else { return }
+        primarySeriesSubtitleChoices = choices
+    }
+
+    private func rememberTVNativeSeriesSubtitle(_ option: AVMediaSelectionOption?, in group: AVMediaSelectionGroup) {
+        guard let action = session.primarySeriesSubtitleAction(option, in: group) else { return }
+        rememberTVPrimarySeriesSubtitle(action)
     }
 
     private func openTVExternalSubtitles() {

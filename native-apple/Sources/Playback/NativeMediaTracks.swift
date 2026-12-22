@@ -126,6 +126,15 @@ final class NativeMediaTracks {
         synchronizeSelection(for: item)
     }
 
+    #if os(tvOS)
+    func primarySeriesSubtitleAction(_ option: AVMediaSelectionOption?, in group: AVMediaSelectionGroup,
+                                     for item: AVPlayerItem) -> TVPrimarySeriesSubtitleAction? {
+        guard self.item === item, let embeddedSubtitles, embeddedSubtitles.selection == group else { return nil }
+        guard let option else { return .off }
+        return embeddedSubtitles.options.firstIndex(of: option).map { .embedded(embeddedSubtitles.tracks[$0].id) }
+    }
+    #endif
+
     func canSelectEmbeddedSubtitle(_ id: NativeMediaTrack.ID?) -> Bool {
         guard let id else { return canTurnSubtitlesOff }
         return embeddedSubtitles?.option(for: id) != nil

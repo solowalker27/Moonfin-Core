@@ -20,6 +20,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var liveFavorite: LiveFavorite? = nil
     var onSelectLiveFavorite: (() -> Void)? = nil
     var onSelectLiveChannel: ((LiveTVItem) -> Void)? = nil
+    var onSelectMediaOption: ((AVMediaSelectionOption?, AVMediaSelectionGroup) -> Void)? = nil
 
     struct LiveChannels: Equatable {
         let session: ServerSession
@@ -55,6 +56,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         coordinator.onSelectLiveFavorite = onSelectLiveFavorite
         coordinator.onSelectLiveChannel = onSelectLiveChannel
         coordinator.onSelectSpeed = onSelectSpeed
+        coordinator.onSelectMediaOption = onSelectMediaOption
+        controller.delegate = onSelectMediaOption == nil ? nil : coordinator
         configureLiveOverlay(controller, coordinator: coordinator)
         let configuration = MenuConfiguration(speeds: speeds, selectedSpeed: selectedSpeed,
                                               showsEpisodes: onOpenEpisodes != nil, showsTimeline: onOpenTimeline != nil,
@@ -190,7 +193,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     }
 
     @MainActor
-    final class Coordinator {
+    final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
         var configuration: MenuConfiguration?
         var liveChannels: LiveChannels?
         var onOpenEpisodes: (() -> Void)?
@@ -204,6 +207,12 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var onSelectLiveFavorite: (() -> Void)?
         var onSelectLiveChannel: ((LiveTVItem) -> Void)?
         var onSelectSpeed: ((PlaybackVideoSpeed) -> Void)?
+        var onSelectMediaOption: ((AVMediaSelectionOption?, AVMediaSelectionGroup) -> Void)?
+
+        func playerViewController(_ playerViewController: AVPlayerViewController, didSelect mediaSelectionOption: AVMediaSelectionOption?,
+                                  in mediaSelectionGroup: AVMediaSelectionGroup) {
+            onSelectMediaOption?(mediaSelectionOption, mediaSelectionGroup)
+        }
     }
 }
 #endif

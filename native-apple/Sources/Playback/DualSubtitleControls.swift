@@ -107,6 +107,9 @@ private struct PrimarySubtitlePicker: View {
     let title: LocalizedStringKey
     let session: NativePlayerSession
     var onInteraction: () -> Void = {}
+    #if os(tvOS)
+    var onPrimarySeriesChoice: ((TVPrimarySeriesSubtitleAction) -> Void)?
+    #endif
 
     var body: some View {
         Picker(title, selection: Binding(get: { primary }, set: selectPrimary)) {
@@ -163,13 +166,25 @@ private struct PrimarySubtitlePicker: View {
         onInteraction()
         switch choice {
         case .off:
-            if session.selectedBurnedSubtitleID != nil { switchRenderedSubtitle(nil) }
-            else { session.turnPrimarySubtitlesOff() }
+            if session.selectedBurnedSubtitleID != nil {
+                switchRenderedSubtitle(nil)
+            } else {
+                session.turnPrimarySubtitlesOff()
+                #if os(tvOS)
+                onPrimarySeriesChoice?(.off)
+                #endif
+            }
         case .embedded(let id): session.selectEmbeddedSubtitle(id)
         case .localBitmap(let id): session.selectExternalSubtitle(id, explicitly: true)
         case .external(let id):
-            if session.selectedBurnedSubtitleID != nil { switchRenderedSubtitle(nil, then: id) }
-            else { session.selectExternalSubtitle(id, explicitly: true) }
+            if session.selectedBurnedSubtitleID != nil {
+                switchRenderedSubtitle(nil, then: id)
+            } else {
+                session.selectExternalSubtitle(id, explicitly: true)
+                #if os(tvOS)
+                onPrimarySeriesChoice?(.external(id))
+                #endif
+            }
         case .rendered(let id): switchRenderedSubtitle(id)
         }
     }
@@ -303,6 +318,7 @@ struct TVExternalSubtitleControls: View {
     let downloadTarget: RemoteSubtitleDownloadTarget?
     let initialDownloadLanguage: String
     let isDownloadCurrent: @MainActor (RemoteSubtitleDownloadTarget) -> Bool
+    var onPrimarySeriesChoice: ((TVPrimarySeriesSubtitleAction) -> Void)?
     @AppStorage(JellyfinTVSavedSubtitleSearchLanguages.storageKey) private var savedSubtitleSearchLanguages = ""
     @Environment(\.dismiss) private var dismiss
     @State private var subtitleDownload: RemoteSubtitleDownloadTarget?
@@ -313,8 +329,16 @@ struct TVExternalSubtitleControls: View {
         let secondaryTracks = preferences.tracks(for: session)
         NavigationStack {
             Form {
-                PrimarySubtitlePicker(title: "Primary Subtitle", session: session)
+                PrimarySubtitlePicker(title: "Primary Subtitle", session: session, onPrimarySeriesChoice: onPrimarySeriesChoice)
                     .pickerStyle(.navigationLink)
+                if session.canClearTVSeriesExternalSubtitle {
+                    Button("Off", systemImage: "captions.bubble") {
+                        if session.clearTVSeriesExternalSubtitle() {
+                            onPrimarySeriesChoice?(.off)
+                        }
+                    }
+                    .accessibilityIdentifier("playback.captions.primary.off")
+                }
                 if !secondaryTracks.isEmpty {
                     NavigationLink {
                         List {

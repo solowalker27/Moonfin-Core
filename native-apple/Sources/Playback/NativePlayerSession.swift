@@ -205,6 +205,21 @@ final class NativePlayerSession {
         return externalSubtitleTracks.filter { !embedded.contains($0.id) }
     }
 
+    #if os(tvOS)
+    var canClearTVSeriesExternalSubtitle: Bool {
+        request.serverKind == .jellyfin && request.isEpisode && remoteSubtitleTarget != nil
+            && selectedExternalSubtitle != nil && selectedEmbeddedSubtitle == nil && nativeSubtitleSelection?.1 == nil
+    }
+
+    func clearTVSeriesExternalSubtitle() -> Bool {
+        guard canClearTVSeriesExternalSubtitle else { return false }
+        rememberEpisodeSubtitle(.off)
+        selectExternalSubtitle(nil)
+        onActivity?()
+        return true
+    }
+    #endif
+
     func turnPrimarySubtitlesOff() {
         #if MOONFIN_AETHER_COMPATIBILITY
         if downloadedCompatibilityPlayback != nil {
@@ -1334,6 +1349,38 @@ final class NativePlayerSession {
     }
 
     #if os(tvOS)
+    func primarySeriesSubtitleAction(_ option: AVMediaSelectionOption?,
+                                     in group: AVMediaSelectionGroup) -> TVPrimarySeriesSubtitleAction? {
+        guard let item = player.currentItem else { return nil }
+        return mediaTracks.primarySeriesSubtitleAction(option, in: group, for: item)
+    }
+
+    func updatedPrimarySeriesSubtitles(for action: TVPrimarySeriesSubtitleAction, viewer: ServerSession, data: Data) -> Data? {
+        guard request.isEpisode, request.matchesServerSession(viewer), let episode = request.episodeContext,
+              let scope = JellyfinSeriesPrimarySubtitleChoices.Scope(session: viewer, seriesID: episode.seriesID),
+              remoteSubtitleTarget != nil, let stream else { return nil }
+        let providerTracks = stream.information?.subtitles ?? []
+        let choice: PlaybackSubtitleChoice
+        switch action {
+        case .off:
+            guard selectedExternalSubtitle == nil, selectedBurnedSubtitleID == nil else { return nil }
+            choice = .off
+        case .external(let id):
+            let sourceTracks = stream.externalSubtitles.filter { $0.id == id }
+            let currentTracks = externalSubtitleTracks.filter { $0.id == id }
+            guard selectedExternalSubtitle == id, sourceTracks.count == 1, sourceTracks == currentTracks else { return nil }
+            choice = .track(id)
+        case .embedded(let id):
+            let embedded = embeddedSubtitleTracks.compactMap { track in track.episodeIdentity.map { (track.id, $0) } }
+            guard selectedExternalSubtitle == nil,
+                  let identity = embedded.first(where: { $0.0 == id })?.1, identity.match(in: embedded) == id,
+                  let serverIndex = JellyfinSeriesPrimarySubtitleChoices.matchingEmbeddedTrack(identity, in: providerTracks) else { return nil }
+            choice = .track(serverIndex)
+        }
+        var choices = JellyfinSeriesPrimarySubtitleChoices(data: data)
+        return choices.remember(choice, for: scope, in: providerTracks) ? choices.data : nil
+    }
+
     func remoteSubtitleSearchLanguage(for target: RemoteSubtitleDownloadTarget, preferred: String?) -> String? {
         guard remoteSubtitleTarget == target, let stream else { return nil }
         return RemoteSubtitleSearchLanguages.initialLanguage(

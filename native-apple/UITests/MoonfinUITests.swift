@@ -8762,6 +8762,7 @@ final class MoonfinUITests: XCTestCase {
               let seriesID = environment["MOONFIN_TV_PRIMARY_SERIES_SERIES"],
               let seasonID = environment["MOONFIN_TV_PRIMARY_SERIES_SEASON"],
               let firstID = environment["MOONFIN_TV_PRIMARY_SERIES_FIRST_ID"],
+              let firstSource = environment["MOONFIN_TV_PRIMARY_SERIES_FIRST_SOURCE"],
               let secondID = environment["MOONFIN_TV_PRIMARY_SERIES_SECOND_ID"],
               let secondSource = environment["MOONFIN_TV_PRIMARY_SERIES_SECOND_SOURCE"],
               let firstFull = environment["MOONFIN_TV_PRIMARY_SERIES_FIRST_FULL"],
@@ -8775,6 +8776,7 @@ final class MoonfinUITests: XCTestCase {
             let activeSource: String?
             let positionTicks: Int64?
             let preferencesUnchanged: Bool
+            let paused: Bool?
         }
         func receipt() async throws -> Receipt {
             var request = URLRequest(url: control.appending(path: "fixture/state"))
@@ -8786,7 +8788,8 @@ final class MoonfinUITests: XCTestCase {
 
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-resumePlayback", "YES", "-applyEDL", "YES"]
+        let isPlayerCase = mode.hasPrefix("player-")
+        app.launchArguments = ["-resumePlayback", isPlayerCase ? "NO" : "YES", "-applyEDL", "YES"]
         let remote = XCUIRemote.shared
         app.launch()
         defer { app.terminate() }
@@ -8794,6 +8797,7 @@ final class MoonfinUITests: XCTestCase {
         func focused(_ item: XCUIElement) -> Bool {
             hasTVPlaylistFocus(item) || app.cells.containing(.button, identifier: item.identifier)
                 .allElementsBoundByIndex.contains(where: \.hasFocus)
+                || app.cells.containing(.staticText, identifier: item.label).allElementsBoundByIndex.contains(where: \.hasFocus)
         }
         func move(to item: XCUIElement, directions: [XCUIRemote.Button]) {
             XCTAssertTrue(item.waitForExistence(timeout: 10), app.debugDescription)
@@ -8834,6 +8838,152 @@ final class MoonfinUITests: XCTestCase {
         openEpisode(firstID)
         XCTAssertTrue(subtitle.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertEqual(subtitle.value as? String, "Automatic")
+        if isPlayerCase {
+            let play = app.buttons["detail.play"].firstMatch
+            move(to: play, directions: [.left, .up, .down, .left, .up])
+            remote.press(.select)
+            let close = app.playerCloseControl
+            XCTAssertTrue(close.waitForExistence(timeout: 16), app.debugDescription)
+            let startDeadline = ContinuousClock.now + .seconds(12)
+            var active = try await receipt()
+            while active.activeSource == nil, ContinuousClock.now < startDeadline {
+                try await Task.sleep(for: .milliseconds(150))
+                active = try await receipt()
+            }
+            XCTAssertEqual(active.activeItem, firstID)
+            XCTAssertEqual(active.activeSource, firstSource)
+            XCTAssertEqual(Double(try XCTUnwrap(active.positionTicks)) / 10_000_000, 6, accuracy: 1.1)
+            remote.press(.playPause)
+            let pauseDeadline = ContinuousClock.now + .seconds(8)
+            while active.paused != true, ContinuousClock.now < pauseDeadline {
+                try await Task.sleep(for: .milliseconds(150))
+                active = try await receipt()
+            }
+            XCTAssertEqual(active.paused, true)
+            let pausedTicks = try XCTUnwrap(active.positionTicks)
+
+            let options = app.cells["Playback Options"].firstMatch
+            let external = app.cells.containing(.staticText, identifier: "External Subtitles")
+            let primary = element("playback.captions.primary", in: app)
+            let firstFullIndex = try XCTUnwrap(environment["MOONFIN_TV_PRIMARY_SERIES_FIRST_FULL_INDEX"])
+            let fullCaption = element("playback.captions.primary.external.\(firstFullIndex)", in: app)
+            let nativeLegible = app.cells["AVLegibleSettings"].firstMatch
+            func selectTransport(_ target: XCUIElement) {
+                let speed = app.cells["Playback Speed"].firstMatch
+                if !speed.exists { remote.press(.up) }
+                XCTAssertTrue(speed.waitForExistence(timeout: 6), app.debugDescription)
+                XCTAssertTrue(target.waitForExistence(timeout: 6), app.debugDescription)
+                let transport = [options, speed, nativeLegible, app.cells["Episodes"].firstMatch, app.cells["AVAudibleSettings"].firstMatch,
+                                 app.cells["Playback Info"].firstMatch, app.cells["Playback Timeline"].firstMatch]
+                if !transport.contains(where: { $0.exists && $0.hasFocus }) { remote.press(.up) }
+                if !transport.contains(where: { $0.exists && $0.hasFocus }) { remote.press(.down) }
+                for _ in 0..<7 where !target.hasFocus {
+                    guard let current = transport.first(where: { $0.exists && $0.hasFocus }) else { break }
+                    remote.press(current.frame.midX < target.frame.midX ? .right : .left)
+                }
+                XCTAssertTrue(target.hasFocus, app.debugDescription)
+                remote.press(.select)
+            }
+            func openPrimaryPlayerPicker() {
+                selectTransport(options)
+                XCTAssertTrue(external.firstMatch.waitForExistence(timeout: 6), app.debugDescription)
+                for _ in 0..<7 where !external.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(.down) }
+                XCTAssertTrue(external.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+                remote.press(.select)
+                move(to: primary, directions: [.up, .up, .down, .up])
+                remote.press(.select)
+                XCTAssertTrue(fullCaption.waitForExistence(timeout: 8), app.debugDescription)
+            }
+            func dismissPrimaryPlayerPicker() {
+                if !primary.waitForExistence(timeout: 2) { remote.press(.menu) }
+                XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
+                remote.press(.menu)
+                XCTAssertTrue(primary.waitForNonExistence(timeout: 8), app.debugDescription)
+            }
+
+            if mode == "player-native" {
+                selectTransport(nativeLegible)
+                let languages = app.cells.matching(identifier: "AVLanguagesMenu")
+                XCTAssertTrue(languages.firstMatch.waitForExistence(timeout: 6), app.debugDescription)
+                for _ in 0..<5 where !languages.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(.down) }
+                XCTAssertTrue(languages.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+                remote.press(.select)
+
+                let french = NSPredicate(format: "label CONTAINS[c] %@", "French")
+                let frenchOptions = app.cells.matching(french)
+                let frenchButtons = app.buttons.matching(french)
+                let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                attachment.name = "Apple TV native subtitle language choices"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                XCTAssertTrue(frenchOptions.firstMatch.waitForExistence(timeout: 6) || frenchButtons.firstMatch.exists, app.debugDescription)
+                func frenchFocused() -> Bool {
+                    frenchOptions.allElementsBoundByIndex.contains(where: \.hasFocus)
+                        || frenchButtons.allElementsBoundByIndex.contains(where: \.hasFocus)
+                }
+                for _ in 0..<8 where !frenchFocused() { remote.press(.down) }
+                XCTAssertTrue(frenchFocused(), app.debugDescription)
+                remote.press(.select)
+
+                let on = app.cells.matching(identifier: "AVSubtitlesOnAction")
+                if on.firstMatch.waitForExistence(timeout: 3), !on.allElementsBoundByIndex.contains(where: { $0.isSelected || $0.label.hasPrefix("selected") }) {
+                    for _ in 0..<5 where !on.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(.up) }
+                    XCTAssertTrue(on.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+                    remote.press(.select)
+                }
+                if languages.firstMatch.exists { remote.press(.menu) }
+            } else {
+                let cue = app.staticTexts["playback.subtitleText"]
+                openPrimaryPlayerPicker()
+                move(to: fullCaption, directions: Array(repeating: .down, count: 7))
+                if mode == "player-unchanged" {
+                    remote.press(.menu)
+                    dismissPrimaryPlayerPicker()
+                } else {
+                    remote.press(.select)
+                    if mode == "player-off" {
+                        if !primary.waitForExistence(timeout: 2) { remote.press(.menu) }
+                        move(to: element("playback.captions.primary.off", in: app),
+                             directions: [.down, .up, .down, .up])
+                        remote.press(.select)
+                        dismissPrimaryPlayerPicker()
+                        XCTAssertTrue(cue.waitForNonExistence(timeout: 8), app.debugDescription)
+                    } else {
+                        dismissPrimaryPlayerPicker()
+                        XCTAssertTrue(cue.waitForExistence(timeout: 9), app.debugDescription)
+                        XCTAssertEqual(cue.label, "Series full caption 1")
+                        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                        attachment.name = "Explicit full English subtitle on the original paused episode"
+                        attachment.lifetime = .keepAlways
+                        add(attachment)
+                    }
+                }
+            }
+            let afterSelection = try await receipt()
+            XCTAssertEqual(afterSelection.activeItem, firstID)
+            XCTAssertEqual(afterSelection.activeSource, firstSource)
+            XCTAssertEqual(afterSelection.positionTicks, pausedTicks)
+            XCTAssertEqual(afterSelection.paused, true)
+            XCTAssertTrue(afterSelection.preferencesUnchanged)
+
+            remote.press(.menu)
+            if !close.waitForNonExistence(timeout: 3) { remote.press(.menu) }
+            XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+            app.terminate()
+            app.launch()
+            openEpisode(secondID)
+            XCTAssertTrue(subtitle.waitForExistence(timeout: 10), app.debugDescription)
+            let expected: String
+            switch mode {
+            case "player-unchanged": expected = "Automatic"
+            case "player-off": expected = "Off"
+            case "player-native": expected = try XCTUnwrap(environment["MOONFIN_TV_PRIMARY_SERIES_SECOND_NATIVE"])
+            default: expected = secondFull
+            }
+            XCTAssertEqual(subtitle.value as? String, expected,
+                           "Only a deliberate in-player primary choice should persist to fresh Episode Details.")
+            return
+        }
         showSubtitleChoices()
         let forced = app.buttons[firstForced].firstMatch
         move(to: forced, directions: Array(repeating: .down, count: 7))

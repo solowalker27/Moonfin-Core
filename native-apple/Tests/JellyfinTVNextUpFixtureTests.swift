@@ -42,6 +42,18 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
         XCTAssertNil(reloaded.restored(for: scope, in: duplicateOrdinal))
     }
 
+    func testTVPrimariesMapNativeOptionsOnlyToTheExactUnambiguousEmbeddedSourceTrack() throws {
+        let native = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "fr", title: "French"))
+        var provider = try primarySeriesTestTracks([
+            (8, "fra", "French", false), (23, "fre", "French", false), (25, "fr", "French (Forced)", true),
+        ])
+        provider[0].isExternal = true
+        XCTAssertEqual(JellyfinSeriesPrimarySubtitleChoices.matchingEmbeddedTrack(native, in: provider), 23)
+        provider += try primarySeriesTestTracks([(39, "fr", "French", false)])
+        XCTAssertNil(JellyfinSeriesPrimarySubtitleChoices.matchingEmbeddedTrack(native, in: provider))
+        XCTAssertNil(JellyfinSeriesPrimarySubtitleChoices.matchingEmbeddedTrack(native, in: Array(provider.prefix(1))))
+    }
+
     func testTVPrimarySeriesSubtitleKeepsOffScopedToTheExactViewerServerAndSeries() throws {
         let session = try primarySeriesTestSession()
         let scope = try XCTUnwrap(JellyfinSeriesPrimarySubtitleChoices.Scope(session: session, seriesID: "series"))
