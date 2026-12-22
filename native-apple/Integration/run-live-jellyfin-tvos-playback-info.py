@@ -158,7 +158,7 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False):
             (folder / f"{stem}.en.srt").write_text("1\n00:00:05,000 --> 00:00:12,000\nKnown source\n")
 
 
-def assert_stock_previews(administrator, viewer, user_id, item, selected, alternate):
+def assert_stock_previews(administrator, viewer, user_id, item, selected, alternate, filmstrip=False):
     tasks = administrator.request("/ScheduledTasks")
     extraction = next(task for task in tasks if "Trickplay" in task["Name"] and "Generate" in task["Name"])
     try:
@@ -193,16 +193,24 @@ def assert_stock_previews(administrator, viewer, user_id, item, selected, altern
             "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
         ], input=sprite)
         assert len(color) == 3
-        return list(color)
+        return list(color), sheet
 
-    initial, earlier, other = tile(selected, 35), tile(selected, 25), tile(alternate, 25)
+    initial, center_sheet = tile(selected, 35)
+    earlier, previous_sheet = tile(selected, 25)
+    later, next_sheet = tile(selected, 45)
+    other, _ = tile(alternate, 25)
     assert initial[2] > max(initial[:2]) + 100, initial
     assert earlier[1] > max(earlier[0], earlier[2]) + 100, earlier
+    assert later[0] > max(later[1:]) + 100, later
     assert min(other[0], other[2]) > other[1] + 100, other
-    print(json.dumps({"stockPreviewPixels": {"selected35": initial, "selected25": earlier, "alternate25": other}}), flush=True)
+    if filmstrip:
+        assert previous_sheet == center_sheet != next_sheet
+        print(json.dumps({"stockFilmstripSheets": [previous_sheet, center_sheet, next_sheet]}), flush=True)
+    print(json.dumps({"stockPreviewPixels": {"selected35": initial, "selected25": earlier,
+                                           "selected45": later, "alternate25": other}}), flush=True)
 
 
-def arrange_viewer(address, mode, quality_stop=None, seek_preview=False):
+def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstrip=False):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     if seek_preview:
@@ -216,6 +224,8 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False):
         administrator.add_library("Playback Diagnostics", "movies", "/media")
     configuration = administrator.request("/System/Configuration")
     configuration["MinResumeDurationSeconds"] = 0
+    if filmstrip:
+        configuration["TrickplayOptions"].update({"Interval": 10_000, "TileWidth": 2, "TileHeight": 2})
     administrator.request("/System/Configuration", "POST", configuration)
     password = secrets.token_urlsafe(18)
     administrator.request("/Users/New", "POST", {"Name": VIEWER, "Password": password})
@@ -259,7 +269,7 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False):
     assert export.decode().splitlines() == expected_edl.splitlines()
     if seek_preview:
         alternate, = [entry["Id"] for entry in sources if OTHER_CUT in entry["Name"]]
-        assert_stock_previews(administrator, viewer, user["Id"], item_id, source_id, alternate)
+        assert_stock_previews(administrator, viewer, user["Id"], item_id, source_id, alternate, filmstrip)
     bookmark = f"/UserItems/{item_id}/UserData"
     bookmark_ticks = 350_000_000 if seek_preview else 20_000_000
     viewer.request(bookmark, "POST", {"PlaybackPositionTicks": bookmark_ticks})
@@ -289,20 +299,23 @@ def main():
                           help="Exercise a quality replan holding or refusing the original exact Stop.")
     scenario.add_argument("--seek-preview", action="store_true",
                           help="Exercise staged backward Trickplay and source-time commit for the selected edition.")
+    scenario.add_argument("--seek-filmstrip", action="store_true",
+                          help="Exercise the Apple TV Filmstrip setting and adjacent exact-edition previews.")
     parser.add_argument("--plugin-build", type=Path, required=True, help="Output of the local Jellyfin EDL plugin build")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     arguments = parser.parse_args()
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
-    if (arguments.quality_stop or arguments.seek_preview) and arguments.mode != "direct":
+    seek_preview = arguments.seek_preview or arguments.seek_filmstrip
+    if (arguments.quality_stop or seek_preview) and arguments.mode != "direct":
         parser.error("This workflow starts with the exact eligible Direct Play edition.")
     if arguments.result_bundle.exists():
         parser.error("--result-bundle must point to a new test result.")
 
     with TemporaryDirectory(prefix="moonfin-tv-playback-info-") as temporary:
         root = Path(temporary)
-        arrange_media(root / "media", arguments.mode, arguments.quality_stop, arguments.seek_preview)
+        arrange_media(root / "media", arguments.mode, arguments.quality_stop, seek_preview)
         shutil.copytree(arguments.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -315,7 +328,8 @@ def main():
         try:
             port = subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             address = "http://" + port
-            password, viewer, library, item, source, cut = arrange_viewer(address, arguments.mode, arguments.quality_stop, arguments.seek_preview)
+            password, viewer, library, item, source, cut = arrange_viewer(
+                address, arguments.mode, arguments.quality_stop, seek_preview, arguments.seek_filmstrip)
             with ThreadingHTTPServer(("127.0.0.1", 0), DiagnosticRelay) as relay:
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
@@ -340,7 +354,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_CUT": cut,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
                     "TEST_RUNNER_MOONFIN_TV_QUALITY_STOP": arguments.quality_stop or "",
-                    "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW": "1" if arguments.seek_preview else "",
+                    "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW": "1" if seek_preview else "",
+                    "TEST_RUNNER_MOONFIN_TV_SEEK_FILMSTRIP": "1" if arguments.seek_filmstrip else "",
                 })
                 try:
                     subprocess.run([
@@ -349,7 +364,7 @@ def main():
                         "-derivedDataPath", str(arguments.derived_data), "-resultBundlePath", str(arguments.result_bundle),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-",
                         "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"],
-                        "-only-testing:" + (QUALITY_TEST if arguments.quality_stop else PREVIEW_TEST if arguments.seek_preview else TEST),
+                        "-only-testing:" + (QUALITY_TEST if arguments.quality_stop else PREVIEW_TEST if seek_preview else TEST),
                     ], env=env, check=True)
                     result = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(arguments.result_bundle),

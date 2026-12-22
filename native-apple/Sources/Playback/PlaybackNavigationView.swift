@@ -2,17 +2,38 @@ import SwiftUI
 
 struct PlaybackNavigationView: View {
     @Environment(\.dismiss) private var dismiss
+    #if os(tvOS)
+    @AppStorage(VideoPlaybackTimePreferences.storageKey) private var playbackTimeData = Data()
+    #endif
     let session: NativePlayerSession
     private let seeksBackwardOnSelect: Bool
     private let insideNavigationStack: Bool
     private var playbackSkips = PlaybackSkipPreferences()
     @State private var position: Double
-    @State private var cachedImage: (ImageKey, CGImage)?
+    @State private var cachedImages: [ImageKey: CGImage] = [:]
     @State private var isJumping = false
 
     private enum ImageKey: Hashable {
         case remote(PlaybackPreviewImage)
         case local(Double)
+    }
+
+    private struct PreviewFrame {
+        let key: ImageKey
+        let sourceRect: CGRect?
+    }
+
+    private struct PreviewSlot: Identifiable {
+        let id: Int
+        let frame: PreviewFrame?
+
+        var accessibilityIdentifier: String {
+            switch id {
+            case -1: "playback.timeline.preview.previous"
+            case 1: "playback.timeline.preview.next"
+            default: "playback.timeline.preview"
+            }
+        }
     }
 
     init(session: NativePlayerSession, seeksBackwardOnSelect: Bool = false, insideNavigationStack: Bool = false) {
@@ -24,11 +45,14 @@ struct PlaybackNavigationView: View {
     }
 
     var body: some View {
+        let slots = previewSlots
+        let keys = previewKeys(for: slots)
+        let images = cachedImages
         let navigation = Group {
             List {
                 if let duration = session.navigationDuration {
                     Section {
-                        if let imageKey { previewImage(for: imageKey) }
+                        previewRow(slots, images: images)
                         HStack {
                             Text(Duration.seconds(position), format: .time(pattern: .hourMinuteSecond))
                                 .accessibilityIdentifier("playback.timeline.elapsed")
@@ -98,13 +122,17 @@ struct PlaybackNavigationView: View {
                         .disabled(isJumping)
                 }
             }
-            .task(id: imageKey) {
-                guard let imageKey, cachedImage?.0 != imageKey else { return }
+            .task(id: keys) {
+                let needed = Set(keys)
+                cachedImages = cachedImages.filter { needed.contains($0.key) }
+                guard keys.contains(where: { cachedImages[$0] == nil }) else { return }
                 // Dragging over the same sprite sheet only crops the cached image.
                 do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
-                let image = await loadImage(for: imageKey)
-                guard !Task.isCancelled, let image else { return }
-                cachedImage = (imageKey, image)
+                for key in keys where cachedImages[key] == nil {
+                    let image = await loadImage(for: key)
+                    guard !Task.isCancelled else { return }
+                    cachedImages[key] = image
+                }
             }
         }
         if insideNavigationStack {
@@ -136,20 +164,83 @@ struct PlaybackNavigationView: View {
 
     private var preview: PlaybackPreview? { session.navigation.preview(at: position) }
 
-    private var imageKey: ImageKey? {
-        if let preview { return .remote(preview.image) }
+    private func previewFrame(at position: Double) -> PreviewFrame? {
+        if let preview = session.navigation.preview(at: position) {
+            return PreviewFrame(key: .remote(preview.image), sourceRect: preview.sourceRect)
+        }
         guard session.offersLocalPreviews else { return nil }
-        return .local(position.rounded(.down))
+        return PreviewFrame(key: .local(position.rounded(.down)), sourceRect: nil)
+    }
+
+    private var previewSlots: [PreviewSlot] {
+        #if os(tvOS)
+        if seeksBackwardOnSelect, case .grid = session.navigation.previewManifest,
+           let duration = session.navigationDuration,
+           VideoPlaybackTimePreferences(data: playbackTimeData).layout(for: session.request.accountID).storyboard.mode == .strip {
+            let interval = playbackSkips.offset(for: .forward)
+            return (-1...1).map { offset in
+                let target = position + Double(offset) * interval
+                return PreviewSlot(id: offset, frame: (0...duration).contains(target) ? previewFrame(at: target) : nil)
+            }
+        }
+        #endif
+        return [PreviewSlot(id: 0, frame: previewFrame(at: position))]
+    }
+
+    private func previewKeys(for slots: [PreviewSlot]) -> [ImageKey] {
+        var seen: Set<ImageKey> = []
+        return slots.sorted { abs($0.id) < abs($1.id) }
+            .compactMap { $0.frame?.key }
+            .filter { seen.insert($0).inserted }
     }
 
     @ViewBuilder
-    private func previewImage(for key: ImageKey) -> some View {
-        if let (cachedKey, image) = cachedImage, cachedKey == key, let result = crop(image) {
+    private func previewRow(_ slots: [PreviewSlot], images: [ImageKey: CGImage]) -> some View {
+        #if os(tvOS)
+        if slots.count > 1 {
+            HStack(spacing: 12) {
+                ForEach(slots) { slot in
+                    Color.clear
+                        .aspectRatio(16.0 / 9, contentMode: .fit)
+                        .frame(maxWidth: 176)
+                        .overlay {
+                            if slot.frame != nil {
+                                previewImage(for: slot, images: images)
+                            }
+                        }
+                        .clipShape(.rect(cornerRadius: 8))
+                        .overlay {
+                            if slot.id == 0 {
+                                RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 3)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                }
+            }
+            .frame(maxWidth: .infinity)
+        } else {
+            singlePreview(in: slots, images: images)
+        }
+        #else
+        singlePreview(in: slots, images: images)
+        #endif
+    }
+
+    @ViewBuilder
+    private func singlePreview(in slots: [PreviewSlot], images: [ImageKey: CGImage]) -> some View {
+        if let slot = slots.first, slot.frame != nil {
+            previewImage(for: slot, images: images)
+        }
+    }
+
+    @ViewBuilder
+    private func previewImage(for slot: PreviewSlot, images: [ImageKey: CGImage]) -> some View {
+        if let frame = slot.frame, let image = images[frame.key], let result = crop(image, to: frame.sourceRect) {
             Image(result, scale: 1, label: Text("Seek Preview"))
                 .resizable()
                 .scaledToFit()
                 .frame(maxWidth: .infinity, maxHeight: 180)
-                .accessibilityIdentifier("playback.timeline.preview")
+                .accessibilityIdentifier(slot.accessibilityIdentifier)
         } else {
             Color.secondary.opacity(0.12)
                 .frame(height: 130)
@@ -157,11 +248,11 @@ struct PlaybackNavigationView: View {
         }
     }
 
-    private func crop(_ image: CGImage) -> CGImage? {
-        guard let crop = preview?.sourceRect else { return image }
+    private func crop(_ image: CGImage, to rect: CGRect?) -> CGImage? {
+        guard let rect else { return image }
         let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-        guard bounds.contains(crop) else { return nil }
-        return image.cropping(to: crop)
+        guard bounds.contains(rect) else { return nil }
+        return image.cropping(to: rect)
     }
 
     private func loadImage(for key: ImageKey) async -> CGImage? {

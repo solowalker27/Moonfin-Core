@@ -9483,6 +9483,8 @@ final class MoonfinUITests: XCTestCase {
               let edition = fixture["MOONFIN_TV_PLAYBACK_INFO_CUT"], !edition.isEmpty else {
             throw XCTSkip("Run with the disposable stock Jellyfin exact-edition Trickplay fixture.")
         }
+        let filmstripEnabled = fixture["MOONFIN_TV_SEEK_FILMSTRIP"] == "1"
+        continueAfterFailure = false
         struct Event: Decodable {
             let event: String
             let item: String
@@ -9532,6 +9534,43 @@ final class MoonfinUITests: XCTestCase {
             remote.press(.select)
         }
 
+        if filmstripEnabled {
+            let home = element("Home", in: app)
+            for _ in 0..<5 where !home.hasFocus { remote.press(.up) }
+            XCTAssertTrue(home.hasFocus, app.debugDescription)
+            let settings = element("Settings", in: app)
+            for _ in 0..<6 where !settings.hasFocus { remote.press(.right) }
+            XCTAssertTrue(settings.hasFocus, app.debugDescription)
+            if !app.navigationBars["Settings"].exists { remote.press(.select) }
+
+            let search = app.searchFields.firstMatch
+            XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
+            remote.press(.down)
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+            search.typeText("Skip Forward Length")
+            XCTAssertEqual(search.value as? String, "Skip Forward Length")
+            let found = element("settings.search.result.skip-forward", in: app)
+            select(found, directions: Array(repeating: .down, count: 6))
+            XCTAssertTrue(app.navigationBars["Playback"].waitForExistence(timeout: 8), app.debugDescription)
+
+            // The reference defaults to Single Thumbnail and remembers Filmstrip for the viewer.
+            let setting = element("settings.playback.trickPlay", in: app)
+            XCTAssertTrue(setting.waitForExistence(timeout: 8),
+                          "Jellyfin Apple TV Playback settings must offer the Trick Play presentation choice. \(app.debugDescription)")
+            select(setting, directions: Array(repeating: .down, count: 16))
+            let single = app.buttons["settings.playback.trickPlay.single"].firstMatch
+            let strip = app.buttons["settings.playback.trickPlay.strip"].firstMatch
+            XCTAssertTrue(single.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(single.isSelected)
+            select(strip, directions: [.down])
+            XCTAssertTrue(strip.isSelected)
+            remote.press(.menu)
+            XCTAssertTrue(single.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(setting.exists, "One Back should return to Playback settings.")
+            app.terminate()
+            app.launch()
+        }
+
         let featured = element("catalog.featured", in: app)
         XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
         let card = featured.label.contains("Playback Diagnostics Fixture") && !featured.label.contains("Unplayed")
@@ -9561,6 +9600,8 @@ final class MoonfinUITests: XCTestCase {
         let speed = app.cells["Playback Speed"].firstMatch
         let elapsed = element("playback.timeline.elapsed", in: app)
         let preview = app.images["playback.timeline.preview"].firstMatch
+        let previousPreview = app.images["playback.timeline.preview.previous"].firstMatch
+        let nextPreview = app.images["playback.timeline.preview.next"].firstMatch
         let earlier = app.buttons["playback.timeline.previewEarlier"].firstMatch
         let later = app.buttons["playback.timeline.skipForward"].firstMatch
         let jump = app.buttons["Jump to Position"].firstMatch
@@ -9587,17 +9628,24 @@ final class MoonfinUITests: XCTestCase {
                 select(action, directions: Array(repeating: .down, count: 7))
             }
             XCTAssertTrue(elapsed.waitForExistence(timeout: 8), app.debugDescription)
-            XCTAssertTrue(preview.waitForExistence(timeout: 8), app.debugDescription)
+            if !preview.waitForExistence(timeout: 8) {
+                let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                screenshot.name = "Timeline without the expected center preview"
+                screenshot.lifetime = .keepAlways
+                add(screenshot)
+                XCTFail(app.debugDescription)
+            }
         }
         func elapsedSeconds() -> Int {
             elapsed.label.split(separator: ":").compactMap { Int(String($0)) }.reduce(0) { $0 * 60 + $1 }
         }
-        func assertPreviewColor(channel: Int) async throws {
+        func assertPreviewColor(channel: Int, in frame: XCUIElement? = nil) async throws {
+            let frame = frame ?? preview
             let deadline = ContinuousClock.now + .seconds(8)
             var RGB: [UInt8] = []
             while ContinuousClock.now < deadline {
-                if preview.exists, preview.frame.width > 0, preview.frame.height > 0 {
-                    RGB = try screenshotColor(in: app, at: CGPoint(x: preview.frame.midX, y: preview.frame.midY))
+                if frame.exists, frame.frame.width > 0, frame.frame.height > 0 {
+                    RGB = try screenshotColor(in: app, at: CGPoint(x: frame.frame.midX, y: frame.frame.midY))
                     let other = RGB.enumerated().filter { $0.offset != channel }.map { Int($0.element) }.max() ?? 0
                     let dominant = Int(RGB[channel])
                     // The tvOS sheet blends the displayed sprite with its material.
@@ -9626,6 +9674,19 @@ final class MoonfinUITests: XCTestCase {
         let beginning = elapsedSeconds()
         XCTAssertLessThanOrEqual(abs(beginning - Int(sourceSeconds)), 1)
         try await assertPreviewColor(channel: 2)
+        if filmstripEnabled {
+            try await assertPreviewColor(channel: 1, in: previousPreview)
+            try await assertPreviewColor(channel: 0, in: nextPreview)
+            XCTAssertLessThan(previousPreview.frame.midX, preview.frame.midX)
+            XCTAssertLessThan(preview.frame.midX, nextPreview.frame.midX)
+            let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            screenshot.name = "Jellyfin Filmstrip shows adjacent frames from the selected edition"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+        } else {
+            XCTAssertFalse(previousPreview.exists)
+            XCTAssertFalse(nextPreview.exists)
+        }
         let beforeForward = try await receipt()
         select(later, directions: Array(repeating: .down, count: 8))
         XCTAssertEqual(elapsedSeconds(), beginning + 10)
@@ -9642,6 +9703,15 @@ final class MoonfinUITests: XCTestCase {
         select(earlier, directions: Array(repeating: .down, count: 8))
         XCTAssertEqual(elapsedSeconds(), beginning - 10)
         try await assertPreviewColor(channel: 1)
+        if filmstripEnabled {
+            try await assertPreviewColor(channel: 0, in: previousPreview)
+            try await assertPreviewColor(channel: 2, in: nextPreview)
+            select(earlier, directions: Array(repeating: .down, count: 8))
+            select(earlier, directions: Array(repeating: .down, count: 8))
+            XCTAssertEqual(elapsedSeconds(), beginning - 30)
+            XCTAssertTrue(previousPreview.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(nextPreview.waitForExistence(timeout: 8), app.debugDescription)
+        }
         dismissTimeline()
         try await assertNoSeek(after: beforeEarlier)
 
@@ -9679,6 +9749,9 @@ final class MoonfinUITests: XCTestCase {
         let sprites = final.filter { $0.event == "preview" }
         XCTAssertFalse(sprites.isEmpty)
         XCTAssertTrue(sprites.allSatisfy { $0.source.map(normalized) == normalized(source) && $0.status == 200 })
+        if filmstripEnabled {
+            XCTAssertEqual(Set(sprites.compactMap(\.sheet)), ["0.jpg", "1.jpg"])
+        }
     }
 
     // Pinned Flutter's Select Version dialog distinguishes the exact media sources before playback.

@@ -11,6 +11,7 @@ struct MoonfinSettingsView: View {
     @AppStorage("appearance") private var appearance = Appearance.system
     @AppStorage(NativeHomeRowsStyle.storageKey) private var homeRowsStyle = NativeHomeRowsStyle.classic
     #if os(tvOS)
+    @AppStorage(VideoPlaybackTimePreferences.storageKey) private var videoPlaybackTimeData = Data()
     @AppStorage(JellyfinTVTopShelfMode.storageKey) private var topShelfMode = JellyfinTVTopShelfMode.latestMedia
     #endif
     @AppStorage(JellyfinSavedSubtitleSearchLanguages.storageKey) private var savedSubtitleSearchLanguages = ""
@@ -760,6 +761,21 @@ struct MoonfinSettingsView: View {
             accounts.activeProfileRevision == revision && accounts.active?.accountID == account.accountID
         }
     }
+
+    private func tvTrickPlayPreference(for account: ServerSession) -> Binding<VideoTimelineStoryboardMode> {
+        let revision = accounts.activeProfileRevision
+        return Binding(get: {
+            let saved = VideoPlaybackTimePreferences(data: videoPlaybackTimeData).layout(for: account.accountID).storyboard.mode
+            return saved == .strip ? .strip : .single
+        }, set: { mode in
+            guard accounts.activeProfileRevision == revision, accounts.active == account, !kidsModePolicy.enabled else { return }
+            var preferences = VideoPlaybackTimePreferences(data: videoPlaybackTimeData)
+            var layout = preferences.layout(for: account.accountID)
+            layout.storyboard.mode = mode
+            preferences.set(layout, for: account.accountID)
+            videoPlaybackTimeData = preferences.data
+        })
+    }
     #endif
 
     @ViewBuilder private var playbackSettings: some View {
@@ -825,6 +841,23 @@ struct MoonfinSettingsView: View {
             }
             .accessibilityIdentifier("settings.playback.skipForward")
             .id("skip-forward")
+            #if os(tvOS)
+            if let account = accounts.active, account.kind == .jellyfin {
+                let mode = tvTrickPlayPreference(for: account)
+                NavigationLink {
+                    TVTrickPlaySettings(selection: mode)
+                } label: {
+                    HStack {
+                        Label("Trick Play", systemImage: "film")
+                        Spacer()
+                        Text(mode.wrappedValue.title).foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityLabel("Trick Play")
+                .accessibilityValue(Text(mode.wrappedValue.title))
+                .accessibilityIdentifier("settings.playback.trickPlay")
+            }
+            #endif
             #if os(iOS)
             if let accountID = accounts.active?.accountID ?? (demo ? "demo" : nil) {
                 NavigationLink {
@@ -1119,6 +1152,34 @@ struct MoonfinSettingsView: View {
 }
 
 #if os(tvOS)
+private struct TVTrickPlaySettings: View {
+    @Binding var selection: VideoTimelineStoryboardMode
+    @FocusState private var focusedMode: VideoTimelineStoryboardMode?
+
+    var body: some View {
+        Form {
+            ForEach([VideoTimelineStoryboardMode.single, .strip]) { mode in
+                Button {
+                    selection = mode
+                } label: {
+                    HStack {
+                        Text(mode.title)
+                        Spacer()
+                        if mode == selection {
+                            Image(systemName: "checkmark").accessibilityHidden(true)
+                        }
+                    }
+                }
+                .accessibilityAddTraits(mode == selection ? .isSelected : [])
+                .accessibilityIdentifier("settings.playback.trickPlay.\(mode.rawValue)")
+                .focused($focusedMode, equals: mode)
+            }
+        }
+        .defaultFocus($focusedMode, selection)
+        .navigationTitle("Trick Play")
+    }
+}
+
 private struct TVSkipBackLengthSettings: View {
     @Binding var selection: PlaybackSkipInterval
     @FocusState private var focusedInterval: PlaybackSkipInterval?
