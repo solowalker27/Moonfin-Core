@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV playlist row playback | Checking how the pinned playlist plays a selected occurrence | Verify the selected authorized row, ordered remaining queue, one exact Stop and Back to that row. |
-| Jellyfin iPhone Nouveau pre-play Audio | Checking the pinned ordinary Details action and selected-edition tracks | Verify exact named rendition and EDL start, scoped Automatic, Cancel, edition switch and Back. |
+| Jellyfin iPhone Nouveau pre-play primary Subtitles | Checking the pinned ordinary Details action for the selected edition | Verify exact rendered cue, explicit Off, Automatic, Cancel, edition isolation and the original EDL clock. |
 | Jellyfin Apple TV in-player subtitle-search languages | Checking saved and automatic language reuse on the verified playback scope | Verify exact playing edition, ordered results or automatic fallback, rights and cancellation, and the same playback clock and session. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone Nouveau pre-play Audio, `57c902028`. Signed authenticated tests verified actual Japanese and Automatic renditions, exact EDL starts, a colliding index on an edition switch, and Premiere. Twenty hosted cases and a signed Apple TV build passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Edit Playlist exact occurrence removal, `bdbb918e8`. Six signed stock checks verified one selected occurrence DELETE, surviving order and nearest row focus, blocked ambiguous and stale confirmation, pure Cancel, and Add to Playlist and Play and Resume regressions. Dedicated resources were retired.
 
