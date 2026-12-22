@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Playback Info | Checking the pinned playback diagnostics and native remote entry | Verify reachable source and delivery details, real EDL position and unchanged session after Back. |
+| Jellyfin Apple TV in-player Streaming Quality | Checking the pinned video quality control and Siri Remote reachability | Verify exact edition and EDL clock through deliberate lower bitrate, Cancel and original quality restoration. |
 | Jellyfin iPhone Nouveau pre-play Search Subtitles | Checking the pinned permission and exact edition route from primary Subtitles | Verify alternate-only download, earlier audio choice, no-caption entry, denied or revoked access and Back before playback. |
 | Jellyfin Apple TV in-player primary subtitle series preference | Checking pinned persistence from an explicit player choice | Verify exact saved caption or Off after a new episode or launch, original EDL clock, and narrow viewer and series scope. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Playback Info, `88cdc8b07`. Four signed stock workflows verified Siri Remote access, exact edition Direct Play, HLS copy and encoding, original source diagnostics, unchanged paused EDL session, and existing Timeline focus. Dedicated resources were retired.
 
 - Jellyfin Apple TV Episode Details primary subtitle preference, `9312929f7`. Signed stock Jellyfin restored the exact full cue after relaunch and index renumber, excluded the forced decoy, and preserved the original EDL clock. Explicit Off, current-episode Automatic, Movie and signed iPhone build regressions passed. Dedicated resources were retired.
 
