@@ -119,12 +119,32 @@ final class OfflineDownloadEditionUITests: XCTestCase {
         XCTAssertTrue(drawn, "The genuine palette and RLE glyph pixels should be visible in the offline MP4.")
         XCTAssertEqual(pausedElapsed(), original)
 
+        if environment["MOONFIN_EDITION_PGS_LARGE"] == "1" {
+            func jump(to fraction: CGFloat) {
+                tapControl(timeline)
+                let slider = app.sliders["Playback Position"].firstMatch
+                XCTAssertTrue(slider.waitForExistence(timeout: 5))
+                slider.adjust(toNormalizedSliderPosition: fraction)
+                tap(app.buttons["Jump to Position"].firstMatch, in: app)
+                XCTAssertTrue(app.navigationBars["Playback Timeline"].waitForNonExistence(timeout: 6))
+            }
+            jump(to: 0.8)
+            XCTAssertTrue(image.waitForNonExistence(timeout: 5), "A paused jump past the authored clear removes the 4K bitmap.")
+            let afterClear = pausedElapsed()
+            XCTAssertTrue((13...17).contains(afterClear))
+            jump(to: CGFloat(original) / 18)
+            XCTAssertTrue(image.waitForExistence(timeout: 6), "A paused jump back must restore the same authored bitmap.")
+            let redrawn = try await waitsForBitmap(drawn: true)
+            XCTAssertTrue(redrawn)
+            XCTAssertEqual(pausedElapsed(), original, accuracy: 1)
+        }
+
         tapControl(menu)
         tap(app.buttons["Off"].firstMatch, in: app)
         XCTAssertTrue(image.waitForNonExistence(timeout: 5))
         let cleared = try await waitsForBitmap(drawn: false)
         XCTAssertTrue(cleared, "Off must clear the bitmap on the same paused frame.")
-        XCTAssertEqual(pausedElapsed(), original)
+        XCTAssertEqual(pausedElapsed(), original, accuracy: environment["MOONFIN_EDITION_PGS_LARGE"] == "1" ? 1 : 0)
         let local = try await receipt("details-receipt")
         XCTAssertTrue(local.offline)
         XCTAssertEqual(local.episodeReads, 0)

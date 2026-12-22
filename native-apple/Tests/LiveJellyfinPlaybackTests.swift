@@ -456,6 +456,120 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
     }
 
     @MainActor
+    func testReportsAVKitEligibilityForStockEmbeddedPGSOriginalContainers() async throws {
+        struct Probe: Decodable {
+            let item: String
+            let source: String
+            let size: Int
+        }
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_EDITION_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let fixture = environment["MOONFIN_EDITION_EMBEDDED_ORIGINALS"] else {
+            throw XCTSkip("Run the signed stock embedded-PGS AVKit audit.")
+        }
+        let user = try XCTUnwrap(environment["MOONFIN_EDITION_USER"])
+        let password = try XCTUnwrap(environment["MOONFIN_EDITION_PASSWORD"])
+        let session = try await MediaServer.signIn(baseURL: url, kind: .jellyfin, username: user,
+                                                   password: password, deviceID: "embedded-pgs-audit")
+        let server = MediaServer(session: session)
+        let probes = try JSONDecoder().decode([String: Probe].self, from: Data(fixture.utf8))
+        XCTAssertNotNil(probes["mkv"], "At least the known embedded-PGS Matroska container must be indexed.")
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for (format, probe) in probes.sorted(by: { $0.key < $1.key }) {
+            let request = try server.downloadRequest(for: probe.item, mediaSourceID: probe.source, downloadFileItemID: probe.source)
+            let original = try await server.send(request)
+            XCTAssertEqual(original.count, probe.size)
+            let local = folder.appending(path: "original.\(format)")
+            try original.write(to: local)
+            let asset = AVURLAsset(url: local)
+            do {
+                let isPlayable = try await asset.load(.isPlayable)
+                let video = try await asset.loadTracks(withMediaType: .video).count
+                let captions = try await asset.loadMediaSelectionGroup(for: .legible)?.options.count ?? 0
+                let image: Bool
+                if isPlayable, video > 0 {
+                    let generator = AVAssetImageGenerator(asset: asset)
+                    image = (try? await generator.image(at: CMTime(seconds: 2, preferredTimescale: 600))) != nil
+                } else { image = false }
+                print("Stock embedded PGS \(format) Original on signed AVKit: playable \(isPlayable), video tracks \(video), legible options \(captions), decoded local picture \(image).")
+            } catch {
+                let error = error as NSError
+                print("Stock embedded PGS \(format) Original on signed AVKit: \(error.domain) \(error.code).")
+            }
+        }
+    }
+
+    @MainActor
+    func testStockOffline4KBitmapRenderDoesNotBlockPlaybackActor() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_EDITION_PGS_LARGE"] == "1", let address = environment["MOONFIN_EDITION_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run the signed offline Jellyfin fixture with --large-frame.")
+        }
+        continueAfterFailure = false
+        let owner = try XCTUnwrap(environment["MOONFIN_EDITION_PGS_OWNER"])
+        let itemID = try XCTUnwrap(environment["MOONFIN_EDITION_ITEM"])
+        let sourceID = try XCTUnwrap(environment["MOONFIN_EDITION_PGS_SOURCE"])
+        let trackID = try XCTUnwrap(environment["MOONFIN_EDITION_PGS_TRACK"].flatMap(Int.init))
+        let library = DownloadLibrary.production
+        let record = try XCTUnwrap(library.items(for: "jellyfin|\(address)|\(owner)").first { $0.itemID == itemID })
+        XCTAssertEqual(record.mediaSourceID, sourceID)
+        let caption = try XCTUnwrap(library.offlineSubtitles(for: record).first { $0.id == trackID }?.localFile)
+        let bitmap = try await PGSSubtitleTimeline.load(from: caption)
+        let index = try XCTUnwrap(bitmap.frameIndex(at: 3))
+        let rendered = try XCTUnwrap(bitmap.renderFrame(index))
+        let size = try XCTUnwrap(rendered.pictures.first?.image)
+        XCTAssertEqual(size.width, 3840)
+        XCTAssertEqual(size.height, 2160)
+        let original = PlaybackRequest(title: record.title, itemID: itemID, serverURL: nil, userID: owner,
+                                       authorization: "", accessToken: "", usesJellyfinEDL: false,
+                                       resumeTicks: 30_000_000, runtimeTicks: record.runtimeTicks,
+                                       localURL: library.file(for: record), serverKind: .jellyfin)
+        let session = NativePlayerSession(request: original, startsPaused: true)
+        defer { session.stop() }
+        await session.start()
+        await session.seekFromNavigation(to: 3)
+        let asset = try XCTUnwrap(session.player.currentItem)
+        let clock = ContinuousClock()
+        var times: [Int64] = []
+        var inlinePublications = 0
+        for _ in 0..<6 {
+            let start = clock.now
+            session.setExternalSubtitle(nil, bitmap: bitmap)
+            let elapsed = start.duration(to: clock.now).components
+            times.append(elapsed.seconds * 1_000_000 + elapsed.attoseconds / 1_000_000_000_000)
+            if session.subtitleBitmap != nil { inlinePublications += 1 }
+            session.setExternalSubtitle(nil)
+        }
+        print("Stock 3840x2160 PGS selection main-actor microseconds: \(times), inline frames: \(inlinePublications)")
+        XCTAssertEqual(inlinePublications, 0, "Expanding a full-size stock PGS bitmap must not run inline on the playback actor.")
+
+        session.setExternalSubtitle(nil, bitmap: bitmap)
+        try await waitForPlayback(session) { (2.95..<3.1).contains($0) && session.subtitleBitmap != nil }
+        XCTAssertEqual(session.subtitleBitmap?.pictures.first?.image.width, 3840)
+        await session.seekFromNavigation(to: 14)
+        XCTAssertNil(session.subtitleBitmap)
+        await session.seekFromNavigation(to: 3)
+        try await waitForPlayback(session) { (2.95..<3.1).contains($0) && session.subtitleBitmap != nil }
+        XCTAssertTrue(session.player.currentItem === asset)
+        XCTAssertEqual(session.player.rate, 0)
+        session.selectExternalSubtitle(nil, explicitly: true)
+        XCTAssertNil(session.subtitleBitmap)
+
+        session.setExternalSubtitle(nil, bitmap: bitmap)
+        session.selectExternalSubtitle(nil, explicitly: true)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(session.subtitleBitmap, "Off revokes the in-flight bitmap before any background result can publish.")
+
+        session.setExternalSubtitle(nil, bitmap: bitmap)
+        session.stop()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(session.subtitleBitmap, "Closing a player with in-flight work must not restore its bitmap.")
+    }
+
+    @MainActor
     func testStockJellyfinRepairsEmbeddedTextForTheDownloadedAlternate() async throws {
         continueAfterFailure = false
         let environment = ProcessInfo.processInfo.environment

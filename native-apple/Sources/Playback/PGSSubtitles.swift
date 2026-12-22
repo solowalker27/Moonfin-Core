@@ -1,14 +1,78 @@
 import CoreGraphics
 import Foundation
 
-struct PGSSubtitleFrame {
-    struct Picture {
+struct PGSSubtitleFrame: Sendable {
+    struct Picture: Sendable {
         let bounds: CGRect
         let image: CGImage
     }
 
     let canvasSize: CGSize
     let pictures: [Picture]
+}
+
+/// At most one bitmap expands at a time. A late result may only publish for its current request.
+@MainActor
+final class PGSSubtitleRenderer {
+    private struct Request {
+        let generation: UInt64
+        let timeline: PGSSubtitleTimeline
+        let index: Int
+        let publish: @MainActor (PGSSubtitleFrame?) -> Void
+    }
+
+    private let render: @Sendable (PGSSubtitleTimeline, Int) async -> PGSSubtitleFrame?
+    private var generation: UInt64 = 0
+    private var requestedIndex: Int?
+    private var pending: Request?
+    private var renderTask: Task<PGSSubtitleFrame?, Never>?
+    private var draining: Task<Void, Never>?
+
+    init(render: @escaping @Sendable (PGSSubtitleTimeline, Int) async -> PGSSubtitleFrame? = { $0.renderFrame($1) }) {
+        self.render = render
+    }
+
+    deinit { renderTask?.cancel() }
+
+    func update(timeline: PGSSubtitleTimeline?, index: Int?, publish: @escaping @MainActor (PGSSubtitleFrame?) -> Void) {
+        guard index != requestedIndex else { return }
+        reset(publish: publish)
+        guard let timeline, let index else { return }
+        requestedIndex = index
+        pending = Request(generation: generation, timeline: timeline, index: index, publish: publish)
+        startNext()
+    }
+
+    func reset(publish: @MainActor (PGSSubtitleFrame?) -> Void) {
+        generation &+= 1
+        requestedIndex = nil
+        pending = nil
+        renderTask?.cancel()
+        publish(nil)
+    }
+
+    func waitForRender() async {
+        while let draining { await draining.value }
+    }
+
+    private func startNext() {
+        guard renderTask == nil, let request = pending else { return }
+        pending = nil
+        let timeline = request.timeline, index = request.index, render = self.render
+        let work = Task.detached(priority: .userInitiated) { () -> PGSSubtitleFrame? in
+            guard !Task.isCancelled else { return nil }
+            return await render(timeline, index)
+        }
+        renderTask = work
+        draining = Task { [weak self] in
+            let frame = await work.value
+            guard let self else { return }
+            self.renderTask = nil
+            self.draining = nil
+            if request.generation == self.generation { request.publish(frame) }
+            self.startNext()
+        }
+    }
 }
 
 /// Indexes Blu-ray SUP display sets on their 90 kHz presentation clock. Only the visible set is expanded to RGBA.
@@ -50,13 +114,13 @@ struct PGSSubtitleTimeline: Sendable {
     }
 
     func renderFrame(_ index: Int) -> PGSSubtitleFrame? {
-        guard frames.indices.contains(index) else { return nil }
+        guard frames.indices.contains(index), !Task.isCancelled else { return nil }
         let frame = frames[index]
         let pictures = frame.layers.compactMap { layer -> PGSSubtitleFrame.Picture? in
             guard let image = try? layer.render() else { return nil }
             return .init(bounds: layer.destination, image: image)
         }
-        guard !pictures.isEmpty else { return nil }
+        guard !pictures.isEmpty, !Task.isCancelled else { return nil }
         return .init(canvasSize: frame.size, pictures: pictures)
     }
 
@@ -75,6 +139,7 @@ struct PGSSubtitleTimeline: Sendable {
         func render() throws -> CGImage {
             let x = Int(source.minX), y = Int(source.minY)
             let width = Int(source.width), height = Int(source.height)
+            try Task.checkCancellation()
             var pixels = [UInt32](repeating: 0, count: width * height)
             try object.visitRuns { row, column, count, index in
                 guard row >= y, row < y + height else { return }
@@ -82,8 +147,12 @@ struct PGSSubtitleTimeline: Sendable {
                 guard start < end else { return }
                 let line = (row - y) * width - x
                 let color = palette[Int(index)].bigEndian
-                for pixel in start..<end { pixels[line + pixel] = color }
+                pixels.withUnsafeMutableBufferPointer { buffer in
+                    guard let base = buffer.baseAddress else { return }
+                    base.advanced(by: line + start).update(repeating: color, count: end - start)
+                }
             }
+            try Task.checkCancellation()
             let data = pixels.withUnsafeBytes { Data($0) }
             let format = CGBitmapInfo.byteOrder32Big.union(CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue))
             guard let provider = CGDataProvider(data: data as CFData), let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
@@ -109,6 +178,7 @@ struct PGSSubtitleTimeline: Sendable {
                 if color == 0 {
                     let flags = try reader.byte()
                     if flags == 0 {
+                        try Task.checkCancellation()
                         row += 1
                         column = 0
                         continue

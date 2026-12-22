@@ -4,7 +4,80 @@ import Foundation
 import XCTest
 @testable import MoonfinNative
 
+private actor BitmapRenderGate {
+    private var entered: Set<Int> = []
+    private var released: Set<Int> = []
+    private var starts: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var finishes: [Int: CheckedContinuation<Void, Never>] = [:]
+    private(set) var cancelled = false
+
+    func waitForStart(_ index: Int = 0) async {
+        if entered.contains(index) { return }
+        await withCheckedContinuation { starts[index] = $0 }
+    }
+
+    func waitForRelease(_ index: Int = 0) async {
+        entered.insert(index)
+        starts.removeValue(forKey: index)?.resume()
+        if !released.contains(index) { await withCheckedContinuation { finishes[index] = $0 } }
+        cancelled = Task.isCancelled
+    }
+
+    func release(_ index: Int = 0) {
+        released.insert(index)
+        finishes.removeValue(forKey: index)?.resume()
+    }
+}
+
 final class PGSSubtitleTests: XCTestCase {
+    @MainActor
+    func testClearingAnInFlightBitmapCancelsItAndDiscardsItsLateImage() async throws {
+        let timeline = try singleFrame()
+        let frame = try XCTUnwrap(timeline.renderFrame(0))
+        let gate = BitmapRenderGate()
+        var images: [PGSSubtitleFrame] = []
+        let renderer = PGSSubtitleRenderer { _, _ in
+            await gate.waitForRelease()
+            return frame
+        }
+        renderer.update(timeline: timeline, index: 0) { if let frame = $0 { images.append(frame) } }
+        await gate.waitForStart()
+        renderer.reset { if let frame = $0 { images.append(frame) } }
+        await gate.release()
+        await renderer.waitForRender()
+        let cancelled = await gate.cancelled
+        XCTAssertTrue(cancelled)
+        XCTAssertTrue(images.isEmpty, "A completed render cannot republish subtitles after Off, a clear, or teardown.")
+    }
+
+    @MainActor
+    func testLateWorkerFromPreviousSelectionCannotReplaceNewBitmap() async throws {
+        let timeline = try singleFrame()
+        let stale = try XCTUnwrap(timeline.renderFrame(0))
+        let gate = BitmapRenderGate()
+        var visible: [CGRect] = []
+        let renderer = PGSSubtitleRenderer { _, index in
+            await gate.waitForRelease(index)
+            if index == 0 { return stale }
+            var picture = stale.pictures[0].bounds
+            picture.origin.x += 2
+            return PGSSubtitleFrame(canvasSize: stale.canvasSize,
+                                    pictures: [.init(bounds: picture, image: stale.pictures[0].image)])
+        }
+        renderer.update(timeline: timeline, index: 0) { frame in
+            if let position = frame?.pictures.first?.bounds { visible.append(position) }
+        }
+        await gate.waitForStart()
+        renderer.reset { _ in }
+        renderer.update(timeline: timeline, index: 1) { frame in
+            if let position = frame?.pictures.first?.bounds { visible.append(position) }
+        }
+        await gate.release(1)
+        await gate.release(0)
+        await renderer.waitForRender()
+        XCTAssertEqual(visible.map(\.minX), [4])
+    }
+
     func testFragmentedObjectProducesExactIndexedPixelsAndFollowsClearAndSeek() throws {
         let time = 90_000
         let display = presentation(at: time, references: rectangle())
@@ -77,6 +150,12 @@ final class PGSSubtitleTests: XCTestCase {
     }
 
     private let bitmap: [UInt8] = [1, 0, 0x82, 2, 0, 0, 0, 3, 0, 0]
+
+    private func singleFrame() throws -> PGSSubtitleTimeline {
+        let time = 90_000
+        let picture = segment(at: time, kind: 0x15, payload: objectHeader(width: 3, height: 2, length: bitmap.count) + bitmap)
+        return try PGSSubtitleTimeline(data: Data(presentation(at: time, references: rectangle()) + palette(at: time) + picture + end(at: time)))
+    }
 
     private func bytes(_ image: CGImage) throws -> [UInt8] {
         let data = try XCTUnwrap(image.dataProvider?.data) as Data

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from runpy import run_path
 import tempfile
+from struct import pack
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -17,7 +18,29 @@ BITMAP = run_path(HERE / "run-silo-bitmap-subtitle-fixture.py")
 SAVED = run_path(HERE / "run-saved-show-seasons-fixture.py")
 SEED = "MoonfinNativeTests/LiveJellyfinPlaybackTests/testSeedStockAlternateOriginalForOfflinePGS"
 PLAY = "MoonfinNativeUITests/OfflineDownloadEditionUITests/testStockAlternatePGSRepairsAndRendersOfflineAtTheSavedClock"
+WORKLOAD = "MoonfinNativeTests/LiveJellyfinPlaybackTests/testStockOffline4KBitmapRenderDoesNotBlockPlaybackActor"
+CONTAINERS = "MoonfinNativeTests/LiveJellyfinPlaybackTests/testReportsAVKitEligibilityForStockEmbeddedPGSOriginalContainers"
 run = EDITION["run"]
+
+
+def write_workload(path):
+    """Write a 4K SUP object with a transparent canvas and a colored block in the middle."""
+    width, height = 3840, 2160
+
+    def segment(seconds, kind, data=b""):
+        pts = round(seconds * 90_000)
+        return pack(">2sIIBH", b"PG", pts, pts, kind, len(data)) + data
+
+    composition = pack(">HHBHBBBB", width, height, 0x10, 0, 0x80, 0, 0, 1) + pack(">HBBHH", 0, 0, 0, 0, 0)
+    window = pack(">BBHHHH", 1, 0, 0, 0, width, height)
+    palette = bytes((0, 0, 0, 16, 128, 128, 0, 1, 210, 146, 17, 255))
+    transparent = bytes((0, 0x40 | (width >> 8), width & 0xFF, 0, 0))
+    center = bytes((0, 0x45, 220, 0, 0xC3, 72, 1, 0, 0x45, 220, 0, 0))
+    bitmap = transparent * 1000 + center * 180 + transparent * 980
+    picture = pack(">HBB", 0, 0, 0xC0) + (len(bitmap) + 4).to_bytes(3, "big") + pack(">HH", width, height) + bitmap
+    clear = pack(">HHBHBBBB", width, height, 0x10, 1, 0, 0, 0, 0)
+    path.write_bytes(b"".join((segment(1.5, 0x16, composition), segment(1.5, 0x17, window), segment(1.5, 0x14, palette),
+                               segment(1.5, 0x15, picture), segment(1.5, 0x80), segment(12, 0x16, clear), segment(12, 0x80))))
 
 
 def tracks_for(movie, source_id):
@@ -50,21 +73,78 @@ def verify_files(device, account, item_id, source_id, original, bitmap_id, bitma
     print("The exact alternate Original, repaired PGS bytes, kept text bytes, and unfinished local bookmark survived playback.", flush=True)
 
 
+def add_embedded_originals(root, video, bitmap):
+    files = {}
+    for extension in ("mkv", "ts", "m2ts"):
+        title = f"Offline embedded PGS {extension.upper()}"
+        directory = root / "media/movies" / f"{title} (2025)"
+        directory.mkdir()
+        (directory / "movie.nfo").write_text(f"<movie><title>{title}</title><year>2025</year></movie>")
+        movie = directory / f"{title}.{extension}"
+        options = ["-mpegts_m2ts_mode", "1"] if extension == "m2ts" else []
+        run("ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(video), "-f", "sup", "-i", str(bitmap),
+            "-map", "0:v", "-map", "0:a", "-map", "1:s", "-c", "copy", "-metadata:s:s:0", "language=eng", *options, str(movie))
+        files[extension] = (title, movie)
+    return files
+
+
+def audit_embedded_originals(viewer, user, movies):
+    query = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie", "Fields": "MediaSources"})
+    catalog = viewer.request(f"/Users/{user}/Items?{query}")["Items"]
+    results = {}
+    for extension, (title, local) in movies.items():
+        item = next((movie for movie in catalog if movie["Name"] == title), None)
+        if item is None:
+            print(f"Stock Jellyfin did not index the {extension} embedded PGS probe.", flush=True)
+            continue
+        movie = viewer.request(f"/Users/{user}/Items/{item['Id']}?Fields=MediaSources")
+        source = movie["MediaSources"][0]
+        original = viewer.request(f"/Items/{item['Id']}/Download?" + urlencode({"MediaSourceId": source["Id"]}))
+        if original != local.read_bytes():
+            raise RuntimeError(f"Stock Jellyfin {extension} Original bytes differ from the authored container")
+        track = next((row for row in source["MediaStreams"] if row["Type"] == "Subtitle"
+                      and row.get("Codec", "").lower() == "pgssub" and not row.get("IsExternal")), None)
+        if track is None:
+            print(f"Stock Jellyfin exposed the exact {extension} Original but did not advertise its embedded packets as PGS.", flush=True)
+        else:
+            route = f"/Videos/{item['Id']}/{source['Id']}/Subtitles/{track['Index']}/0/Stream.pgssub"
+            try:
+                extracted = viewer.request(route)
+            except RuntimeError as failure:
+                print(f"Stock Jellyfin {extension} embedded PGS extraction: {str(failure).rsplit(' returned ', 1)[-1]}", flush=True)
+            else:
+                print(f"Stock Jellyfin {extension} exact Original and embedded PGS extraction: {len(extracted)} bytes, SUP {extracted.startswith(b'PG')}.", flush=True)
+        results[extension] = {"item": item["Id"], "source": source["Id"], "size": len(original)}
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", required=True)
     parser.add_argument("--xctestrun", required=True, type=Path)
     parser.add_argument("--seed-result", required=True, type=Path)
     parser.add_argument("--result", required=True, type=Path)
+    parser.add_argument("--large-frame", action="store_true", help="Use a 3840×2160 stock PGS bitmap and include the signed render workload check")
+    parser.add_argument("--workload-result", type=Path, help="Separate signed result bundle for the large render workload")
+    parser.add_argument("--embedded-audit-result", type=Path, help="Run the signed AVKit probe on exact stock embedded PGS Originals")
+    parser.add_argument("--skip-ui", action="store_true", help="Run only the signed seed and large-frame workload")
     args = parser.parse_args()
+    if args.large_frame and args.workload_result is None:
+        parser.error("--large-frame requires --workload-result")
+    if args.skip_ui and not args.large_frame:
+        parser.error("--skip-ui requires --large-frame")
     with tempfile.TemporaryDirectory(prefix="moonfin-offline-pgs-stock-") as work:
         root = Path(work)
         media = EDITION["make_media"](root)
         primary, alternate = media["A Primary"], media["Z Alternate"]
         exact = alternate.with_suffix(".eng.sup")
         decoy = primary.with_suffix(".deu.sup")
-        BITMAP["write_bitmap"](exact, display_times=(1.5, 7.0, 10.0), clear_time=12)
+        if args.large_frame:
+            write_workload(exact)
+        else:
+            BITMAP["write_bitmap"](exact, display_times=(1.5, 7.0, 10.0), clear_time=12)
         BITMAP["write_bitmap"](decoy, display_times=(12.0,), clear_time=16)
+        embedded = add_embedded_originals(root, alternate, decoy) if args.embedded_audit_result else {}
         for name in ("config", "cache"):
             (root / name).mkdir()
         container = run("docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
@@ -100,6 +180,11 @@ def main():
                 raise RuntimeError("The ordinary viewer's preserved text must also come from the exact alternate")
             version = viewer.request("/System/Info/Public")["Version"]
             print(f"Stock Jellyfin {version} serves {len(bitmap)} byte-identical authored PGS bytes from the selected alternate route.", flush=True)
+            if embedded:
+                probe = audit_embedded_originals(viewer, account, embedded)
+                audit = {"MOONFIN_EDITION_URL": address, "MOONFIN_EDITION_USER": username,
+                         "MOONFIN_EDITION_PASSWORD": password, "MOONFIN_EDITION_EMBEDDED_ORIGINALS": json.dumps(probe)}
+                EDITION["run_hosted_test"](args.device, args.xctestrun.resolve(), args.embedded_audit_result.resolve(), audit, CONTAINERS)
             with SAVED["blocked_details_provider"](address, account, [item_id, source_id]) as (endpoint, key):
                 # Save the relay's exact JSON bytes, including any stock formatting.
                 request = Request(endpoint + text_route, headers={"Authorization": viewer.authorization})
@@ -110,12 +195,19 @@ def main():
                                "MOONFIN_EDITION_ITEM": item_id, "MOONFIN_EDITION_PGS_OWNER": account,
                                "MOONFIN_EDITION_PGS_SOURCE": source_id, "MOONFIN_EDITION_PGS_TRACK": str(bitmap_id),
                                "MOONFIN_EDITION_PGS_TEXT": str(text_id), "MOONFIN_EDITION_PGS_GATE": key}
+                if args.large_frame:
+                    environment["MOONFIN_EDITION_PGS_LARGE"] = "1"
                 EDITION["run_hosted_test"](args.device, args.xctestrun.resolve(), args.seed_result.resolve(), environment, SEED)
+                if args.skip_ui:
+                    EDITION["run_hosted_test"](args.device, args.xctestrun.resolve(), args.workload_result.resolve(), environment, WORKLOAD)
+                    return
                 runner = os.environ | {"TEST_RUNNER_" + key: value for key, value in environment.items()}
                 run("xcodebuild", "test-without-building", "-xctestrun", str(args.xctestrun.resolve()),
                     "-destination", f"id={args.device}", "-parallel-testing-enabled", "NO", f"-only-testing:{PLAY}",
                     "-resultBundlePath", str(args.result.resolve()), environment=runner)
                 verify_files(args.device, f"jellyfin|{endpoint}|{account}", item_id, source_id, original, bitmap_id, bitmap, text_id, text)
+                if args.large_frame:
+                    EDITION["run_hosted_test"](args.device, args.xctestrun.resolve(), args.workload_result.resolve(), environment, WORKLOAD)
         finally:
             run("docker", "stop", container, capture=True)
 

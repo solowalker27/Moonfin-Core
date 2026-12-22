@@ -337,7 +337,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var subtitleObserver: Any?
     @ObservationIgnored private var subtitleCues: PlaybackSubtitleCues?
     @ObservationIgnored private var bitmapSubtitleCues: PGSSubtitleTimeline?
-    @ObservationIgnored private var bitmapFrameIndex: Int?
+    @ObservationIgnored private let bitmapRenderer = PGSSubtitleRenderer()
     private(set) var subtitleBitmap: PGSSubtitleFrame?
     @ObservationIgnored private var secondarySubtitleLoad: Task<Void, Never>?
     @ObservationIgnored private var secondarySubtitleCues: PlaybackSubtitleCues?
@@ -1358,8 +1358,7 @@ final class NativePlayerSession {
     func setExternalSubtitle(_ cues: PlaybackSubtitleCues?, bitmap: PGSSubtitleTimeline? = nil) {
         subtitleCues = cues
         bitmapSubtitleCues = bitmap
-        bitmapFrameIndex = nil
-        subtitleBitmap = nil
+        bitmapRenderer.reset { self.subtitleBitmap = $0 }
         updateSubtitleObserver()
     }
 
@@ -1394,10 +1393,7 @@ final class NativePlayerSession {
         }
         if primary != subtitleText { subtitleText = primary }
         if secondary != secondarySubtitleText { secondarySubtitleText = secondary }
-        if frameIndex != bitmapFrameIndex {
-            bitmapFrameIndex = frameIndex
-            subtitleBitmap = frameIndex.flatMap { bitmapSubtitleCues?.renderFrame($0) }
-        }
+        bitmapRenderer.update(timeline: bitmapSubtitleCues, index: frameIndex) { [weak self] in self?.subtitleBitmap = $0 }
     }
 
     #if os(iOS)
