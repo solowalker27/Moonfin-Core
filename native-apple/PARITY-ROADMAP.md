@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Full Screen seek previews | Checking pinned full-frame Trick Play presentation and public transport limits | Verify exact edition frame, readable native controls, staged original time and Back without seek. |
-| Jellyfin iPhone manual Episodes caption restoration | Checking the pinned in-player Episodes picker separately from Next Up | Verify exact authorized selected source, primary choice or Off, accepted Stop and original EDL clock. |
-| Jellyfin Apple TV manual Episodes primary subtitles | Checking the pinned in-player episode picker and same-series preference | Verify deliberate caption or Off on the next authorized source after accepted Stop, original EDL clock and Back. |
+| Jellyfin iPhone embedded subtitle series preference | Checking the existing native embedded caption choice and pinned persistence | Verify a deliberate exact embedded track choice, stable later episode matching, original EDL and no automatic preference write. |
+| Jellyfin Apple TV deliberate series Audio preference | Checking the pinned in-player Audio choice and later episode selector | Verify exact current track and next-episode audio identity, stable viewer and series scope, and unchanged source clock. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin manual Episodes captions on iPhone and Apple TV, `0a7a74a0a`. Separate signed touch and Siri Remote workflows verified live and saved subtitle choices, Off, the exact successor EDL source and refusal preserving the previous player. Stock and hosted playback, ambiguous matches, Back and existing Next Up passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Pause While Scrubbing, `bb8b7b5c1`. Signed stock Jellyfin verified On holds only when staging an available preview, Back restores moving intent, and Off, active Disabled and initially paused states keep their exact transport. Native clickpad and Timeline regressions passed. Dedicated resources were retired.
 
