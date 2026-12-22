@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV library card Favorites | Checking pinned Add to Favorites and Remove from Favorites for ordinary viewers | Verify exact authenticated mutation, visible state, Cancel and filter-aware focus. |
+| Jellyfin Apple TV library card Add to Playlist | Checking the pinned existing private playlist chooser | Verify exact authorized target and item, control focus, Cancel and Back with the current library query and bookmark intact. |
 | Jellyfin iPhone offline Matroska compatibility | Checking the optional Aether player path after stock Original container verification | Verify the exact authorized local file, no server playback, seek/Resume and embedded PGS where supported. |
 | Jellyfin Apple TV saved subtitle-search languages | Checking the pinned device-local ordered list and at most five concurrent searches | Verify deduplication, persistence, exact edition and stale-result rejection, with automatic language when no list is configured. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV library Movie Favorites, `866aa8b7a`. Six signed stock checks verified Add, Remove, visible heart, pure Cancel, and focus and query through Favorites Only. The existing watched state and 18-second bookmark stayed intact. Catalog validation covered all 67 locales. Dedicated resources were retired.
 
 - Jellyfin Apple TV automatic subtitle-search language, `b85417372`. Fifteen signed checks verified viewer German and exact-alt French fallback, focus and Back, permission refusal, and the original English save with the seven-second EDL start. The signed iPhone build passed. Dedicated resources were retired.
 
