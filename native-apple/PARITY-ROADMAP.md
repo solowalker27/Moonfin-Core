@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV compact Trick Play size | Checking the pinned preview scale and existing profile field | Verify saved Single Thumbnail and Filmstrip size with actual selected-edition frames, correct focus and unchanged seek behavior. |
-| Jellyfin iPhone embedded subtitle series preference | Checking the existing native embedded caption choice and pinned persistence | Verify a deliberate exact embedded track choice, stable later episode matching, original EDL and no automatic preference write. |
+| Jellyfin iPhone deliberate series Audio preference | Checking the pinned player selection and the existing direct playback audio match | Verify actual selected track, stable later episode identity, Direct Play and EDL, and Cancel or unrelated scope. |
 | Jellyfin Apple TV queued episode Audio restoration | Checking the pinned series and live audio policy when Details is bypassed | Verify exact Direct Play sound, EDL, accepted Stop and in-session precedence against the saved preference. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone deliberate embedded subtitle preference, `7da43d19d`. Signed stock Jellyfin verified remembered French MOV_TEXT after exact index renumber, actual native cue without a sidecar on Direct Play at nine EDL seconds, and unrelated viewer and series isolation. Dismissal, the external regression, 19 hosted cases, and a signed Apple TV build passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV deliberate series Audio preference, `f376e783c`. Signed stock Jellyfin verified Japanese after index renumber, actual live 875 Hz on Direct Play at nine EDL seconds, Cancel preserving English, and no provider preference writes. Caption startup and the signed iPhone build passed. Dedicated resources were retired.
 
