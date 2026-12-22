@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Follow Scrub Position | Checking pinned horizontal preview tracking and the native Timeline controls | Verify viewer-specific centered or time-tracking compact preview, real exact-source frames and unchanged Back and Jump. |
-| Jellyfin iPhone manual Episodes Audio | Checking the pinned in-player episode picker’s exact series audio startup | Verify real selected source audio on Direct Play, original EDL, exact accepted Stop and Back. |
+| Jellyfin iPhone inline Timeline seek previews | Checking pinned Trick Play during scrubbing and the existing native SwiftUI timeline | Verify real selected-edition frames during touch scrubbing, source clock, release and Back, with correct ownership. |
 | Jellyfin Apple TV Cinema Mode | Checking pinned pre-roll and native Siri Remote transport | Verify ordinary preroll entry and skip, original feature EDL position, exact session transitions and Back. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone manual Episodes Audio, `c5be84235`. Ten signed checks verified saved and live audio, ambiguity, pure Cancel, refused Stop, actual stock Japanese at 875 Hz on the exact nine-second Direct Play successor, and caption and Next Up regressions. Dedicated resources were retired.
 
 - Jellyfin Apple TV native transport after manual Episodes, `6bc9f556b`. Signed fast and held Stop cases verified Audio, Pause and Play became accessible on the same successor at nine EDL seconds. Refusal, caption, Audio Next Up and native clickpad regressions passed. Dedicated resources were retired.
 
