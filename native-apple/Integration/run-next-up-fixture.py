@@ -43,6 +43,8 @@ NEXT_UP_PRIMARY_STREAMS = {
          "DisplayTitle": "French Dialogue"},
     ],
 }
+AMBIGUOUS_PRIMARY_STREAM = {"Index": 47, "Type": "Subtitle", "IsExternal": True, "Codec": "srt", "Language": "eng",
+                            "DisplayTitle": "English Dialogue"}
 NEXT_UP_PRIMARY_CUES = {
     FIRST: {23: "Current English dialogue", 71: "Current French dialogue"},
     SECOND: {23: "Successor forced decoy", 37: "Successor English dialogue",
@@ -76,6 +78,8 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
             item, source, index = subtitle.groups()
             index = int(index)
             cue = NEXT_UP_PRIMARY_CUES.get(item, {}).get(index)
+            if self.server.tv_manual_primary_ambiguous and item == SECOND and index == AMBIGUOUS_PRIMARY_STREAM["Index"]:
+                cue = "Successor duplicate English decoy"
             if source != SOURCES.get(item) or cue is None:
                 return self.send_error(404)
             self.record("subtitle", item, source=source, subtitle=index)
@@ -164,7 +168,10 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
             if self.server.tv_secondary_captions and item == FIRST:
                 source["MediaStreams"] = self.server.caption_streams
             elif self.server.tv_primary_next_up and item in NEXT_UP_PRIMARY_STREAMS:
-                source["MediaStreams"] = NEXT_UP_PRIMARY_STREAMS[item]
+                subtitles = NEXT_UP_PRIMARY_STREAMS[item]
+                if self.server.tv_manual_primary_ambiguous and item == SECOND:
+                    subtitles = [*subtitles, AMBIGUOUS_PRIMARY_STREAM]
+                source["MediaStreams"] = subtitles
             return self.reply({"PlaySessionId": "session-" + item, "MediaSources": [source]})
         item = body.get("ItemId")
         if item not in SOURCES or body.get("PlaySessionId") != "session-" + item or body.get("MediaSourceId") != SOURCES[item]:
@@ -225,7 +232,11 @@ def main():
                         help="Serve distinct episode captions on the exact edited Next Up sources.")
     parser.add_argument("--tv-primary-next-up-choice-window", action="store_true",
                         help="Allow deliberate current subtitle selection during playback before the credits.")
+    parser.add_argument("--tv-manual-primary-ambiguous", action="store_true",
+                        help="Add a second equally matching caption to the incoming episode.")
     args = parser.parse_args()
+    if args.tv_manual_primary_ambiguous and not args.tv_primary_next_up:
+        parser.error("--tv-manual-primary-ambiguous requires --tv-primary-next-up")
     if args.tv_primary_next_up_choice_window and not args.tv_primary_next_up:
         parser.error("--tv-primary-next-up-choice-window requires --tv-primary-next-up")
     if args.tv_primary_next_up and (not args.preview_windows or args.unedited):
@@ -258,6 +269,7 @@ def main():
                                        or args.tv_secondary_captions or args.tv_clickpad_interval)
             server.tv_secondary_captions = args.tv_secondary_captions
             server.tv_primary_next_up = args.tv_primary_next_up
+            server.tv_manual_primary_ambiguous = args.tv_manual_primary_ambiguous
             server.caption_streams = CAPTION_STREAMS + (PREFERRED_CAPTION_STREAMS if args.tv_secondary_preferences else [])
             server.caption_cues = {**CAPTIONS, **({104: "Source clock Japanese regional", 79: "Source clock Japanese"}
                                                 if args.tv_secondary_preferences else {})}

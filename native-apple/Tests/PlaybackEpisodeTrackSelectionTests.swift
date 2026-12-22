@@ -78,7 +78,41 @@ final class PlaybackEpisodeTrackSelectionTests: XCTestCase {
 
     #if os(iOS) && targetEnvironment(simulator)
     @MainActor
+    func testSeedJellyfinIPhoneEpisodePickerDurableSubtitle() throws {
+        guard let input = ProcessInfo.processInfo.environment["MOONFIN_IPHONE_JELLYFIN_EPISODE_PICKER_SAVED_URL"],
+              let address = URL(string: input), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the disposable authenticated Jellyfin Episodes fixture.")
+        }
+        let server = ServerSession(baseURL: address.appending(path: "scope"), serverName: "Jellyfin Episodes captions",
+                                   kind: .jellyfin, userID: "fixture", userName: "Viewer", token: "scope-fixture-token",
+                                   deviceID: "fixture-iphone-episodes")
+        let scope = try XCTUnwrap(JellyfinSeriesPrimarySubtitleChoices.Scope(session: server, seriesID: "gallery-first"))
+        let defaults = UserDefaults.standard
+        defaults.set("useThisProfile", forKey: "startupAccountBehavior")
+        defaults.set(server.accountID, forKey: "preferredStartupAccount")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(true, forKey: "finishedWelcome")
+        let accounts = Accounts(demo: false, defaults: defaults)
+        try accounts.add(server)
+        XCTAssertEqual(accounts.active, server)
+        let tracks = try subtitleTracks([(71, "fra", "French Dialogue", false)])
+        var choices = JellyfinSeriesPrimarySubtitleChoices(data: Data())
+        XCTAssertTrue(choices.remember(.track(71), for: scope, in: tracks))
+        defaults.set(choices.data, forKey: JellyfinSeriesPrimarySubtitleChoices.storageKey)
+    }
+
+    @MainActor
     func testStockJellyfinIPhoneNextUpRetainsTheExactCurrentCaptionBeforeTheSavedChoice() async throws {
+        try await verifyStockJellyfinIPhoneEpisodeSubtitle(usesEpisodePicker: false)
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneManualEpisodeRetainsTheExactCurrentCaptionBeforeTheSavedChoice() async throws {
+        try await verifyStockJellyfinIPhoneEpisodeSubtitle(usesEpisodePicker: true)
+    }
+
+    @MainActor
+    private func verifyStockJellyfinIPhoneEpisodeSubtitle(usesEpisodePicker: Bool) async throws {
         struct Episode: Decodable {
             let id: String
             let source: String
@@ -137,14 +171,24 @@ final class PlaybackEpisodeTrackSelectionTests: XCTestCase {
         try await awaitCue("Series full caption 1", from: current)
         let explicit = try XCTUnwrap(current.episodeTrackSelection.subtitle)
         try await Task.sleep(for: .milliseconds(150))
-        let duration = Double(try XCTUnwrap(old.runtimeTicks)) / 10_000_000
-        await current.seekFromNavigation(to: duration, reportsActivity: false)
-        let finished = try XCTUnwrap(current.finishedReport)
-        XCTAssertEqual(finished.jellyfinPrimarySubtitle, explicit)
-        let accepted = await finished.stop.value
-        XCTAssertTrue(accepted)
+        let carrying: PlaybackEpisodeTrackSelection.Subtitle?
+        if usesEpisodePicker {
+            switch await current.stopForEpisodeSwitch(requiring: .confirmedJellyfin) {
+            case .ordinary(let selected): carrying = selected.subtitle
+            default:
+                return XCTFail("Stock Jellyfin must accept stopping the exact manually selected playing source.")
+            }
+        } else {
+            let duration = Double(try XCTUnwrap(old.runtimeTicks)) / 10_000_000
+            await current.seekFromNavigation(to: duration, reportsActivity: false)
+            let finished = try XCTUnwrap(current.finishedReport)
+            let accepted = await finished.stop.value
+            XCTAssertTrue(accepted)
+            carrying = finished.jellyfinPrimarySubtitle
+        }
+        XCTAssertEqual(carrying, explicit)
         next.jellyfinSeriesPrimarySubtitleStartup = try XCTUnwrap(
-            memory.nextUpStartup(from: old, to: next, viewer: viewer, carrying: finished.jellyfinPrimarySubtitle)
+            memory.episodeStartup(from: old, to: next, viewer: viewer, carrying: carrying)
         )
 
         let successor = NativePlayerSession(request: next, observesNextUp: true)

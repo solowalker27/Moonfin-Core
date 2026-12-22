@@ -1384,8 +1384,8 @@ struct NativePlayerView: View {
     private func openEpisodeBrowser() {
         guard canBrowseEpisodes else { return }
         let session = session
-        onShowEpisodes?(PlaybackEpisodeStop { directOriginal in
-            await session.stopForEpisodeSwitch(requiringDirectOriginal: directOriginal)
+        onShowEpisodes?(PlaybackEpisodeStop { requirement in
+            await session.stopForEpisodeSwitch(requiring: requirement)
         })
     }
 

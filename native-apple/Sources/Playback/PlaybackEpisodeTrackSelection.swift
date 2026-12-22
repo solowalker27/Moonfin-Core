@@ -160,7 +160,7 @@ struct JellyfinSeriesPrimarySubtitleChoices {
         saved[scope].map { Startup(scope: scope, saved: $0, carried: nil) }
     }
 
-    static func nextUpScope(from current: PlaybackRequest, to next: PlaybackRequest, viewer: ServerSession) -> Scope? {
+    static func episodeScope(from current: PlaybackRequest, to next: PlaybackRequest, viewer: ServerSession) -> Scope? {
         guard current.isEpisode, next.isEpisode, current.localURL == nil, next.localURL == nil,
               !current.isLive, !current.isAudio, !next.isLive, !next.isAudio,
               current.matchesServerSession(viewer), next.matchesServerSession(viewer), current.itemID != next.itemID,
@@ -168,9 +168,9 @@ struct JellyfinSeriesPrimarySubtitleChoices {
         return Scope(session: viewer, seriesID: seriesID)
     }
 
-    func nextUpStartup(from current: PlaybackRequest, to next: PlaybackRequest, viewer: ServerSession,
+    func episodeStartup(from current: PlaybackRequest, to next: PlaybackRequest, viewer: ServerSession,
                        carrying subtitle: PlaybackEpisodeTrackSelection.Subtitle?) -> Startup? {
-        guard let scope = Self.nextUpScope(from: current, to: next, viewer: viewer) else { return nil }
+        guard let scope = Self.episodeScope(from: current, to: next, viewer: viewer) else { return nil }
         let carried: Choice?
         switch subtitle {
         case .off: carried = .off

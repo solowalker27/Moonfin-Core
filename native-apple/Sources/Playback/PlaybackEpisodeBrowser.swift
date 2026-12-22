@@ -20,15 +20,22 @@ struct PlaybackEpisodeContext: Equatable, Sendable {
 }
 
 struct PlaybackEpisodeStop {
+    enum Requirement {
+        case ordinary
+        case confirmedJellyfin
+        case plexOriginal(PlexEpisodeOriginal)
+    }
+
     enum Result {
         case ordinary(PlaybackEpisodeTrackSelection)
         case capped(bitrate: Int, tracks: PlaybackEpisodeTrackSelection)
         case cappedSplit(bitrate: Int)
         case directOriginal(primarySubtitleOff: Bool)
         case unconfirmedPlexStop
+        case unconfirmedJellyfinStop
     }
 
-    let perform: @MainActor (PlexEpisodeOriginal?) async -> Result
+    let perform: @MainActor (Requirement) async -> Result
 }
 
 struct PlaybackEpisodeSelection {

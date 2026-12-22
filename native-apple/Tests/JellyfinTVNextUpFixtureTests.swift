@@ -178,7 +178,7 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
                          information: .init(method: "DirectPlay", source: information))
         }
 
-        let live = try XCTUnwrap(choices.nextUpStartup(from: current, to: next, viewer: session, carrying: .track(explicit)))
+        let live = try XCTUnwrap(choices.episodeStartup(from: current, to: next, viewer: session, carrying: .track(explicit)))
         let native = try stream()
         XCTAssertEqual(live.resolve(for: next, in: native)?.selection, .external(37))
         XCTAssertEqual(live.resolve(for: next, in: native)?.carriesChoice, true)
@@ -186,23 +186,33 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
         XCTAssertEqual(live.resolve(for: next, in: duplicate)?.selection, .external(81))
         XCTAssertEqual(live.resolve(for: next, in: duplicate)?.carriesChoice, false)
 
-        let off = try XCTUnwrap(choices.nextUpStartup(from: current, to: next, viewer: session, carrying: .off))
+        let off = try XCTUnwrap(choices.episodeStartup(from: current, to: next, viewer: session, carrying: .off))
         XCTAssertEqual(off.resolve(for: next, in: native)?.selection, .off)
         XCTAssertEqual(off.resolve(for: next, in: native)?.carriesChoice, true)
-        let saved = try XCTUnwrap(choices.nextUpStartup(from: current, to: next, viewer: session, carrying: nil))
+        let saved = try XCTUnwrap(choices.episodeStartup(from: current, to: next, viewer: session, carrying: nil))
         XCTAssertEqual(saved.resolve(for: next, in: native)?.selection, .external(81))
         XCTAssertEqual(saved.resolve(for: next, in: native)?.carriesChoice, false)
 
         let stranger = try primarySeriesTestSession(user: "other-viewer")
         let outsideViewer = try request("next", viewer: stranger)
         let outsideSeries = try request("next", series: "another-series", viewer: session)
-        XCTAssertNil(choices.nextUpStartup(from: current, to: outsideViewer, viewer: session, carrying: .off))
-        XCTAssertNil(choices.nextUpStartup(from: current, to: outsideSeries, viewer: session, carrying: .off))
-        XCTAssertNil(choices.nextUpStartup(from: current, to: current, viewer: session, carrying: .off))
+        XCTAssertNil(choices.episodeStartup(from: current, to: outsideViewer, viewer: session, carrying: .off))
+        XCTAssertNil(choices.episodeStartup(from: current, to: outsideSeries, viewer: session, carrying: .off))
+        XCTAssertNil(choices.episodeStartup(from: current, to: current, viewer: session, carrying: .off))
     }
 
     @MainActor
     func testAppleTVStockJellyfinNextUpChoiceRemapsAfterTheRealOldSourceStops() async throws {
+        try await verifyStockJellyfinEpisodeSubtitleSwitch(requiresManualStop: false)
+    }
+
+    @MainActor
+    func testAppleTVStockJellyfinManualEpisodeRemapsTheVerifiedLiveChoiceAfterStop() async throws {
+        try await verifyStockJellyfinEpisodeSubtitleSwitch(requiresManualStop: true)
+    }
+
+    @MainActor
+    private func verifyStockJellyfinEpisodeSubtitleSwitch(requiresManualStop: Bool) async throws {
         let env = ProcessInfo.processInfo.environment
         guard let rawAddress = env["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_URL"], let address = URL(string: rawAddress),
               address.host == "127.0.0.1", let user = env["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_USER"],
@@ -244,11 +254,23 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
         }
         XCTAssertEqual(current.subtitleText, "Series full caption 1")
         let currentExplicit = try XCTUnwrap(current.episodeTrackSelection.subtitle)
-        let accepted = await current.confirmJellyfinStopForQueueSelection()
-        XCTAssertTrue(accepted)
+        let carrying: PlaybackEpisodeTrackSelection.Subtitle?
+        if requiresManualStop {
+            let stopped = await current.stopForEpisodeSwitch(requiring: .confirmedJellyfin)
+            guard case .ordinary(let tracks) = stopped else {
+                XCTFail("The exact playing stock source must acknowledge Stop before returning its caption.")
+                return
+            }
+            XCTAssertEqual(tracks.subtitle, currentExplicit)
+            carrying = tracks.subtitle
+        } else {
+            let accepted = await current.confirmJellyfinStopForQueueSelection()
+            XCTAssertTrue(accepted)
+            carrying = currentExplicit
+        }
 
         following.jellyfinSeriesPrimarySubtitleStartup = try XCTUnwrap(
-            preferences.nextUpStartup(from: original, to: following, viewer: viewer, carrying: currentExplicit)
+            preferences.episodeStartup(from: original, to: following, viewer: viewer, carrying: carrying)
         )
         let successor = NativePlayerSession(request: following)
         defer { successor.stop() }
@@ -887,6 +909,12 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
                                                       (71, "fra", "French Dialogue", false)])
             var choices = JellyfinSeriesPrimarySubtitleChoices(data: Data())
             XCTAssertTrue(choices.remember(.track(mode == "saved" ? 23 : 71), for: scope, in: tracks))
+            UserDefaults.standard.set(choices.data, forKey: JellyfinSeriesPrimarySubtitleChoices.storageKey)
+        } else if let mode = environment["MOONFIN_JELLYFIN_TV_MANUAL_EPISODE_CAPTIONS_MODE"] {
+            let scope = try XCTUnwrap(JellyfinSeriesPrimarySubtitleChoices.Scope(session: viewer, seriesID: "gallery-first"))
+            let tracks = try primarySeriesTestTracks([(23, "eng", "English Dialogue", false)])
+            var choices = JellyfinSeriesPrimarySubtitleChoices(data: Data())
+            XCTAssertTrue(choices.remember(mode == "off" ? .off : .track(23), for: scope, in: tracks))
             UserDefaults.standard.set(choices.data, forKey: JellyfinSeriesPrimarySubtitleChoices.storageKey)
         }
     }

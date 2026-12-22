@@ -28,11 +28,11 @@ struct QueuePlayerView: View {
     #if os(tvOS)
     @FocusState private var nextUpPlayFocused: Bool
     #endif
-    @State private var nextUpPrimarySubtitle: (playbackID: UUID, startup: JellyfinSeriesPrimarySubtitleChoices.Startup)?
+    @State private var episodePrimarySubtitleStartup: (playbackID: UUID, startup: JellyfinSeriesPrimarySubtitleChoices.Startup)?
     @State private var stillWatching = StillWatchingState()
     @State private var showsQueue = false
     @State private var playlistQueueStop: (playbackID: UUID, perform: NativePlayerView.QueueSelectionStop)?
-    @State private var playlistQueueStopRejected = false
+    @State private var queueSelectionStopRejected = false
     @State private var audiobookFileStopRejectedFor: UUID?
     @State private var showsEpisodes = false
     @State private var episodeBrowser: PlaybackEpisodeBrowser?
@@ -158,9 +158,9 @@ struct QueuePlayerView: View {
     }
 
     private var currentPlaybackRequest: PlaybackRequest {
-        if let nextUpPrimarySubtitle, nextUpPrimarySubtitle.playbackID == queue.playbackID {
+        if let episodePrimarySubtitleStartup, episodePrimarySubtitleStartup.playbackID == queue.playbackID {
             var request = queue.current
-            request.jellyfinSeriesPrimarySubtitleStartup = nextUpPrimarySubtitle.startup
+            request.jellyfinSeriesPrimarySubtitleStartup = episodePrimarySubtitleStartup.startup
             return request
         }
         return queue.current
@@ -292,7 +292,7 @@ struct QueuePlayerView: View {
                 Text("Plex couldn’t confirm that the previous episode stopped.")
             }
         }
-        .alert("Playback Unavailable", isPresented: $playlistQueueStopRejected) {
+        .alert("Playback Unavailable", isPresented: $queueSelectionStopRejected) {
             Button("OK", role: .cancel) {}
         } message: {
             Text("Jellyfin couldn’t confirm that the current title stopped.")
@@ -372,7 +372,7 @@ struct QueuePlayerView: View {
             nextUpTransition = nil
         }
         .onChange(of: queue.playbackID) { _, current in
-            if nextUpPrimarySubtitle?.playbackID != current { nextUpPrimarySubtitle = nil }
+            if episodePrimarySubtitleStartup?.playbackID != current { episodePrimarySubtitleStartup = nil }
             if finishedStopReport?.playbackID != current { finishedStopReport = nil }
             if nextUpPreview?.playbackID != current { nextUpPreview = nil }
             dismissedPreview = false
@@ -408,6 +408,16 @@ struct QueuePlayerView: View {
         episodeStop = nil
     }
 
+    private var restoresJellyfinPrimarySubtitleForManualEpisodes: Bool {
+        #if os(tvOS)
+        true
+        #elseif os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
+    }
+
     private func switchEpisode(_ choice: PlaybackEpisodeSelection) {
         guard episodeBrowserAccess(), episodeTransition == nil, nextUpTransition == nil, !isClosing,
               let stop = episodeStop, let browser = episodeBrowser?.request,
@@ -416,19 +426,39 @@ struct QueuePlayerView: View {
         var requests = choice.episodes.map(makeEpisodePlayback)
         requests[choice.index].resumeTicks = max(0, choice.episodes[choice.index].userData?.positionTicks ?? 0)
         let picked = requests[choice.index]
-        guard picked.id != queue.current.id else { return }
-        let directHandoff = browser.directPlexEpisodeHandoff(from: queue.current, to: picked)
+        let previous = queue.current
+        guard picked.id != previous.id else { return }
+        let directHandoff = browser.directPlexEpisodeHandoff(from: previous, to: picked)
+        let carriesTracks = browser.permitsTrackCarry(to: picked)
+        let confirmsJellyfinStop = restoresJellyfinPrimarySubtitleForManualEpisodes && !kidsModePolicy.enabled
+            && authorizesAutomation() && carriesTracks
+            && JellyfinSeriesPrimarySubtitleChoices.episodeScope(from: previous, to: picked, viewer: browser.profile) != nil
+        let requirement: PlaybackEpisodeStop.Requirement
+        if confirmsJellyfinStop {
+            requirement = .confirmedJellyfin
+        } else if let directHandoff {
+            requirement = .plexOriginal(directHandoff.previous)
+        } else {
+            requirement = .ordinary
+        }
         showsEpisodes = false
         episodeBrowser?.close()
         episodeTransition = Task {
             defer { episodeTransition = nil }
             guard !Task.isCancelled, !isClosing, episodeBrowserAccess(), queue.playbackID == current else { return }
-            let result = await stop.perform(directHandoff?.previous)
-            guard !Task.isCancelled, !isClosing, episodeBrowserAccess(), queue.playbackID == current else { return }
+            let result = await stop.perform(requirement)
+            guard !Task.isCancelled, !isClosing, episodeBrowserAccess(), queue.playbackID == current,
+                  !confirmsJellyfinStop || authorizesAutomation() else { return }
             switch result {
-            case .ordinary(let tracks):
+            case .ordinary(var tracks):
                 guard queue.replaceSeason(with: requests, startingAt: choice.index) else { return }
-                pickedEpisodeTracks = browser.permitsTrackCarry(to: picked) && !tracks.isEmpty ? (queue.playbackID, tracks) : nil
+                if confirmsJellyfinStop {
+                    episodePrimarySubtitleStartup = restoredEpisodePrimarySubtitle(
+                        from: previous, to: picked, viewer: browser.profile, carrying: tracks.subtitle
+                    ).map { (queue.playbackID, $0) }
+                    tracks.subtitle = nil
+                }
+                pickedEpisodeTracks = carriesTracks && !tracks.isEmpty ? (queue.playbackID, tracks) : nil
             case .capped(let bitrate, let tracks):
                 let file = browser.cappedPlexFile(for: picked, previousBitrate: bitrate)
                 let split = browser.cappedPlexSplitEpisode(for: picked, previousBitrate: bitrate)
@@ -449,6 +479,9 @@ struct QueuePlayerView: View {
                 } else {
                     pickedEpisodeTracks = nil
                 }
+            case .unconfirmedJellyfinStop:
+                queueSelectionStopRejected = true
+                return
             case .unconfirmedPlexStop:
                 playbackStopUnconfirmed = true
                 return
@@ -695,7 +728,7 @@ struct QueuePlayerView: View {
             let accepted = await stop.perform()
             guard !Task.isCancelled, !isClosing, queue.playbackID == current, authorizesAutomation() else { return }
             guard accepted else {
-                playlistQueueStopRejected = true
+                queueSelectionStopRejected = true
                 return
             }
             if select() { stillWatching.noteActivity() }
@@ -881,7 +914,7 @@ struct QueuePlayerView: View {
                 let primarySubtitle = restoredNextUpPrimarySubtitle(carrying: stopReport.report.jellyfinPrimarySubtitle)
                 guard queue.advance(prompt, requiring: plexFile, requiringPlexSplit: plexSplit,
                                     carryingPlexTracks: stopReport.report.tracks(matching: previousPlexFile)) else { return }
-                nextUpPrimarySubtitle = primarySubtitle.map { (queue.playbackID, $0) }
+                episodePrimarySubtitleStartup = primarySubtitle.map { (queue.playbackID, $0) }
             }
         })
     }
@@ -895,7 +928,7 @@ struct QueuePlayerView: View {
         guard UIDevice.current.userInterfaceIdiom == .phone, queue.current.supportsTimedNextUpPreview,
               queue.current.serverKind == .jellyfin, episodeBrowserAccess(),
               let viewer = episodeBrowserProfile, let successor = queue.upcoming.first else { return false }
-        return JellyfinSeriesPrimarySubtitleChoices.nextUpScope(from: queue.current, to: successor, viewer: viewer) != nil
+        return JellyfinSeriesPrimarySubtitleChoices.episodeScope(from: queue.current, to: successor, viewer: viewer) != nil
         #else
         false
         #endif
@@ -905,9 +938,15 @@ struct QueuePlayerView: View {
         -> JellyfinSeriesPrimarySubtitleChoices.Startup? {
         guard requiresJellyfinEpisodeStop, !kidsModePolicy.enabled, episodeBrowserAccess(),
               let viewer = episodeBrowserProfile, let successor = queue.upcoming.first else { return nil }
+        return restoredEpisodePrimarySubtitle(from: queue.current, to: successor, viewer: viewer, carrying: subtitle)
+    }
+
+    private func restoredEpisodePrimarySubtitle(from current: PlaybackRequest, to next: PlaybackRequest, viewer: ServerSession,
+                                                carrying subtitle: PlaybackEpisodeTrackSelection.Subtitle?)
+        -> JellyfinSeriesPrimarySubtitleChoices.Startup? {
         let data = UserDefaults.standard.data(forKey: JellyfinSeriesPrimarySubtitleChoices.storageKey) ?? Data()
-        return JellyfinSeriesPrimarySubtitleChoices(data: data).nextUpStartup(
-            from: queue.current, to: successor, viewer: viewer, carrying: subtitle
+        return JellyfinSeriesPrimarySubtitleChoices(data: data).episodeStartup(
+            from: current, to: next, viewer: viewer, carrying: subtitle
         )
     }
 

@@ -1837,8 +1837,19 @@ final class NativePlayerSession {
         _ = await reportTask?.value
     }
 
-    func stopForEpisodeSwitch(requiringDirectOriginal directOriginal: PlexEpisodeOriginal?) async -> PlaybackEpisodeStop.Result {
-        if let directOriginal { return await stopForDirectEpisodeSwitch(directOriginal) }
+    func stopForEpisodeSwitch(requiring requirement: PlaybackEpisodeStop.Requirement) async -> PlaybackEpisodeStop.Result {
+        switch requirement {
+        case .plexOriginal(let original):
+            return await stopForDirectEpisodeSwitch(original)
+        case .confirmedJellyfin:
+            let audio = episodeTrackSelection.audio
+            let subtitle = finishedReport?.jellyfinPrimarySubtitle ?? activeJellyfinPrimarySubtitleForHandoff()
+            guard await confirmJellyfinStopForQueueSelection() else { return .unconfirmedJellyfinStop }
+            return .ordinary(PlaybackEpisodeTrackSelection(audio: audio, subtitle: subtitle))
+        case .ordinary:
+            break
+        }
+
         let finished = finishedReport
         if let bitrate = request.maxStreamingBitrate, bitrate > 0, let split = request.plexSplitEpisode,
            request.serverKind == .plex, request.trackSelection?.isExplicit != true, permitsEpisodeTrackScope, !isFinished {
@@ -3409,7 +3420,7 @@ final class NativePlayerSession {
             return
         }
         cancelAudiobookSleep()
-        finishedJellyfinPrimarySubtitle = jellyfinPrimarySubtitleForNextUp()
+        finishedJellyfinPrimarySubtitle = observesNextUp ? activeJellyfinPrimarySubtitleForHandoff() : nil
         finishedPlexNextUpFile = verifiedPlexNextUpFile
         finishedPlexNextUpSplitChild = verifiedPlexNextUpSplitChild
         if finishedPlexNextUpFile != nil {
@@ -3443,8 +3454,8 @@ final class NativePlayerSession {
         marker = nil
     }
 
-    private func jellyfinPrimarySubtitleForNextUp() -> PlaybackEpisodeTrackSelection.Subtitle? {
-        guard observesNextUp, startedReporting, permitsEpisodeTracks, request.serverKind == .jellyfin,
+    private func activeJellyfinPrimarySubtitleForHandoff() -> PlaybackEpisodeTrackSelection.Subtitle? {
+        guard startedReporting, permitsEpisodeTracks, request.serverKind == .jellyfin,
               remoteSubtitleTarget != nil, let stream, let item = player.currentItem,
               selectedBurnedSubtitleID == nil else { return nil }
         mediaTracks.synchronizeSelection(for: item)
