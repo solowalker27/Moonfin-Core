@@ -117,7 +117,7 @@ struct JellyfinPhonePreplayTrackPicker: View {
     let sourceID: String
     let tracks: [PlaybackInformation.Track]
     let isCurrent: @MainActor () -> Bool
-    @Binding var selection: PlaybackTrackSelection
+    var primaryAudio: Binding<Int?>?
     var primarySubtitle: Binding<PlaybackSubtitleChoice>?
     var remoteDownload: JellyfinPreplaySubtitleDownload?
     @AppStorage(JellyfinSavedSubtitleSearchLanguages.storageKey) private var savedSubtitleSearchLanguages = ""
@@ -128,8 +128,7 @@ struct JellyfinPhonePreplayTrackPicker: View {
 
     private var current: Choice {
         if kind == .audio {
-            guard selection.sourceID == sourceID else { return .automatic }
-            return selection.audioIndex.map(Choice.track) ?? .automatic
+            return primaryAudio?.wrappedValue.map(Choice.track) ?? .automatic
         }
         return switch primarySubtitle?.wrappedValue ?? .automatic {
         case .automatic: .automatic
@@ -237,10 +236,9 @@ struct JellyfinPhonePreplayTrackPicker: View {
 
     private func select(_ choice: Choice) {
         guard isCurrent() else { return }
-        if kind == .audio { selection.changeSource(to: sourceID) }
         switch (kind, choice) {
-        case (.audio, .track(let id)): selection.audioIndex = id
-        case (.audio, .automatic): selection.audioIndex = nil
+        case (.audio, .track(let id)): primaryAudio?.wrappedValue = id
+        case (.audio, .automatic): primaryAudio?.wrappedValue = nil
         case (.audio, .off): break
         case (.subtitles, .track(let id)): primarySubtitle?.wrappedValue = .track(id)
         case (.subtitles, .off): primarySubtitle?.wrappedValue = .off

@@ -6,9 +6,7 @@ struct NativePlayerView: View {
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(Accounts.self) private var accounts: Accounts?
     @AppStorage(JellyfinSeriesPrimarySubtitleChoices.storageKey) private var primarySeriesSubtitleChoices = Data()
-    #if os(tvOS)
     @AppStorage(JellyfinSeriesAudioChoices.storageKey) private var seriesAudioChoices = Data()
-    #endif
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     @AppStorage(CaptionProfiles.alternateKey) private var hdrCaptionAppearanceData = Data()
     @AppStorage(CaptionProfiles.separateHDRKey) private var separatesHDRCaptionAppearance = false
@@ -500,7 +498,8 @@ struct NativePlayerView: View {
                 }
                 if session.audioTracks.count > 1 || !session.cappedPlexAudioChoices.isEmpty,
                    !session.isFinished, session.prompt == nil {
-                    NativeAudioTrackMenu(session: session, onInteraction: revealPlayerActions)
+                    NativeAudioTrackMenu(session: session, onInteraction: revealPlayerActions,
+                                         onAudioChoice: standalonePhoneAudioMemory)
                 }
                 if !session.isFinished, session.prompt == nil,
                    canDownloadSubtitles || session.offersPrimarySubtitleTracks {
@@ -1260,19 +1259,39 @@ struct NativePlayerView: View {
         }
     }
 
-    private var standalonePhoneSubtitleMemory: ((PrimarySeriesSubtitleAction) -> Void)? {
-        #if os(iOS)
+    #if os(iOS)
+    private func standalonePhoneSeriesTrackMemory<Choice>(
+        _ remember: @escaping (Choice, ServerSession) -> Void
+    ) -> ((Choice) -> Void)? {
         guard UIDevice.current.userInterfaceIdiom == .phone, session.request.serverKind == .jellyfin,
               !synchronized, !isPresentingNextUp, !kidsModePolicy.enabled,
               let accounts, let viewer = accounts.active, session.request.matchesServerSession(viewer) else { return nil }
         let revision = accounts.activeProfileRevision
-        return { action in
+        return { choice in
             guard accounts.active == viewer, accounts.activeProfileRevision == revision,
                   !accounts.kidsMode.isEnabled else { return }
-            rememberPrimarySeriesSubtitle(action, for: viewer)
+            remember(choice, viewer)
+        }
+    }
+    #endif
+
+    private var standalonePhoneSubtitleMemory: ((PrimarySeriesSubtitleAction) -> Void)? {
+        #if os(iOS)
+        standalonePhoneSeriesTrackMemory(rememberPrimarySeriesSubtitle)
+        #else
+        nil
+        #endif
+    }
+
+    private var standalonePhoneAudioMemory: ((NativeMediaTrack.ID) -> Void)? {
+        #if os(iOS)
+        standalonePhoneSeriesTrackMemory { id, viewer in
+            if let choices = session.updatedSeriesAudio(for: id, viewer: viewer, data: seriesAudioChoices) {
+                seriesAudioChoices = choices
+            }
         }
         #else
-        return nil
+        nil
         #endif
     }
 

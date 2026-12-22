@@ -1361,19 +1361,32 @@ final class NativePlayerSession {
                                             sourceID: target.sourceID, plexPartID: target.plexPartID)
     }
 
-    #if os(tvOS)
+    #if os(iOS)
+    func updatedSeriesAudio(for id: NativeMediaTrack.ID, viewer: ServerSession, data: Data) -> Data? {
+        updatedSeriesAudio(viewer: viewer, data: data) { mediaTracks.selectedSeriesAudioIdentity(id, for: $0) }
+    }
+    #elseif os(tvOS)
     func updatedSeriesAudio(for option: AVMediaSelectionOption?, in group: AVMediaSelectionGroup,
                             viewer: ServerSession, data: Data) -> Data? {
+        updatedSeriesAudio(viewer: viewer, data: data) { mediaTracks.selectedSeriesAudioIdentity(option, in: group, for: $0) }
+    }
+    #endif
+
+    #if os(tvOS) || os(iOS)
+    private func updatedSeriesAudio(viewer: ServerSession, data: Data,
+                                    selectedIdentity: (AVPlayerItem) -> PlaybackEpisodeTrackIdentity?) -> Data? {
         guard request.isEpisode, request.matchesServerSession(viewer), let episode = request.episodeContext,
               let scope = JellyfinSeriesAudioChoices.Scope(session: viewer, seriesID: episode.seriesID),
               let target = remoteSubtitleTarget, request.mediaSourceID == nil
                 || request.mediaSourceID?.caseInsensitiveCompare(target.sourceID) == .orderedSame,
               let item = player.currentItem, let tracks = stream?.information?.audio,
-              let identity = mediaTracks.selectedSeriesAudioIdentity(option, in: group, for: item) else { return nil }
+              let identity = selectedIdentity(item) else { return nil }
         var choices = JellyfinSeriesAudioChoices(data: data)
         return choices.remember(identity, for: scope, in: tracks) ? choices.data : nil
     }
+    #endif
 
+    #if os(tvOS)
     func primarySeriesSubtitleAction(_ option: AVMediaSelectionOption?,
                                      in group: AVMediaSelectionGroup) -> PrimarySeriesSubtitleAction? {
         guard let item = player.currentItem else { return nil }

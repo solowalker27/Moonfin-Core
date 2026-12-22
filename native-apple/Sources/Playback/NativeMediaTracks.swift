@@ -126,7 +126,14 @@ final class NativeMediaTracks {
         synchronizeSelection(for: item)
     }
 
-    #if os(tvOS)
+    #if os(iOS)
+    func selectedSeriesAudioIdentity(_ id: NativeMediaTrack.ID, for item: AVPlayerItem) -> PlaybackEpisodeTrackIdentity? {
+        guard let audio, let option = audio.option(for: id) else { return nil }
+        return selectedSeriesAudioIdentity(option, in: audio.selection, for: item)
+    }
+    #endif
+
+    #if os(tvOS) || os(iOS)
     func selectedSeriesAudioIdentity(_ option: AVMediaSelectionOption?, in group: AVMediaSelectionGroup,
                                      for item: AVPlayerItem) -> PlaybackEpisodeTrackIdentity? {
         guard self.item === item, let audio, audio.selection == group, let option,
@@ -137,6 +144,9 @@ final class NativeMediaTracks {
         return identity.match(in: choices) == audio.tracks[index].id ? identity : nil
     }
 
+    #endif
+
+    #if os(tvOS)
     func primarySeriesSubtitleAction(_ option: AVMediaSelectionOption?, in group: AVMediaSelectionGroup,
                                      for item: AVPlayerItem) -> PrimarySeriesSubtitleAction? {
         guard self.item === item, let embeddedSubtitles, embeddedSubtitles.selection == group else { return nil }

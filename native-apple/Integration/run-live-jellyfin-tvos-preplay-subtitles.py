@@ -15,6 +15,7 @@ import subprocess
 import sys
 import signal
 import tempfile
+import time
 from urllib.parse import urlencode
 
 
@@ -26,6 +27,7 @@ TITLE = SHARED["EDL_TITLE"]
 VIEWER = "subtitle-viewer"
 PHONE_GUEST = "subtitle-guest"
 PHONE_OTHER_SERIES = "Moonfin Subtitle Decoy Series"
+PHONE_OTHER_LIBRARY = "Moonfin Other TV"
 DEVICE = "fixture-preplay-remote-subtitles-tv"
 
 
@@ -155,9 +157,9 @@ def prepare_phone_embedded_captions(media):
             f"1\n00:00:05,000 --> 00:01:55,000\nForced French decoy {episode}\n")
 
 
-def prepare_phone_series_decoy(media):
+def prepare_phone_series_decoy(media, separate_library):
     original = media / "television" / f"{SHARED['SMART_SERIES']} (2025)" / "Season 01"
-    other = media / "television" / f"{PHONE_OTHER_SERIES} (2025)"
+    other = media / ("other-television" if separate_library else "television") / f"{PHONE_OTHER_SERIES} (2025)"
     season = other / "Season 01"
     season.mkdir(parents=True)
     (other / "tvshow.nfo").write_text(f"<tvshow><title>{PHONE_OTHER_SERIES}</title><year>2025</year></tvshow>\n")
@@ -171,7 +173,7 @@ def prepare_phone_series_decoy(media):
     )
 
 
-def phone_series_identity(administrator, address, viewer_id, details):
+def phone_series_identity(administrator, address, viewer_id, details, separate_library):
     password = secrets.token_urlsafe(18)
     guest = administrator.request("/Users/New", "POST", {"Name": PHONE_GUEST, "Password": password})
     set_permission(administrator, guest["Id"], True)
@@ -184,15 +186,32 @@ def phone_series_identity(administrator, address, viewer_id, details):
     if second["SeriesId"] != details["series"] or second["MediaSources"][0]["Id"] != details["second"]["source"]:
         raise RuntimeError("Both stock viewers must see the same exact second episode and file.")
     query = urlencode(dict(Recursive="true", IncludeItemTypes="Series", SearchTerm=PHONE_OTHER_SERIES))
-    other = next(row for row in viewer.request(f"/Users/{guest['Id']}/Items?{query}")["Items"] if row["Name"] == PHONE_OTHER_SERIES)
-    seasons = viewer.request(f"/Shows/{other['Id']}/Seasons?" + urlencode({"userId": guest["Id"]}))["Items"]
-    episodes = viewer.request(f"/Shows/{other['Id']}/Episodes?" + urlencode({"userId": guest["Id"]}))["Items"]
+    library_id = None
+    if separate_library:
+        libraries = viewer.request(f"/Users/{guest['Id']}/Views")["Items"]
+        library_id = next(row["Id"] for row in libraries if row["Name"] == PHONE_OTHER_LIBRARY)
+        if library_id == details["library"]:
+            raise RuntimeError("The audio scope probe requires a separate authorized library.")
+        query += "&" + urlencode({"ParentId": library_id})
+    user = urlencode({"userId": guest["Id"]})
+    for _ in range(45):
+        other = next((row for row in viewer.request(f"/Users/{guest['Id']}/Items?{query}")["Items"]
+                      if row["Name"] == PHONE_OTHER_SERIES), None)
+        if other:
+            seasons = viewer.request(f"/Shows/{other['Id']}/Seasons?{user}")["Items"]
+            episodes = viewer.request(f"/Shows/{other['Id']}/Episodes?{user}")["Items"]
+            if seasons and episodes:
+                break
+        time.sleep(1)
+    else:
+        raise RuntimeError("The separately indexed decoy episodes did not become available.")
     first = exact_media(viewer, guest["Id"], episodes[0]["Id"])
     if first["SeriesId"] == details["series"] or not first["MediaSources"][0].get("MediaStreams"):
         raise RuntimeError("The other authorized series must offer its own exact file and captions.")
     return {
         "guest": {"user": PHONE_GUEST, "password": password, "id": guest["Id"]},
-        "other": {"id": other["Id"], "title": PHONE_OTHER_SERIES, "season": seasons[0]["Id"], "episode": first["Id"]},
+        "other": {"id": other["Id"], "title": PHONE_OTHER_SERIES, "season": seasons[0]["Id"], "episode": first["Id"],
+                  "library": library_id},
     }
 
 
@@ -345,6 +364,7 @@ class FixtureControl(BaseHTTPRequestHandler):
             "activeItem": current["NowPlayingItem"]["Id"] if current else None,
             "activeSource": play_state.get("MediaSourceId"),
             "positionTicks": play_state.get("PositionTicks"),
+            "playMethod": play_state.get("PlayMethod"),
             "preferencesUnchanged": preferences_unchanged,
         })
 
@@ -387,8 +407,10 @@ class FixtureControl(BaseHTTPRequestHandler):
 
 
 def serve(root, environment_path, plugin_source, french_default, without_alternate_subtitles,
-          without_alternate_language_metadata, series_primary, player_primary, phone_primary, series_audio, phone_embedded):
-    phone_primary = phone_primary or phone_embedded
+          without_alternate_language_metadata, series_primary, player_primary, phone_primary, series_audio,
+          phone_embedded, phone_audio):
+    phone_primary = phone_primary or phone_embedded or phone_audio
+    series_audio = series_audio or phone_audio
     series_primary = series_primary or player_primary or phone_primary or series_audio
     config, cache, media = (root / name for name in ("config", "cache", "media"))
     edl, subtitles = config / "plugins/Edl", config / "plugins/SubtitleFixture"
@@ -405,7 +427,7 @@ def serve(root, environment_path, plugin_source, french_default, without_alterna
         extend_phone_series_playback(media)
         if phone_embedded:
             prepare_phone_embedded_captions(media)
-        prepare_phone_series_decoy(media)
+        prepare_phone_series_decoy(media, phone_audio)
     build_plugin(plugin_source, edl, "mkdir /build && cp -R /source/src /build/ && "
                  "dotnet publish /build/src/Jellyfin.Plugin.Edl/Jellyfin.Plugin.Edl.csproj -c Release -o /out")
     build_plugin(NATIVE / "Integration/RemoteSubtitleProvider", subtitles,
@@ -420,6 +442,9 @@ def serve(root, environment_path, plugin_source, french_default, without_alterna
         address = "http://" + RUN("docker", "port", container, "8096/tcp", capture=True).strip()
         administrator = JELLYFIN(address)
         administrator.setup(series_primary, False)
+        if phone_audio:
+            administrator.add_library(PHONE_OTHER_LIBRARY, "tvshows", "/media/other-television")
+            administrator.request("/Library/Refresh", "POST")
         password = secrets.token_urlsafe(18)
         user = administrator.request("/Users/New", "POST", {"Name": VIEWER, "Password": password})
         set_permission(administrator, user["Id"], True)
@@ -480,7 +505,7 @@ def serve(root, environment_path, plugin_source, french_default, without_alterna
             if series_primary:
                 environment["primarySeries"] = primary_series_details(viewer, viewer_id, player_primary, series_audio, phone_embedded)
             if phone_primary:
-                phones = phone_series_identity(administrator, address, viewer_id, environment["primarySeries"])
+                phones = phone_series_identity(administrator, address, viewer_id, environment["primarySeries"], phone_audio)
                 environment["primarySeries"].update(phones)
                 control.phone_series_configurations = {
                     identity: administrator.request(f"/Users/{identity}")["Configuration"]
@@ -515,6 +540,8 @@ def main():
                            help="Add two episodes with EDL and independently decoded alternate audio tones.")
     subtitles.add_argument("--iphone-series-embedded-primary", action="store_true",
                            help="Add two real iPhone episodes with renumbered MOV_TEXT French and a forced French decoy.")
+    subtitles.add_argument("--iphone-series-audio", action="store_true",
+                           help="Add reindexed native audio and separate ordinary iPhone viewer and series identities.")
     options = arguments.parse_args()
     def finish(_signal, _frame):
         raise SystemExit(0)
@@ -523,7 +550,8 @@ def main():
         serve(Path(temporary), options.environment_file, options.plugin_source, options.french_default,
               options.without_alternate_subtitles, options.without_alternate_language_metadata,
               options.series_primary_subtitles, options.series_player_primary_subtitles,
-              options.iphone_series_primary_subtitles, options.tvos_series_audio, options.iphone_series_embedded_primary)
+              options.iphone_series_primary_subtitles, options.tvos_series_audio,
+              options.iphone_series_embedded_primary, options.iphone_series_audio)
 
 
 if __name__ == "__main__":

@@ -658,6 +658,8 @@ final class NativeMediaTrackUITests: XCTestCase {
                 let nativeName: String?
                 let nativeIndex: Int?
                 let nativeForcedName: String?
+                let audioName: String?
+                let audioIndex: Int?
             }
 
             struct Viewer: Decodable {
@@ -672,7 +674,9 @@ final class NativeMediaTrackUITests: XCTestCase {
                     let title: String
                     let season: String
                     let episode: String
+                    let library: String?
                 }
+                let library: String
                 let series: String
                 let season: String
                 let first: Episode
@@ -695,12 +699,19 @@ final class NativeMediaTrackUITests: XCTestCase {
             let activeSource: String?
             let positionTicks: Int64?
             let preferencesUnchanged: Bool
+            let playMethod: String?
         }
 
         let fixture = try JSONDecoder().decode(Fixture.self, from: data)
         XCTAssertEqual(fixture.url.host(), "127.0.0.1")
         XCTAssertEqual(fixture.control.host(), "127.0.0.1")
         let series = fixture.primarySeries
+        let usesAudio = mode.hasPrefix("player-audio")
+        let dismissesAudioMenu = mode == "player-audio-unchanged"
+        if usesAudio {
+            XCTAssertNotEqual(try XCTUnwrap(series.first.audioIndex), try XCTUnwrap(series.second.audioIndex))
+            XCTAssertNotEqual(series.library, try XCTUnwrap(series.other.library))
+        }
         let usesEmbedded = mode.hasPrefix("player-embedded")
         let dismissesMenu = mode == "player-unchanged" || mode == "player-embedded-unchanged"
         if usesEmbedded {
@@ -755,6 +766,7 @@ final class NativeMediaTrackUITests: XCTestCase {
         }
 
         let subtitles = app.buttons["detail.subtitles"].firstMatch
+        let audio = app.buttons["detail.audio"].firstMatch
         let play = app.buttons["detail.play"].firstMatch
         func openEpisode(seriesID: String, seasonID: String, episodeID: String, title: String) {
             tap(destination("Search", in: app), in: app)
@@ -799,6 +811,120 @@ final class NativeMediaTrackUITests: XCTestCase {
                 CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)
             ).tap()
             XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        }
+
+        if usesAudio {
+            XCTAssertTrue(awaitSelection(on: audio, containing: "Automatic"))
+            for _ in 0..<6 where !play.isHittable { app.swipeDown() }
+            tap(play, in: app)
+            let first = try await waitForReceipt { $0.activeItem == series.first.id && $0.positionTicks != nil }
+            XCTAssertEqual(first.activeSource, series.first.source)
+            XCTAssertEqual(first.playMethod, "DirectPlay")
+            XCTAssertEqual(Double(try XCTUnwrap(first.positionTicks)) / 10_000_000, 6, accuracy: 1.0)
+            let menu = app.buttons["playback.audioTracks"]
+            let japanese = app.buttons.matching(NSPredicate(format: "label ==[c] %@", "Japanese")).firstMatch
+            func revealAudioMenu() {
+                for point in [CGVector(dx: 0.53, dy: 0.41), CGVector(dx: 0.27, dy: 0.60)] where !menu.isHittable {
+                    app.coordinate(withNormalizedOffset: point).tap()
+                    _ = menu.waitForExistence(timeout: 2)
+                }
+            }
+            revealAudioMenu()
+            XCTAssertTrue(awaitSelection(on: menu, containing: "English"))
+            tap(menu, in: app)
+            XCTAssertTrue(japanese.waitForExistence(timeout: 8))
+            if dismissesAudioMenu {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.45)).tap()
+                XCTAssertTrue(japanese.waitForNonExistence(timeout: 5))
+                XCTAssertTrue(awaitSelection(on: menu, containing: "English"))
+            } else {
+                tap(japanese, in: app)
+                XCTAssertTrue(awaitSelection(on: menu, containing: "Japanese"))
+            }
+            let selected = try await receipt()
+            XCTAssertEqual(selected.activeItem, series.first.id)
+            XCTAssertEqual(selected.activeSource, series.first.source)
+            XCTAssertEqual(selected.playMethod, "DirectPlay")
+            XCTAssertTrue(selected.preferencesUnchanged)
+            closePlayer()
+            XCTAssertTrue(audio.waitForExistence(timeout: 8))
+            let stopped = try await waitForReceipt { $0.activeItem == nil }
+            XCTAssertNil(stopped.activeItem)
+
+            func openHome() {
+                app.terminate()
+                app.launch()
+                XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
+            }
+            openHome()
+            openSeriesEpisode(series.second)
+            let expected = dismissesAudioMenu ? "Automatic" : try XCTUnwrap(series.second.audioName)
+            XCTAssertTrue(awaitSelection(on: audio, containing: expected),
+                          "Fresh Episode Details must restore only the deliberately selected same-series Audio choice.")
+            if dismissesAudioMenu { return }
+
+            func showAudioChoices() {
+                tap(audio, in: app)
+                XCTAssertTrue(app.navigationBars["Audio Track"].waitForExistence(timeout: 8))
+            }
+            showAudioChoices()
+            XCTAssertTrue(app.buttons[expected].firstMatch.isSelected)
+            let german = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "German")).firstMatch
+            XCTAssertTrue(german.exists)
+            XCTAssertFalse(german.isSelected)
+            tap(app.navigationBars["Audio Track"].buttons["Cancel"], in: app)
+            XCTAssertTrue(awaitSelection(on: audio, containing: expected))
+
+            for _ in 0..<6 where !play.isHittable { app.swipeDown() }
+            tap(play, in: app)
+            let second = try await waitForReceipt { $0.activeItem == series.second.id && $0.positionTicks != nil }
+            XCTAssertEqual(second.activeSource, series.second.source)
+            XCTAssertEqual(second.playMethod, "DirectPlay")
+            XCTAssertEqual(Double(try XCTUnwrap(second.positionTicks)) / 10_000_000, 9, accuracy: 1.0)
+            revealAudioMenu()
+            XCTAssertTrue(awaitSelection(on: menu, containing: "Japanese"))
+            closePlayer()
+            XCTAssertTrue(awaitSelection(on: audio, containing: expected))
+            let ended = try await waitForReceipt { $0.activeItem == nil }
+            XCTAssertTrue(ended.preferencesUnchanged)
+            print("Exact stock iPhone successor Direct Play Japanese at \(second.positionTicks ?? 0) EDL source ticks, one Back.")
+            showAudioChoices()
+            tap(app.buttons["Automatic"].firstMatch, in: app)
+            XCTAssertTrue(awaitSelection(on: audio, containing: "Automatic"))
+            for _ in 0..<6 where !play.isHittable { app.swipeDown() }
+            tap(play, in: app)
+            let automatic = try await waitForReceipt { $0.activeItem == series.second.id && $0.positionTicks != nil }
+            XCTAssertEqual(automatic.activeSource, series.second.source)
+            XCTAssertEqual(automatic.playMethod, "DirectPlay")
+            revealAudioMenu()
+            XCTAssertTrue(awaitSelection(on: menu, containing: "English"))
+            closePlayer()
+            _ = try await waitForReceipt { $0.activeItem == nil }
+            openHome()
+            openSeriesEpisode(series.second)
+            XCTAssertTrue(awaitSelection(on: audio, containing: expected),
+                          "Episode-local Automatic must not erase the durable deliberate series choice.")
+
+            openHome()
+            let other = series.other
+            openEpisode(seriesID: other.id, seasonID: other.season, episodeID: other.episode, title: other.title)
+            XCTAssertTrue(awaitSelection(on: audio, containing: "Automatic"))
+
+            openHome()
+            tap(destination("Settings", in: app), in: app)
+            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
+            let switchAccount = app.buttons["Switch or Add Account"].firstMatch
+            let login = app.navigationBars["Connect to a Server"].firstMatch
+            tap(switchAccount, in: app)
+            if !login.waitForExistence(timeout: 3), switchAccount.isHittable { switchAccount.tap() }
+            XCTAssertTrue(login.waitForExistence(timeout: 8))
+            signIn(series.guest.user, series.guest.password)
+            openSeriesEpisode(series.second)
+            XCTAssertTrue(awaitSelection(on: audio, containing: "Automatic"))
+            let final = try await receipt()
+            XCTAssertTrue(final.preferencesUnchanged)
+            print("Other series and ordinary viewer stayed Automatic after the durable Audio choice.")
+            return
         }
 
         func captureRenderedCue(_ caption: String, rejecting decoy: String? = nil) async throws {

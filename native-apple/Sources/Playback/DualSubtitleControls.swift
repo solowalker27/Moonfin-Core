@@ -4,6 +4,7 @@ import SwiftUI
 struct NativeAudioTrackMenu: View {
     let session: NativePlayerSession
     var onInteraction: () -> Void = {}
+    var onAudioChoice: ((NativeMediaTrack.ID) -> Void)?
 
     var body: some View {
         Menu {
@@ -14,6 +15,7 @@ struct NativeAudioTrackMenu: View {
                         guard let id else { return }
                         onInteraction()
                         session.selectAudioTrack(id)
+                        onAudioChoice?(id)
                     }
                 )) {
                     ForEach(session.audioTracks) { track in Text(track.title).tag(Optional(track.id)) }
