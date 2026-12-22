@@ -62,7 +62,10 @@ struct MediaDetailView: View {
         }
     }
 
-    private enum TVPlaybackAction: Hashable { case primary, shuffle, playlistOrder, moreActions }
+    private enum TVPlaybackAction: Hashable {
+        case primary, shuffle, playlistOrder, moreActions
+        case playlistRow(index: Int, mediaID: String, entryID: String?)
+    }
     @FocusState private var tvPlaybackActionFocus: TVPlaybackAction?
     @State private var lastTVContainerPlaybackAction: TVPlaybackAction? = .primary
     @State private var collectionOffersResume = false
@@ -227,7 +230,7 @@ struct MediaDetailView: View {
                 guard !Task.isCancelled else { return }
                 showsCollectionPlaylist = true
             } else {
-                tvPlaybackActionFocus = restoresTVContainerPlaybackFocus ? lastTVContainerPlaybackAction : .primary
+                tvPlaybackActionFocus = restoresTVContainerPlaybackFocus ? restoredTVPlaybackAction : .primary
             }
             if containerPlaybackKind == .collection {
                 let offersResume = await catalog.jellyfinCollectionOffersResume(current, policy: kidsModePolicy)
@@ -1192,6 +1195,49 @@ struct MediaDetailView: View {
         isJellyfinTVPlaylist || containerPlaybackKind == .collection
     }
 
+    private func playlistRowFocus(_ row: MediaItem, at index: Int) -> TVPlaybackAction {
+        .playlistRow(index: index, mediaID: row.id, entryID: row.playlistEntryID)
+    }
+
+    private var restoredTVPlaybackAction: TVPlaybackAction? {
+        guard let lastTVContainerPlaybackAction else { return nil }
+        if case .playlistRow(let index, _, _) = lastTVContainerPlaybackAction {
+            guard children.indices.contains(index),
+                  playlistRowFocus(children[index], at: index) == lastTVContainerPlaybackAction else { return .primary }
+        }
+        return lastTVContainerPlaybackAction
+    }
+
+    private func playPlaylistRow(_ item: MediaItem, at index: Int) {
+        guard isJellyfinTVPlaylist, !tvPlaybackIsPresented, playbackPreparation == nil,
+              let accounts, let session = catalog.server?.session, accounts.active == session,
+              kidsModePolicy.allows(.play), let playContainer else { return }
+        let displayed = children
+        let focus = playlistRowFocus(item, at: index)
+        guard displayed.indices.contains(index), playlistRowFocus(displayed[index], at: index) == focus else { return }
+        let playlist = current
+        let revision = accounts.activeProfileRevision
+        playbackPreparation = Task {
+            defer { playbackPreparation = nil }
+            do {
+                let result = try await catalog.jellyfinPlaylistRowPlayback(for: playlist, displayed: displayed, index: index,
+                                                                           policy: kidsModePolicy)
+                guard !Task.isCancelled, accounts.active == session, accounts.activeProfileRevision == revision,
+                      catalog.server?.session == session, current.id == playlist.id, !tvPlaybackIsPresented,
+                      kidsModePolicy.allows(.play) else { return }
+                guard let result else {
+                    await load()
+                    return
+                }
+                lastTVContainerPlaybackAction = focus
+                playContainer(result)
+            } catch where Task.isCancelled || accounts.active != session || accounts.activeProfileRevision != revision {
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
+
     private func clearCollectionPlaylistOrder() {
         collectionPlaylistLaunch = nil
         collectionPlaylistReturnRow = nil
@@ -1400,11 +1446,11 @@ struct MediaDetailView: View {
             let uniqueEntryIDs = scope == nil ? [] : PlaylistEntryRemoval.uniqueEntryIDs(in: children)
             LazyVStack(alignment: .leading, spacing: 10) {
                 Text(heading).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                ForEach(Array(children.enumerated()), id: \.offset) { _, child in
+                ForEach(Array(children.enumerated()), id: \.offset) { index, child in
                     if let scope, let removal = PlaylistEntryRemoval(scope: scope, playlist: current, entry: child),
                        uniqueEntryIDs.contains(removal.entryID) {
                         HStack {
-                            playlistTitleButton(child)
+                            playlistRowButton(child, at: index)
                             Menu("Manage \(child.name)", systemImage: "ellipsis.circle") {
                                 Button("Remove from Playlist", systemImage: "minus.circle", role: .destructive) {
                                     pendingPlaylistRemoval = removal
@@ -1416,7 +1462,7 @@ struct MediaDetailView: View {
                             .accessibilityIdentifier("detail.playlist.entry.actions.\(removal.entryID)")
                         }
                     } else {
-                        playlistTitleButton(child)
+                        playlistRowButton(child, at: index)
                     }
                 }
             }
@@ -1436,6 +1482,31 @@ struct MediaDetailView: View {
         } else {
             shelf(heading, items: children)
         }
+    }
+
+    @ViewBuilder
+    private func playlistRowButton(_ child: MediaItem, at index: Int) -> some View {
+        #if os(tvOS)
+        if isJellyfinTVPlaylist, playContainer != nil, kidsModePolicy.allows(.play),
+           ContainerPlaybackPlanner.isPlayablePlaylistEntry(child) {
+            Button {
+                playPlaylistRow(child, at: index)
+            } label: {
+                Label(child.name, systemImage: "play.fill")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.bordered)
+            .focused($tvPlaybackActionFocus, equals: playlistRowFocus(child, at: index))
+            .contextMenu {
+                Button("Play", systemImage: "play.fill") { playPlaylistRow(child, at: index) }
+                Button("View Details", systemImage: "info.circle") { open(catalog.resolved(child)) }
+            }
+        } else {
+            playlistTitleButton(child)
+        }
+        #else
+        playlistTitleButton(child)
+        #endif
     }
 
     private func playlistTitleButton(_ child: MediaItem) -> some View {

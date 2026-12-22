@@ -42,6 +42,8 @@ TV_LIBRARY_CARD_FAVORITE_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                  "testAppleTVJellyfinMovieCardFavoritesAreScopedAndPreserveBrowseFocus")
 TV_LIBRARY_CARD_PLAYLIST_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                  "testAppleTVJellyfinMovieCardAddsToAnExistingPrivatePlaylist")
+TV_PLAYLIST_ROW_PLAY_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                             "testAppleTVStockJellyfinPlaylistRowPlaysTheExactOccurrenceAndKeepsItsQueue")
 TV_TYPED_FOLDER_DEFAULTS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                 "testAppleTVJellyfinMixedAndHomeVideosDefaultToFoldersAndSaveOwnFlatOverrides")
 TV_TYPED_FOLDER_DEFAULTS_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
@@ -487,6 +489,23 @@ def arrange_library_card_playlists(address, administrator, viewer, viewer_id, mo
     return dict(PLAYLIST=selected, OTHER_PLAYLIST=second, PUBLIC_PLAYLIST=public, PEER_PLAYLIST=peer_list), initial, readback
 
 
+def arrange_playlist_row_play(viewer, viewer_id, movies):
+    order = [movies["RESUME"], movies["FRESH"], movies["RESUME"], movies["DECOY"]]
+    playlist = viewer.request("/Playlists", "POST", {
+        "Name": "Row Playback Queue", "Ids": order[:1], "UserId": viewer_id, "IsPublic": False,
+    })["Id"]
+    for item in order[1:]:
+        viewer.request(f"/Playlists/{playlist}/Items?" + urlencode({"Ids": item}), "POST")
+    query = urlencode({"UserId": viewer_id, "Fields": "MediaSources"})
+    entries = viewer.request(f"/Playlists/{playlist}/Items?{query}")["Items"]
+    if [item["Id"] for item in entries] != order or entries[0]["PlaylistItemId"] != entries[2]["PlaylistItemId"]:
+        raise RuntimeError("Stock Jellyfin did not preserve both same-ID playlist occurrences in the expected order.")
+    if entries[0]["UserData"]["PlaybackPositionTicks"] != 180_000_000:
+        raise RuntimeError("The exact repeated movie must retain its stock 18-second bookmark before the signed run.")
+    finale = viewer.request(f"/Users/{viewer_id}/Items/{movies['DECOY']}?Fields=MediaSources")["MediaSources"][0]["Id"]
+    return dict(PLAYBACK_PLAYLIST=playlist, PLAYBACK_FINALE_SOURCE=finale), order
+
+
 class LibraryRelay(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -612,6 +631,19 @@ class TVLibraryCardPlaybackRelay(LibraryRelay):
             })
 
 
+class TVPlaylistRowPlayRelay(TVLibraryCardPlaybackRelay):
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        if path.startswith("/Playlists/") and path.endswith("/Items"):
+            playlist = path.strip("/").split("/")[1]
+            token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+            with self.server.lock:
+                self.server.receipt["playlistRequests"].append(dict(
+                    method=self.command, playlist=playlist, status=status,
+                    authorized=bool(token and token[1] in self.server.tokens and query.get("userid") == self.server.viewer_id),
+                ))
+
+
 class TVLibraryCardPlaylistRelay(TVLibraryCardPlaybackRelay):
     do_DELETE = LibraryRelay.exchange
 
@@ -718,8 +750,11 @@ def main():
     mode.add_argument("--tv-library-card-watched", action="store_true", help="Exercise Apple TV Movie card watched state.")
     mode.add_argument("--tv-library-card-favorite", action="store_true", help="Exercise Apple TV Movie card Favorites.")
     mode.add_argument("--tv-library-card-playlist", action="store_true", help="Exercise Apple TV Movie card Add to Playlist.")
+    mode.add_argument("--tv-playlist-row-play", action="store_true", help="Exercise Apple TV playlist row playback and queue.")
     options = parser.parse_args()
     card_mutation = options.tv_library_card_watched or options.tv_library_card_favorite
+    uses_playlist_movies = (options.tv_library_card_play or options.tv_library_card_playlist
+                            or options.tv_playlist_row_play or card_mutation)
     result = options.result_bundle.resolve()
     if result.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
@@ -734,6 +769,8 @@ def main():
         fixture, test, handler = "library-clear-filters", CLEAR_FILTERS_TEST, FilterRelay
     elif options.tv_library_card_play:
         fixture, test, handler = "tv-library-card-play", TV_LIBRARY_CARD_PLAY_TEST, TVLibraryCardPlaybackRelay
+    elif options.tv_playlist_row_play:
+        fixture, test, handler = "tv-playlist-row-play", TV_PLAYLIST_ROW_PLAY_TEST, TVPlaylistRowPlayRelay
     elif options.tv_library_card_playlist:
         fixture, test, handler = "tv-library-card-playlist", TV_LIBRARY_CARD_PLAYLIST_TEST, TVLibraryCardPlaylistRelay
     elif options.tv_library_card_watched:
@@ -778,8 +815,11 @@ def main():
             viewer_id = login["User"]["Id"]
             if options.tv_letter_index or options.tv_library_search:
                 fixture_values = arrange_catalog(root, administrator, viewer, viewer_id, alphabet=True)
-            elif options.tv_library_card_play or options.tv_library_card_playlist or card_mutation:
+            elif uses_playlist_movies:
                 fixture_values = arrange_library_card_play(root, administrator, viewer, viewer_id)
+                if options.tv_playlist_row_play:
+                    playlist, row_order = arrange_playlist_row_play(viewer, viewer_id, fixture_values)
+                    fixture_values.update(playlist)
                 if options.tv_library_card_playlist:
                     playlists, initial_membership, playlist_readback = arrange_library_card_playlists(
                         address, administrator, viewer, viewer_id, fixture_values)
@@ -838,10 +878,12 @@ def main():
                     relay.receipt["letterPages"] = []
                     if options.tv_letter_index:
                         relay.released.set()
-                elif options.tv_library_card_play or options.tv_library_card_playlist or card_mutation:
+                elif uses_playlist_movies:
                     relay.owned, relay.other = fixture_values["OWNED"], fixture_values["OTHER"]
                     relay.receipt["transport"] = []
                     relay.released.set()
+                    if options.tv_playlist_row_play:
+                        relay.receipt.update(playlistRequests=[], displayedOrder=row_order)
                     if options.tv_library_card_playlist:
                         relay.playlist_readback = playlist_readback
                         relay.receipt.update(writes=[], lists=[], playlistReads=[], initialMembership=initial_membership)
@@ -862,6 +904,8 @@ def main():
                 print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
                 if options.tv_letter_index or options.tv_library_search:
                     print("Stock ordinary-viewer browse proved two full pages and the eligible Zulu title at offset 120.", flush=True)
+                elif options.tv_playlist_row_play:
+                    print("Stock Jellyfin verified both repeated occurrences, their order, and the original bookmark.", flush=True)
                 elif options.tv_library_card_playlist:
                     print("Stock Jellyfin verified private playlist ownership, the public decoy, and exact initial membership.", flush=True)
                 elif card_mutation:
@@ -889,7 +933,7 @@ def main():
                 })
                 tv = any((options.tv_letter_index, options.tv_clear_filters, options.tv_library_search,
                           options.tv_folders, options.tv_folder_view, options.tv_typed_folder_defaults,
-                          options.tv_library_card_play, options.tv_library_card_playlist, card_mutation))
+                          uses_playlist_movies))
                 scheme = "MoonfinNativeTV" if tv else "MoonfinNative"
                 tests = [test]
                 if options.tv_letter_index or options.tv_library_search:
@@ -902,7 +946,7 @@ def main():
                     tests.append(TV_FOLDER_VIEW_SEED)
                 if options.tv_typed_folder_defaults:
                     tests.append(TV_TYPED_FOLDER_DEFAULTS_SEED)
-                if options.tv_library_card_play or options.tv_library_card_playlist or card_mutation:
+                if uses_playlist_movies:
                     tests.append(TV_LIBRARY_CARD_PLAY_SEED)
                 try:
                     subprocess.run([

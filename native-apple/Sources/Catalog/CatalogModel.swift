@@ -409,6 +409,27 @@ final class CatalogModel {
                                                          readsSavedOrder: true, includesServerOrder: true)
     }
 
+    func jellyfinPlaylistRowPlayback(for item: MediaItem, displayed: [MediaItem], index: Int,
+                                    policy: KidsModePolicy) async throws -> ContainerPlaybackPlan? {
+        guard let server, server.session.kind == .jellyfin, item.type == "Playlist",
+              displayed.indices.contains(index) else { return nil }
+        let playlist = try await server.item(item.id)
+        try Task.checkCancellation()
+        guard playlist.type == "Playlist", playlist.id.caseInsensitiveCompare(item.id) == .orderedSame,
+              policy.allows(playlist), self.server?.session == server.session else { return nil }
+        let page = try await server.page(.playlist(playlist.id))
+        try Task.checkCancellation()
+        guard self.server?.session == server.session else { return nil }
+        let ordered = policy.visibleItems(page.items)
+        // The stock playlist can repeat a media ID and its occurrence key, so validate the sequence
+        // before starting at the exact ordinal the viewer selected.
+        guard ordered.count == displayed.count, zip(ordered, displayed).allSatisfy({ fresh, shown in
+            fresh.id.caseInsensitiveCompare(shown.id) == .orderedSame && fresh.type == shown.type
+                && fresh.playlistEntryID == shown.playlistEntryID
+        }) else { return nil }
+        return ContainerPlaybackPlanner.playlistRow(in: ordered.map(resolved), at: index)
+    }
+
     func jellyfinCollectionPlaylistPlayback(for item: MediaItem, row: MediaItem, orderedIDs: [String],
                                            resume: Bool, policy: KidsModePolicy) async throws -> ContainerPlaybackPlan? {
         guard let server, ContainerPlaybackPlan.Kind(item, serverKind: server.session.kind) == .collection else { return nil }

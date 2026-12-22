@@ -41,6 +41,18 @@ enum ContainerPlaybackPlanner {
         (item.type == "Movie" || item.type == "Video") && !item.hasChildren && EpisodeQueuePlanner.hasAvailableMedia(item)
     }
 
+    static func isPlayablePlaylistEntry(_ item: MediaItem, now: Date = .now) -> Bool {
+        item.isPlayable && (item.type != "Episode" || EpisodeQueuePlanner.isEligible(item, now: now))
+    }
+
+    static func playlistRow(in entries: [MediaItem], at index: Int, now: Date = .now) -> ContainerPlaybackPlan? {
+        guard entries.indices.contains(index), isPlayablePlaylistEntry(entries[index], now: now) else { return nil }
+        return ContainerPlaybackPlan(kind: .playlist, first: entries[index],
+                                     preceding: entries.prefix(index).filter { isPlayablePlaylistEntry($0, now: now) },
+                                     upcoming: entries.dropFirst(index + 1).filter { isPlayablePlaylistEntry($0, now: now) },
+                                     resumeTicks: 0)
+    }
+
     static func plan(
         for container: MediaItem, entries: [MediaItem], resume: Bool,
         startingAt itemID: String? = nil, startsAtFirstEntry: Bool = false, now: Date = .now,
@@ -61,9 +73,7 @@ enum ContainerPlaybackPlanner {
                 ($1.parentIndexNumber ?? 1, $1.indexNumber ?? Int.max)
             }
         case .playlist, .collection:
-            playable = entries.filter {
-                $0.isPlayable && ($0.type != "Episode" || EpisodeQueuePlanner.isEligible($0, now: now))
-            }
+            playable = entries.filter { isPlayablePlaylistEntry($0, now: now) }
         }
         guard !playable.isEmpty else { return nil }
 

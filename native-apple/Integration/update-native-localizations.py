@@ -60,6 +60,7 @@ TRANSLATION_KEYS = {
     "Mark Unwatched": "contextMenuMarkUnwatched",
     "Add to Favorites": "contextMenuAddToFavorites",
     "Remove from Favorites": "contextMenuRemoveFromFavorites",
+    "View Details": "trackActionViewDetails",
 }
 INTERPOLATED_TRANSLATION_KEYS = {
     "Version %@": ("versionNumber", "{number}"),
