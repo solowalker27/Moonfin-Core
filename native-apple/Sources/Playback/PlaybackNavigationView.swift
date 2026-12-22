@@ -77,7 +77,7 @@ struct PlaybackNavigationView: View {
                         HStack {
                             if !seeksBackwardOnSelect { skipBackwardButton }
                             Button(playbackSkips.forward.title(for: .forward), systemImage: playbackSkips.forward.symbol(for: .forward)) {
-                                position = min(duration, position + playbackSkips.offset(for: .forward))
+                                stagePosition(min(duration, position + playbackSkips.offset(for: .forward)))
                             }
                             .accessibilityIdentifier("playback.timeline.skipForward")
                         }
@@ -160,7 +160,19 @@ struct PlaybackNavigationView: View {
     }
 
     private func previewEarlier() {
-        position = max(0, position + playbackSkips.offset(for: .backward))
+        stagePosition(max(0, position + playbackSkips.offset(for: .backward)))
+    }
+
+    private func stagePosition(_ target: Double) {
+        #if os(tvOS)
+        if seeksBackwardOnSelect {
+            let layout = storyboardLayout
+            let shouldPause = layout.pauseWhileScrubbing && layout.storyboard.mode.showsPreview
+                && session.navigation.preview(at: target) != nil
+            session.pauseForNavigation(when: shouldPause)
+        }
+        #endif
+        position = target
     }
 
     private var preview: PlaybackPreview? { session.navigation.preview(at: position) }
@@ -173,10 +185,16 @@ struct PlaybackNavigationView: View {
         return PreviewFrame(key: .local(position.rounded(.down)), sourceRect: nil)
     }
 
+    #if os(tvOS)
+    private var storyboardLayout: VideoPlaybackTimeLayout {
+        VideoPlaybackTimePreferences(data: playbackTimeData).layout(for: session.request.accountID)
+    }
+    #endif
+
     private var storyboardMode: VideoTimelineStoryboardMode {
         #if os(tvOS)
         if seeksBackwardOnSelect {
-            return VideoPlaybackTimePreferences(data: playbackTimeData).layout(for: session.request.accountID).storyboard.mode
+            return storyboardLayout.storyboard.mode
         }
         #endif
         return .single

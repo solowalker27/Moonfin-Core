@@ -762,16 +762,13 @@ struct MoonfinSettingsView: View {
         }
     }
 
-    private func tvTrickPlayPreference(for account: ServerSession) -> Binding<VideoTimelineStoryboardMode> {
+    private func tvTrickPlayPreferences(for account: ServerSession) -> Binding<VideoPlaybackTimeLayout> {
         let revision = accounts.activeProfileRevision
         return Binding(get: {
-            let saved = VideoPlaybackTimePreferences(data: videoPlaybackTimeData).layout(for: account.accountID).storyboard.mode
-            return saved == .full ? .single : saved
-        }, set: { mode in
+            VideoPlaybackTimePreferences(data: videoPlaybackTimeData).layout(for: account.accountID)
+        }, set: { layout in
             guard accounts.activeProfileRevision == revision, accounts.active == account, !kidsModePolicy.enabled else { return }
             var preferences = VideoPlaybackTimePreferences(data: videoPlaybackTimeData)
-            var layout = preferences.layout(for: account.accountID)
-            layout.storyboard.mode = mode
             preferences.set(layout, for: account.accountID)
             videoPlaybackTimeData = preferences.data
         })
@@ -843,18 +840,19 @@ struct MoonfinSettingsView: View {
             .id("skip-forward")
             #if os(tvOS)
             if let account = accounts.active, account.kind == .jellyfin {
-                let mode = tvTrickPlayPreference(for: account)
+                let layout = tvTrickPlayPreferences(for: account)
+                let mode = TVTrickPlaySettings.displayMode(layout.wrappedValue.storyboard.mode)
                 NavigationLink {
-                    TVTrickPlaySettings(selection: mode)
+                    TVTrickPlaySettings(layout: layout)
                 } label: {
                     HStack {
                         Label("Trick Play", systemImage: "film")
                         Spacer()
-                        Text(mode.wrappedValue.title).foregroundStyle(.secondary)
+                        Text(mode.title).foregroundStyle(.secondary)
                     }
                 }
                 .accessibilityLabel("Trick Play")
-                .accessibilityValue(Text(mode.wrappedValue.title))
+                .accessibilityValue(Text(mode.title))
                 .accessibilityIdentifier("settings.playback.trickPlay")
             }
             #endif
@@ -1153,14 +1151,19 @@ struct MoonfinSettingsView: View {
 
 #if os(tvOS)
 private struct TVTrickPlaySettings: View {
-    @Binding var selection: VideoTimelineStoryboardMode
+    @Binding var layout: VideoPlaybackTimeLayout
     @FocusState private var focusedMode: VideoTimelineStoryboardMode?
 
+    static func displayMode(_ mode: VideoTimelineStoryboardMode) -> VideoTimelineStoryboardMode {
+        mode == .full ? .single : mode
+    }
+
     var body: some View {
+        let selection = Self.displayMode(layout.storyboard.mode)
         Form {
             ForEach([VideoTimelineStoryboardMode.disabled, .single, .strip]) { mode in
                 Button {
-                    selection = mode
+                    layout.storyboard.mode = mode
                 } label: {
                     HStack {
                         Text(mode.title)
@@ -1173,6 +1176,10 @@ private struct TVTrickPlaySettings: View {
                 .accessibilityAddTraits(mode == selection ? .isSelected : [])
                 .accessibilityIdentifier("settings.playback.trickPlay.\(mode.rawValue)")
                 .focused($focusedMode, equals: mode)
+            }
+            if selection.showsPreview {
+                Toggle("Pause While Scrubbing", isOn: $layout.pauseWhileScrubbing)
+                    .accessibilityIdentifier("settings.playback.trickPlay.pauseWhileScrubbing")
             }
         }
         .defaultFocus($focusedMode, selection)

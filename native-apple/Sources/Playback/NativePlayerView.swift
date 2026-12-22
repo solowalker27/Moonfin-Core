@@ -438,7 +438,7 @@ struct NativePlayerView: View {
                 if usesNativeAudiobookChapterList, offersNavigation {
                     NavigationLink {
                         PlaybackNavigationView(session: session, insideNavigationStack: true)
-                            .onAppear(perform: session.pauseForNavigation)
+                            .onAppear { session.pauseForNavigation() }
                             .onDisappear(perform: session.resumeAfterNavigation)
                     } label: {
                         Label("Chapters", systemImage: "list.bullet")
@@ -1365,12 +1365,13 @@ struct NativePlayerView: View {
 
     private func openPlaybackNavigation() {
         #if os(tvOS)
-        let offersTimeline = session.offersNavigation || canSeekBackwardFromTVTimeline
+        let stagesJellyfinTimeline = canSeekBackwardFromTVTimeline
         #else
-        let offersTimeline = session.offersNavigation
+        let stagesJellyfinTimeline = false
         #endif
+        let offersTimeline = session.offersNavigation || stagesJellyfinTimeline
         guard !synchronized, offersTimeline, !showsNavigation else { return }
-        session.pauseForNavigation()
+        session.pauseForNavigation(when: !stagesJellyfinTimeline)
         showsNavigation = true
     }
 

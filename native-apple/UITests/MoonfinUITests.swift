@@ -9485,6 +9485,7 @@ final class MoonfinUITests: XCTestCase {
         }
         let filmstripEnabled = fixture["MOONFIN_TV_SEEK_FILMSTRIP"] == "1"
         let previewsDisabled = fixture["MOONFIN_TV_SEEK_PREVIEW_DISABLED"] == "1"
+        let scrubPause = fixture["MOONFIN_TV_SCRUB_PAUSE"].flatMap { $0.isEmpty ? nil : $0 }
         continueAfterFailure = false
         struct Event: Decodable {
             let event: String
@@ -9524,9 +9525,9 @@ final class MoonfinUITests: XCTestCase {
         defer { app.terminate() }
         func focused(_ control: XCUIElement) -> Bool {
             if hasTVPlaylistFocus(control) { return true }
-            guard control.exists, control.elementType == .button else { return false }
+            guard control.exists, [.button, .switch].contains(control.elementType) else { return false }
             let label = control.identifier.isEmpty ? control.label : control.identifier
-            return app.cells.containing(.button, identifier: label).allElementsBoundByIndex.contains(where: \.hasFocus)
+            return app.cells.containing(control.elementType, identifier: label).allElementsBoundByIndex.contains(where: \.hasFocus)
         }
         func select(_ control: XCUIElement, directions: [XCUIRemote.Button]) {
             XCTAssertTrue(control.waitForExistence(timeout: 8), app.debugDescription)
@@ -9535,7 +9536,7 @@ final class MoonfinUITests: XCTestCase {
             remote.press(.select)
         }
 
-        func setTrickPlayMode(from previous: String, to mode: String, direction: XCUIRemote.Button) {
+        func openTrickPlaySettings() -> XCUIElement {
             let home = element("Home", in: app)
             for _ in 0..<5 where !home.hasFocus { remote.press(.up) }
             XCTAssertTrue(home.hasFocus, app.debugDescription)
@@ -9558,6 +9559,20 @@ final class MoonfinUITests: XCTestCase {
             XCTAssertTrue(setting.waitForExistence(timeout: 8),
                           "Jellyfin Apple TV Playback settings must offer the Trick Play presentation choice. \(app.debugDescription)")
             select(setting, directions: Array(repeating: .down, count: 16))
+            return setting
+        }
+
+        func closeTrickPlaySettings(_ setting: XCUIElement, returningFrom control: XCUIElement) {
+            remote.press(.menu)
+            XCTAssertTrue(control.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(setting.exists, "One Back should return to Playback settings.")
+            app.terminate()
+            app.launch()
+        }
+
+        let pauseWhileScrubbing = app.switches["settings.playback.trickPlay.pauseWhileScrubbing"].firstMatch
+        func setTrickPlayMode(from previous: String, to mode: String, direction: XCUIRemote.Button) {
+            let setting = openTrickPlaySettings()
             let initial = app.buttons["settings.playback.trickPlay.\(previous)"].firstMatch
             let target = app.buttons["settings.playback.trickPlay.\(mode)"].firstMatch
             XCTAssertTrue(initial.waitForExistence(timeout: 8), app.debugDescription)
@@ -9565,17 +9580,24 @@ final class MoonfinUITests: XCTestCase {
             XCTAssertTrue(target.waitForExistence(timeout: 8), "Missing Trick Play choice \(mode). \(app.debugDescription)")
             select(target, directions: [direction])
             XCTAssertTrue(target.isSelected)
-            remote.press(.menu)
-            XCTAssertTrue(initial.waitForNonExistence(timeout: 8), app.debugDescription)
-            XCTAssertTrue(setting.exists, "One Back should return to Playback settings.")
-            app.terminate()
-            app.launch()
+            if scrubPause == "disabled" { XCTAssertFalse(pauseWhileScrubbing.exists) }
+            closeTrickPlaySettings(setting, returningFrom: initial)
         }
 
-        if previewsDisabled {
+        if previewsDisabled || scrubPause == "disabled" {
             setTrickPlayMode(from: "single", to: "disabled", direction: .up)
         } else if filmstripEnabled {
             setTrickPlayMode(from: "single", to: "strip", direction: .down)
+        } else if scrubPause != nil {
+            let setting = openTrickPlaySettings()
+            XCTAssertTrue(pauseWhileScrubbing.waitForExistence(timeout: 8),
+                          "Jellyfin Apple TV must offer the Pause While Scrubbing setting. \(app.debugDescription)")
+            XCTAssertEqual(pauseWhileScrubbing.value as? String, "1")
+            if scrubPause == "off" {
+                select(pauseWhileScrubbing, directions: [.down, .down])
+                XCTAssertEqual(pauseWhileScrubbing.value as? String, "0")
+            }
+            closeTrickPlaySettings(setting, returningFrom: pauseWhileScrubbing)
         }
 
         func playSelectedEdition() {
@@ -9601,12 +9623,6 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(started.source, source)
         XCTAssertEqual(Double(try XCTUnwrap(started.ticks)) / 10_000_000, 35, accuracy: 0.4)
         XCTAssertTrue(opened.contains { $0.event == "edl" && $0.source == source && $0.status == 200 })
-        remote.press(.playPause)
-        let paused = try await until { $0.contains { $0.event == "progress" && $0.session == session && $0.paused == true } }
-        let anchor = try XCTUnwrap(paused.last { $0.event == "progress" && $0.session == session && $0.paused == true }?.ticks)
-        let sourceSeconds = Double(anchor) / 10_000_000
-        XCTAssertTrue((35..<39).contains(sourceSeconds))
-
         let speed = app.cells["Playback Speed"].firstMatch
         let elapsed = element("playback.timeline.elapsed", in: app)
         let preview = app.images["playback.timeline.preview"].firstMatch
@@ -9681,6 +9697,109 @@ final class MoonfinUITests: XCTestCase {
             XCTAssertTrue(elapsed.waitForNonExistence(timeout: 8), app.debugDescription)
             XCTAssertTrue(close.exists, "A single Back should return to the same player.")
         }
+
+        if let scrubPause {
+            let wantsHold = scrubPause == "on"
+            let hasPreview = scrubPause != "disabled"
+            func markerIsWhite() throws -> Bool {
+                // The moving stock source has a black/white box outside the Timeline card.
+                let point = CGPoint(x: app.frame.width * 0.196, y: app.frame.height * 0.35)
+                let color = try screenshotColor(in: app, at: point).map(Int.init)
+                let low = try XCTUnwrap(color.min())
+                let high = try XCTUnwrap(color.max())
+                XCTAssertLessThan(high - low, 45, "Sampled the actual source marker outside the Timeline.")
+                return low > 80
+            }
+            func assertFramesMove(_ expected: Bool) async throws {
+                let first = try markerIsWhite()
+                for _ in 0..<7 {
+                    try await Task.sleep(for: .milliseconds(330))
+                    if try markerIsWhite() != first {
+                        XCTAssertTrue(expected, "A held scrub must keep the same source frame.")
+                        return
+                    }
+                }
+                XCTAssertFalse(expected, "The actual source frames must advance when the scrub does not hold playback.")
+            }
+            func isProgress(_ event: Event, paused: Bool) -> Bool {
+                event.event == "progress" && event.session == session && event.source == source && event.paused == paused
+            }
+
+            let manualPause: Event?
+            if scrubPause == "paused" {
+                remote.press(.playPause)
+                let marked = try await until { $0.contains { isProgress($0, paused: true) } }
+                manualPause = try XCTUnwrap(marked.last { isProgress($0, paused: true) })
+            } else {
+                manualPause = nil
+            }
+            openTimeline(expectsImage: hasPreview)
+            if !hasPreview { XCTAssertFalse(preview.exists) }
+            try await assertFramesMove(manualPause == nil)
+            let openingClock = elapsedSeconds()
+            let beforeStage = try await receipt()
+            select(earlier, directions: Array(repeating: .down, count: 8))
+            XCTAssertEqual(elapsedSeconds(), openingClock - 10)
+
+            if manualPause != nil {
+                try await assertFramesMove(false)
+                dismissTimeline()
+                try await assertFramesMove(false)
+                let stillPaused = try await receipt()
+                XCTAssertFalse(stillPaused.dropFirst(beforeStage.count).contains { isProgress($0, paused: false) })
+            } else if wantsHold {
+                let held = try await until { $0.dropFirst(beforeStage.count).contains { isProgress($0, paused: true) } }
+                let pause = try XCTUnwrap(held.dropFirst(beforeStage.count).first { isProgress($0, paused: true) })
+                let heldTicks = try XCTUnwrap(pause.ticks)
+                XCTAssertGreaterThan(heldTicks, Int64(openingClock) * 10_000_000)
+                try await assertFramesMove(false)
+                let beforeBack = try await receipt()
+                dismissTimeline()
+                let resumed = try await until { $0.dropFirst(beforeBack.count).contains { isProgress($0, paused: false) } }
+                let resumedAt = try XCTUnwrap(resumed.dropFirst(beforeBack.count).first { isProgress($0, paused: false) }?.ticks)
+                XCTAssertLessThan(abs(resumedAt - heldTicks), 8_000_000, "Back should resume at the same source frame.")
+                try await assertFramesMove(true)
+            } else {
+                try await assertFramesMove(true)
+                let inTimeline = try await until {
+                    $0.dropFirst(beforeStage.count).contains {
+                        isProgress($0, paused: false) && ($0.ticks ?? 0) > Int64(openingClock) * 10_000_000
+                    }
+                }
+                XCTAssertFalse(inTimeline.contains { isProgress($0, paused: true) })
+                let advancing = try XCTUnwrap(inTimeline.last { isProgress($0, paused: false) }?.ticks)
+                dismissTimeline()
+                try await assertFramesMove(true)
+                let afterBack = try await until {
+                    $0.dropFirst(inTimeline.count).contains { isProgress($0, paused: false) && ($0.ticks ?? 0) > advancing }
+                }
+                XCTAssertFalse(afterBack.contains { isProgress($0, paused: true) })
+                XCTAssertTrue(afterBack.dropFirst(inTimeline.count).filter { isProgress($0, paused: false) }
+                    .allSatisfy { ($0.ticks ?? 0) >= advancing }, "Back must cancel the staged earlier position.")
+            }
+            for _ in 0..<3 where close.exists { remote.press(.menu) }
+            XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+            let final = try await until { $0.contains { $0.event == "stop" } }
+            XCTAssertEqual(final.filter { $0.event == "start" }.count, 1)
+            let stops = final.filter { $0.event == "stop" }
+            XCTAssertEqual(stops.count, 1)
+            XCTAssertEqual(stops.first?.session, session)
+            XCTAssertEqual(stops.first?.status, 204)
+            if let manualPause {
+                XCTAssertEqual(stops.first?.paused, true)
+                XCTAssertLessThan(abs((stops.first?.ticks ?? 0) - (manualPause.ticks ?? 0)), 2_500_000)
+            }
+            XCTAssertTrue(final.allSatisfy { $0.item == item && $0.authorized && ($0.source == nil || $0.source == source) })
+            XCTAssertEqual(final.contains { $0.event == "preview" }, hasPreview)
+            return
+        }
+
+        remote.press(.playPause)
+        let paused = try await until { $0.contains { $0.event == "progress" && $0.session == session && $0.paused == true } }
+        let anchor = try XCTUnwrap(paused.last { $0.event == "progress" && $0.session == session && $0.paused == true }?.ticks)
+        let sourceSeconds = Double(anchor) / 10_000_000
+        XCTAssertTrue((35..<39).contains(sourceSeconds))
+
         func assertNoSeek(after before: [Event]) async throws {
             let after = try await receipt()
             XCTAssertTrue(after.dropFirst(before.count).allSatisfy { event in

@@ -109,7 +109,7 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
             })
 
 
-def write_movie(output, codec, size, high_bitrate=False, duration=48, color=None, preview_bands=False):
+def write_movie(output, codec, size, high_bitrate=False, duration=48, color=None, preview_bands=False, motion_marker=False):
     video = f"color=c={color}:s={size}:r=24:d={duration}" if color else f"testsrc2=size={size}:rate=24:duration={duration}"
     arguments = [
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2",
@@ -125,13 +125,16 @@ def write_movie(output, codec, size, high_bitrate=False, duration=48, color=None
     if output.suffix == ".mp4":
         arguments += ["-movflags", "+faststart"]
     if preview_bands:
-        arguments += ["-vf",
-                      "drawbox=c=lime:t=fill:enable='gte(t,20)*lt(t,30)',"
-                      "drawbox=c=blue:t=fill:enable='gte(t,30)*lt(t,40)'"]
+        filters = ["drawbox=c=lime:t=fill:enable='gte(t,20)*lt(t,30)'",
+                   "drawbox=c=blue:t=fill:enable='gte(t,30)*lt(t,40)'"]
+        if motion_marker:
+            box = "drawbox=x=90:y=90:w=72:h=72:t=fill"
+            filters.extend([f"{box}:c=black", f"{box}:c=white:enable='not(mod(floor(t),2))'"])
+        arguments += ["-vf", ",".join(filters)]
     subprocess.run([*arguments, str(output)], check=True)
 
 
-def arrange_media(media, mode, quality_stop=None, seek_preview=False):
+def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_pause=False):
     for name in (TITLE, DECOY):
         folder = media / f"{name} (2025)"
         folder.mkdir(parents=True)
@@ -145,9 +148,10 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False):
                         duration=64 if seek_preview else 48, color="magenta" if seek_preview else None)
         testing_quality = name == TITLE and quality_stop is not None
         testing_preview = name == TITLE and seek_preview
-        duration = 64 if testing_preview else 70 if testing_quality and quality_stop == "refused" else 48
+        motion_marker = testing_preview and scrub_pause
+        duration = 120 if motion_marker else 64 if testing_preview else 70 if testing_quality and quality_stop == "refused" else 48
         write_movie(folder / f"{stem}.{extension}", codec, "640x360", high_bitrate=testing_quality, duration=duration,
-                    color="red" if testing_preview else None, preview_bands=testing_preview)
+                    color="red" if testing_preview else None, preview_bands=testing_preview, motion_marker=motion_marker)
         metadata = f"<movie><title>{name}</title><year>2025</year></movie>\n"
         for movie in folder.glob(f"*.{extension}"):
             movie.with_suffix(".nfo").write_text(metadata)
@@ -303,13 +307,15 @@ def main():
                           help="Exercise the Apple TV Filmstrip setting and adjacent exact-edition previews.")
     scenario.add_argument("--seek-preview-disabled", action="store_true",
                           help="Verify staging and seeking with Disabled Trick Play, then re-enable Single Thumbnail.")
+    scenario.add_argument("--scrub-pause", choices=("on", "off", "paused", "disabled"),
+                          help="Measure active source frames and pause reports during the Apple TV Timeline.")
     parser.add_argument("--plugin-build", type=Path, required=True, help="Output of the local Jellyfin EDL plugin build")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     arguments = parser.parse_args()
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
-    seek_preview = arguments.seek_preview or arguments.seek_filmstrip or arguments.seek_preview_disabled
+    seek_preview = arguments.seek_preview or arguments.seek_filmstrip or arguments.seek_preview_disabled or arguments.scrub_pause
     if (arguments.quality_stop or seek_preview) and arguments.mode != "direct":
         parser.error("This workflow starts with the exact eligible Direct Play edition.")
     if arguments.result_bundle.exists():
@@ -317,7 +323,7 @@ def main():
 
     with TemporaryDirectory(prefix="moonfin-tv-playback-info-") as temporary:
         root = Path(temporary)
-        arrange_media(root / "media", arguments.mode, arguments.quality_stop, seek_preview)
+        arrange_media(root / "media", arguments.mode, arguments.quality_stop, seek_preview, bool(arguments.scrub_pause))
         shutil.copytree(arguments.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -359,6 +365,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW": "1" if seek_preview else "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_FILMSTRIP": "1" if arguments.seek_filmstrip else "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW_DISABLED": "1" if arguments.seek_preview_disabled else "",
+                    "TEST_RUNNER_MOONFIN_TV_SCRUB_PAUSE": arguments.scrub_pause or "",
                 })
                 try:
                     subprocess.run([

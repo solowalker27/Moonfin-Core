@@ -1096,9 +1096,9 @@ final class NativePlayerSession {
         }
     }
 
-    func pauseForNavigation() {
+    func pauseForNavigation(when shouldPause: Bool = true) {
         onActivity?()
-        guard player.timeControlStatus != .paused else { return }
+        guard shouldPause, player.timeControlStatus != .paused else { return }
         navigationResumeRate = player.rate > 0 ? player.rate : player.defaultRate
         player.pause()
     }
