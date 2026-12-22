@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV playlist row playback | Checking how the pinned playlist plays a selected occurrence | Verify the selected authorized row, ordered remaining queue, one exact Stop and Back to that row. |
+| Jellyfin Apple TV Playback Info | Checking the pinned playback diagnostics and native remote entry | Verify reachable source and delivery details, real EDL position and unchanged session after Back. |
 | Jellyfin iPhone Nouveau pre-play primary Subtitles | Checking the pinned ordinary Details action for the selected edition | Verify exact rendered cue, explicit Off, Automatic, Cancel, edition isolation and the original EDL clock. |
 | Jellyfin Apple TV primary subtitle series preference | Checking pinned persistence from a deliberate Details choice | Verify exact authorized series and viewer, explicit Off, fresh episode matching, EDL clock and ambiguity handling. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV exact playlist row playback, `156e4b96d`. Signed stock Jellyfin verified the repeated occurrence, fresh zero start, exact Previous and Up Next, accepted Stop before transition, and Back to the same focus. Cancel, View Details, held Play, Play All and Shuffle passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV in-player subtitle search languages, `f36009480`. Eight signed UI workflows and five hosted checks verified saved and automatic exact-edition lookups, temporary choice and Back, no write on revoked permission, and a visible French cue with the same native item, Japanese audio and EDL position. Signed iPhone compiled. Dedicated resources were retired.
 
