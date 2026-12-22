@@ -1165,8 +1165,8 @@ final class NativePlayerSession {
         item.seek(to: position, toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
     }
 
-    func selectExternalSubtitle(_ trackID: Int?, explicitly: Bool = false) {
-        selectExternalSubtitle(trackID, mode: explicitly ? .explicit : .automatic)
+    func selectExternalSubtitle(_ trackID: Int?, explicitly: Bool = false, onSelected: (() -> Void)? = nil) {
+        selectExternalSubtitle(trackID, mode: explicitly ? .explicit : .automatic, onSelected: onSelected)
     }
 
     private enum ExternalSubtitleSelection {
@@ -1178,7 +1178,7 @@ final class NativePlayerSession {
         case bitmap(PGSSubtitleTimeline)
     }
 
-    private func selectExternalSubtitle(_ trackID: Int?, mode: ExternalSubtitleSelection) {
+    private func selectExternalSubtitle(_ trackID: Int?, mode: ExternalSubtitleSelection, onSelected: (() -> Void)? = nil) {
         if trackID != nil, selectedBurnedSubtitleID != nil { return }
         subtitleLoad?.cancel()
         subtitleLoad = nil
@@ -1244,6 +1244,7 @@ final class NativePlayerSession {
                 if let plexEpisodeIdentity, !keepsNativeSubtitlesOff {
                     recordedEpisodeTracks.subtitle = .track(plexEpisodeIdentity)
                 }
+                onSelected?()
             } catch {
                 guard generation == attempt, player.currentItem === playerItem, !Task.isCancelled else { return }
                 selectedExternalSubtitle = nil
@@ -1357,12 +1358,13 @@ final class NativePlayerSession {
 
     #if os(tvOS)
     func primarySeriesSubtitleAction(_ option: AVMediaSelectionOption?,
-                                     in group: AVMediaSelectionGroup) -> TVPrimarySeriesSubtitleAction? {
+                                     in group: AVMediaSelectionGroup) -> PrimarySeriesSubtitleAction? {
         guard let item = player.currentItem else { return nil }
         return mediaTracks.primarySeriesSubtitleAction(option, in: group, for: item)
     }
+    #endif
 
-    func updatedPrimarySeriesSubtitles(for action: TVPrimarySeriesSubtitleAction, viewer: ServerSession, data: Data) -> Data? {
+    func updatedPrimarySeriesSubtitles(for action: PrimarySeriesSubtitleAction, viewer: ServerSession, data: Data) -> Data? {
         guard request.isEpisode, request.matchesServerSession(viewer), let episode = request.episodeContext,
               let scope = JellyfinSeriesPrimarySubtitleChoices.Scope(session: viewer, seriesID: episode.seriesID),
               remoteSubtitleTarget != nil, let stream else { return nil }
@@ -1371,7 +1373,9 @@ final class NativePlayerSession {
         switch action {
         case .off:
             guard selectedExternalSubtitle == nil, selectedBurnedSubtitleID == nil else { return nil }
+            #if os(tvOS)
             rememberEpisodeSubtitle(.off)
+            #endif
             choice = .off
         case .external(let id):
             let sourceTracks = stream.externalSubtitles.filter { $0.id == id }
@@ -1383,13 +1387,16 @@ final class NativePlayerSession {
             guard selectedExternalSubtitle == nil,
                   let identity = embedded.first(where: { $0.0 == id })?.1, identity.match(in: embedded) == id,
                   let serverIndex = JellyfinSeriesPrimarySubtitleChoices.matchingEmbeddedTrack(identity, in: providerTracks) else { return nil }
+            #if os(tvOS)
             rememberEpisodeSubtitle(.track(identity))
+            #endif
             choice = .track(serverIndex)
         }
         var choices = JellyfinSeriesPrimarySubtitleChoices(data: data)
         return choices.remember(choice, for: scope, in: providerTracks) ? choices.data : nil
     }
 
+    #if os(tvOS)
     func remoteSubtitleSearchLanguage(for target: RemoteSubtitleDownloadTarget, preferred: String?) -> String? {
         guard remoteSubtitleTarget == target, let stream else { return nil }
         return RemoteSubtitleSearchLanguages.initialLanguage(

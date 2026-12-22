@@ -4,10 +4,8 @@ import SwiftUI
 struct NativePlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.kidsModePolicy) private var kidsModePolicy
-    #if os(tvOS)
     @Environment(Accounts.self) private var accounts: Accounts?
     @AppStorage(JellyfinSeriesPrimarySubtitleChoices.storageKey) private var primarySeriesSubtitleChoices = Data()
-    #endif
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     @AppStorage(CaptionProfiles.alternateKey) private var hdrCaptionAppearanceData = Data()
     @AppStorage(CaptionProfiles.separateHDRKey) private var separatesHDRCaptionAppearance = false
@@ -48,7 +46,6 @@ struct NativePlayerView: View {
     @State private var nativeVideoReady = false
     @State private var pictureSkipFeedback: PictureSkipFeedback?
     @State private var isSeekingFromPicture = false
-    @Environment(Accounts.self) private var accounts: Accounts?
     @State private var googleCastSelection: GoogleCastCoordinator.Selection?
     @State private var castingSelection: GoogleCastCoordinator.Selection?
     #elseif os(tvOS)
@@ -499,7 +496,8 @@ struct NativePlayerView: View {
                     NativeSubtitleMenu(
                         session: session, secondaryTracks: session.offersDownloadedSubtitleOff ? [] : offeredSecondarySubtitles,
                         download: canDownloadSubtitles ? { subtitleDownload = subtitleSource } : nil,
-                        adjustPrimaryDelay: { showsPrimarySubtitleDelay = true }, onInteraction: revealPlayerActions
+                        adjustPrimaryDelay: { showsPrimarySubtitleDelay = true }, onInteraction: revealPlayerActions,
+                        onPrimarySeriesChoice: standalonePhoneSubtitleMemory
                     )
                 }
                 if session.offersStreamingQuality && !usesTVNativeStreamingQuality { streamingQualityMenu }
@@ -1249,6 +1247,28 @@ struct NativePlayerView: View {
         }
     }
 
+    private var standalonePhoneSubtitleMemory: ((PrimarySeriesSubtitleAction) -> Void)? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, session.request.serverKind == .jellyfin,
+              !synchronized, !isPresentingNextUp, !kidsModePolicy.enabled,
+              let accounts, let viewer = accounts.active, session.request.matchesServerSession(viewer) else { return nil }
+        let revision = accounts.activeProfileRevision
+        return { action in
+            guard accounts.active == viewer, accounts.activeProfileRevision == revision,
+                  !accounts.kidsMode.isEnabled else { return }
+            rememberPrimarySeriesSubtitle(action, for: viewer)
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    private func rememberPrimarySeriesSubtitle(_ action: PrimarySeriesSubtitleAction, for viewer: ServerSession) {
+        guard let choices = session.updatedPrimarySeriesSubtitles(for: action, viewer: viewer,
+                                                                  data: primarySeriesSubtitleChoices) else { return }
+        primarySeriesSubtitleChoices = choices
+    }
+
     #if os(tvOS)
     private var tvPlaylistQueueAction: (() -> Void)? {
         guard usesTVPlaylistQueue, !session.isLoading, !session.isFinished,
@@ -1278,10 +1298,9 @@ struct NativePlayerView: View {
             && (!session.externalSubtitleTracks.isEmpty || canDownloadSubtitles)
     }
 
-    private func rememberTVPrimarySeriesSubtitle(_ action: TVPrimarySeriesSubtitleAction) {
-        guard isStandaloneJellyfinVideo, !kidsModePolicy.enabled, let viewer = accounts?.active,
-              let choices = session.updatedPrimarySeriesSubtitles(for: action, viewer: viewer, data: primarySeriesSubtitleChoices) else { return }
-        primarySeriesSubtitleChoices = choices
+    private func rememberTVPrimarySeriesSubtitle(_ action: PrimarySeriesSubtitleAction) {
+        guard isStandaloneJellyfinVideo, !kidsModePolicy.enabled, let viewer = accounts?.active else { return }
+        rememberPrimarySeriesSubtitle(action, for: viewer)
     }
 
     private func rememberTVNativeSeriesSubtitle(_ option: AVMediaSelectionOption?, in group: AVMediaSelectionGroup) {

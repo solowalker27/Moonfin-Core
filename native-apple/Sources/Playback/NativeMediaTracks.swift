@@ -128,7 +128,7 @@ final class NativeMediaTracks {
 
     #if os(tvOS)
     func primarySeriesSubtitleAction(_ option: AVMediaSelectionOption?, in group: AVMediaSelectionGroup,
-                                     for item: AVPlayerItem) -> TVPrimarySeriesSubtitleAction? {
+                                     for item: AVPlayerItem) -> PrimarySeriesSubtitleAction? {
         guard self.item === item, let embeddedSubtitles, embeddedSubtitles.selection == group else { return nil }
         guard let option else { return .off }
         return embeddedSubtitles.options.firstIndex(of: option).map { .embedded(embeddedSubtitles.tracks[$0].id) }

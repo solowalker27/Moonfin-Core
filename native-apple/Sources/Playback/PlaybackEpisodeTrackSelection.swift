@@ -47,13 +47,11 @@ struct PlaybackEpisodeTrackIdentity: Codable, Hashable, Sendable {
     }
 }
 
-#if os(tvOS)
-enum TVPrimarySeriesSubtitleAction {
+enum PrimarySeriesSubtitleAction {
     case off
     case external(Int)
     case embedded(NativeMediaTrack.ID)
 }
-#endif
 
 struct JellyfinSeriesPrimarySubtitleChoices {
     static let storageKey = "tvJellyfinPrimarySubtitleChoiceBySeries"
@@ -216,7 +214,6 @@ struct JellyfinSeriesPrimarySubtitleChoices {
         }
     }
 
-    #if os(tvOS)
     static func matchingEmbeddedTrack(_ identity: PlaybackEpisodeTrackIdentity, in tracks: [PlaybackInformation.Track]) -> Int? {
         let embedded = tracks.filter { $0.isExternal != true && $0.deliveryMethod != "external" }
         return identity.match(in: candidates(in: embedded).compactMap { candidate in
@@ -224,8 +221,6 @@ struct JellyfinSeriesPrimarySubtitleChoices {
             return (candidate.id, tagged)
         })
     }
-
-    #endif
 
     private static func candidates(in tracks: [PlaybackInformation.Track]) -> [(id: Int, identity: TrackIdentity)] {
         let byID = Dictionary(grouping: tracks.filter { $0.kind == .subtitle }, by: \.id)

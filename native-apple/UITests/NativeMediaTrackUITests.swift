@@ -777,14 +777,94 @@ final class NativeMediaTrackUITests: XCTestCase {
         tap(app.navigationBars["Subtitle Track"].buttons["Cancel"], in: app)
         XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"))
 
-        let initialChoice = mode == "off" ? "Off" : series.first.fullName
-        showSubtitles()
-        tap(app.buttons[initialChoice].firstMatch, in: app)
-        XCTAssertTrue(awaitSelection(on: subtitles, containing: initialChoice))
-        if mode == "off" {
+        func closePlayer() {
+            let close = app.playerCloseControl
+            for point in [CGVector(dx: 0.53, dy: 0.41), CGVector(dx: 0.27, dy: 0.60)]
+            where !close.exists || !close.isHittable || !app.showsPlaybackControl(in: close.frame) {
+                app.coordinate(withNormalizedOffset: point).tap()
+                _ = close.waitForExistence(timeout: 2)
+            }
+            XCTAssertTrue(close.isHittable)
+            let frame = close.frame
+            app.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)
+            ).tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        }
+
+        let playerChoice = mode.hasPrefix("player-")
+        let selectsOff = mode == "off" || mode == "player-off"
+        if playerChoice {
+            for _ in 0..<6 where !play.isHittable { app.swipeDown() }
+            tap(play, in: app)
+            let started = try await waitForReceipt { $0.activeItem != nil && $0.positionTicks != nil }
+            XCTAssertEqual(started.activeItem, series.first.id)
+            XCTAssertEqual(started.activeSource, series.first.source)
+            XCTAssertEqual(Double(try XCTUnwrap(started.positionTicks)) / 10_000_000, 6, accuracy: 1.0)
+            let info = app.buttons["playback.information.open"]
+            let menu = app.buttons["playback.externalSubtitles"]
+            for point in [CGVector(dx: 0.53, dy: 0.41), CGVector(dx: 0.27, dy: 0.60)] where !menu.isHittable {
+                app.coordinate(withNormalizedOffset: point).tap()
+                _ = menu.waitForExistence(timeout: 2)
+            }
+            tap(info, in: app)
+            let method = app.descendants(matching: .any)["playback.information.method"].firstMatch
+            XCTAssertTrue(method.waitForExistence(timeout: 8))
+            XCTAssertEqual(method.value as? String, "Direct Play")
+            tap(app.buttons["Done"], in: app)
+
+            for point in [CGVector(dx: 0.53, dy: 0.41), CGVector(dx: 0.27, dy: 0.60)] where !menu.isHittable {
+                app.coordinate(withNormalizedOffset: point).tap()
+                _ = menu.waitForExistence(timeout: 2)
+            }
+            let primaryBeforeOpening = menu.value as? String
+            tap(menu, in: app)
+            let caption = app.staticTexts["playback.subtitleText"]
+            let full = app.buttons[series.first.fullName].firstMatch
+            if mode == "player-unchanged" {
+                XCTAssertTrue(full.waitForExistence(timeout: 8))
+                // Dismiss outside the system menu, clear of every subtitle choice.
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.45)).tap()
+                XCTAssertTrue(full.waitForNonExistence(timeout: 5))
+                XCTAssertTrue(awaitSelection(on: menu, containing: try XCTUnwrap(primaryBeforeOpening)))
+                XCTAssertFalse(caption.exists)
+            } else {
+                tap(full, in: app)
+                XCTAssertTrue(caption.waitForExistence(timeout: 8))
+                XCTAssertEqual(caption.label, "Series full caption 1")
+                if selectsOff {
+                    tap(menu, in: app)
+                    XCTAssertTrue(full.waitForExistence(timeout: 8))
+                    let off = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Off")).firstMatch
+                    if off.waitForExistence(timeout: 2) {
+                        off.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                    } else {
+                        // The iOS system menu renders a visible Off row but can omit its accessibility node.
+                        app.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: 0.22)).tap()
+                    }
+                    XCTAssertTrue(awaitSelection(on: menu, containing: "Off"))
+                    XCTAssertTrue(caption.waitForNonExistence(timeout: 6))
+                }
+            }
+            let unchanged = try await receipt()
+            XCTAssertEqual(unchanged.activeItem, series.first.id)
+            XCTAssertEqual(unchanged.activeSource, series.first.source)
+            XCTAssertTrue(unchanged.preferencesUnchanged)
+            closePlayer()
+            XCTAssertTrue(subtitles.waitForExistence(timeout: 8))
+            let ended = try await waitForReceipt { $0.activeItem == nil }
+            XCTAssertNil(ended.activeItem)
+            print("Exact Episode 1 Direct Play kept its source after the deliberate iPhone in-player menu action.")
+        } else {
+            let initialChoice = selectsOff ? "Off" : series.first.fullName
             showSubtitles()
-            tap(app.buttons["Automatic"].firstMatch, in: app)
-            XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"))
+            tap(app.buttons[initialChoice].firstMatch, in: app)
+            XCTAssertTrue(awaitSelection(on: subtitles, containing: initialChoice))
+            if selectsOff {
+                showSubtitles()
+                tap(app.buttons["Automatic"].firstMatch, in: app)
+                XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"))
+            }
         }
         let before = try await receipt()
         XCTAssertNil(before.activeItem)
@@ -794,12 +874,13 @@ final class NativeMediaTrackUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
         openSeriesEpisode(series.second)
-        let restored = mode == "off" ? "Off" : series.second.fullName
+        let restored = selectsOff ? "Off" : mode == "player-unchanged" ? "Automatic" : series.second.fullName
         XCTAssertTrue(awaitSelection(on: subtitles, containing: restored),
-                      "Fresh iPhone Episode Details must restore only this viewer’s exact series subtitle preference.")
+                      "Fresh iPhone Episode Details must restore only this viewer’s deliberate, exact series subtitle preference.")
+        if mode == "player-unchanged" { return }
         showSubtitles()
         XCTAssertTrue(app.buttons[restored].firstMatch.isSelected)
-        if mode != "off" { XCTAssertFalse(app.buttons[series.second.forcedName].firstMatch.isSelected) }
+        if !selectsOff { XCTAssertFalse(app.buttons[series.second.forcedName].firstMatch.isSelected) }
         tap(app.navigationBars["Subtitle Track"].buttons["Cancel"], in: app)
 
         for _ in 0..<6 where !play.isHittable { app.swipeDown() }
@@ -809,7 +890,7 @@ final class NativeMediaTrackUITests: XCTestCase {
         XCTAssertEqual(playing.activeSource, series.second.source)
         XCTAssertEqual(Double(try XCTUnwrap(playing.positionTicks)) / 10_000_000, 9, accuracy: 1.0)
         XCTAssertTrue(playing.preferencesUnchanged)
-        if mode == "off" {
+        if selectsOff {
             let cue = app.staticTexts["playback.subtitleText"]
             XCTAssertFalse(cue.waitForExistence(timeout: 2))
             XCTAssertTrue(app.playerCloseControl.exists || app.buttons["playback.information.open"].exists)
@@ -831,18 +912,7 @@ final class NativeMediaTrackUITests: XCTestCase {
             add(attachment)
         }
 
-        let close = app.playerCloseControl
-        for point in [CGVector(dx: 0.53, dy: 0.41), CGVector(dx: 0.27, dy: 0.60)]
-        where !close.exists || !close.isHittable || !app.showsPlaybackControl(in: close.frame) {
-            app.coordinate(withNormalizedOffset: point).tap()
-            _ = close.waitForExistence(timeout: 2)
-        }
-        XCTAssertTrue(close.isHittable)
-        let frame = close.frame
-        app.coordinate(withNormalizedOffset: .zero).withOffset(
-            CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)
-        ).tap()
-        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        closePlayer()
         XCTAssertTrue(awaitSelection(on: subtitles, containing: restored))
         let stopped = try await waitForReceipt { $0.activeItem == nil }
         XCTAssertNil(stopped.activeItem)
@@ -855,16 +925,21 @@ final class NativeMediaTrackUITests: XCTestCase {
             XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
         }
 
-        if mode == "track" {
+        if mode == "track" || mode == "player-track" {
             restoreHome()
             let other = series.other
             openEpisode(seriesID: other.id, seasonID: other.season, episodeID: other.episode, title: other.title)
             XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"),
                           "A distinct series with matching caption metadata must not inherit the choice.")
 
+            restoreHome()
             tap(destination("Settings", in: app), in: app)
-            tap(app.buttons["Switch or Add Account"], in: app)
-            XCTAssertTrue(app.textFields["login.address"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
+            let switchAccount = app.buttons["Switch or Add Account"].firstMatch
+            let login = app.navigationBars["Connect to a Server"].firstMatch
+            tap(switchAccount, in: app)
+            if !login.waitForExistence(timeout: 3), switchAccount.isHittable { switchAccount.tap() }
+            XCTAssertTrue(login.waitForExistence(timeout: 8))
             signIn(series.guest.user, series.guest.password)
             openSeriesEpisode(series.second)
             XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"),

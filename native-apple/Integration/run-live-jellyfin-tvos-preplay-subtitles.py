@@ -94,6 +94,22 @@ def prepare_primary_series(media, player_primary):
             with_audio.replace(media_file)
 
 
+def extend_phone_series_playback(media):
+    series = SHARED["SMART_SERIES"]
+    season = media / "television" / f"{series} (2025)" / "Season 01"
+    for episode in (1, 2):
+        stem = season / f"{series} S01E{episode:02d}"
+        original = stem.with_suffix(".mp4")
+        extended = season / "extended-phone-episode.mp4"
+        # Keep iPhone menu interaction within the selected episode on busy simulators.
+        RUN("ffmpeg", "-nostdin", "-loglevel", "error", "-stream_loop", "-1", "-i", str(original),
+            "-t", "120", "-map", "0", "-c", "copy", "-movflags", "+faststart", str(extended))
+        extended.replace(original)
+        for sidecar in season.glob(f"{stem.name}.*.srt"):
+            cues = sidecar.read_text()
+            sidecar.write_text(cues.replace("00:00:21,000", "00:01:55,000"))
+
+
 def prepare_phone_series_decoy(media):
     original = media / "television" / f"{SHARED['SMART_SERIES']} (2025)" / "Season 01"
     other = media / "television" / f"{PHONE_OTHER_SERIES} (2025)"
@@ -317,6 +333,7 @@ def serve(root, environment_path, plugin_source, french_default, without_alterna
     if series_primary:
         prepare_primary_series(media, player_primary)
     if phone_primary:
+        extend_phone_series_playback(media)
         prepare_phone_series_decoy(media)
     build_plugin(plugin_source, edl, "mkdir /build && cp -R /source/src /build/ && "
                  "dotnet publish /build/src/Jellyfin.Plugin.Edl/Jellyfin.Plugin.Edl.csproj -c Release -o /out")
