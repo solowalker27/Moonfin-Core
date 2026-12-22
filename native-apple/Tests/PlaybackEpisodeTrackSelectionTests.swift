@@ -43,6 +43,50 @@ final class PlaybackEpisodeTrackSelectionTests: XCTestCase {
         XCTAssertEqual(off.subtitle, .off)
     }
 
+    func testJellyfinSeriesPrimarySubtitleRestoresTheUniqueFullMatchAndRejectsAmbiguousChoices() throws {
+        let scope = try XCTUnwrap(JellyfinSeriesPrimarySubtitleChoices.Scope(session: seriesSubtitleViewer(), seriesID: "exact"))
+        let initial = try subtitleTracks([(5, "eng", "English", false)])
+        var memory = JellyfinSeriesPrimarySubtitleChoices(data: Data())
+        XCTAssertTrue(memory.remember(.track(5), for: scope, in: initial))
+
+        let moved = try subtitleTracks([(5, "eng", "English (Forced)", true), (9, "en", "English", false)])
+        let restored = JellyfinSeriesPrimarySubtitleChoices(data: memory.data)
+        XCTAssertEqual(restored.restored(for: scope, in: moved), .track(9))
+        let ambiguous = moved + (try subtitleTracks([(19, "eng", "English", false)]))
+        XCTAssertNil(restored.restored(for: scope, in: ambiguous))
+        XCTAssertFalse(memory.remember(.track(19), for: scope, in: ambiguous))
+        let forcedOnly = try subtitleTracks([(5, "eng", "English (Forced)", true)])
+        XCTAssertNil(restored.restored(for: scope, in: forcedOnly))
+    }
+
+    func testJellyfinSeriesPrimarySubtitleOffIsAccountScopedAndAutomaticDoesNotReplaceIt() throws {
+        let viewer = try seriesSubtitleViewer()
+        let scope = try XCTUnwrap(JellyfinSeriesPrimarySubtitleChoices.Scope(session: viewer, seriesID: "exact"))
+        var memory = JellyfinSeriesPrimarySubtitleChoices(data: Data())
+        XCTAssertTrue(memory.remember(.off, for: scope, in: []))
+        XCTAssertFalse(memory.remember(.automatic, for: scope, in: []))
+        let restored = JellyfinSeriesPrimarySubtitleChoices(data: memory.data)
+        XCTAssertEqual(restored.restored(for: scope, in: []), .off)
+        let guest = try seriesSubtitleViewer(viewer: "other")
+        let differentServer = try seriesSubtitleViewer(server: "https://other.fixture.invalid")
+        for (session, series) in [(viewer, "other"), (guest, "exact"), (differentServer, "exact")] {
+            let decoy = try XCTUnwrap(JellyfinSeriesPrimarySubtitleChoices.Scope(session: session, seriesID: series))
+            XCTAssertNil(restored.restored(for: decoy, in: []))
+        }
+    }
+
+    private func seriesSubtitleViewer(viewer: String = "viewer", server: String = "https://fixture.invalid") throws -> ServerSession {
+        .init(baseURL: try XCTUnwrap(URL(string: server)), serverName: "Fixture", kind: .jellyfin, userID: viewer,
+              userName: viewer, token: "fixture-token", deviceID: "fixture-device")
+    }
+
+    private func subtitleTracks(_ entries: [(Int, String, String, Bool)]) throws -> [PlaybackInformation.Track] {
+        let streams: [[String: Any]] = entries.map { index, language, title, forced in
+            ["Type": "Subtitle", "Codec": "srt", "Index": index, "Language": language, "Title": title, "IsForced": forced]
+        }
+        return try JSONDecoder().decode(PlaybackInformation.MediaStreams.self, from: JSONSerialization.data(withJSONObject: streams)).tracks
+    }
+
     private func identity(_ language: String?, _ title: String, forced: Bool = false) -> PlaybackEpisodeTrackIdentity? {
         PlaybackEpisodeTrackIdentity(language: language, title: title, isForced: forced)
     }

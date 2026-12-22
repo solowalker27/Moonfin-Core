@@ -118,6 +118,7 @@ struct JellyfinPhonePreplayTrackPicker: View {
     let tracks: [PlaybackInformation.Track]
     let isCurrent: @MainActor () -> Bool
     @Binding var selection: PlaybackTrackSelection
+    var primarySubtitle: Binding<PlaybackSubtitleChoice>?
     var remoteDownload: JellyfinPreplaySubtitleDownload?
     @AppStorage(JellyfinSavedSubtitleSearchLanguages.storageKey) private var savedSubtitleSearchLanguages = ""
     @Environment(\.locale) private var locale
@@ -126,9 +127,11 @@ struct JellyfinPhonePreplayTrackPicker: View {
     @State private var installedRemoteSubtitle = false
 
     private var current: Choice {
-        guard selection.sourceID == sourceID else { return .automatic }
-        if kind == .audio { return selection.audioIndex.map(Choice.track) ?? .automatic }
-        return switch selection.subtitles {
+        if kind == .audio {
+            guard selection.sourceID == sourceID else { return .automatic }
+            return selection.audioIndex.map(Choice.track) ?? .automatic
+        }
+        return switch primarySubtitle?.wrappedValue ?? .automatic {
         case .automatic: .automatic
         case .off: .off
         case .track(let id): .track(id)
@@ -234,14 +237,14 @@ struct JellyfinPhonePreplayTrackPicker: View {
 
     private func select(_ choice: Choice) {
         guard isCurrent() else { return }
-        selection.changeSource(to: sourceID)
+        if kind == .audio { selection.changeSource(to: sourceID) }
         switch (kind, choice) {
         case (.audio, .track(let id)): selection.audioIndex = id
         case (.audio, .automatic): selection.audioIndex = nil
         case (.audio, .off): break
-        case (.subtitles, .track(let id)): selection.subtitles = .track(id)
-        case (.subtitles, .off): selection.subtitles = .off
-        case (.subtitles, .automatic): selection.subtitles = .automatic
+        case (.subtitles, .track(let id)): primarySubtitle?.wrappedValue = .track(id)
+        case (.subtitles, .off): primarySubtitle?.wrappedValue = .off
+        case (.subtitles, .automatic): primarySubtitle?.wrappedValue = .automatic
         }
     }
 

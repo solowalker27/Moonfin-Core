@@ -639,6 +639,242 @@ final class NativeMediaTrackUITests: XCTestCase {
 
     // Flutter's ordinary Details audio action uses the selected edition and only commits on selection.
     // Pinned Nouveau includes Search Subtitles for an authorized edition even before it has caption tracks.
+    // Pinned Moonfin remembers a deliberate full or Off choice across episodes, with forced decoys kept distinct.
+    @MainActor
+    func testStockJellyfinNouveauEpisodeDetailsRestoresTheExactSeriesSubtitleChoice() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let raw = environment["MOONFIN_IPHONE_PRIMARY_SERIES_FIXTURE"], let data = raw.data(using: .utf8),
+              let mode = environment["MOONFIN_IPHONE_PRIMARY_SERIES_MODE"] else {
+            throw XCTSkip("Run with the two-viewer stock Jellyfin episode subtitle fixture.")
+        }
+
+        struct Fixture: Decodable {
+            struct Episode: Decodable {
+                let id: String
+                let source: String
+                let fullIndex: Int
+                let fullName: String
+                let forcedName: String
+            }
+
+            struct Viewer: Decodable {
+                let user: String
+                let password: String
+                let id: String
+            }
+
+            struct Series: Decodable {
+                struct Other: Decodable {
+                    let id: String
+                    let title: String
+                    let season: String
+                    let episode: String
+                }
+                let series: String
+                let season: String
+                let first: Episode
+                let second: Episode
+                let guest: Viewer
+                let other: Other
+            }
+
+            let url: URL
+            let control: URL
+            let key: String
+            let user: String
+            let password: String
+            let userID: String
+            let primarySeries: Series
+        }
+
+        struct Receipt: Decodable {
+            let activeItem: String?
+            let activeSource: String?
+            let positionTicks: Int64?
+            let preferencesUnchanged: Bool
+        }
+
+        let fixture = try JSONDecoder().decode(Fixture.self, from: data)
+        XCTAssertEqual(fixture.url.host(), "127.0.0.1")
+        XCTAssertEqual(fixture.control.host(), "127.0.0.1")
+        let series = fixture.primarySeries
+        XCTAssertNotEqual(series.first.fullIndex, series.second.fullIndex)
+        XCTAssertNotEqual(fixture.userID, series.guest.id)
+        XCTAssertNotEqual(series.series, series.other.id)
+
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: fixture.control.appending(path: "fixture/phone-series-state"))
+            request.setValue(fixture.key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func waitForReceipt(_ condition: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var state = try await receipt()
+            while !condition(state), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                state = try await receipt()
+            }
+            return state
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "lastUsed",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "YES", "-applyEDL", "YES",
+                               "-maximumBitrate", "0", "-deviceID", "fixture-preplay-remote-subtitles-tv"]
+        app.launch()
+        defer { app.terminate() }
+
+        func signIn(_ username: String, _ password: String) {
+            for (field, value) in [(app.textFields["login.address"], fixture.url.absoluteString),
+                                   (app.textFields["login.username"], username),
+                                   (app.secureTextFields["login.password"], password)] {
+                for _ in 0..<8 where !field.isHittable { app.swipeUp() }
+                tap(field, in: app)
+                field.typeText(value)
+            }
+            tap(app.buttons["login.signIn"], in: app)
+            XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
+            let postpone = app.sheets["Save Password?"].buttons["Not Now"]
+            if postpone.waitForExistence(timeout: 3) {
+                postpone.tap()
+                if !postpone.waitForNonExistence(timeout: 2), postpone.isHittable { postpone.tap() }
+                XCTAssertTrue(postpone.waitForNonExistence(timeout: 5))
+            }
+        }
+
+        let subtitles = app.buttons["detail.subtitles"].firstMatch
+        let play = app.buttons["detail.play"].firstMatch
+        func openEpisode(seriesID: String, seasonID: String, episodeID: String, title: String) {
+            tap(destination("Search", in: app), in: app)
+            let search = app.searchFields.firstMatch
+            tap(search, in: app)
+            search.typeText(title)
+            tap(app.buttons["catalog.item.\(seriesID)"].firstMatch, in: app)
+            tap(app.buttons["catalog.item.\(seasonID)"].firstMatch, in: app)
+            tap(app.buttons["catalog.item.\(episodeID)"].firstMatch, in: app)
+            XCTAssertTrue(app.staticTexts["detail.style.nouveau"].waitForExistence(timeout: 8))
+            XCTAssertTrue(subtitles.waitForExistence(timeout: 8))
+        }
+
+        func openSeriesEpisode(_ episode: Fixture.Episode) {
+            openEpisode(seriesID: series.series, seasonID: series.season, episodeID: episode.id, title: "Moonfin Smart Fixture")
+        }
+
+        func showSubtitles() {
+            tap(subtitles, in: app)
+            XCTAssertTrue(app.navigationBars["Subtitle Track"].waitForExistence(timeout: 8))
+        }
+
+        signIn(fixture.user, fixture.password)
+        openSeriesEpisode(series.first)
+        XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"))
+        showSubtitles()
+        XCTAssertTrue(app.buttons[series.first.forcedName].firstMatch.waitForExistence(timeout: 5))
+        tap(app.navigationBars["Subtitle Track"].buttons["Cancel"], in: app)
+        XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"))
+
+        let initialChoice = mode == "off" ? "Off" : series.first.fullName
+        showSubtitles()
+        tap(app.buttons[initialChoice].firstMatch, in: app)
+        XCTAssertTrue(awaitSelection(on: subtitles, containing: initialChoice))
+        if mode == "off" {
+            showSubtitles()
+            tap(app.buttons["Automatic"].firstMatch, in: app)
+            XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"))
+        }
+        let before = try await receipt()
+        XCTAssertNil(before.activeItem)
+        XCTAssertTrue(before.preferencesUnchanged)
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
+        openSeriesEpisode(series.second)
+        let restored = mode == "off" ? "Off" : series.second.fullName
+        XCTAssertTrue(awaitSelection(on: subtitles, containing: restored),
+                      "Fresh iPhone Episode Details must restore only this viewer’s exact series subtitle preference.")
+        showSubtitles()
+        XCTAssertTrue(app.buttons[restored].firstMatch.isSelected)
+        if mode != "off" { XCTAssertFalse(app.buttons[series.second.forcedName].firstMatch.isSelected) }
+        tap(app.navigationBars["Subtitle Track"].buttons["Cancel"], in: app)
+
+        for _ in 0..<6 where !play.isHittable { app.swipeDown() }
+        tap(play, in: app)
+        let playing = try await waitForReceipt { $0.activeItem != nil && $0.positionTicks != nil }
+        XCTAssertEqual(playing.activeItem, series.second.id)
+        XCTAssertEqual(playing.activeSource, series.second.source)
+        XCTAssertEqual(Double(try XCTUnwrap(playing.positionTicks)) / 10_000_000, 9, accuracy: 1.0)
+        XCTAssertTrue(playing.preferencesUnchanged)
+        if mode == "off" {
+            let cue = app.staticTexts["playback.subtitleText"]
+            XCTAssertFalse(cue.waitForExistence(timeout: 2))
+            XCTAssertTrue(app.playerCloseControl.exists || app.buttons["playback.information.open"].exists)
+        } else {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var captured: XCUIScreenshot?
+            while captured == nil, ContinuousClock.now < deadline {
+                let screenshot = XCUIScreen.main.screenshot()
+                let recognition = VNRecognizeTextRequest()
+                try VNImageRequestHandler(data: screenshot.pngRepresentation).perform([recognition])
+                let text = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                if text.localizedCaseInsensitiveContains("Series full caption 2") { captured = screenshot }
+                else { try await Task.sleep(for: .milliseconds(200)) }
+            }
+            let image = try XCTUnwrap(captured, "Stock episode two must render the remembered full caption.")
+            let attachment = XCTAttachment(screenshot: image)
+            attachment.name = "Stock Jellyfin iPhone remembered full caption"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        let close = app.playerCloseControl
+        for point in [CGVector(dx: 0.53, dy: 0.41), CGVector(dx: 0.27, dy: 0.60)]
+        where !close.exists || !close.isHittable || !app.showsPlaybackControl(in: close.frame) {
+            app.coordinate(withNormalizedOffset: point).tap()
+            _ = close.waitForExistence(timeout: 2)
+        }
+        XCTAssertTrue(close.isHittable)
+        let frame = close.frame
+        app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)
+        ).tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(awaitSelection(on: subtitles, containing: restored))
+        let stopped = try await waitForReceipt { $0.activeItem == nil }
+        XCTAssertNil(stopped.activeItem)
+        XCTAssertTrue(stopped.preferencesUnchanged)
+        print("Exact second episode at \(playing.positionTicks ?? 0) source ticks with \(restored), one Back and unchanged provider preferences.")
+
+        func restoreHome() {
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
+        }
+
+        if mode == "track" {
+            restoreHome()
+            let other = series.other
+            openEpisode(seriesID: other.id, seasonID: other.season, episodeID: other.episode, title: other.title)
+            XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"),
+                          "A distinct series with matching caption metadata must not inherit the choice.")
+
+            tap(destination("Settings", in: app), in: app)
+            tap(app.buttons["Switch or Add Account"], in: app)
+            XCTAssertTrue(app.textFields["login.address"].waitForExistence(timeout: 10))
+            signIn(series.guest.user, series.guest.password)
+            openSeriesEpisode(series.second)
+            XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"),
+                          "Another ordinary viewer on the same stock server must not inherit the choice.")
+            let unchanged = try await receipt()
+            XCTAssertTrue(unchanged.preferencesUnchanged)
+            print("Different series and different ordinary viewer remained Automatic on the same stock server.")
+        }
+    }
+
     @MainActor
     func testStockJellyfinNouveauSearchesAndInstallsTheExactEditionSubtitleBeforePlay() async throws {
         let environment = ProcessInfo.processInfo.environment
