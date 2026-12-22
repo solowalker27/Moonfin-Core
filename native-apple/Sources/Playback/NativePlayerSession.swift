@@ -121,8 +121,12 @@ final class NativePlayerSession {
 
     var finishedReport: PlaybackFinishReport? {
         guard isFinished, let reportTask else { return nil }
-        return PlaybackFinishReport(stop: reportTask, plexFile: finishedPlexNextUpFile, plexTracks: finishedPlexNextUpTracks,
-                                    plexSplitChild: finishedPlexNextUpSplitChild)
+        var report = PlaybackFinishReport(stop: reportTask, plexFile: finishedPlexNextUpFile, plexTracks: finishedPlexNextUpTracks,
+                                          plexSplitChild: finishedPlexNextUpSplitChild)
+        #if os(tvOS)
+        report.jellyfinPrimarySubtitle = finishedJellyfinPrimarySubtitle
+        #endif
+        return report
     }
     private(set) var isCinemaPrerollPlaying = false
     private(set) var prompt: Prompt?
@@ -414,6 +418,9 @@ final class NativePlayerSession {
     @ObservationIgnored private var automaticMediaSelectionBeforeExplicitPlexSelection: Bool?
     @ObservationIgnored private var previousKeyboardSubtitle: Int?
     @ObservationIgnored private var recordedEpisodeTracks = PlaybackEpisodeTrackSelection()
+    #if os(tvOS)
+    @ObservationIgnored private var finishedJellyfinPrimarySubtitle: PlaybackEpisodeTrackSelection.Subtitle?
+    #endif
     @ObservationIgnored private var pendingEpisodeTracks: PlaybackEpisodeTrackSelection?
     @ObservationIgnored private var pendingPlexEpisodeTracks: PlaybackEpisodeTrackSelection?
     @ObservationIgnored private var keepsDirectSplitPrimarySubtitlesOff = false
@@ -1364,6 +1371,7 @@ final class NativePlayerSession {
         switch action {
         case .off:
             guard selectedExternalSubtitle == nil, selectedBurnedSubtitleID == nil else { return nil }
+            rememberEpisodeSubtitle(.off)
             choice = .off
         case .external(let id):
             let sourceTracks = stream.externalSubtitles.filter { $0.id == id }
@@ -1375,6 +1383,7 @@ final class NativePlayerSession {
             guard selectedExternalSubtitle == nil,
                   let identity = embedded.first(where: { $0.0 == id })?.1, identity.match(in: embedded) == id,
                   let serverIndex = JellyfinSeriesPrimarySubtitleChoices.matchingEmbeddedTrack(identity, in: providerTracks) else { return nil }
+            rememberEpisodeSubtitle(.track(identity))
             choice = .track(serverIndex)
         }
         var choices = JellyfinSeriesPrimarySubtitleChoices(data: data)
@@ -1715,6 +1724,9 @@ final class NativePlayerSession {
         finishedPlexNextUpFile = nil
         finishedPlexNextUpSplitChild = nil
         finishedPlexNextUpTracks = nil
+        #if os(tvOS)
+        finishedJellyfinPrimarySubtitle = nil
+        #endif
         keepsDirectSplitPrimarySubtitlesOff = false
         recordedCappedPlexAudio = nil
         recordedCappedPlexSubtitle = nil
@@ -1986,9 +1998,9 @@ final class NativePlayerSession {
             return
         }
         #if os(tvOS)
-        let seriesSubtitle = restoresSeriesPrimarySubtitle
-            ? await PreparedSeriesPrimarySubtitle(request.jellyfinSeriesPrimarySubtitleStartup?.selection(for: request, in: stream),
-                                                  asset: prepared.playerItem.asset) : nil
+        let resolvedSeriesSubtitle = restoresSeriesPrimarySubtitle
+            ? request.jellyfinSeriesPrimarySubtitleStartup?.resolve(for: request, in: stream) : nil
+        let seriesSubtitle = await PreparedSeriesPrimarySubtitle(resolvedSeriesSubtitle?.selection, asset: prepared.playerItem.asset)
         let appliesSeriesSubtitle = seriesSubtitle != nil
         #else
         let appliesSeriesSubtitle = false
@@ -2078,14 +2090,21 @@ final class NativePlayerSession {
         }
         #if os(tvOS)
         if let seriesSubtitle, attempt == generation, player.currentItem === item, !Task.isCancelled {
+            let carriesChoice = resolvedSeriesSubtitle?.carriesChoice == true
             switch seriesSubtitle {
             case .off(let off):
-                if off.apply(to: item) { mediaTracks.synchronizeSelection(for: item) }
+                if off.apply(to: item) {
+                    if carriesChoice { rememberEpisodeSubtitle(.off) }
+                    mediaTracks.synchronizeSelection(for: item)
+                }
             case .embedded(let track):
                 item.select(track.option, in: track.group)
+                if carriesChoice, item.currentMediaSelection.selectedMediaOption(in: track.group) == track.option {
+                    rememberEpisodeSubtitle(.track(track.identity))
+                }
                 mediaTracks.synchronizeSelection(for: item)
             case .external(let id):
-                selectExternalSubtitle(id)
+                selectExternalSubtitle(id, explicitly: carriesChoice)
             }
         }
         #endif
@@ -3398,6 +3417,9 @@ final class NativePlayerSession {
             return
         }
         cancelAudiobookSleep()
+        #if os(tvOS)
+        finishedJellyfinPrimarySubtitle = jellyfinPrimarySubtitleForNextUp()
+        #endif
         finishedPlexNextUpFile = verifiedPlexNextUpFile
         finishedPlexNextUpSplitChild = verifiedPlexNextUpSplitChild
         if finishedPlexNextUpFile != nil {
@@ -3430,6 +3452,33 @@ final class NativePlayerSession {
         isLoading = false
         marker = nil
     }
+
+    #if os(tvOS)
+    private func jellyfinPrimarySubtitleForNextUp() -> PlaybackEpisodeTrackSelection.Subtitle? {
+        guard observesNextUp, startedReporting, permitsEpisodeTracks, request.serverKind == .jellyfin,
+              remoteSubtitleTarget != nil, let stream, let item = player.currentItem,
+              selectedBurnedSubtitleID == nil else { return nil }
+        mediaTracks.synchronizeSelection(for: item)
+        switch recordedEpisodeTracks.subtitle {
+        case .off:
+            return selectedExternalSubtitle == nil && selectedEmbeddedSubtitle == nil ? .off : nil
+        case .track(let identity):
+            if let id = selectedExternalSubtitle {
+                guard subtitleCues != nil,
+                      let supplied = stream.externalSubtitles.first(where: { $0.id == id }),
+                      supplied == externalSubtitleTracks.first(where: { $0.id == id }),
+                      supplied.episodeIdentity == identity else { return nil }
+            } else {
+                guard embeddedSubtitleTracks.first(where: { $0.id == selectedEmbeddedSubtitle })?.episodeIdentity == identity,
+                      JellyfinSeriesPrimarySubtitleChoices.matchingEmbeddedTrack(identity, in: stream.information?.subtitles ?? []) != nil
+                else { return nil }
+            }
+            return .track(identity)
+        default:
+            return nil
+        }
+    }
+    #endif
 
     private func beginReporting(at time: Double) {
         let shouldReport = server != nil && stream != nil

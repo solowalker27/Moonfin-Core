@@ -103,6 +103,9 @@ struct PlaybackFinishReport {
     let plexFile: PlexDirectEpisodeFile?
     let plexTracks: PlaybackEpisodeTrackSelection?
     var plexSplitChild: PlexSplitNextUpChild? = nil
+    #if os(tvOS)
+    var jellyfinPrimarySubtitle: PlaybackEpisodeTrackSelection.Subtitle? = nil
+    #endif
 
     func tracks(matching file: PlexDirectEpisodeFile?) -> PlaybackEpisodeTrackSelection? {
         guard let file, file == plexFile else { return nil }

@@ -4282,6 +4282,74 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertTrue(element("playback-close", in: app).waitForNonExistence(timeout: 8), app.debugDescription)
     }
 
+    // The pinned queue selector resolves a current explicit choice before the saved series preference.
+    func testJellyfinNextUpRestoresPrimarySubtitleOnItsExactEditedSourceAfterStop() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let mode = environment["MOONFIN_JELLYFIN_TV_NEXT_UP_PRIMARY_CAPTIONS_MODE"] else {
+            throw XCTSkip("Use edited Next Up with the authorized two-episode caption fixture.")
+        }
+        let (app, address) = if mode == "off" || mode == "session" {
+            try await openNextUpAfterChoosingPrimarySubtitle(turnsOff: mode == "off")
+        } else {
+            try await openNextUpPreview()
+        }
+        defer { app.terminate() }
+        let play = element("playback.next-up.play", in: app)
+        XCTAssertTrue(play.hasFocus, app.debugDescription)
+        XCTAssertTrue(play.label.contains("A Later Tide"))
+        let before = try await receipt(at: address)
+        XCTAssertFalse(before.events.contains { $0.event == "stopping" || $0.item == nextID })
+
+        remote.press(.select)
+        let waiting = try await receipt(at: address) { $0.events.contains { $0.event == "stopping" } }
+        let stop = try XCTUnwrap(waiting.events.last { $0.event == "stopping" })
+        XCTAssertEqual(stop.item, firstID)
+        XCTAssertEqual(stop.source, captionSource)
+        XCTAssertEqual(stop.session, "session-\(firstID)")
+        XCTAssertEqual(stop.ticks, 1_200_000_000)
+        XCTAssertEqual(stop.paused, true)
+        XCTAssertEqual(waiting.transport, ["negotiate/\(firstID)", "start/\(firstID)"])
+        XCTAssertFalse(waiting.events.contains { $0.item == nextID }, "A pending Stop must not touch the successor source.")
+
+        var release = URLRequest(url: address.appending(path: "next-up-fixture/release"))
+        release.httpMethod = "POST"
+        release.setValue("release-next-up", forHTTPHeaderField: "X-Moonfin-Fixture")
+        let (_, response) = try await URLSession.shared.data(for: release)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let successorSource = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        let started = try await receipt(at: address) { $0.transport.last == "start/\(self.nextID)" }
+        XCTAssertEqual(started.transport, waiting.transport + ["stop/\(firstID)", "negotiate/\(nextID)", "start/\(nextID)"])
+        let start = try XCTUnwrap(started.events.last { $0.event == "start" })
+        XCTAssertEqual(start.item, nextID)
+        XCTAssertEqual(start.source, successorSource)
+        XCTAssertEqual(start.session, "session-\(nextID)")
+        XCTAssertEqual(start.ticks, 90_000_000)
+        XCTAssertTrue(started.events.contains { $0.event == "edl" && $0.item == nextID && $0.source == successorSource })
+
+        let cue = app.staticTexts["playback.subtitleText"]
+        if mode == "off" {
+            try await Task.sleep(for: .seconds(2))
+            let moving = try await receipt(at: address) {
+                $0.events.contains { $0.item == self.nextID && $0.event == "progress" && ($0.ticks ?? 0) > 100_000_000 }
+            }
+            XCTAssertFalse(cue.exists)
+            XCTAssertFalse(moving.events.contains { $0.event == "subtitle" && $0.item == nextID })
+        } else {
+            XCTAssertTrue(cue.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertEqual(cue.label, "Successor English dialogue")
+            let loaded = try await receipt(at: address)
+            let successorCaptions = loaded.events.filter { $0.event == "subtitle" && $0.item == nextID }
+            XCTAssertEqual(successorCaptions.map(\.subtitle), [37])
+            XCTAssertEqual(successorCaptions.map(\.source), [successorSource])
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = "Jellyfin Next Up full caption on nine-second source"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        remote.press(.menu)
+        XCTAssertTrue(element("playback-close", in: app).waitForNonExistence(timeout: 8), app.debugDescription)
+    }
+
     func testJellyfinNextUpRefusedStopLeavesTheSuccessorUnopened() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_JELLYFIN_TV_NEXT_UP_REJECT_STOP"] == "1" else {
             throw XCTSkip("Use the fixture with --reject-stop for the refusal control.")
@@ -4297,6 +4365,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertTrue(error.staticTexts["Jellyfin couldn’t confirm that the previous episode stopped."].exists)
         let final = try await receipt(at: address)
         XCTAssertEqual(final.transport, ["negotiate/\(firstID)", "start/\(firstID)"])
+        XCTAssertFalse(final.events.contains { $0.item == nextID })
     }
 
     // The pinned Aether wrapper supplies the exact title and reports current media time.
@@ -4914,6 +4983,40 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let identifier = target.identifier
         return !identifier.isEmpty && app.cells.containing(target.elementType, identifier: identifier)
             .allElementsBoundByIndex.contains(where: \.hasFocus)
+    }
+
+    private func openNextUpAfterChoosingPrimarySubtitle(turnsOff: Bool) async throws -> (XCUIApplication, URL) {
+        let address = try fixture("MOONFIN_JELLYFIN_TV_NEXT_UP_URL")
+        let app = launchEpisode(at: address, fixtureName: "Jellyfin Next Up Fixture")
+        let started = try await receipt(at: address) { $0.transport.last == "start/\(self.firstID)" }
+        XCTAssertEqual(started.events.last(where: { $0.event == "start" })?.ticks, 780_000_000)
+        let primary = element("playback.captions.primary", in: app)
+        let english = element("playback.captions.primary.external.23", in: app)
+        openExternalSubtitles(in: app)
+        selectCaptionControl(primary, in: app)
+        selectCaptionControl(english, in: app)
+        leaveCaptionPicker(returningTo: primary, in: app)
+        let selected = try await receipt(at: address) {
+            $0.events.contains { $0.event == "subtitle" && $0.item == self.firstID && $0.subtitle == 23 }
+        }
+        XCTAssertEqual(selected.transport, started.transport)
+        if turnsOff {
+            let off = element("playback.captions.primary.off", in: app)
+            selectCaptionControl(off, in: app)
+            XCTAssertTrue(off.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+        remote.press(.menu)
+        XCTAssertTrue(primary.waitForNonExistence(timeout: 8), app.debugDescription)
+        let caption = app.staticTexts["playback.subtitleText"]
+        if turnsOff {
+            XCTAssertTrue(caption.waitForNonExistence(timeout: 8), app.debugDescription)
+        } else {
+            XCTAssertTrue(caption.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(caption.label, "Current English dialogue")
+        }
+        let play = element("playback.next-up.play", in: app)
+        XCTAssertTrue(play.waitForExistence(timeout: 45), app.debugDescription)
+        return (app, address)
     }
 
     private func openNextUpPreview() async throws -> (XCUIApplication, URL) {

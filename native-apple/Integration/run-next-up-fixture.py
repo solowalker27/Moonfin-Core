@@ -30,6 +30,24 @@ CAPTION_STREAMS = [
      "DisplayTitle": "Japanese Styling"},
 ]
 CAPTIONS = {23: "Source clock English", 71: "Source clock French"}
+NEXT_UP_PRIMARY_STREAMS = {
+    FIRST: CAPTION_STREAMS[:2],
+    SECOND: [
+        {"Index": 23, "Type": "Subtitle", "IsExternal": True, "Codec": "srt", "Language": "eng",
+         "DisplayTitle": "English Forced", "IsForced": True},
+        {"Index": 37, "Type": "Subtitle", "IsExternal": True, "Codec": "srt", "Language": "en",
+         "DisplayTitle": "English Dialogue"},
+        {"Index": 71, "Type": "Subtitle", "IsExternal": True, "Codec": "srt", "Language": "deu",
+         "DisplayTitle": "German Dialogue"},
+        {"Index": 81, "Type": "Subtitle", "IsExternal": True, "Codec": "srt", "Language": "fra",
+         "DisplayTitle": "French Dialogue"},
+    ],
+}
+NEXT_UP_PRIMARY_CUES = {
+    FIRST: {23: "Current English dialogue", 71: "Current French dialogue"},
+    SECOND: {23: "Successor forced decoy", 37: "Successor English dialogue",
+             71: "Successor German decoy", 81: "Successor French dialogue"},
+}
 PREFERRED_CAPTION_STREAMS = [
     {"Index": 104, "Type": "Subtitle", "IsExternal": True, "Codec": "srt", "Language": "ja-JP",
      "DisplayTitle": "Japanese Regional"},
@@ -52,6 +70,17 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
             with self.server.event_lock:
                 return self.reply({"events": list(self.server.events)})
         subtitle = re.fullmatch(r"/scope/Videos/([a-f0-9]{32})/([a-f0-9]{32})/Subtitles/(\d+)/Stream\.js", path)
+        if subtitle and self.server.tv_primary_next_up:
+            if not self.authorized("scope"):
+                return
+            item, source, index = subtitle.groups()
+            index = int(index)
+            cue = NEXT_UP_PRIMARY_CUES.get(item, {}).get(index)
+            if source != SOURCES.get(item) or cue is None:
+                return self.send_error(404)
+            self.record("subtitle", item, source=source, subtitle=index)
+            start, end = (650_000_000, 1_170_000_000) if item == FIRST else (80_000_000, 210_000_000)
+            return self.reply({"TrackEvents": [{"StartPositionTicks": start, "EndPositionTicks": end, "Text": cue}]})
         if subtitle and self.server.tv_secondary_captions:
             if not self.authorized("scope"):
                 return
@@ -88,9 +117,12 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
             if item not in SOURCES or query.get("mediaSourceId") != [SOURCES[item]]:
                 return self.send_error(403)
             self.record("edl", item, source=SOURCES[item])
-            if item != FIRST or self.server.edl is None:
+            if item == SECOND and self.server.tv_primary_next_up:
+                edits = b"0 9 0\n"
+            elif item == FIRST and self.server.edl is not None:
+                edits = self.server.edl
+            else:
                 return self.send_error(404)
-            edits = self.server.edl
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(edits)))
@@ -131,6 +163,8 @@ class NextUpFixture(SHARED["EpisodesFixture"]):
             source = {"Id": SOURCES[item], "Container": container, "SupportsDirectPlay": True, "RunTimeTicks": runtime}
             if self.server.tv_secondary_captions and item == FIRST:
                 source["MediaStreams"] = self.server.caption_streams
+            elif self.server.tv_primary_next_up and item in NEXT_UP_PRIMARY_STREAMS:
+                source["MediaStreams"] = NEXT_UP_PRIMARY_STREAMS[item]
             return self.reply({"PlaySessionId": "session-" + item, "MediaSources": [source]})
         item = body.get("ItemId")
         if item not in SOURCES or body.get("PlaySessionId") != "session-" + item or body.get("MediaSourceId") != SOURCES[item]:
@@ -187,7 +221,15 @@ def main():
                         help="Serve source-timed subtitles after an earlier cut, followed by an episode without captions.")
     parser.add_argument("--tv-secondary-preferences", action="store_true",
                         help="Serve secondary subtitles in source order with mixed Japanese language tags.")
+    parser.add_argument("--tv-primary-next-up", action="store_true",
+                        help="Serve distinct episode captions on the exact edited Next Up sources.")
+    parser.add_argument("--tv-primary-next-up-choice-window", action="store_true",
+                        help="Allow deliberate current subtitle selection during playback before the credits.")
     args = parser.parse_args()
+    if args.tv_primary_next_up_choice_window and not args.tv_primary_next_up:
+        parser.error("--tv-primary-next-up-choice-window requires --tv-primary-next-up")
+    if args.tv_primary_next_up and (not args.preview_windows or args.unedited):
+        parser.error("--tv-primary-next-up requires edited --preview-windows")
     args.tv_secondary_captions |= args.tv_secondary_preferences
     if args.tv_clickpad_interval and (args.tv_timeline or args.tv_secondary_captions or args.preview_windows
                                      or args.still_watching or args.hold_stop or args.reject_stop):
@@ -215,6 +257,7 @@ def main():
             server.records_progress = (args.preview_windows or args.still_watching or args.tv_timeline
                                        or args.tv_secondary_captions or args.tv_clickpad_interval)
             server.tv_secondary_captions = args.tv_secondary_captions
+            server.tv_primary_next_up = args.tv_primary_next_up
             server.caption_streams = CAPTION_STREAMS + (PREFERRED_CAPTION_STREAMS if args.tv_secondary_preferences else [])
             server.caption_cues = {**CAPTIONS, **({104: "Source clock Japanese regional", 79: "Source clock Japanese"}
                                                 if args.tv_secondary_preferences else {})}
@@ -227,6 +270,8 @@ def main():
             if args.preview_windows:
                 end = 120 if args.unedited else 117
                 bookmark = end * 10_000_000 - 50_000_000 if args.remote_preview_start else 950_000_000
+                if args.tv_primary_next_up_choice_window:
+                    bookmark = 780_000_000
                 server.rows[FIRST] = SHARED["episode"](FIRST, "The First Light", 1, 1, bookmark)
                 server.rows[FIRST]["Chapters"] = [
                     {"Name": name, "StartPositionTicks": end * 10_000_000 - before_end}

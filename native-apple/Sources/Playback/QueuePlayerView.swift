@@ -27,6 +27,7 @@ struct QueuePlayerView: View {
     @State private var queue: PlaybackQueue
     #if os(tvOS)
     @FocusState private var nextUpPlayFocused: Bool
+    @State private var nextUpPrimarySubtitle: (playbackID: UUID, startup: JellyfinSeriesPrimarySubtitleChoices.Startup)?
     #endif
     @State private var stillWatching = StillWatchingState()
     @State private var showsQueue = false
@@ -156,8 +157,19 @@ struct QueuePlayerView: View {
         }
     }
 
+    private var currentPlaybackRequest: PlaybackRequest {
+        #if os(tvOS)
+        if let nextUpPrimarySubtitle, nextUpPrimarySubtitle.playbackID == queue.playbackID {
+            var request = queue.current
+            request.jellyfinSeriesPrimarySubtitleStartup = nextUpPrimarySubtitle.startup
+            return request
+        }
+        #endif
+        return queue.current
+    }
+
     @ViewBuilder private var playerSurface: some View {
-        let request = queue.current
+        let request = currentPlaybackRequest
         let playbackID = queue.playbackID
         let authorizesLiveChannelSelection = {
             queue.playbackID == playbackID && kidsModePolicy.allows(.liveTV) && authorizesAutomation()
@@ -362,6 +374,9 @@ struct QueuePlayerView: View {
             nextUpTransition = nil
         }
         .onChange(of: queue.playbackID) { _, current in
+            #if os(tvOS)
+            if nextUpPrimarySubtitle?.playbackID != current { nextUpPrimarySubtitle = nil }
+            #endif
             if finishedStopReport?.playbackID != current { finishedStopReport = nil }
             if nextUpPreview?.playbackID != current { nextUpPreview = nil }
             dismissedPreview = false
@@ -867,11 +882,29 @@ struct QueuePlayerView: View {
             if let mixed {
                 queue.advance(prompt, requiringMixedPlexTarget: mixed)
             } else {
-                queue.advance(prompt, requiring: plexFile, requiringPlexSplit: plexSplit,
-                              carryingPlexTracks: stopReport.report.tracks(matching: previousPlexFile))
+                #if os(tvOS)
+                let primarySubtitle = restoredNextUpPrimarySubtitle(carrying: stopReport.report.jellyfinPrimarySubtitle)
+                #endif
+                guard queue.advance(prompt, requiring: plexFile, requiringPlexSplit: plexSplit,
+                                    carryingPlexTracks: stopReport.report.tracks(matching: previousPlexFile)) else { return }
+                #if os(tvOS)
+                nextUpPrimarySubtitle = primarySubtitle.map { (queue.playbackID, $0) }
+                #endif
             }
         })
     }
+
+    #if os(tvOS)
+    private func restoredNextUpPrimarySubtitle(carrying subtitle: PlaybackEpisodeTrackSelection.Subtitle?)
+        -> JellyfinSeriesPrimarySubtitleChoices.Startup? {
+        guard managesAppleTVJellyfinNextUp, !kidsModePolicy.enabled, episodeBrowserAccess(),
+              let viewer = episodeBrowserProfile, let successor = queue.upcoming.first else { return nil }
+        let data = UserDefaults.standard.data(forKey: JellyfinSeriesPrimarySubtitleChoices.storageKey) ?? Data()
+        return JellyfinSeriesPrimarySubtitleChoices(data: data).nextUpStartup(
+            from: queue.current, to: successor, viewer: viewer, carrying: subtitle
+        )
+    }
+    #endif
 
     private func resolveStillWatching(continueWatching: Bool) {
         switch stillWatching.resolve(continueWatching: continueWatching, current: queue.nextUp) {

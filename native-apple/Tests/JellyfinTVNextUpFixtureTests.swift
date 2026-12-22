@@ -110,34 +110,160 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
                          information: .init(method: method, source: sourceInfo))
         }
         let direct = try stream(entries: both)
-        XCTAssertEqual(startup.selection(for: request, in: direct), .external(12))
-        XCTAssertNil(startup.selection(for: request, in: try stream(source: "other-edition", entries: both)))
-        XCTAssertNil(startup.selection(for: request, in: try stream(method: "Transcode", entries: both)))
-        XCTAssertNil(startup.selection(for: request, in: try stream(entries: both, externalIDs: [8])))
-        XCTAssertNil(startup.selection(for: request, in: try stream(entries: both + [(21, "eng", "English", false)])))
-        XCTAssertNil(startup.selection(for: request, in: try stream(entries: Array(both.prefix(1)))))
+        XCTAssertEqual(startup.resolve(for: request, in: direct)?.selection, .external(12))
+        XCTAssertNil(startup.resolve(for: request, in: try stream(source: "other-edition", entries: both)))
+        XCTAssertNil(startup.resolve(for: request, in: try stream(method: "Transcode", entries: both)))
+        XCTAssertNil(startup.resolve(for: request, in: try stream(entries: both, externalIDs: [8])))
+        XCTAssertNil(startup.resolve(for: request, in: try stream(entries: both + [(21, "eng", "English", false)])))
+        XCTAssertNil(startup.resolve(for: request, in: try stream(entries: Array(both.prefix(1)))))
         var explicit = PlaybackTrackSelection()
         explicit.changeSource(to: "episode")
         explicit.subtitles = .track(8)
         request.trackSelection = explicit
-        XCTAssertNil(startup.selection(for: request, in: direct))
+        XCTAssertNil(startup.resolve(for: request, in: direct))
         explicit.subtitles = .off
         request.trackSelection = explicit
-        XCTAssertNil(startup.selection(for: request, in: direct))
+        XCTAssertNil(startup.resolve(for: request, in: direct))
         request.trackSelection = nil
         request.serverKind = .emby
-        XCTAssertNil(startup.selection(for: request, in: direct))
+        XCTAssertNil(startup.resolve(for: request, in: direct))
         request.serverKind = .jellyfin
         request.episodeContext = nil
-        XCTAssertNil(startup.selection(for: request, in: direct))
+        XCTAssertNil(startup.resolve(for: request, in: direct))
         request.episodeContext = PlaybackEpisodeContext(item: item)
 
         XCTAssertTrue(saved.remember(.off, for: scope, in: []))
         let off = try XCTUnwrap(saved.startup(for: scope))
-        XCTAssertEqual(off.selection(for: request, in: direct), .off)
+        XCTAssertEqual(off.resolve(for: request, in: direct)?.selection, .off)
         let anotherViewer = try primarySeriesTestSession(user: "someone-else")
         let anotherScope = try XCTUnwrap(JellyfinSeriesPrimarySubtitleChoices.Scope(session: anotherViewer, seriesID: "series"))
         XCTAssertNil(saved.startup(for: anotherScope))
+    }
+
+    func testTVJellyfinNextUpPrefersTheExactSessionChoiceAndFallsBackWithinViewerSeriesScope() throws {
+        let session = try primarySeriesTestSession()
+        let scope = try XCTUnwrap(JellyfinSeriesPrimarySubtitleChoices.Scope(session: session, seriesID: "series"))
+        func request(_ itemID: String, series: String = "series", viewer: ServerSession) throws -> PlaybackRequest {
+            let json = """
+            {"Id":"\(itemID)","Name":"Episode","Type":"Episode","SeriesId":"\(series)"}
+            """
+            let item = try JSONDecoder().decode(MediaItem.self, from: Data(json.utf8))
+            return PlaybackRequest(title: item.name, itemID: item.id, serverURL: viewer.baseURL, userID: viewer.userID,
+                                   authorization: viewer.authorization, accessToken: viewer.token, usesJellyfinEDL: true,
+                                   mediaSourceID: itemID, isEpisode: true, deviceID: viewer.deviceID, serverKind: viewer.kind,
+                                   accountID: viewer.accountID, episodeContext: PlaybackEpisodeContext(item: item))
+        }
+        let current = try request("old", viewer: session)
+        let next = try request("next", viewer: session)
+        var choices = JellyfinSeriesPrimarySubtitleChoices(data: Data())
+        XCTAssertTrue(choices.remember(.track(71), for: scope,
+                                      in: try primarySeriesTestTracks([(71, "fra", "French Dialogue", false)])))
+        let explicit = try XCTUnwrap(PlaybackEpisodeTrackIdentity(language: "eng", title: "English Dialogue"))
+        func stream(ambiguous: Bool = false) throws -> PlaybackServer.Stream {
+            var entries: [[String: Any]] = [
+                ["Type": "Subtitle", "Index": 23, "Language": "eng", "Title": "English Forced", "IsForced": true],
+                ["Type": "Subtitle", "Index": 37, "Language": "en", "Title": "English Dialogue"],
+                ["Type": "Subtitle", "Index": 81, "Language": "fra", "Title": "French Dialogue"],
+            ]
+            if ambiguous { entries.append(["Type": "Subtitle", "Index": 43, "Language": "en", "Title": "English Dialogue"]) }
+            for index in entries.indices {
+                entries[index]["IsExternal"] = true
+                entries[index]["Codec"] = "srt"
+            }
+            let data = try JSONSerialization.data(withJSONObject: ["Container": "mp4", "MediaStreams": entries])
+            let information = try JSONDecoder().decode(PlaybackInformation.Source.self, from: data)
+            return .init(url: session.baseURL.appending(path: "video.mp4"), sourceID: "next", sessionID: "next-session",
+                         liveStreamID: nil, runtime: 30, method: "DirectPlay",
+                         externalSubtitles: information.tracks.map { .init(id: $0.id, title: $0.title ?? "Caption") },
+                         information: .init(method: "DirectPlay", source: information))
+        }
+
+        let live = try XCTUnwrap(choices.nextUpStartup(from: current, to: next, viewer: session, carrying: .track(explicit)))
+        let native = try stream()
+        XCTAssertEqual(live.resolve(for: next, in: native)?.selection, .external(37))
+        XCTAssertEqual(live.resolve(for: next, in: native)?.carriesChoice, true)
+        let duplicate = try stream(ambiguous: true)
+        XCTAssertEqual(live.resolve(for: next, in: duplicate)?.selection, .external(81))
+        XCTAssertEqual(live.resolve(for: next, in: duplicate)?.carriesChoice, false)
+
+        let off = try XCTUnwrap(choices.nextUpStartup(from: current, to: next, viewer: session, carrying: .off))
+        XCTAssertEqual(off.resolve(for: next, in: native)?.selection, .off)
+        XCTAssertEqual(off.resolve(for: next, in: native)?.carriesChoice, true)
+        let saved = try XCTUnwrap(choices.nextUpStartup(from: current, to: next, viewer: session, carrying: nil))
+        XCTAssertEqual(saved.resolve(for: next, in: native)?.selection, .external(81))
+        XCTAssertEqual(saved.resolve(for: next, in: native)?.carriesChoice, false)
+
+        let stranger = try primarySeriesTestSession(user: "other-viewer")
+        let outsideViewer = try request("next", viewer: stranger)
+        let outsideSeries = try request("next", series: "another-series", viewer: session)
+        XCTAssertNil(choices.nextUpStartup(from: current, to: outsideViewer, viewer: session, carrying: .off))
+        XCTAssertNil(choices.nextUpStartup(from: current, to: outsideSeries, viewer: session, carrying: .off))
+        XCTAssertNil(choices.nextUpStartup(from: current, to: current, viewer: session, carrying: .off))
+    }
+
+    @MainActor
+    func testAppleTVStockJellyfinNextUpChoiceRemapsAfterTheRealOldSourceStops() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let rawAddress = env["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_URL"], let address = URL(string: rawAddress),
+              address.host == "127.0.0.1", let user = env["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_USER"],
+              let password = env["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_PASSWORD"],
+              let firstID = env["MOONFIN_TV_PRIMARY_SERIES_FIRST_ID"], let firstSource = env["MOONFIN_TV_PRIMARY_SERIES_FIRST_SOURCE"],
+              let secondID = env["MOONFIN_TV_PRIMARY_SERIES_SECOND_ID"], let secondSource = env["MOONFIN_TV_PRIMARY_SERIES_SECOND_SOURCE"]
+        else { throw XCTSkip("Run with the authorized stock Jellyfin two-episode caption fixture.") }
+        let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: user, password: password,
+                                                   deviceID: "fixture-stock-series-next-up-caption-tv")
+        let server = MediaServer(session: viewer)
+        func request(itemID: String, sourceID: String) async throws -> PlaybackRequest {
+            let episode = try await server.item(itemID)
+            return .init(title: episode.name, itemID: itemID, serverURL: address, userID: viewer.userID,
+                         authorization: viewer.authorization, accessToken: viewer.token, usesJellyfinEDL: true,
+                         mediaSourceID: sourceID, runtimeTicks: episode.runtimeTicks, isEpisode: true, deviceID: viewer.deviceID,
+                         serverKind: .jellyfin, accountID: viewer.accountID, episodeContext: PlaybackEpisodeContext(item: episode))
+        }
+
+        let original = try await request(itemID: firstID, sourceID: firstSource)
+        var following = try await request(itemID: secondID, sourceID: secondSource)
+        let current = NativePlayerSession(request: original)
+        defer { current.stop() }
+        await current.start()
+        current.player.pause()
+        XCTAssertEqual(current.navigationPosition, 6, accuracy: 1)
+        let tracks = try XCTUnwrap(current.playbackInformation?.subtitles)
+        let full = try XCTUnwrap(tracks.first { track in
+            track.isExternal == true && !track.isForced && track.language == "eng"
+        })
+        let nativeFrench = try XCTUnwrap(tracks.first { $0.isExternal == false })
+        let seriesID = try XCTUnwrap(original.episodeContext?.seriesID)
+        let scope = try XCTUnwrap(JellyfinSeriesPrimarySubtitleChoices.Scope(session: viewer, seriesID: seriesID))
+        var preferences = JellyfinSeriesPrimarySubtitleChoices(data: Data())
+        XCTAssertTrue(preferences.remember(.track(nativeFrench.id), for: scope, in: tracks))
+        current.selectExternalSubtitle(full.id, explicitly: true)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while current.subtitleText != "Series full caption 1", ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(current.subtitleText, "Series full caption 1")
+        let currentExplicit = try XCTUnwrap(current.episodeTrackSelection.subtitle)
+        let accepted = await current.confirmJellyfinStopForQueueSelection()
+        XCTAssertTrue(accepted)
+
+        following.jellyfinSeriesPrimarySubtitleStartup = try XCTUnwrap(
+            preferences.nextUpStartup(from: original, to: following, viewer: viewer, carrying: currentExplicit)
+        )
+        let successor = NativePlayerSession(request: following)
+        defer { successor.stop() }
+        await successor.start()
+        successor.player.pause()
+        let captionDeadline = ContinuousClock.now + .seconds(10)
+        while successor.subtitleText != "Series full caption 2", ContinuousClock.now < captionDeadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(successor.subtitleText, "Series full caption 2")
+        XCTAssertEqual(successor.playbackInformation?.methodTitle, "Direct Play")
+        XCTAssertEqual(successor.remoteSubtitleTarget?.sourceID, secondSource)
+        XCTAssertEqual(successor.navigationPosition, 9, accuracy: 1)
+        XCTAssertNotEqual(successor.selectedExternalSubtitle, full.id)
+        XCTAssertEqual(successor.episodeTrackSelection.subtitle, currentExplicit)
     }
 
     @MainActor
@@ -754,7 +880,15 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
               address.host == "127.0.0.1", let port = address.port else {
             throw XCTSkip("Seed only the disposable Apple TV Jellyfin Next Up fixture.")
         }
-        try seedAccount(address, name: "Jellyfin Next Up Fixture \(port)")
+        let viewer = try seedAccount(address, name: "Jellyfin Next Up Fixture \(port)")
+        if let mode = environment["MOONFIN_JELLYFIN_TV_NEXT_UP_PRIMARY_CAPTIONS_MODE"] {
+            let scope = try XCTUnwrap(JellyfinSeriesPrimarySubtitleChoices.Scope(session: viewer, seriesID: "gallery-first"))
+            let tracks = try primarySeriesTestTracks([(23, "eng", "English Dialogue", false),
+                                                      (71, "fra", "French Dialogue", false)])
+            var choices = JellyfinSeriesPrimarySubtitleChoices(data: Data())
+            XCTAssertTrue(choices.remember(.track(mode == "saved" ? 23 : 71), for: scope, in: tracks))
+            UserDefaults.standard.set(choices.data, forKey: JellyfinSeriesPrimarySubtitleChoices.storageKey)
+        }
     }
 
     @MainActor
@@ -840,12 +974,14 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
     }
 
     @MainActor
+    @discardableResult
     private func seedAccount(_ address: URL, name: String, userID: String = "fixture", userName: String = "Viewer",
-                             token: String = "scope-fixture-token") throws {
+                             token: String = "scope-fixture-token") throws -> ServerSession {
         let server = ServerSession(baseURL: address.appending(path: "scope"), serverName: name,
                                    kind: .jellyfin, userID: userID, userName: userName, token: token,
                                    deviceID: "fixture-next-up-tv")
         try seedAccount(server)
+        return server
     }
 
     @MainActor

@@ -114,10 +114,16 @@ struct JellyfinSeriesPrimarySubtitleChoices {
             case embedded(PlaybackEpisodeTrackIdentity)
         }
 
-        fileprivate let scope: Scope
-        fileprivate let choice: Choice
+        struct Resolution {
+            let selection: Selection
+            let carriesChoice: Bool
+        }
 
-        func selection(for request: PlaybackRequest, in stream: PlaybackServer.Stream) -> Selection? {
+        fileprivate let scope: Scope
+        fileprivate let saved: Choice?
+        fileprivate let carried: Choice?
+
+        func resolve(for request: PlaybackRequest, in stream: PlaybackServer.Stream) -> Resolution? {
             guard request.serverKind == .jellyfin, request.isEpisode, request.localURL == nil,
                   request.serverURL == scope.serverURL, request.userID == scope.viewerID,
                   request.episodeContext?.seriesID == scope.seriesID, !request.accessToken.isEmpty,
@@ -126,6 +132,14 @@ struct JellyfinSeriesPrimarySubtitleChoices {
                   request.mediaSourceID == nil || request.mediaSourceID?.caseInsensitiveCompare(sourceID) == .orderedSame
             else { return nil }
 
+            if let carried, let selection = selection(for: carried, in: stream) {
+                return Resolution(selection: selection, carriesChoice: true)
+            }
+            guard let saved, let selection = selection(for: saved, in: stream) else { return nil }
+            return Resolution(selection: selection, carriesChoice: false)
+        }
+
+        private func selection(for choice: Choice, in stream: PlaybackServer.Stream) -> Selection? {
             switch choice {
             case .off:
                 return .off
@@ -146,7 +160,25 @@ struct JellyfinSeriesPrimarySubtitleChoices {
     }
 
     func startup(for scope: Scope) -> Startup? {
-        saved[scope].map { Startup(scope: scope, choice: $0) }
+        saved[scope].map { Startup(scope: scope, saved: $0, carried: nil) }
+    }
+
+    func nextUpStartup(from current: PlaybackRequest, to next: PlaybackRequest, viewer: ServerSession,
+                       carrying subtitle: PlaybackEpisodeTrackSelection.Subtitle?) -> Startup? {
+        guard current.isEpisode, next.isEpisode, current.localURL == nil, next.localURL == nil,
+              !current.isLive, !current.isAudio, !next.isLive, !next.isAudio,
+              current.matchesServerSession(viewer), next.matchesServerSession(viewer), current.itemID != next.itemID,
+              let seriesID = current.episodeContext?.seriesID, seriesID == next.episodeContext?.seriesID,
+              let scope = Scope(session: viewer, seriesID: seriesID) else { return nil }
+        let carried: Choice?
+        switch subtitle {
+        case .off: carried = .off
+        case .track(let identity): carried = .track(.tagged(identity))
+        default: carried = nil
+        }
+        let saved = saved[scope]
+        guard carried != nil || saved != nil else { return nil }
+        return Startup(scope: scope, saved: saved, carried: carried)
     }
     #endif
 
