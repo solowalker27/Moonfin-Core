@@ -505,6 +505,24 @@ struct MediaDetailView: View {
         return kind == .jellyfin || kind == .emby || (kind == .plex && offersPlexTracks)
     }
 
+    #if os(iOS)
+    private struct PhonePreplayAudioScope: Equatable {
+        let session: ServerSession
+        let profileRevision: UUID
+        let itemID: String
+        let sourceID: String
+    }
+
+    private var phonePreplayAudioScope: PhonePreplayAudioScope? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, detailStyle == .nouveau, canChoosePlaybackTracks,
+              ["Movie", "Episode", "Video", "MusicVideo"].contains(current.type),
+              let session = catalog.server?.session, session.kind == .jellyfin, let accounts, accounts.active == session,
+              let sourceID = premiereSourceDetails?.sourceID else { return nil }
+        return PhonePreplayAudioScope(session: session, profileRevision: accounts.activeProfileRevision,
+                                      itemID: current.id, sourceID: sourceID)
+    }
+    #endif
+
     #if os(tvOS)
     private var preplaySubtitleScope: PreplaySubtitleScope? {
         guard detailStyle == .nouveau, canChoosePlaybackTracks, !tvPlaybackIsPresented,
@@ -945,7 +963,14 @@ struct MediaDetailView: View {
         }
         #endif
         if detailStyle != .premiere { mediaVersionPicker }
-        #if os(tvOS)
+        #if os(iOS)
+        if let scope = phonePreplayAudioScope, let tracks = premiereSourceDetails?.audio {
+            JellyfinPhonePreplayAudioPicker(sourceID: scope.sourceID, tracks: tracks,
+                                           isCurrent: { phonePreplayAudioScope == scope }, selection: $trackSelection)
+                .accessibilityIdentifier("detail.audio")
+                .id(scope.profileRevision)
+        }
+        #elseif os(tvOS)
         if detailStyle == .nouveau, catalog.server?.session.kind == .jellyfin,
            canChoosePlaybackTracks, let details = premiereSourceDetails, let sourceID = details.sourceID {
             JellyfinTVPreplayAudioPicker(sourceID: sourceID, tracks: details.audio, selection: $trackSelection)

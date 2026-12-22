@@ -637,6 +637,149 @@ final class NativeMediaTrackUITests: XCTestCase {
         XCTAssertTrue(awaitSelection(on: subtitles, containing: "French Captions"))
     }
 
+    // Flutter's ordinary Details audio action uses the selected edition and only commits on selection.
+    @MainActor
+    func testJellyfinNouveauPreplayAudioUsesTheExactEditionAndSourceClock() async throws {
+        try await verifyJellyfinPreplayAudio(premiere: false)
+    }
+
+    @MainActor
+    func testJellyfinPremiereAudioStillUsesTheExactAlternateRendition() async throws {
+        try await verifyJellyfinPreplayAudio(premiere: true)
+    }
+
+    @MainActor
+    private func verifyJellyfinPreplayAudio(premiere: Bool) async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_IPHONE_JELLYFIN_PREPLAY_AUDIO_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let mode = environment["MOONFIN_IPHONE_JELLYFIN_PREPLAY_AUDIO_MODE"] else {
+            throw XCTSkip("Run with the authenticated Jellyfin title editions and exact audio fixture.")
+        }
+        struct Event: Decodable {
+            let event: String
+            let source: String?
+            let session: String?
+            let audio: Int?
+            let ticks: Int64?
+            let frequency: Int?
+        }
+        struct Receipt: Decodable { let events: [Event] }
+        func receipt() async throws -> [Event] {
+            let (data, response) = try await URLSession.shared.data(from: url.appending(path: "fixture/title-versions"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data).events
+        }
+        func waitForReceipt(_ predicate: ([Event]) -> Bool) async throws -> [Event] {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var events = try await receipt()
+            while !predicate(events), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                events = try await receipt()
+            }
+            return events
+        }
+
+        let app = try openFixtureTitle(style: premiere ? "premiere" : nil, addressURL: url, title: "Edition Showcase",
+                                       playbackArguments: ["-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"])
+        let style = premiere ? "premiere" : "nouveau"
+        XCTAssertTrue(app.staticTexts["detail.style.\(style)"].waitForExistence(timeout: 8))
+        let version = app.descendants(matching: .any)[premiere ? "detail.premiere.version" : "detail.version"].firstMatch
+        let audio = app.descendants(matching: .any)[premiere ? "detail.premiere.audio" : "detail.audio"].firstMatch
+        let play = app.buttons["detail.play"].firstMatch
+        let japanese = app.buttons["Extended Japanese"].firstMatch
+        let german = app.buttons["Theatrical German"].firstMatch
+        choose("Extended Cut", from: version, in: app)
+        XCTAssertTrue(awaitSelection(on: version, containing: "Extended Cut"))
+        XCTAssertTrue(audio.waitForExistence(timeout: 8), "Nouveau Details needs Audio for the current edition.")
+        XCTAssertTrue(awaitSelection(on: audio, containing: "Automatic"))
+        if premiere {
+            choose("Extended Japanese", from: audio, in: app)
+        } else {
+            tap(audio, in: app)
+            XCTAssertTrue(japanese.waitForExistence(timeout: 8), app.debugDescription)
+            let english = app.buttons["Extended English"].firstMatch
+            XCTAssertTrue(english.exists)
+            XCTAssertTrue((english.value as? String)?.contains("Default") == true)
+            XCTAssertTrue(app.buttons["Automatic"].firstMatch.isSelected)
+            XCTAssertFalse(german.exists)
+            tap(app.buttons["Cancel"].firstMatch, in: app)
+            XCTAssertTrue(japanese.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(awaitSelection(on: audio, containing: "Automatic"))
+            tap(audio, in: app)
+            tap(japanese, in: app)
+            XCTAssertTrue(japanese.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(awaitSelection(on: audio, containing: "Extended Japanese"))
+            tap(audio, in: app)
+            XCTAssertTrue(japanese.waitForExistence(timeout: 5))
+            XCTAssertTrue(japanese.isSelected)
+            if mode == "automatic" {
+                tap(app.buttons["Automatic"].firstMatch, in: app)
+            } else {
+                tap(app.buttons["Cancel"].firstMatch, in: app)
+            }
+            XCTAssertTrue(japanese.waitForNonExistence(timeout: 5))
+        }
+
+        let switchesEdition = mode == "edition-switch"
+        if switchesEdition {
+            choose("Theatrical Cut", from: version, in: app)
+            XCTAssertTrue(awaitSelection(on: version, containing: "Theatrical Cut"))
+            XCTAssertTrue(awaitSelection(on: audio, containing: "Automatic"))
+            tap(audio, in: app)
+            XCTAssertTrue(german.waitForExistence(timeout: 5))
+            XCTAssertFalse(german.isSelected)
+            XCTAssertFalse(japanese.exists)
+            tap(app.buttons["Cancel"].firstMatch, in: app)
+        }
+        let explicit = mode == "explicit"
+        let selectedAudio = explicit ? "Extended Japanese" : "Automatic"
+        XCTAssertTrue(awaitSelection(on: audio, containing: selectedAudio))
+        let beforePlay = try await receipt()
+        XCTAssertTrue(beforePlay.isEmpty, "Selecting or cancelling must not start playback.")
+        for _ in 0..<6 where !play.isHittable { app.swipeDown() }
+        tap(play, in: app)
+        let started = try await waitForReceipt { $0.contains { $0.event == "start" } && $0.contains { $0.event == "stream" } }
+        let source = String(repeating: switchesEdition ? "a" : "b", count: 32)
+        let index: Int? = explicit ? 13 : nil
+        let negotiations = started.filter { $0.event == "negotiate" }
+        XCTAssertEqual(negotiations.count, 1)
+        let negotiation = try XCTUnwrap(negotiations.first)
+        XCTAssertEqual(negotiation.source, source)
+        XCTAssertEqual(negotiation.audio, index)
+        let stream = try XCTUnwrap(started.first { $0.event == "stream" })
+        XCTAssertEqual(stream.source, source)
+        XCTAssertEqual(stream.session, negotiation.session)
+        XCTAssertEqual(stream.audio, index)
+        XCTAssertEqual(Double(try XCTUnwrap(stream.frequency)), switchesEdition ? 440 : (explicit ? 880 : 660), accuracy: 1)
+        XCTAssertEqual(started.filter { $0.event == "edl" }.compactMap(\.source), [source])
+        let opening = try XCTUnwrap(started.first { $0.event == "start" })
+        XCTAssertEqual(opening.source, source)
+        XCTAssertEqual(opening.session, negotiation.session)
+        XCTAssertEqual(Double(try XCTUnwrap(opening.ticks)) / 10_000_000, switchesEdition ? 6 : 9, accuracy: 0.3)
+
+        let close = app.playerCloseControl
+        for point in [CGVector(dx: 0.53, dy: 0.41), CGVector(dx: 0.27, dy: 0.60)]
+        where !close.exists || !close.isHittable || !app.showsPlaybackControl(in: close.frame) {
+            app.coordinate(withNormalizedOffset: point).tap()
+            _ = close.waitForExistence(timeout: 2)
+        }
+        XCTAssertTrue(close.isHittable, app.debugDescription)
+        let closeFrame = close.frame
+        app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: closeFrame.midX - app.frame.minX, dy: closeFrame.midY - app.frame.minY)
+        ).tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(awaitSelection(on: version, containing: switchesEdition ? "Theatrical Cut" : "Extended Cut"))
+        XCTAssertTrue(awaitSelection(on: audio, containing: selectedAudio))
+        let ended = try await waitForReceipt { $0.contains { $0.event == "stop" } }
+        let stops = ended.filter { $0.event == "stop" }
+        XCTAssertEqual(stops.count, 1)
+        XCTAssertEqual(stops.first?.source, source)
+        XCTAssertEqual(stops.first?.session, negotiation.session)
+        print("Exact Jellyfin iPhone edition, decoded audio frequency, source-time EDL, and one Back passed.")
+    }
+
     @MainActor
     func testChapterStartsSelectedVersionAtTheOriginalEDLBoundary() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_TITLE_CHAPTERS_FIXTURE"] == "1",
@@ -706,14 +849,16 @@ final class NativeMediaTrackUITests: XCTestCase {
     }
 
     @MainActor
-    private func openFixtureTitle(style: String? = nil, resumeRewind: String? = nil, castFixture: URL? = nil) throws -> XCUIApplication {
-        guard let address = ProcessInfo.processInfo.environment["MOONFIN_NATIVE_TRACK_FIXTURE_URL"],
-              let url = URL(string: address), url.host() == "127.0.0.1" else {
+    private func openFixtureTitle(style: String? = nil, resumeRewind: String? = nil, castFixture: URL? = nil,
+                                  addressURL: URL? = nil, title: String = "Native Track Fixture",
+                                  playbackArguments: [String] = []) throws -> XCUIApplication {
+        guard let url = addressURL ?? ProcessInfo.processInfo.environment["MOONFIN_NATIVE_TRACK_FIXTURE_URL"].flatMap(URL.init(string:)),
+              url.host() == "127.0.0.1" else {
             throw XCTSkip("Run with the local multitrack fixture.")
         }
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"] + playbackArguments
         if let castFixture {
             app.launchEnvironment["MOONFIN_CHROMECAST_FIXTURE_URL"] = castFixture.absoluteString
             app.launchArguments += ["-alwaysAuthenticateSavedProfiles", "NO", "-applyEDL", "NO"]
@@ -722,7 +867,7 @@ final class NativeMediaTrackUITests: XCTestCase {
             app.launchArguments += ["-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"]
         }
         app.launch()
-        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "viewer")] {
+        for (field, value) in [(app.textFields["login.address"], url.absoluteString), (app.textFields["login.username"], "viewer")] {
             if castFixture != nil {
                 revealCastLoginControl(field, in: app)
             } else {
@@ -748,7 +893,7 @@ final class NativeMediaTrackUITests: XCTestCase {
         tap(destination("Search", in: app), in: app)
         let search = app.searchFields.firstMatch
         tap(search, in: app)
-        search.typeText("Native Track Fixture")
+        search.typeText(title)
         tap(app.buttons["catalog.item.11111111111111111111111111111111"], in: app)
         return app
     }

@@ -54,6 +54,110 @@ struct NativeTitleMediaDetails {
     }
 }
 
+private struct JellyfinPreplayAudioChoice: Identifiable {
+    let id: Int
+    let name: String
+    let codec: String?
+    let isDefault: Bool
+
+    static func choices(_ tracks: [PlaybackInformation.Track], locale: Locale) -> [Self] {
+        let tracksByID = Dictionary(grouping: tracks, by: \.id)
+        let eligible = tracks.filter { tracksByID[$0.id]?.count == 1 }
+        let named = eligible.map { track in
+            let language = track.language.map { locale.localizedString(forLanguageCode: $0) ?? $0 }
+            let name = track.displayTitle ?? track.title ?? language ?? String(localized: "Track \(track.id)", locale: locale)
+            return (track, name)
+        }
+        let tracksByName = Dictionary(grouping: named) { $0.1 }
+        return named.map { track, name in
+            let label = tracksByName[name]?.count == 1 ? name : String(localized: "\(name) (Track \(track.id))", locale: locale)
+            return Self(id: track.id, name: label, codec: track.codec, isDefault: track.isDefault)
+        }
+    }
+}
+
+#if os(iOS)
+struct JellyfinPhonePreplayAudioPicker: View {
+    let sourceID: String
+    let tracks: [PlaybackInformation.Track]
+    let isCurrent: @MainActor () -> Bool
+    @Binding var selection: PlaybackTrackSelection
+    @Environment(\.locale) private var locale
+    @State private var showsChoices = false
+
+    private var current: Int? { selection.sourceID == sourceID ? selection.audioIndex : nil }
+
+    var body: some View {
+        let choices = JellyfinPreplayAudioChoice.choices(tracks, locale: locale)
+        if choices.count > 1 {
+            let automatic = String(localized: "Automatic", locale: locale)
+            let selected = choices.first { $0.id == current }?.name ?? automatic
+            Button {
+                guard isCurrent() else { return }
+                showsChoices = true
+            } label: {
+                LabeledContent {
+                    Text(selected).foregroundStyle(.secondary)
+                } label: {
+                    Label("Audio", systemImage: "waveform")
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel(Text("Audio"))
+            .accessibilityValue(selected)
+            .sheet(isPresented: $showsChoices) {
+                NavigationStack {
+                    List {
+                        row(automatic, id: nil, details: nil)
+                        ForEach(choices) { choice in
+                            let details = [choice.codec, choice.isDefault ? String(localized: "Default", locale: locale) : nil]
+                                .compactMap { $0 }.joined(separator: " · ")
+                            row(choice.name, id: choice.id, details: details.isEmpty ? nil : details)
+                        }
+                    }
+                    .navigationTitle("Audio Track")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { showsChoices = false }
+                        }
+                    }
+                }
+            }
+            .onChange(of: sourceID) { showsChoices = false }
+        }
+    }
+
+    private func row(_ name: String, id: Int?, details: String?) -> some View {
+        let isSelected = current == id
+        return Button {
+            guard isCurrent() else {
+                showsChoices = false
+                return
+            }
+            selection.changeSource(to: sourceID)
+            selection.audioIndex = id
+            showsChoices = false
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(name)
+                    if let details { Text(details).font(.subheadline).foregroundStyle(.secondary) }
+                }
+                Spacer()
+                if isSelected { Image(systemName: "checkmark").accessibilityHidden(true) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(name))
+        .accessibilityValue(details ?? "")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+#endif
+
 #if os(tvOS)
 struct JellyfinTVMediaVersionPicker: View {
     let sources: [MediaItem.Source]
@@ -96,13 +200,8 @@ struct JellyfinTVPreplayAudioPicker: View {
     @Environment(\.locale) private var locale
 
     private var choices: [TVPreplayChoice<Int>] {
-        let tracksByID = Dictionary(grouping: tracks, by: \.id)
-        let eligible = tracks.filter { tracksByID[$0.id]?.count == 1 }
-        let names = eligible.map { ($0, name(for: $0)) }
-        let tracksByName = Dictionary(grouping: names) { $0.1 }
-        return names.map { track, name in
-            let label = tracksByName[name]?.count == 1 ? name : String(localized: "\(name) (Track \(track.id))", locale: locale)
-            return TVPreplayChoice(id: track.id, name: label, details: track.codec)
+        JellyfinPreplayAudioChoice.choices(tracks, locale: locale).map {
+            TVPreplayChoice(id: $0.id, name: $0.name, details: $0.codec)
         }
     }
 
@@ -120,10 +219,6 @@ struct JellyfinTVPreplayAudioPicker: View {
         }
     }
 
-    private func name(for track: PlaybackInformation.Track) -> String {
-        let language = track.language.map { locale.localizedString(forLanguageCode: $0) ?? $0 }
-        return track.displayTitle ?? track.title ?? language ?? String(localized: "Track \(track.id)", locale: locale)
-    }
 }
 
 struct JellyfinTVPreplaySubtitlePicker: View {

@@ -2,6 +2,7 @@
 """Serve exact authorized Jellyfin title editions, track renditions, and source-time reports."""
 
 import argparse
+from array import array
 import json
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -84,6 +85,17 @@ def media(path, color, frequency):
     return path.read_bytes()
 
 
+def decoded_frequency(path):
+    result = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", "2", "-i", str(path),
+                             "-map", "0:a:0", "-t", "1", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
+                            check=True, stdout=subprocess.PIPE)
+    samples = array("h")
+    samples.frombytes(result.stdout)
+    if len(samples) != 8000:
+        raise RuntimeError("Expected one second of decoded mono audio")
+    return sum(a <= 0 < b for a, b in zip(samples, samples[1:]))
+
+
 class VersionsFixture(SHARED["Fixture"]):
     def authorized(self):
         return self.headers.get("Authorization", "").startswith("MediaBrowser ") and super().authorized()
@@ -118,7 +130,8 @@ class VersionsFixture(SHARED["Fixture"]):
                            and self.server.sessions.get(session) == (source_id, index, subtitle_index))
                 if allowed and self.command == "GET":
                     self.server.events.append({"event": "stream", "source": source_id, "session": session,
-                                               "audio": index, "subtitle": subtitle_index})
+                                               "audio": index, "subtitle": subtitle_index,
+                                               "frequency": self.server.audio_frequencies.get((source_id, index))})
             return self.serve_movie(rendition) if allowed else self.reply(401)
         if not self.authorized():
             return self.reply(401)
@@ -197,6 +210,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--audio-tracks", action="store_true")
     parser.add_argument("--subtitle-tracks", action="store_true")
+    parser.add_argument("--verify-audio", action="store_true", help="Decode and measure the authenticated audio renditions")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-tv-title-versions-") as folder:
         scratch = Path(folder)
@@ -204,6 +218,7 @@ def main():
             server.versions = {}
             server.sources = {source_id: {**value} for source_id, value in SOURCES.items()}
             server.audio_media = {}
+            server.audio_frequencies = {}
             if args.audio_tracks:
                 for source_id, tracks in AUDIO.items():
                     server.sources[source_id]["MediaStreams"] = [
@@ -213,8 +228,16 @@ def main():
                     ]
                     color = "navy" if source_id == STANDARD else "teal"
                     for index, _, _, frequency in tracks:
-                        server.audio_media[(source_id, index)] = media(scratch / f"{source_id[0]}-{index}.mp4", color, frequency)
+                        destination = scratch / f"{source_id[0]}-{index}.mp4"
+                        server.audio_media[(source_id, index)] = media(destination, color, frequency)
+                        if args.verify_audio:
+                            measured = decoded_frequency(destination)
+                            if abs(measured - frequency) > 1:
+                                raise RuntimeError(f"The decoded authorized edition audio was {measured} Hz, expected {frequency} Hz")
+                            server.audio_frequencies[(source_id, index)] = measured
                     server.versions[source_id] = server.audio_media[(source_id, tracks[0][0])]
+                    if args.verify_audio:
+                        server.audio_frequencies[(source_id, None)] = server.audio_frequencies[(source_id, tracks[0][0])]
             else:
                 server.versions = {STANDARD: media(scratch / "theatrical.mp4", "navy", 440),
                                    EXTENDED: media(scratch / "extended.mp4", "teal", 880)}
