@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV mixed and home-video Folder View | Checking the pinned library defaults and Sort and Filter toggle | Confirm exact immediate folders by default, a scoped flat override, relaunch persistence and Back. |
+| Jellyfin Apple TV library card Play and Resume | Checking the pinned ordinary title context action | Verify deliberate remote Play or Resume, exact source bookmark, one Back to the focused card and unchanged query. |
 | Jellyfin iPhone offline bitmap subtitles | Checking exact source-scoped PGS sidecar delivery and local player support | Verify real stock caption bytes, signed offline rendering and Off, with the original local bookmark and file intact. |
 | Jellyfin Apple TV pre-play primary Subtitle | Checking the pinned exact-edition subtitle selector and Off behavior | Exercise exact cues, source-clock playback, Cancel, Back and edition isolation. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Mixed and Home Videos Folder View, `788b69413`. Ten signed stock checks verified directory defaults, exact Mixed child and Back, separate persisted flat overrides, and Movies, Search, Alphabet and Clear Filters regressions. Dedicated resources were retired.
 
 - Jellyfin iPhone downloaded-show Play Next Unwatched, `2efa31dd8`. Signed stock Jellyfin played the two owned unstarted Season 2 episodes before resuming the first saved Special at 18 seconds. It verified exact local bookmarks, all six file digests, Downloads Back and zero video reads. Fifty-nine hosted checks and the signed Queue and selection regressions passed. Dedicated resources were retired.
 
