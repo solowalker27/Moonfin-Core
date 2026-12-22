@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Full Screen seek previews | Checking pinned full-frame Trick Play presentation and public transport limits | Verify exact edition frame, readable native controls, staged original time and Back without seek. |
+| Jellyfin Apple TV compact Trick Play size | Checking the pinned preview scale and existing profile field | Verify saved Single Thumbnail and Filmstrip size with actual selected-edition frames, correct focus and unchanged seek behavior. |
 | Jellyfin iPhone embedded subtitle series preference | Checking the existing native embedded caption choice and pinned persistence | Verify a deliberate exact embedded track choice, stable later episode matching, original EDL and no automatic preference write. |
 | Jellyfin Apple TV deliberate series Audio preference | Checking the pinned in-player Audio choice and later episode selector | Verify exact current track and next-episode audio identity, stable viewer and series scope, and unchanged source clock. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Full Screen Trick Play, `1e535f6f1`. Signed 4K and 1080p stock workflows verified exact staged frame pixels, letterboxing, native controls and same-session Back and Jump. Filmstrip and Single Thumbnail passed. Dedicated resources were retired.
 
 - Jellyfin manual Episodes captions on iPhone and Apple TV, `0a7a74a0a`. Separate signed touch and Siri Remote workflows verified live and saved subtitle choices, Off, the exact successor EDL source and refusal preserving the previous player. Stock and hosted playback, ambiguous matches, Back and existing Next Up passed. Dedicated resources were retired.
 
