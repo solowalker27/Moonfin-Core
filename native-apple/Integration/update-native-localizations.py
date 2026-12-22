@@ -10,8 +10,8 @@ import re
 ROOT = Path(__file__).resolve().parents[2]
 CATALOG = ROOT / "native-apple" / "Resources" / "Localizable.xcstrings"
 LITERALS = re.compile(
-    r'\b(?:Text|Label|Button|Toggle|Tab|Picker|Section|Link|TextField|ContentUnavailableView|LocalizedStringResource|'
-    r'navigationTitle|alert|confirmationDialog|accessibilityLabel|accessibilityHint)\s*'
+    r'\b(?:Text|Label|Button|Toggle|Tab|Picker|Section|Link|TextField|ContentUnavailableView|'
+    r'LocalizedStringResource|LocalizedStringKey|navigationTitle|alert|confirmationDialog|accessibilityLabel|accessibilityHint)\s*'
     r'\(\s*(?:title:\s*)?("(?:[^"\\\r\n]|\\.)*")'
 )
 TRANSLATION_KEYS = {
@@ -54,6 +54,10 @@ TRANSLATION_KEYS = {
     "Delete Message": "delete",
     "Clear Conversation": "chatClear",
     "Play next unwatched": "savedMediaPlayNextUnwatched",
+    "Mark Watched": "contextMenuMarkWatched",
+    "Mark Unwatched": "contextMenuMarkUnwatched",
+    "Add to Favorites": "contextMenuAddToFavorites",
+    "Remove from Favorites": "contextMenuRemoveFromFavorites",
 }
 INTERPOLATED_TRANSLATION_KEYS = {
     "Version %@": ("versionNumber", "{number}"),

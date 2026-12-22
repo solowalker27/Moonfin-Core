@@ -668,8 +668,8 @@ final class CatalogModel {
         ratingChanges[item.id] = rating
     }
 
-    func updateFavorite(for item: MediaItem) async throws {
-        let enabled = resolved(item).userData?.isFavorite != true
+    func updateFavorite(for item: MediaItem, enabled desiredState: Bool? = nil) async throws {
+        let enabled = desiredState ?? (resolved(item).userData?.isFavorite != true)
         if let server { _ = try await server.send(server.request(for: .favorite(item.id, enabled: enabled))) }
         favorites[item.id] = enabled
     }

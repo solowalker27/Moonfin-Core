@@ -5988,26 +5988,51 @@ final class MoonfinUITests: XCTestCase {
     // The pinned Movie card context action toggles watched status for the selected title.
     @MainActor
     func testAppleTVJellyfinMovieCardWatchStateIsScopedAndPreservesBrowseFocus() async throws {
+        try await verifyAppleTVJellyfinMovieCardMutation(favorite: false)
+    }
+
+    // The pinned Movie card context action adds or removes the selected title from Favorites.
+    @MainActor
+    func testAppleTVJellyfinMovieCardFavoritesAreScopedAndPreserveBrowseFocus() async throws {
+        try await verifyAppleTVJellyfinMovieCardMutation(favorite: true)
+    }
+
+    @MainActor
+    private func verifyAppleTVJellyfinMovieCardMutation(favorite: Bool) async throws {
         let fixture = ProcessInfo.processInfo.environment
-        guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"],
+        let mutation = favorite ? "favorite" : "watched"
+        guard fixture["MOONFIN_BROWSE_SEARCH_CARD_MUTATION"] == mutation,
+              let address = fixture["MOONFIN_BROWSE_SEARCH_URL"],
               let url = URL(string: address), url.host == "127.0.0.1",
               let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"],
               let libraryID = fixture["MOONFIN_BROWSE_SEARCH_OWNED"],
               let targetID = fixture["MOONFIN_BROWSE_SEARCH_RESUME"],
               let siblingID = fixture["MOONFIN_BROWSE_SEARCH_FRESH"],
               let outsideID = fixture["MOONFIN_BROWSE_SEARCH_DECOY"] else {
-            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV watched-state fixture.")
+            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV \(mutation) fixture.")
         }
+        let addAction = favorite ? "Add to Favorites" : "Mark Watched"
+        let removeAction = favorite ? "Remove from Favorites" : "Mark Unwatched"
+        let filteredOption = favorite ? "Favorites Only" : "Played"
+        let cardStatus = favorite ? "Favorite" : "Watched"
+        let endpoint = favorite ? "/UserFavoriteItems" : "/UserPlayedItems"
         struct Receipt: Decodable {
+            struct Source: Decodable, Equatable {
+                let played: Bool
+                let position: Int64
+            }
             struct Write: Decodable, Equatable {
                 let method: String
+                let endpoint: String
                 let item: String
                 let status: Int
                 let authorized: Bool
                 let readback: [String: Bool]
+                let source: Source
             }
             let writes: [Write]
-            let initialWatch: [String: Bool]
+            let initialState: [String: Bool]
+            let initialSource: Source
             let scopedPages: [[String: String]]
             let transport: [TransportEvent]
             let wrongViewer: Int
@@ -6025,13 +6050,17 @@ final class MoonfinUITests: XCTestCase {
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
             return try JSONDecoder().decode(Receipt.self, from: data)
         }
-        func waitForWrite(_ count: Int) async throws -> Receipt {
+        func waitForReceipt(_ ready: (Receipt) -> Bool) async throws -> Receipt {
             let deadline = ContinuousClock.now + .seconds(12)
             var current = try await receipt()
-            while current.writes.count < count, ContinuousClock.now < deadline {
+            while !ready(current), ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(200))
                 current = try await receipt()
             }
+            return current
+        }
+        func waitForWrite(_ count: Int) async throws -> Receipt {
+            let current = try await waitForReceipt { $0.writes.count >= count }
             XCTAssertEqual(current.writes.count, count)
             return current
         }
@@ -6048,14 +6077,16 @@ final class MoonfinUITests: XCTestCase {
             let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(control) }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, app.debugDescription)
         }
-        func menuFocus(_ label: String) -> Bool {
-            let row = app.cells.containing(.other, identifier: label).firstMatch
-            return focused(element(label, in: app)) || (row.exists && row.hasFocus)
-        }
         func selectMenuItem(_ label: String, maximumDownPresses: Int = 6) {
-            for _ in 0..<maximumDownPresses where !menuFocus(label) { remote.press(.down) }
-            XCTAssertTrue(menuFocus(label), app.debugDescription)
-            remote.press(.select)
+            let row = app.cells.containing(.other, identifier: label).firstMatch
+            for move in 0...maximumDownPresses {
+                if row.exists && row.hasFocus {
+                    remote.press(.select)
+                    return
+                }
+                if move < maximumDownPresses { remote.press(.down) }
+            }
+            XCTFail("Could not focus \(label) in the native menu. \(app.debugDescription)")
         }
         let home = element("Home", in: app)
         let libraries = element("Libraries", in: app)
@@ -6081,7 +6112,12 @@ final class MoonfinUITests: XCTestCase {
         let libraryBar = app.navigationBars["Playback Archive"]
         let query = "Amber"
         func headerFocused() -> Bool { [search, genres, options, jump].contains(where: focused) }
-        for _ in 0..<5 where !headerFocused() { remote.press(.up) }
+        XCTAssertTrue(libraryBar.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(target.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<5 where !headerFocused() {
+            remote.press(focused(target) || focused(sibling) ? .up : .down)
+        }
+        XCTAssertTrue(headerFocused(), app.debugDescription)
         for _ in 0..<5 where !focused(search) { remote.press(.right) }
         XCTAssertTrue(focused(search), app.debugDescription)
         remote.press(.select)
@@ -6093,12 +6129,19 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(target.waitForExistence(timeout: timeout), app.debugDescription)
         XCTAssertTrue(sibling.exists)
         XCTAssertFalse(outside.exists)
-        func moveToTarget() {
+        func moveToTarget(inList: Bool = false) {
             for _ in 0..<6 where !focused(target) && !focused(sibling) { remote.press(.down) }
-            if focused(sibling) { remote.press(.left) }
+            if focused(sibling) { remote.press(inList ? .up : .left) }
             expectFocus(target)
         }
-        func openWatchAction(_ label: String, on control: XCUIElement) throws -> XCUIElement {
+        func openViewOptions() {
+            for _ in 0..<5 where !headerFocused() { remote.press(.up) }
+            if focused(genres) { remote.press(.right) }
+            for _ in 0..<3 where !focused(options) { remote.press(.left) }
+            expectFocus(options)
+            remote.press(.select)
+        }
+        func openCardAction(_ label: String, on control: XCUIElement) throws -> XCUIElement {
             expectFocus(control)
             remote.press(.select, forDuration: 1)
             let action = element(label, in: app)
@@ -6113,10 +6156,12 @@ final class MoonfinUITests: XCTestCase {
         moveToTarget()
         let initial = try await receipt()
         XCTAssertTrue(initial.writes.isEmpty)
-        XCTAssertEqual(initial.initialWatch, [
+        XCTAssertEqual(initial.initialState, [
             "ownerTarget": false, "ownerSibling": true, "ownerOutside": false, "peerTarget": false, "peerSibling": false,
         ])
-        let cancelled = try openWatchAction("Mark Watched", on: target)
+        XCTAssertEqual(initial.initialSource, .init(played: false, position: 180_000_000))
+        XCTAssertNotEqual(target.value as? String, cardStatus)
+        let cancelled = try openCardAction(addAction, on: target)
         XCTAssertTrue(element("Resume", in: app).exists)
         remote.press(.menu)
         XCTAssertTrue(cancelled.waitForNonExistence(timeout: timeout), app.debugDescription)
@@ -6125,64 +6170,106 @@ final class MoonfinUITests: XCTestCase {
         let afterCancel = try await receipt()
         XCTAssertTrue(afterCancel.writes.isEmpty)
 
-        let mark = try openWatchAction("Mark Watched", on: target)
-        selectMenuItem("Mark Watched")
+        let mark = try openCardAction(addAction, on: target)
+        selectMenuItem(addAction)
         XCTAssertTrue(mark.waitForNonExistence(timeout: timeout), app.debugDescription)
         let marked = try await waitForWrite(1)
-        var watched = initial.initialWatch
-        watched["ownerTarget"] = true
-        XCTAssertEqual(marked.writes, [.init(method: "POST", item: targetID, status: 200, authorized: true, readback: watched)])
+        var updatedState = initial.initialState
+        updatedState["ownerTarget"] = true
+        let added = try XCTUnwrap(marked.writes.first)
+        XCTAssertEqual(marked.writes, [
+            .init(method: "POST", endpoint: endpoint, item: targetID, status: 200, authorized: true,
+                  readback: updatedState, source: favorite ? initial.initialSource : added.source),
+        ])
         expectFocus(target)
-        let watchedStatus = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in target.value as? String == "Watched" }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [watchedStatus], timeout: timeout), .completed, app.debugDescription)
+        let updatedStatus = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in target.value as? String == cardStatus }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [updatedStatus], timeout: timeout), .completed, app.debugDescription)
         XCTAssertEqual(search.value as? String, query)
-        let toggled = try openWatchAction("Mark Unwatched", on: target)
+        if favorite {
+            let heart = XCTAttachment(screenshot: app.screenshot())
+            heart.name = "Favorite Movie card and preserved Amber query"
+            heart.lifetime = .keepAlways
+            add(heart)
+        }
+        let toggled = try openCardAction(removeAction, on: target)
+        if favorite { XCTAssertTrue(element("Resume", in: app).exists) }
         remote.press(.menu)
         XCTAssertTrue(toggled.waitForNonExistence(timeout: timeout), app.debugDescription)
         expectFocus(target)
         let afterToggleCancel = try await receipt()
         XCTAssertEqual(afterToggleCancel.writes, marked.writes)
 
-        for _ in 0..<5 where !headerFocused() { remote.press(.up) }
-        if focused(genres) { remote.press(.right) }
-        for _ in 0..<3 where !focused(options) { remote.press(.left) }
-        expectFocus(options)
-        remote.press(.select)
-        let played = element("Played", in: app)
-        XCTAssertTrue(played.waitForExistence(timeout: timeout), app.debugDescription)
-        selectMenuItem("Played", maximumDownPresses: 16)
+        openViewOptions()
         let sort = element("Sort By", in: app)
-        for _ in 0..<2 where played.exists || sort.exists { remote.press(.menu) }
+        XCTAssertTrue(sort.waitForExistence(timeout: timeout), app.debugDescription)
+        selectMenuItem(filteredOption, maximumDownPresses: 20)
+        let filter = element(filteredOption, in: app)
+        for _ in 0..<2 where filter.exists || sort.exists { remote.press(.menu) }
         XCTAssertTrue(target.waitForExistence(timeout: timeout), app.debugDescription)
         XCTAssertTrue(sibling.exists)
         XCTAssertEqual(search.value as? String, query)
-        let filtered = try await receipt()
-        func playedPage(_ page: [String: String]?) -> Bool {
-            page?["filters"] == "IsPlayed" || page?["isplayed"] == "true"
+        func usesSelectedFilter(_ page: [String: String]?) -> Bool {
+            if favorite { return page?["isfavorite"] == "true" }
+            return page?["filters"] == "IsPlayed" || page?["isplayed"] == "true"
         }
-        XCTAssertTrue(playedPage(filtered.scopedPages.last), "\(filtered.scopedPages)")
-        moveToTarget()
-        let unmark = try openWatchAction("Mark Unwatched", on: target)
-        selectMenuItem("Mark Unwatched")
+        let filtered = try await waitForReceipt { usesSelectedFilter($0.scopedPages.last) }
+        XCTAssertTrue(usesSelectedFilter(filtered.scopedPages.last), "\(filtered.scopedPages)")
+        if favorite {
+            let gridWidth = target.frame.width
+            openViewOptions()
+            let list = element("List", in: app)
+            XCTAssertTrue(list.waitForExistence(timeout: timeout), app.debugDescription)
+            selectMenuItem("List")
+            let listLayout = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                target.exists && target.frame.width > gridWidth * 2
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [listLayout], timeout: timeout), .completed, app.debugDescription)
+            XCTAssertEqual(target.value as? String, cardStatus)
+        }
+        moveToTarget(inList: favorite)
+        let unmark = try openCardAction(removeAction, on: target)
+        selectMenuItem(removeAction)
         XCTAssertTrue(unmark.waitForNonExistence(timeout: timeout), app.debugDescription)
         let unmarked = try await waitForWrite(2)
+        let removed = try XCTUnwrap(unmarked.writes.last)
         XCTAssertEqual(unmarked.writes, marked.writes + [
-            .init(method: "DELETE", item: targetID, status: 200, authorized: true, readback: initial.initialWatch),
+            .init(method: "DELETE", endpoint: endpoint, item: targetID, status: 200, authorized: true,
+                  readback: initial.initialState, source: favorite ? initial.initialSource : removed.source),
         ])
         XCTAssertTrue(target.waitForNonExistence(timeout: timeout), app.debugDescription)
         expectFocus(sibling)
-        XCTAssertEqual(sibling.value as? String, "Watched")
+        XCTAssertEqual(sibling.value as? String, cardStatus)
         XCTAssertEqual(search.value as? String, query)
         XCTAssertTrue(libraryBar.exists)
         XCTAssertFalse(outside.exists)
         let final = try await receipt()
-        XCTAssertTrue(playedPage(final.scopedPages.last), "\(final.scopedPages)")
+        XCTAssertTrue(usesSelectedFilter(final.scopedPages.last), "\(final.scopedPages)")
         XCTAssertEqual(final.scopedPages.last?["sortby"], "SortName")
         XCTAssertEqual(final.writes, unmarked.writes)
         XCTAssertTrue(final.transport.isEmpty)
         XCTAssertEqual(final.wrongViewer, 0)
         XCTAssertEqual(final.serverSearches, 0)
         XCTAssertEqual(final.outsidePages, 0)
+
+        if favorite {
+            openViewOptions()
+            XCTAssertTrue(sort.waitForExistence(timeout: timeout), app.debugDescription)
+            selectMenuItem(filteredOption, maximumDownPresses: 20)
+            for _ in 0..<2 where filter.exists || sort.exists { remote.press(.menu) }
+            XCTAssertTrue(target.waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertEqual(search.value as? String, query)
+            XCTAssertNotEqual(target.value as? String, cardStatus)
+            moveToTarget(inList: true)
+            let restored = try openCardAction(addAction, on: target)
+            XCTAssertTrue(element("Resume", in: app).exists)
+            remote.press(.menu)
+            XCTAssertTrue(restored.waitForNonExistence(timeout: timeout), app.debugDescription)
+            expectFocus(target)
+            let cleared = try await receipt()
+            XCTAssertEqual(cleared.scopedPages.last?["isfavorite"], "")
+            XCTAssertEqual(cleared.writes, unmarked.writes)
+            XCTAssertTrue(cleared.transport.isEmpty)
+        }
     }
 
     // context_action_play_test.dart keeps normal Select in Details and starts the focused item from its menu.

@@ -544,11 +544,37 @@ struct LibraryItemsView: View {
         let search: LibraryBrowseTextQuery?
     }
 
+    private enum MovieCardMutation {
+        case watched(Bool)
+        case favorite(Bool)
+
+        var errorTitle: LocalizedStringKey {
+            switch self {
+            case .watched: "Could Not Update Watched Status"
+            case .favorite: "Could Not Update Favorites"
+            }
+        }
+
+        func removesMovie(from filters: LibraryBrowseFilters) -> Bool {
+            switch self {
+            case .favorite(let favorite):
+                return filters.favoritesOnly && !favorite
+            case .watched(let watched):
+                return switch filters.playedStatus {
+                case .all: false
+                case .played: !watched
+                case .unplayed: watched
+                case .inProgress: true
+                }
+            }
+        }
+    }
+
     @FocusState private var browseFocus: BrowseFocus?
     @State private var moviePlaybackTask: Task<Void, Never>?
     @State private var moviePlaybackReturn: MovieCardSelection?
-    @State private var movieWatchTask: Task<Void, Never>?
-    @State private var movieWatchError: String?
+    @State private var movieCardTask: Task<Void, Never>?
+    @State private var movieCardError: (title: LocalizedStringKey, message: String)?
     @State private var deferredTVLetter: (letter: String, query: Query)?
     #endif
     @AppStorage(LibraryBrowsingPreferences.storageKey) private var browsingData = Data()
@@ -786,15 +812,15 @@ struct LibraryItemsView: View {
             scrollTarget = nil
         }
         #if os(tvOS)
-        .alert("Could Not Update Watched Status", isPresented: Binding(
-            get: { movieWatchError != nil },
-            set: { if !$0 { movieWatchError = nil } }
-        ), presenting: movieWatchError) { _ in
+        .alert(movieCardError?.title ?? "Could Not Update Movie", isPresented: Binding(
+            get: { movieCardError != nil },
+            set: { if !$0 { movieCardError = nil } }
+        ), presenting: movieCardError) { _ in
             Button("OK", role: .cancel) {}
-        } message: { message in
-            Text(message)
+        } message: { error in
+            Text(error.message)
         }
-        .onDisappear { movieWatchTask?.cancel() }
+        .onDisappear { movieCardTask?.cancel() }
         .task(id: tvPlaybackIsPresented) {
             guard let selection = moviePlaybackReturn else { return }
             browseFocus = nil
@@ -968,14 +994,14 @@ struct LibraryItemsView: View {
         case .grid:
             LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing, alignment: .top)], spacing: 22) {
                 ForEach(items) { item in
-                    browseTile(item) { MediaTile(catalog: catalog, item: item, open: open) }
+                    browseTile(item) { _ in MediaTile(catalog: catalog, item: item, open: open) }
                 }
             }
         case .list:
             LazyVStack(spacing: 8) {
                 ForEach(items) { item in
                     let current = catalog.resolved(item)
-                    browseTile(current) {
+                    browseTile(current) { showsFavorite in
                         Button {
                             open(current)
                         } label: {
@@ -991,6 +1017,11 @@ struct LibraryItemsView: View {
                                 }
                                 .multilineTextAlignment(.leading)
                                 Spacer()
+                                if showsFavorite {
+                                    Image(systemName: "heart.fill")
+                                        .foregroundStyle(.secondary)
+                                        .accessibilityHidden(true)
+                                }
                                 Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
                             }
                             .padding(.vertical, 4)
@@ -1037,33 +1068,34 @@ struct LibraryItemsView: View {
             moviePlaybackTask = nil
         }
     }
-    private func setMovieWatched(_ watched: Bool, item: MediaItem, scope: LibraryBrowseTextQuery.Scope) {
+    private func updateMovieCard(_ mutation: MovieCardMutation, item: MediaItem, scope: LibraryBrowseTextQuery.Scope) {
         let selection = MovieCardSelection(itemID: item.id, scope: scope, search: activeSearch)
-        guard authorizesMovieCard(selection), movieWatchTask == nil else { return }
-        movieWatchTask = Task {
-            defer { movieWatchTask = nil }
+        guard authorizesMovieCard(selection), movieCardTask == nil else { return }
+        movieCardTask = Task {
+            defer { movieCardTask = nil }
             do {
                 let exact = try await catalog.details(for: item)
                 try Task.checkCancellation()
                 guard authorizesMovieCard(selection),
                       NativeMediaBarActivation.libraryPlayableMovie(exact, policy: kidsModePolicy) != nil else { return }
-                try await catalog.updatePlayed(for: item, enabled: watched)
+                switch mutation {
+                case .watched(let watched):
+                    try await catalog.updatePlayed(for: item, enabled: watched)
+                case .favorite(let favorite):
+                    try await catalog.updateFavorite(for: item, enabled: favorite)
+                }
                 guard !Task.isCancelled, authorizesMovieCard(selection) else { return }
-                reconcileWatchedFilter(watched, selection: selection)
+                if mutation.removesMovie(from: selection.scope.query.filters) {
+                    removeMovieFromFilteredResults(selection)
+                }
             } catch where !Task.isCancelled && authorizesMovieCard(selection) {
-                movieWatchError = error.localizedDescription
+                movieCardError = (mutation.errorTitle, error.localizedDescription)
             } catch {}
         }
     }
 
-    private func reconcileWatchedFilter(_ watched: Bool, selection: MovieCardSelection) {
-        let removesMovie = switch selection.scope.query.filters.playedStatus {
-        case .all: false
-        case .played: !watched
-        case .unplayed: watched
-        case .inProgress: true
-        }
-        guard removesMovie, let index = visibleItems.firstIndex(where: { $0.id == selection.itemID }) else { return }
+    private func removeMovieFromFilteredResults(_ selection: MovieCardSelection) {
+        guard let index = visibleItems.firstIndex(where: { $0.id == selection.itemID }) else { return }
         let returnsFocus = browseFocus == nil || browseFocus == .title(selection.itemID)
         cancelBrowseWork()
         items.removeAll { $0.id == selection.itemID }
@@ -1075,14 +1107,23 @@ struct LibraryItemsView: View {
     }
     #endif
 
-    private func browseTile<Content: View>(_ item: MediaItem, @ViewBuilder content: () -> Content) -> some View {
+    private func browseTile<Content: View>(_ item: MediaItem, @ViewBuilder content: (Bool) -> Content) -> some View {
         #if os(tvOS)
         let scope = searchScope
         let movie = library?.collectionType?.lowercased() == "movies" && scope != nil
             ? NativeMediaBarActivation.libraryPlayableMovie(catalog.resolved(item), policy: kidsModePolicy)
             : nil
         let watched = movie?.userData?.played == true
-        return content()
+        let favorite = movie?.userData?.isFavorite == true
+        let watchedStatus = Text("Watched")
+        let favoriteStatus = Text("Favorite")
+        let status = switch (watched, favorite) {
+        case (true, true): Text("\(watchedStatus), \(favoriteStatus)")
+        case (true, false): watchedStatus
+        case (false, true): favoriteStatus
+        case (false, false): Text("")
+        }
+        return content(favorite)
             .overlay(alignment: .topLeading) {
                 if watched {
                     Image(systemName: "checkmark")
@@ -1095,7 +1136,7 @@ struct LibraryItemsView: View {
                         .allowsHitTesting(false)
                 }
             }
-            .accessibilityValue(watched ? Text("Watched") : Text(""))
+            .accessibilityValue(status)
             .focused($browseFocus, equals: .title(item.id))
             .onExitCommand(perform: returnsToTVAlphabet ? focusTVAlphabet : nil)
             .contextMenu {
@@ -1106,16 +1147,23 @@ struct LibraryItemsView: View {
                         Button(title, systemImage: "play.fill") { startMoviePlayback(movie, scope: scope) }
                             .accessibilityIdentifier("catalog.library.play")
                     }
-                    let watchTitle: LocalizedStringKey = watched ? "Mark Unwatched" : "Mark Watched"
+                    let watchTitle = watched
+                        ? LocalizedStringKey("Mark Unwatched") : LocalizedStringKey("Mark Watched")
                     Button(watchTitle, systemImage: watched ? "eye.slash" : "eye") {
-                        setMovieWatched(!watched, item: movie, scope: scope)
+                        updateMovieCard(.watched(!watched), item: movie, scope: scope)
                     }
-                    .disabled(movieWatchTask != nil)
+                    .disabled(movieCardTask != nil)
+                    let favoriteTitle = favorite
+                        ? LocalizedStringKey("Remove from Favorites") : LocalizedStringKey("Add to Favorites")
+                    Button(favoriteTitle, systemImage: favorite ? "heart.fill" : "heart") {
+                        updateMovieCard(.favorite(!favorite), item: movie, scope: scope)
+                    }
+                    .disabled(movieCardTask != nil)
                 }
             }
             .id(item.id)
         #else
-        content().id(item.id)
+        content(false).id(item.id)
         #endif
     }
 
