@@ -1173,6 +1173,21 @@ private struct TVTrickPlaySettings: View {
                 .accessibilityIdentifier("settings.playback.trickPlay.\(mode.rawValue)")
                 .focused($focusedMode, equals: mode)
             }
+            if selection.showsCompactOptions {
+                let percentage = Text(Double(layout.storyboard.sizePercent) / 100, format: .percent)
+                NavigationLink {
+                    TVTrickPlayPreviewSizeSettings(selection: $layout.storyboard.sizePercent)
+                } label: {
+                    LabeledContent {
+                        percentage
+                    } label: {
+                        Text("Preview Size")
+                    }
+                }
+                .accessibilityLabel("Preview Size")
+                .accessibilityValue(percentage)
+                .accessibilityIdentifier("settings.playback.trickPlay.size")
+            }
             if selection.showsPreview {
                 Toggle("Pause While Scrubbing", isOn: $layout.pauseWhileScrubbing)
                     .accessibilityIdentifier("settings.playback.trickPlay.pauseWhileScrubbing")
@@ -1180,6 +1195,40 @@ private struct TVTrickPlaySettings: View {
         }
         .defaultFocus($focusedMode, selection)
         .navigationTitle("Trick Play")
+    }
+}
+
+private struct TVTrickPlayPreviewSizeSettings: View {
+    @Binding var selection: Int
+    @FocusState private var focusedSize: Int?
+
+    private var choices: [Int] {
+        let range = VideoTimelineStoryboardPreferences.sizeRange
+        let standard = stride(from: range.lowerBound, through: range.upperBound, by: 5)
+        return Set(standard).union([selection]).sorted()
+    }
+
+    var body: some View {
+        Form {
+            ForEach(choices, id: \.self) { size in
+                Button {
+                    selection = size
+                } label: {
+                    HStack {
+                        Text(Double(size) / 100, format: .percent)
+                        Spacer()
+                        if size == selection {
+                            Image(systemName: "checkmark").accessibilityHidden(true)
+                        }
+                    }
+                }
+                .accessibilityAddTraits(size == selection ? .isSelected : [])
+                .accessibilityIdentifier("settings.playback.trickPlay.size.\(size)")
+                .focused($focusedSize, equals: size)
+            }
+        }
+        .defaultFocus($focusedSize, selection)
+        .navigationTitle("Preview Size")
     }
 }
 

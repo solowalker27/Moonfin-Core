@@ -314,6 +314,9 @@ def main():
                           help="Exercise the Apple TV Filmstrip setting and adjacent exact-edition previews.")
     scenario.add_argument("--seek-fullscreen", action="store_true",
                           help="Verify a staged, letterboxed Full Screen preview behind the Apple TV Timeline.")
+    scenario.add_argument("--preview-size", choices=("single", "filmstrip"),
+                          help="Measure the Apple TV compact preview for a newly authenticated Jellyfin viewer.")
+    parser.add_argument("--preview-size-percent", type=int, choices=(30, 80), default=80)
     scenario.add_argument("--seek-preview-disabled", action="store_true",
                           help="Verify staging and seeking with Disabled Trick Play, then re-enable Single Thumbnail.")
     scenario.add_argument("--scrub-pause", choices=("on", "off", "paused", "disabled"),
@@ -324,8 +327,9 @@ def main():
     arguments = parser.parse_args()
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
-    seek_preview = any((arguments.seek_preview, arguments.seek_filmstrip, arguments.seek_fullscreen,
+    seek_preview = any((arguments.seek_preview, arguments.seek_filmstrip, arguments.seek_fullscreen, arguments.preview_size,
                         arguments.seek_preview_disabled, arguments.scrub_pause))
+    filmstrip = arguments.seek_filmstrip or arguments.preview_size == "filmstrip"
     if (arguments.quality_stop or seek_preview) and arguments.mode != "direct":
         parser.error("This workflow starts with the exact eligible Direct Play edition.")
     if arguments.result_bundle.exists():
@@ -348,8 +352,11 @@ def main():
             port = subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             address = "http://" + port
             password, viewer, library, item, source, cut = arrange_viewer(
-                address, arguments.mode, arguments.quality_stop, seek_preview, arguments.seek_filmstrip,
+                address, arguments.mode, arguments.quality_stop, seek_preview, filmstrip,
                 arguments.seek_fullscreen)
+            if arguments.preview_size:
+                print(json.dumps({"compactPreviewFixture": {"viewer": viewer, "mode": arguments.preview_size,
+                                                            "percent": arguments.preview_size_percent}}), flush=True)
             with ThreadingHTTPServer(("127.0.0.1", 0), DiagnosticRelay) as relay:
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
@@ -375,7 +382,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
                     "TEST_RUNNER_MOONFIN_TV_QUALITY_STOP": arguments.quality_stop or "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW": "1" if seek_preview else "",
-                    "TEST_RUNNER_MOONFIN_TV_SEEK_FILMSTRIP": "1" if arguments.seek_filmstrip else "",
+                    "TEST_RUNNER_MOONFIN_TV_SEEK_FILMSTRIP": "1" if filmstrip else "",
+                    "TEST_RUNNER_MOONFIN_TV_PREVIEW_SIZE": str(arguments.preview_size_percent) if arguments.preview_size else "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_FULLSCREEN": "1" if arguments.seek_fullscreen else "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW_DISABLED": "1" if arguments.seek_preview_disabled else "",
                     "TEST_RUNNER_MOONFIN_TV_SCRUB_PAUSE": arguments.scrub_pause or "",

@@ -256,20 +256,20 @@ struct PlaybackNavigationView: View {
     @ViewBuilder
     private func previewRow(_ slots: [PreviewSlot], images: [ImageKey: CGImage]) -> some View {
         #if os(tvOS)
-        if slots.count > 1 {
+        if let size = compactPreviewSize(for: slots) {
+            let filmstrip = slots.count > 1
             HStack(spacing: 12) {
                 ForEach(slots) { slot in
                     Color.clear
-                        .aspectRatio(16.0 / 9, contentMode: .fit)
-                        .frame(maxWidth: 176)
+                        .frame(width: size.width, height: size.height)
                         .overlay {
                             if slot.frame != nil {
-                                previewImage(for: slot, images: images)
+                                previewImage(for: slot, images: images, maximumHeight: size.height)
                             }
                         }
-                        .clipShape(.rect(cornerRadius: 8))
+                        .clipShape(.rect(cornerRadius: filmstrip ? 8 : 0))
                         .overlay {
-                            if slot.id == 0 {
+                            if filmstrip && slot.id == 0 {
                                 RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 3)
                                     .accessibilityHidden(true)
                             }
@@ -285,6 +285,23 @@ struct PlaybackNavigationView: View {
         #endif
     }
 
+    #if os(tvOS)
+    private func compactPreviewSize(for slots: [PreviewSlot]) -> CGSize? {
+        guard seeksBackwardOnSelect, let pictureSize = slots.compactMap({ $0.frame?.sourceRect?.size }).first else { return nil }
+        let storyboard = storyboardLayout.storyboard
+        guard storyboard.mode.showsCompactOptions else { return nil }
+        let bounds = slots.count > 1 ? CGSize(width: 176, height: 135) : CGSize(width: 540, height: 250)
+        guard let fitted = VideoTimelineStoryboardGeometry.fullPictureFrame(
+            in: CGRect(origin: .zero, size: bounds), pictureSize: pictureSize
+        ) else { return nil }
+        let range = VideoTimelineStoryboardPreferences.sizeRange
+        let fraction = CGFloat(storyboard.sizePercent - range.lowerBound) / CGFloat(range.upperBound - range.lowerBound)
+        // Keep even the smallest previews legible in the compact Timeline.
+        let scale = 0.5 + fraction / 2
+        return CGSize(width: fitted.width * scale, height: fitted.height * scale)
+    }
+    #endif
+
     @ViewBuilder
     private func singlePreview(in slots: [PreviewSlot], images: [ImageKey: CGImage]) -> some View {
         if let slot = slots.first, slot.frame != nil {
@@ -293,16 +310,16 @@ struct PlaybackNavigationView: View {
     }
 
     @ViewBuilder
-    private func previewImage(for slot: PreviewSlot, images: [ImageKey: CGImage]) -> some View {
+    private func previewImage(for slot: PreviewSlot, images: [ImageKey: CGImage], maximumHeight: CGFloat = 180) -> some View {
         if let frame = slot.frame, let image = images[frame.key], let result = crop(image, to: frame.sourceRect) {
             Image(result, scale: 1, label: Text("Seek Preview"))
                 .resizable()
                 .scaledToFit()
-                .frame(maxWidth: .infinity, maxHeight: 180)
+                .frame(maxWidth: .infinity, maxHeight: maximumHeight)
                 .accessibilityIdentifier(slot.accessibilityIdentifier)
         } else {
             Color.secondary.opacity(0.12)
-                .frame(height: 130)
+                .frame(height: min(130, maximumHeight))
                 .accessibilityHidden(true)
         }
     }
