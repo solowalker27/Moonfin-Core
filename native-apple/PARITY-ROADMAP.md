@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV compact Trick Play vertical placement | Checking pinned preview placement and native Timeline layout | Verify saved per-viewer position, allowed card bounds, exact preview and unchanged source-clock seek. |
+| Jellyfin Apple TV Follow Scrub Position | Checking pinned horizontal preview tracking and the native Timeline controls | Verify viewer-specific centered or time-tracking compact preview, real exact-source frames and unchanged Back and Jump. |
 | Jellyfin iPhone manual Episodes Audio | Checking the pinned in-player episode picker’s exact series audio startup | Verify real selected source audio on Direct Play, original EDL, exact accepted Stop and Back. |
 | Jellyfin Apple TV manual Episodes remote focus | Checking the observed native transport focus after a manual replacement | Verify directional access to native Audio and controls on the exact successor after the accepted Stop. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Distance From Seekbar, `7ed023665`. Signed stock 4K tests verified 32 points of lift in Single and Filmstrip at 80%, unchanged dimensions, viewer-specific 0% defaults, exact edition pixels, Back and Jump, and Pause While Scrubbing. Dedicated resources were retired.
 
 - Jellyfin Apple TV manual Episodes Audio and iPhone Next Up Audio, `047561096`. Ten signed Apple TV and five signed iPhone checks verified exact source and real stock Japanese PCM at nine EDL seconds, safe ambiguity and refusal, and caption and Next Up regressions. Dedicated resources were retired.
 
