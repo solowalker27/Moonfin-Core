@@ -21,7 +21,7 @@ When adding or removing Swift source files or changing target settings, regenera
 
 For the optional Matroska compatibility build, run `python3 native-apple/Integration/prepare-aether-build.py` from the repository root with XcodeGen installed. It verifies the pinned AetherEngine source and iOS device and simulator decoder binaries, prepares source and license notices, and generates `MoonfinNativeAether.xcodeproj`. Open that project and select **MoonfinNative** for iPhone and iPad. The standard project and Apple TV build keep using AVKit without preparing these dependencies. The downloaded files and the optional project are ignored by Git. Use a separate derived data directory for each project when overriding Xcode’s default.
 
-An H.264/AAC Matroska title can offer **Try Compatibility Playback** after AVKit rejects the direct stream. Versions with an active edit list, synchronized playback, and videos started with AirPlay active use AVKit.
+An H.264/AAC Matroska title can offer **Try Compatibility Playback** after AVKit rejects the direct stream. On iPhone, that action can also play a saved Jellyfin Matroska Original from Downloads while offline. Versions with an active edit list, synchronized playback, and videos started with AirPlay active use AVKit.
 
 ## Chromecast sender build
 

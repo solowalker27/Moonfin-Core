@@ -618,7 +618,7 @@ struct NativePlayerView: View {
         .overlayPreferenceValue(NativePlayerActionBounds.self) { actionBounds in
             let storyboard = plexTimelineStoryboard
             VideoPlaybackTimelineOverlay(accountID: session.request.accountID, isVisible: showsVideoTimeline,
-                                         presentsDefaultTimeline: controlsLock.ownsTransport,
+                                         presentsDefaultTimeline: controlsLock.ownsTransport || showsDownloadedCompatibilityTimeline,
                                          actionBounds: actionBounds, sample: videoTimelineSample,
                                          seek: { await session.seekFromNavigation(to: $0) },
                                          storyboard: storyboard,
@@ -1279,6 +1279,14 @@ struct NativePlayerView: View {
     private var pausedDescription: PlaybackPauseDescription? {
         guard transportStatus == .paused, !showsPlayerActions, !isTransportDragging else { return nil }
         return eligiblePauseDescription
+    }
+
+    private var showsDownloadedCompatibilityTimeline: Bool {
+        #if MOONFIN_AETHER_COMPATIBILITY
+        hasCompatibilityPlayback && session.request.downloadedMatroskaPlayback != nil
+        #else
+        false
+        #endif
     }
 
     private var showsVideoTimeline: Bool {

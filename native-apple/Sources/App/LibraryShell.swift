@@ -1153,6 +1153,10 @@ struct MoonfinLibraryShell: View {
             catalog.updateLocalProgress(itemID: request.itemID, ticks: 0, finished: true)
         }
         #if os(iOS)
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if let access = request.downloadedMatroskaPlayback, let local = request.localURL,
+           !access.permits(request, url: local) { return }
+        #endif
         if let saved = downloads.items(for: accountID).first(where: { downloads.file(for: $0) == request.localURL }) {
             downloads.finishOfflinePlayback(for: saved)
         } else if kidsModePolicy.allows(.downloads), let session, !request.isLive {
@@ -1179,6 +1183,10 @@ struct MoonfinLibraryShell: View {
             catalog.updateLocalProgress(itemID: request.itemID, ticks: ticks, finished: false)
         }
         #if os(iOS)
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if let access = request.downloadedMatroskaPlayback, let local = request.localURL,
+           !access.permits(request, url: local) { return }
+        #endif
         downloads.setSmartDownloadPlayback(itemID: request.itemID, accountID: accountID)
         if let saved = downloads.items(for: accountID).first(where: { downloads.file(for: $0) == request.localURL }) {
             downloads.savePosition(ticks, for: saved)
@@ -1340,6 +1348,20 @@ struct MoonfinLibraryShell: View {
         )
         request.offlineSubtitles = downloads.offlineSubtitles(for: item)
         request.offlineChapters = item.chapters ?? []
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if let session, session.kind == .jellyfin, accounts.active == session,
+           UIDevice.current.userInterfaceIdiom == .phone {
+            let revision = accounts.activeProfileRevision
+            let access = DownloadedMatroskaPlayback(item, accountID: session.accountID, folder: downloads.folder) { [accounts, downloads] in
+                guard accounts.active == session, accounts.activeProfileRevision == revision else { return nil }
+                return downloads.items(for: session.accountID).first { $0.id == item.id }
+            }
+            if let access {
+                request.mediaSourceID = item.mediaSourceID
+                request.downloadedMatroskaPlayback = access
+            }
+        }
+        #endif
         return request
     }
     #endif

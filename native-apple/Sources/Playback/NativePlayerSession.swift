@@ -47,9 +47,12 @@ final class NativePlayerSession {
     var compatibilityIsPlaying: Bool { compatibilityPlayback?.isPlaying == true }
 
     var canUseCompatibilityPlayback: Bool {
-        guard let stream, let base = request.serverURL, request.localURL == nil,
-              PlaybackHTTP.sameOrigin(base, stream.url), !compatibilityAttempted, prompt != nil,
-              !hasExplicitPlexTracks else { return false }
+        guard let stream, !compatibilityAttempted, prompt != nil, !hasExplicitPlexTracks else { return false }
+        if request.localURL != nil {
+            guard request.downloadedMatroskaPlayback?.permits(request, url: stream.url) == true else { return false }
+        } else {
+            guard let base = request.serverURL, PlaybackHTTP.sameOrigin(base, stream.url) else { return false }
+        }
         let appleFormatErrors = [AVError.fileFormatNotRecognized.rawValue, AVError.decoderNotFound.rawValue,
                                  AVError.formatUnsupported.rawValue]
         let unsupported = compatibilityError.map {
@@ -579,7 +582,8 @@ final class NativePlayerSession {
         guard canUseCompatibilityPlayback, let stream else { return }
         compatibilityAttempted = true
         let attempt = generation
-        let position = fallbackPosition ?? currentMediaTime
+        let position = request.localURL == nil ? fallbackPosition ?? currentMediaTime
+            : Double(max(0, request.resumeTicks)) / 10_000_000
         let playback = try AetherCompatibilityPlayback()
         compatibilityPlayback = playback
         playback.engine.volume = player.isMuted ? 0 : player.volume
@@ -591,7 +595,7 @@ final class NativePlayerSession {
         prompt = nil
         isLoading = true
 
-        // Reuse the authenticated provider stream without creating another PlaybackInfo session.
+        // Open the existing provider stream or the authorized file without another PlaybackInfo session.
         let openTimeout = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(30)) } catch { return }
             guard let self, self.generation == attempt, self.compatibilityPlayback === playback else { return }
@@ -608,6 +612,10 @@ final class NativePlayerSession {
         guard generation == attempt, compatibilityPlayback === playback, !Task.isCancelled else {
             playback.engine.stop()
             if generation == attempt, compatibilityPlayback === playback { finishCompatibilityFailure(playback) }
+            throw CancellationError()
+        }
+        if request.localURL != nil, request.downloadedMatroskaPlayback?.permits(request, url: stream.url) != true {
+            finishCompatibilityFailure(playback)
             throw CancellationError()
         }
         videoPlaybackSpeed = videoSpeedSelection.speed
@@ -894,6 +902,7 @@ final class NativePlayerSession {
             await playback.engine.seek(toSourceTime: position)
             guard attempt == generation, compatibilityPlayback === playback else { return }
             playback.sample()
+            if request.localURL != nil, canReportPosition { reportPosition(currentMediaTime) }
             if startedReporting { reportProgress() }
             if reportsActivity { onActivity?() }
             return

@@ -33,6 +33,102 @@ final class AetherCompatibilityTests: XCTestCase {
     private let selectedSourceID = "33333333333333333333333333333333"
     private let editedSession = "fixture-edited-native"
 
+    // lib/playback/local_first_media_stream_resolver.dart resolves the already saved exact edition locally.
+    @MainActor
+    func testSeedStockDownloadedMatroskaOriginal() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_LOCAL_AETHER_URL"], let url = URL(string: address), url.host() == "127.0.0.1" else {
+            throw XCTSkip("Run the authorized offline Matroska fixture with the optional Aether project.")
+        }
+        continueAfterFailure = false
+        let account = try await MediaServer.signIn(
+            baseURL: url, kind: .jellyfin, username: try XCTUnwrap(environment["MOONFIN_LOCAL_AETHER_USER"]),
+            password: try XCTUnwrap(environment["MOONFIN_LOCAL_AETHER_PASSWORD"]), deviceID: "offline-aether-seed"
+        )
+        XCTAssertEqual(account.userID, environment["MOONFIN_LOCAL_AETHER_OWNER"])
+        let itemID = try XCTUnwrap(environment["MOONFIN_LOCAL_AETHER_ITEM"])
+        let sourceID = try XCTUnwrap(environment["MOONFIN_LOCAL_AETHER_SOURCE"])
+        XCTAssertNotEqual(itemID, sourceID)
+        let server = MediaServer(session: account)
+        let media = try await server.item(itemID)
+        XCTAssertTrue(media.mediaSources?.contains { $0.id == sourceID } == true)
+        let library = DownloadLibrary.production
+        let request = try server.downloadRequest(for: itemID, mediaSourceID: sourceID, downloadFileItemID: sourceID)
+        library.download(itemID: itemID, title: media.name, accountID: account.accountID, request: request,
+                         runtimeTicks: media.runtimeTicks, mediaType: media.type, mediaSourceID: sourceID,
+                         quality: .original, useBackgroundTransfer: false)
+        let deadline = ContinuousClock.now + .seconds(30)
+        while library.items(for: account.accountID).isEmpty, library.error == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let downloaded = try XCTUnwrap(library.items(for: account.accountID).first,
+                                      library.error ?? "The ordinary viewer's exact Matroska Original must download.")
+        XCTAssertEqual(downloaded.itemID, itemID)
+        XCTAssertEqual(downloaded.mediaSourceID, sourceID)
+        XCTAssertEqual(downloaded.quality ?? .original, .original)
+        XCTAssertEqual(library.file(for: downloaded).pathExtension, "mkv")
+        library.savePosition(40_000_000, for: downloaded)
+        await library.refreshOfflinePlaybackProgress(session: account, includeSynced: false)
+        XCTAssertEqual(library.items(for: account.accountID).first?.resumeTicks, 40_000_000)
+    }
+
+    @MainActor
+    func testDownloadedMatroskaCompatibilityRequiresTheExactStillOwnedOriginalFile() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let outside = folder.appending(path: "outside.mkv")
+        let library = folder.appending(path: "Downloads", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let data = Data([0x1A, 0x45, 0xDF, 0xA3])
+        try data.write(to: outside)
+        let original = library.appending(path: "saved.mkv")
+        try data.write(to: original)
+        try FileManager.default.createSymbolicLink(at: library.appending(path: "link.mkv"), withDestinationURL: outside)
+        try data.write(to: library.appending(path: "saved.mp4"))
+        let saved = DownloadedMedia(id: "entry", title: "Saved", fileName: "saved.mkv", accountID: "viewer",
+                                    itemID: "item", mediaType: "Movie", mediaSourceID: "edition")
+        var current: DownloadedMedia? = saved
+        let access = try XCTUnwrap(DownloadedMatroskaPlayback(saved, accountID: "viewer", folder: library) { current })
+        let request = PlaybackRequest(title: "Saved", itemID: "item", serverURL: nil, userID: "viewer", authorization: "",
+                                      accessToken: "", usesJellyfinEDL: false, mediaSourceID: "edition", localURL: original,
+                                      serverKind: .jellyfin, accountID: "viewer")
+        XCTAssertTrue(access.permits(request, url: original))
+
+        var different = request
+        different.accountID = "another-viewer"
+        XCTAssertFalse(access.permits(different, url: original))
+        different = request
+        different.mediaSourceID = "another-edition"
+        XCTAssertFalse(access.permits(different, url: original))
+        different = request
+        different.serverKind = .emby
+        XCTAssertFalse(access.permits(different, url: original))
+        XCTAssertFalse(access.permits(request, url: outside))
+
+        current = nil
+        XCTAssertFalse(access.permits(request, url: original))
+        current = saved
+        current?.mediaSourceID = "another-edition"
+        XCTAssertFalse(access.permits(request, url: original))
+        current = saved
+        current?.accountID = "another-viewer"
+        XCTAssertFalse(access.permits(request, url: original))
+        current = saved
+        current?.quality = .medium720p
+        XCTAssertFalse(access.permits(request, url: original))
+        let transcode = try XCTUnwrap(current)
+        XCTAssertNil(DownloadedMatroskaPlayback(transcode, accountID: "viewer", folder: library) { transcode })
+        current = saved
+        try FileManager.default.removeItem(at: original)
+        XCTAssertFalse(access.permits(request, url: original))
+
+        for fileName in ["../outside.mkv", "saved.mp4", "link.mkv"] {
+            let invalid = DownloadedMedia(id: "entry", title: "Saved", fileName: fileName, accountID: "viewer",
+                                          itemID: "item", mediaType: "Movie", mediaSourceID: "edition")
+            XCTAssertNil(DownloadedMatroskaPlayback(invalid, accountID: "viewer", folder: library) { invalid })
+        }
+    }
+
     @MainActor
     func testMatroskaMovesToCompatibilityPlaybackWithTheSameAuthenticatedSession() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_AETHER_COMPATIBILITY_FIXTURE_URL"],

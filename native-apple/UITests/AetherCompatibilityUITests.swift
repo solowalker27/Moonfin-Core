@@ -4,6 +4,103 @@ import XCTest
 #if os(iOS)
 final class AetherCompatibilityUITests: XCTestCase {
     @MainActor
+    func testStockDownloadedMatroskaResumesAndSeeksThroughLocalCompatibility() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_LOCAL_AETHER_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let key = environment["MOONFIN_LOCAL_AETHER_GATE"] else {
+            throw XCTSkip("Run the authorized stock offline Matroska fixture with the signed optional project.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime", "-resumePlayback", "YES"]
+        app.launch()
+        let username = try XCTUnwrap(environment["MOONFIN_LOCAL_AETHER_USER"])
+        let password = try XCTUnwrap(environment["MOONFIN_LOCAL_AETHER_PASSWORD"])
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            for _ in 0..<24 where !field.isHittable { app.swipeUp(velocity: .fast) }
+            tap(field, in: app)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"], in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15))
+        let passwordSave = app.sheets["Save Password?"]
+        let postpone = passwordSave.buttons["Not Now"]
+        if postpone.waitForExistence(timeout: 3) {
+            postpone.tap()
+            if !passwordSave.waitForNonExistence(timeout: 2), postpone.isHittable {
+                postpone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(passwordSave.waitForNonExistence(timeout: 5))
+        }
+        let downloads = app.tabBars.buttons["Downloads"].firstMatch
+        tap(downloads.exists ? downloads : app.buttons["Downloads"].firstMatch, in: app)
+        let itemID = try XCTUnwrap(environment["MOONFIN_LOCAL_AETHER_ITEM"])
+        let saved = app.buttons["downloads.item.\(itemID)"].firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+
+        struct Receipt: Decodable {
+            let offline: Bool
+            let episodeReads: Int
+            let videoReads: Int
+        }
+        func receipt(_ route: String, method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + route))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        let gated = try await receipt("details-offline", method: "POST")
+        XCTAssertTrue(gated.offline)
+        tap(saved, in: app)
+        let alert = app.alerts["Playback Unavailable"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        let fallback = alert.buttons["Try Compatibility Playback"]
+        XCTAssertTrue(fallback.waitForExistence(timeout: 5), "The optional player must offer compatibility for the exact authorized local Matroska Original.")
+        tap(fallback, in: app)
+
+        let toggle = app.buttons["playback.compatibility.toggle"]
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60))
+        func tapPlayer(_ control: XCUIElement) {
+            if !control.waitForExistence(timeout: 2) || !control.isHittable { picture.tap() }
+            XCTAssertTrue(control.isHittable, app.debugDescription)
+            control.tap()
+        }
+        XCTAssertTrue(toggle.waitForExistence(timeout: 12), "The selected local Matroska must open in Aether.")
+        XCTAssertEqual(toggle.label, "Pause")
+        tapPlayer(toggle)
+        XCTAssertTrue(toggle.wait(for: \.label, toEqual: "Play", timeout: 5))
+        let slider = app.sliders["playback.videoTimeline.slider"]
+        func assetSeconds() -> Int? {
+            guard let value = slider.value as? String else { return nil }
+            let parts = value.split(separator: ":").compactMap { Int($0) }
+            return parts.isEmpty ? nil : parts.reduce(0) { $0 * 60 + $1 }
+        }
+        XCTAssertTrue(slider.waitForExistence(timeout: 8), "Aether must expose seek without an AVKit transport.")
+        let first = try XCTUnwrap(assetSeconds())
+        XCTAssertTrue((3...9).contains(first), "Compatibility playback must use the saved four-second position.")
+        slider.adjust(toNormalizedSliderPosition: 0.61)
+        let sought = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            assetSeconds().map { (9...13).contains($0) } ?? false
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [sought], timeout: 8), .completed)
+        let held = try XCTUnwrap(assetSeconds())
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(assetSeconds(), held)
+        XCTAssertEqual(toggle.label, "Play")
+
+        let offline = try await receipt("details-receipt")
+        XCTAssertTrue(offline.offline)
+        XCTAssertEqual(offline.episodeReads, 0)
+        XCTAssertEqual(offline.videoReads, 0)
+        print("Local Matroska compatibility Resume and paused seek used zero item or media requests.")
+        tapPlayer(app.buttons["playback-close"])
+        XCTAssertTrue(saved.waitForExistence(timeout: 8))
+    }
+
+    @MainActor
     func testUnsupportedMatroskaOffersCompatibilityPlaybackInTheNativePlayer() throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_AETHER_COMPATIBILITY_FIXTURE_URL"],
               let url = URL(string: address), url.host() == "127.0.0.1" else {

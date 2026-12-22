@@ -93,7 +93,7 @@ def catalog(admin, viewer, viewer_id):
 class OfflineDetailsRelay(BROWSE["LibraryRelay"]):
     def end_headers(self):
         if urlsplit(self.path).path.endswith("/Download"):
-            self.send_header("Content-Disposition", 'attachment; filename="saved-episode.mp4"')
+            self.send_header("Content-Disposition", f'attachment; filename="{self.server.download_filename}"')
         super().end_headers()
 
     def exchange(self):
@@ -150,9 +150,10 @@ class OfflineDetailsRelay(BROWSE["LibraryRelay"]):
 
 
 @contextmanager
-def blocked_details_provider(address, owner, watched_item_ids, cancel_check=None):
+def blocked_details_provider(address, owner, watched_item_ids, cancel_check=None, *, download_filename="saved-episode.mp4"):
     with ThreadingHTTPServer(("127.0.0.1", 0), OfflineDetailsRelay) as relay:
         relay.upstream = urlsplit(address)
+        relay.download_filename = download_filename
         relay.viewer_id, relay.watched_item_ids = owner, set(watched_item_ids)
         relay.lock, relay.tokens = Lock(), set()
         relay.fixture_key = secrets.token_urlsafe(18)

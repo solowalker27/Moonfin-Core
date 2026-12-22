@@ -44,6 +44,9 @@ struct PlaybackRequest: Identifiable {
     var requiredPlexNextUpEmbedded: PlaybackEpisodeTrackIdentity?
     var pauseDescription: PlaybackPauseDescription?
     var activeRecording: JellyfinActiveRecording?
+    #if MOONFIN_AETHER_COMPATIBILITY
+    var downloadedMatroskaPlayback: DownloadedMatroskaPlayback? = nil
+    #endif
 
     var id: String { (serverURL?.absoluteString ?? "") + "#" + itemID }
 
