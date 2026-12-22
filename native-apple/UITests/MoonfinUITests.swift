@@ -5982,6 +5982,247 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertFalse(result.exists)
     }
 
+    // The reference defaults untyped/mixed and home-video libraries to separate direct directories.
+    @MainActor
+    func testAppleTVJellyfinMixedAndHomeVideosDefaultToFoldersAndSaveOwnFlatOverrides() async throws {
+        struct Library {
+            let name: String
+            let id: String
+            let folderID: String
+            let rootID: String
+            let nestedID: String
+
+            init?(fixture: [String: String], kind: String, name: String) {
+                let prefix = "MOONFIN_BROWSE_SEARCH_PREFERENCE_\(kind)_"
+                guard let id = fixture[prefix + "LIBRARY"], let folder = fixture[prefix + "FOLDER"],
+                      let root = fixture[prefix + "TITLE"], let nested = fixture[prefix + "NESTED_TITLE"] else {
+                    return nil
+                }
+                self.name = name
+                self.id = id
+                folderID = folder
+                rootID = root
+                nestedID = nested
+            }
+        }
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"],
+              let mixed = Library(fixture: fixture, kind: "MIXED", name: "Mixed Archive"),
+              let homeVideos = Library(fixture: fixture, kind: "HOME", name: "Home Archive") else {
+            throw XCTSkip("Run with the disposable stock Mixed and Home Videos Apple TV fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Page: Decodable {
+                let parent: String
+                let recursive: String
+                let startindex: String
+                let limit: String
+                let sortby: String
+                let sortorder: String
+                let includeitemtypes: String
+                let excludeitemtypes: String
+                let collapseboxsetitems: String
+            }
+            let pages: [Page]
+            let serverSearches: Int
+            let wrongViewer: Int
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        func focused(_ item: XCUIElement) -> Bool {
+            guard item.exists else { return false }
+            let host = item.otherElements.firstMatch
+            return item.hasFocus || (host.exists && host.hasFocus)
+        }
+        let home = element("Home", in: app)
+        let libraries = element("Libraries", in: app)
+        func row(_ library: Library) -> XCUIElement { app.cells[library.name].firstMatch }
+        func item(_ id: String) -> XCUIElement { element("catalog.item.\(id)", in: app) }
+        func openLibraries() {
+            XCTAssertTrue(libraries.waitForExistence(timeout: timeout), app.debugDescription)
+            for _ in 0..<5 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+            if !libraries.hasFocus { remote.press(.right) }
+            XCTAssertTrue(libraries.hasFocus, app.debugDescription)
+            if !row(mixed).waitForExistence(timeout: 2) { remote.press(.select) }
+            XCTAssertTrue(row(mixed).waitForExistence(timeout: timeout), app.debugDescription)
+        }
+        func enter(_ library: Library) {
+            let target = row(library)
+            let link = element("catalog.library.\(library.id)", in: app)
+            XCTAssertTrue(target.waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertTrue(link.exists, app.debugDescription)
+            for _ in 0..<7 where !focused(target) && !focused(link) { remote.press(.down) }
+            for _ in 0..<7 where !focused(target) && !focused(link) { remote.press(.up) }
+            XCTAssertTrue(focused(target) || focused(link), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(app.navigationBars[library.name].waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertTrue(item(library.rootID).waitForExistence(timeout: timeout), app.debugDescription)
+        }
+
+        let search = app.textFields["catalog.library.search"].firstMatch
+        let keyboard = app.keyboards.firstMatch
+        let genres = element("catalog.genres", in: app)
+        let options = element("catalog.view-options", in: app)
+        let jump = element("catalog.alphabet.jump", in: app)
+        let sort = element("Sort By", in: app)
+        let folderChoice = element("Folder View", in: app)
+        func headerFocused() -> Bool { [search, options, genres, jump].contains(where: focused) }
+        func focusOptions() {
+            for _ in 0..<6 where !headerFocused() { remote.press(.up) }
+            for _ in 0..<3 where !focused(options) && (focused(jump) || focused(search)) { remote.press(.left) }
+            for _ in 0..<3 where !focused(options) { remote.press(.right) }
+            XCTAssertTrue(focused(options), app.debugDescription)
+        }
+        func openFolderChoice() {
+            focusOptions()
+            remote.press(.select)
+            XCTAssertTrue(sort.waitForExistence(timeout: timeout), app.debugDescription)
+            let row = app.cells.containing(.other, identifier: "Folder View").firstMatch
+            func choiceFocused() -> Bool { focused(folderChoice) || (row.exists && row.hasFocus) }
+            for _ in 0..<15 where !choiceFocused() { remote.press(.down) }
+            XCTAssertTrue(choiceFocused(),
+                          "Mixed and Home Videos need the native Folder View switch in Apple TV View Options. \(app.debugDescription)")
+        }
+        func checkedFolderChoice() -> Bool {
+            app.otherElements.matching(NSPredicate(format: "label == %@", "Folder View"))
+                .allElementsBoundByIndex.contains(where: \.isSelected)
+        }
+        func dismissOptions() {
+            if !sort.waitForNonExistence(timeout: 2) { remote.press(.menu) }
+            XCTAssertTrue(sort.waitForNonExistence(timeout: timeout), app.debugDescription)
+        }
+        func leave(_ library: Library) {
+            focusOptions()
+            remote.press(.menu)
+            XCTAssertTrue(row(library).waitForExistence(timeout: timeout), app.debugDescription)
+        }
+        func expectDirect(_ library: Library) {
+            let folder = item(library.folderID)
+            let root = item(library.rootID)
+            XCTAssertTrue(folder.waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertTrue(root.exists)
+            XCTAssertFalse(item(library.nestedID).exists)
+            let pair = [folder.identifier, root.identifier]
+            let visible = app.buttons.matching(NSPredicate(format: "identifier IN %@", pair))
+            XCTAssertEqual(visible.allElementsBoundByIndex.map(\.identifier), pair)
+            XCTAssertFalse(jump.exists)
+        }
+        func expectFlat(_ library: Library) {
+            XCTAssertTrue(item(library.nestedID).waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertTrue(item(library.rootID).exists)
+            XCTAssertFalse(item(library.folderID).exists)
+            XCTAssertTrue(jump.exists)
+        }
+        func enterSearch(_ text: String) {
+            for _ in 0..<6 where !headerFocused() { remote.press(.up) }
+            for _ in 0..<5 where !focused(search) { remote.press(.right) }
+            XCTAssertTrue(focused(search), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(keyboard.waitForExistence(timeout: timeout), app.debugDescription)
+            search.typeText(text)
+            remote.press(.menu)
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: timeout), app.debugDescription)
+        }
+
+        openLibraries()
+        enter(mixed)
+        openFolderChoice()
+        XCTAssertTrue(checkedFolderChoice(), "A new Mixed library opens with Folder View enabled.")
+        dismissOptions()
+        expectDirect(mixed)
+        let mixedFolder = item(mixed.folderID)
+        let query = "Zulu Mixed Folder"
+        enterSearch(query)
+        XCTAssertEqual(search.value as? String, query)
+        XCTAssertFalse(item(mixed.rootID).exists)
+        for _ in 0..<6 where !focused(mixedFolder) { remote.press(.down) }
+        XCTAssertTrue(focused(mixedFolder), app.debugDescription)
+        remote.press(.select)
+        let child = app.navigationBars[query]
+        XCTAssertTrue(child.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(item(mixed.nestedID).waitForExistence(timeout: timeout), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(child.waitForNonExistence(timeout: timeout), app.debugDescription)
+        XCTAssertEqual(search.value as? String, query)
+        let back = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(mixedFolder) }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [back], timeout: timeout), .completed, app.debugDescription)
+        enterSearch(String(repeating: XCUIKeyboardKey.delete.rawValue, count: query.count))
+        expectDirect(mixed)
+
+        openFolderChoice()
+        XCTAssertTrue(checkedFolderChoice())
+        remote.press(.select)
+        dismissOptions()
+        expectFlat(mixed)
+        leave(mixed)
+
+        enter(homeVideos)
+        openFolderChoice()
+        XCTAssertTrue(checkedFolderChoice(), "Home Videos defaults to folders independently of Mixed.")
+        dismissOptions()
+        expectDirect(homeVideos)
+        openFolderChoice()
+        remote.press(.select)
+        dismissOptions()
+        expectFlat(homeVideos)
+
+        app.terminate()
+        app.launch()
+        openLibraries()
+        enter(mixed)
+        expectFlat(mixed)
+        openFolderChoice()
+        XCTAssertFalse(checkedFolderChoice())
+        dismissOptions()
+        leave(mixed)
+        enter(homeVideos)
+        expectFlat(homeVideos)
+        openFolderChoice()
+        XCTAssertFalse(checkedFolderChoice())
+        remote.press(.select)
+        dismissOptions()
+        expectDirect(homeVideos)
+        leave(homeVideos)
+        enter(mixed)
+        expectFlat(mixed)
+
+        let final = try await receipt()
+        let directories = "Folder,CollectionFolder,UserView,PhotoAlbum"
+        func verifyRoot(_ parent: String, directCount: Int, flatCount: Int) {
+            let pages = final.pages.filter { $0.parent == parent }
+            let flat = pages.filter { $0.recursive == "true" }
+            let direct = pages.filter { $0.recursive == "false" }
+            XCTAssertEqual(flat.count, flatCount)
+            XCTAssertEqual(direct.count, directCount * 2)
+            XCTAssertEqual(direct.filter { $0.includeitemtypes == directories }.count, directCount)
+            XCTAssertEqual(direct.filter { $0.excludeitemtypes == directories && $0.limit == "60" }.count, directCount)
+            XCTAssertTrue(flat.allSatisfy { $0.includeitemtypes.isEmpty && $0.excludeitemtypes == directories })
+            XCTAssertTrue(pages.allSatisfy {
+                $0.sortby == "SortName" && $0.sortorder == "Ascending" && $0.collapseboxsetitems == "false"
+            })
+        }
+        verifyRoot("mixed_library", directCount: 1, flatCount: 3)
+        verifyRoot("home_library", directCount: 2, flatCount: 2)
+        let childPages = final.pages.filter { $0.parent == "mixed_folder" }
+        XCTAssertEqual(childPages.count, 2)
+        XCTAssertTrue(childPages.allSatisfy { $0.recursive == "false" && $0.sortby == "SortName" })
+        XCTAssertEqual(Set(final.pages.map(\.parent)), Set(["mixed_library", "mixed_folder", "home_library"]))
+        XCTAssertEqual(final.serverSearches, 0)
+        XCTAssertEqual(final.wrongViewer, 0)
+    }
+
     // The reference folder sort tests switch one Movies library between flat and direct folder browsing.
     @MainActor
     func testAppleTVJellyfinMoviesFolderViewPersistsOnlyInItsOwnLibrary() async throws {

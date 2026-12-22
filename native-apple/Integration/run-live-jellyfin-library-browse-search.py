@@ -30,6 +30,10 @@ CLEAR_FILTERS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                       "testStockJellyfinClearFiltersRestoresOnlyTheSelectedLibrary")
 TV_LETTER_INDEX_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                         "testAppleTVJellyfinAlphabetJumpsToAFilteredTitleAndReturnsToTheIndex")
+TV_TYPED_FOLDER_DEFAULTS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                                "testAppleTVJellyfinMixedAndHomeVideosDefaultToFoldersAndSaveOwnFlatOverrides")
+TV_TYPED_FOLDER_DEFAULTS_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
+                                "testSeedAppleTVJellyfinTypedFolderDefaultsViewer")
 TV_FOLDER_VIEW_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                        "testAppleTVJellyfinMoviesFolderViewPersistsOnlyInItsOwnLibrary")
 TV_FOLDER_VIEW_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
@@ -185,7 +189,7 @@ def arrange_folders(root, administrator, viewer, viewer_id):
     raise RuntimeError(f"Stock Jellyfin did not expose the expected direct folder pages: {status}")
 
 
-def arrange_folder_view(root, administrator, viewer, viewer_id, *, with_movie_peer=False):
+def arrange_folder_view(root, administrator, viewer, viewer_id, *, with_movie_peer=False, with_typed_children=False):
     template = create_template(root)
     media_root = root / "media"
     for kind, library, title, folder in (
@@ -251,7 +255,13 @@ def arrange_folder_view(root, administrator, viewer, viewer_id, *, with_movie_pe
                 root_movie = next((entry for entry in flat if entry["Name"] == "A Root Matinee"), None)
                 if root_movie:
                     ids["MOVIE_ROOT_TITLE"] = root_movie["Id"]
-        if len(ids) == len(cases) * 3 + int(with_movie_peer):
+            if with_typed_children and key in ("MIXED", "HOME") and picked_folder:
+                first_child_name = f"Inside {key.lower()} 1"
+                inside = next((entry for entry in flat if entry["Name"] == first_child_name), None)
+                direct = items(picked_folder["Id"], Recursive="false", ExcludeItemTypes=DIRECTORIES)
+                if inside and any(entry["Id"] == inside["Id"] for entry in direct):
+                    ids[key + "_NESTED_TITLE"] = inside["Id"]
+        if len(ids) == len(cases) * 3 + int(with_movie_peer) + 2 * int(with_typed_children):
             return ids
         time.sleep(1)
     raise RuntimeError(f"Stock Jellyfin did not expose the expected Folder View roots: {status}")
@@ -494,6 +504,7 @@ def main():
     mode.add_argument("--tv-library-search", action="store_true", help="Exercise Apple TV selected-library search.")
     mode.add_argument("--tv-folders", action="store_true", help="Exercise Apple TV direct stock folder browsing.")
     mode.add_argument("--tv-folder-view", action="store_true", help="Exercise saved Apple TV Movies Folder View.")
+    mode.add_argument("--tv-typed-folder-defaults", action="store_true", help="Exercise default and saved Apple TV Mixed and Home Videos Folder View.")
     options = parser.parse_args()
     result = options.result_bundle.resolve()
     if result.exists():
@@ -507,6 +518,8 @@ def main():
         fixture, test, handler = "tv-clear-filters", TV_CLEAR_FILTERS_TEST, FilterRelay
     elif options.clear_filters:
         fixture, test, handler = "library-clear-filters", CLEAR_FILTERS_TEST, FilterRelay
+    elif options.tv_typed_folder_defaults:
+        fixture, test, handler = "tv-typed-folder-defaults", TV_TYPED_FOLDER_DEFAULTS_TEST, FolderRelay
     elif options.tv_folder_view:
         fixture, test, handler = "tv-folder-view", TV_FOLDER_VIEW_TEST, FolderRelay
     elif options.folder_view:
@@ -549,9 +562,10 @@ def main():
             elif options.clear_filters:
                 filter_ids = arrange_clear_filters(root, administrator, viewer, viewer_id)
                 fixture_values = {"CLEAR_" + key: value for key, value in filter_ids.items()}
-            elif options.folder_view or options.tv_folder_view:
+            elif options.folder_view or options.tv_folder_view or options.tv_typed_folder_defaults:
                 folder_ids = arrange_folder_view(root, administrator, viewer, viewer_id,
-                                                with_movie_peer=options.tv_folder_view)
+                                                with_movie_peer=options.tv_folder_view,
+                                                with_typed_children=options.tv_typed_folder_defaults)
                 fixture_values = {"PREFERENCE_" + key: value for key, value in folder_ids.items()}
             elif options.folders or options.tv_folders:
                 folder_ids = arrange_folders(root, administrator, viewer, viewer_id)
@@ -575,7 +589,7 @@ def main():
                         relay.released.set()
                 elif options.clear_filters or options.tv_clear_filters:
                     relay.known_parents = {filter_ids[key]: key.lower() for key in ("SELECTED", "OUTSIDE")}
-                elif options.folder_view or options.tv_folder_view:
+                elif options.folder_view or options.tv_folder_view or options.tv_typed_folder_defaults:
                     relay.known_parents = {folder_ids[key]: key.lower() for key in folder_ids if not key.endswith("_TITLE")}
                 elif options.folders or options.tv_folders:
                     relay.known_parents = {folder_ids[key]: key.lower() for key in ("LIBRARY", "TARGET", "NESTED", "OTHER")}
@@ -590,7 +604,7 @@ def main():
                     print("Stock viewer verified Year 2024, an empty Year plus Tags combination, and an outside decoy.", flush=True)
                 elif options.clear_filters:
                     print("Stock ordinary-viewer browse proved the populated library and an empty Played + Subtitles + tag result.", flush=True)
-                elif options.folder_view or options.tv_folder_view:
+                elif options.folder_view or options.tv_folder_view or options.tv_typed_folder_defaults:
                     print("Stock ordinary-viewer browse proved alternate direct and recursive results in mixed, home-video and movie libraries.", flush=True)
                 elif options.folders or options.tv_folders:
                     print("Stock ordinary-viewer browse proved the exact folder, real directory, and 60+1 direct media.", flush=True)
@@ -604,7 +618,7 @@ def main():
                     **{"TEST_RUNNER_MOONFIN_BROWSE_SEARCH_" + key: value for key, value in fixture_values.items()},
                 })
                 tv = any((options.tv_letter_index, options.tv_clear_filters, options.tv_library_search,
-                          options.tv_folders, options.tv_folder_view))
+                          options.tv_folders, options.tv_folder_view, options.tv_typed_folder_defaults))
                 scheme = "MoonfinNativeTV" if tv else "MoonfinNative"
                 tests = [test]
                 if options.tv_letter_index or options.tv_library_search:
@@ -615,6 +629,8 @@ def main():
                     tests.append(TV_FOLDER_SEED)
                 if options.tv_folder_view:
                     tests.append(TV_FOLDER_VIEW_SEED)
+                if options.tv_typed_folder_defaults:
+                    tests.append(TV_TYPED_FOLDER_DEFAULTS_SEED)
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,

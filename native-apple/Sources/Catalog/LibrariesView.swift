@@ -590,8 +590,6 @@ struct LibraryItemsView: View {
               let kind = JellyfinFolderBrowse.LibraryKind(collectionType: library.collectionType) else { return nil }
         #if os(iOS)
         guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
-        #elseif os(tvOS)
-        guard kind == .movies else { return nil }
         #endif
         return .init(kind: kind, options: options)
     }

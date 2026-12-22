@@ -82,11 +82,24 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinTypedFolderDefaultsViewer() async throws {
+        try await seedAppleTVStockLibraryPreferences(libraryKeys: [
+            "MOONFIN_BROWSE_SEARCH_PREFERENCE_MIXED_LIBRARY",
+            "MOONFIN_BROWSE_SEARCH_PREFERENCE_HOME_LIBRARY",
+        ])
+    }
+
+    @MainActor
     private func seedAppleTVStockLibraryPreferences(libraryKey: String, year: Int? = nil) async throws {
+        try await seedAppleTVStockLibraryPreferences(libraryKeys: [libraryKey], year: year)
+    }
+
+    @MainActor
+    private func seedAppleTVStockLibraryPreferences(libraryKeys: [String], year: Int? = nil) async throws {
         let fixture = ProcessInfo.processInfo.environment
-        guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"],
+        let libraries = libraryKeys.compactMap { fixture[$0] }
+        guard libraries.count == libraryKeys.count, let address = fixture["MOONFIN_BROWSE_SEARCH_URL"],
               let baseURL = URL(string: address), baseURL.host == "127.0.0.1",
-              let library = fixture[libraryKey],
               let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
               let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"] else {
             throw XCTSkip("Seed only the disposable stock Apple TV library fixture.")
@@ -101,12 +114,14 @@ final class LiveTVChannelPickerTests: XCTestCase {
         accounts.setStartupBehavior(.useThisProfile)
         XCTAssertEqual(accounts.active, viewer)
 
-        let scope = LibraryBrowsingPreferences.Scope(accountID: viewer.accountID, libraryID: library, genreID: nil)
         var preferences = LibraryBrowsingPreferences()
-        var options = preferences.options(scope: scope, initialFilter: .all)
-        options.showsAlphabet = true
-        if let year { options.filters.years = [year] }
-        preferences.save(options, scope: scope)
+        for library in libraries {
+            let scope = LibraryBrowsingPreferences.Scope(accountID: viewer.accountID, libraryID: library, genreID: nil)
+            var options = preferences.options(scope: scope, initialFilter: .all)
+            options.showsAlphabet = true
+            if let year { options.filters.years = [year] }
+            preferences.save(options, scope: scope)
+        }
         defaults.set(preferences.data, forKey: LibraryBrowsingPreferences.storageKey)
     }
 
