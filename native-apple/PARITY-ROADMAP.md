@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV seek preview presentation | Checking pinned Trickplay presentation choices against existing timeline settings | Verify selected-edition frames with native remote focus and preserved playback state. |
+| Jellyfin Apple TV disabled seek previews | Checking pinned Disabled mode and exact local preference | Verify no sprite requests when disabled, original-clock seeking and Back, and Single or Filmstrip on deliberate re-enable. |
 | Jellyfin iPhone in-player primary subtitle series preference | Translating pinned persistence from a deliberate player choice | Verify saved full caption or Off on a fresh authorized episode, pure Cancel, source clock and exact viewer and series scope. |
 | Jellyfin Apple TV paused subtitle-sheet Back | Reproducing the observed remote transport focus after dismissal | Verify one Back and deliberate Play resume the same paused source/session without an unintended seek. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Timeline Filmstrip, `ef1a41b62`. Signed stock Jellyfin verified saved mode and ordered exact-edition frames across two sheets, safe bounds, pure Back and same-session EDL Jump. A separate viewer’s default Single Thumbnail passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Next Up primary subtitles, `e78bdd98c`. Signed Remote cases verified saved and live choices, Off, Back and refused old Stop. Four hosted checks included stock Jellyfin’s accepted Stop, exact Direct Play successor and real cue at nine EDL seconds. The signed iPhone build passed. Dedicated resources were retired.
 
