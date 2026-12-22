@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Pause While Scrubbing | Checking pinned preview-dependent pause behavior and existing SwiftUI preferences | Verify moving video, held preview and accounted source clock under both settings without changing AVKit remote behavior. |
-| Jellyfin iPhone Next Up caption restoration | Checking pinned live and saved primary subtitle precedence across playback handoff | Verify exact next source and cue or Off after accepted Stop, original EDL clock, correct viewer scope and Back. |
+| Jellyfin iPhone manual Episodes caption restoration | Checking the pinned in-player Episodes picker separately from Next Up | Verify exact authorized selected source, primary choice or Off, accepted Stop and original EDL clock. |
 | Jellyfin Apple TV manual Episodes primary subtitles | Checking the pinned in-player episode picker and same-series preference | Verify deliberate caption or Off on the next authorized source after accepted Stop, original EDL clock and Back. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone Next Up primary subtitles, `31648dafe`. Three signed iPhone workflows verified Full, Off and refusing to open the successor after a rejected Stop. Stock hosted playback independently verified the matching real cue and nine-second EDL successor. Thirteen hosted and three signed Apple TV checks passed. Dedicated resources were retired.
 
 - Jellyfin iPhone in-player primary subtitle preference, `b9c9d4922`. Three signed stock cases verified deliberate Full and Off, pure Cancel, exact later episode and original EDL clock, and unrelated series and viewer isolation. Twenty-five hosted and the signed Apple TV build passed. Dedicated resources were retired.
 
