@@ -25,7 +25,7 @@ enum SecondarySubtitleRules {
         return matching + other
     }
 
-    private static func canonicalLanguage(_ code: String) -> String {
+    static func canonicalLanguage(_ code: String) -> String {
         let normalized = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let base = String(normalized.prefix { $0 != "-" && $0 != "_" })
         return isoCodes[base] ?? base

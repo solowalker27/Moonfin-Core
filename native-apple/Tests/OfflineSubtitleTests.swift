@@ -121,7 +121,7 @@ final class OfflineSubtitleTests: XCTestCase {
             {"Type":"Subtitle","IsExternal":true,"Index":1,"Codec":"PGSSUB","Language":"ger"}]},
           {"Id":"alternate","MediaStreams":[
             {"Type":"Subtitle","IsExternal":true,"Index":1,"Codec":"pgssub","Language":"eng"},
-            {"Type":"Subtitle","IsExternal":false,"Index":2,"Codec":"pgssub","SupportsExternalStream":true},
+            {"Type":"Subtitle","IsExternal":false,"Index":2,"Codec":"pgssub","SupportsExternalStream":true,"IsDefault":true,"Language":"jpn"},
             {"Type":"Subtitle","IsExternal":true,"Index":4,"Codec":"subrip","Language":"fre"}]}
         ]}
         """#.utf8)
@@ -134,6 +134,15 @@ final class OfflineSubtitleTests: XCTestCase {
         XCTAssertEqual(movie.mediaSources?.last?.subtitleStreams?.tracks.map(\.id), [4])
         XCTAssertEqual(OfflineSubtitleSource(movie: movie, sourceID: nil, includeExternalPGS: true)?.tracks.map(\.id), [])
         XCTAssertNil(OfflineSubtitleSource(movie: movie, sourceID: "missing", includeExternalPGS: true))
+        let repaired = try XCTUnwrap(OfflineSubtitleSource(movie: movie, sourceID: "alternate",
+                                                           includeExternalPGS: true, includeEmbeddedPGS: true))
+        XCTAssertEqual(repaired.tracks.map(\.id), [4, 1, 2])
+        XCTAssertTrue(repaired.tracks.last?.isExtractedEmbeddedPGS == true)
+        XCTAssertEqual(repaired.tracks.last?.embeddedPGSMetadata,
+                       .init(language: "jpn", isDefault: true, isForced: false))
+        XCTAssertFalse(repaired.tracks[1].isExtractedEmbeddedPGS)
+        XCTAssertTrue(try XCTUnwrap(OfflineSubtitleSource(movie: movie, sourceID: nil,
+                                                          includeEmbeddedPGS: true)).tracks.isEmpty)
     }
 }
 #endif

@@ -24,10 +24,8 @@ struct DownloadedMatroskaPlayback {
     init?(_ record: DownloadedMedia, accountID: String, folder: URL,
           currentDownload: @escaping @MainActor () -> DownloadedMedia?) {
         let file = folder.appendingPathComponent(record.fileName)
-        guard !accountID.isEmpty, record.accountID == accountID, record.itemID?.isEmpty == false,
-              record.mediaSourceID?.isEmpty != true, ["Movie", "Episode", "Video", "MusicVideo"].contains(record.mediaType ?? ""),
-              (record.quality ?? .original) == .original, folder.isFileURL, file.pathExtension.lowercased() == "mkv",
-              record.localFileSize(in: folder) != nil else { return nil }
+        guard !accountID.isEmpty, record.accountID == accountID,
+              record.supportsMatroskaCompatibility(in: folder) else { return nil }
         self.record = record
         self.folder = folder
         self.file = file
@@ -53,6 +51,44 @@ final class AetherCompatibilityPlayback {
     private(set) var paused = false
     private(set) var isPlaying = false
 
+    private(set) var embeddedPGSTracks: [PlaybackSubtitleTrack] = []
+
+    private var codedVideoSize: CGSize {
+        CGSize(width: Int(engine.sourceVideoWidth), height: Int(engine.sourceVideoHeight))
+    }
+
+    var videoPresentationSize: CGSize {
+        let coded = codedVideoSize
+        let display = CGSize(width: coded.width * engine.sourceVideoPixelAspectRatio, height: coded.height)
+        return engine.currentAVPlayerItem?.presentationSize.nonempty ?? engine.softwareDisplaySize?.nonempty ?? display
+    }
+
+    func prepareDownloadedSubtitles(_ saved: [PlaybackSubtitleTrack]) -> Int? {
+        // The pinned engine can withhold in-container PGS at resume while its seek coverage settles.
+        // Use the exact locally repaired SUP for these stream IDs and the engine's source clock.
+        // Jellyfin stream IDs may include external tracks and need not equal the container's FFmpeg indices.
+        embeddedPGSTracks = saved.filter { $0.isExtractedEmbeddedPGS && $0.localFile?.isFileURL == true }
+        let audioLanguage = (engine.audioTracks.first { $0.id == engine.activeAudioTrackIndex }
+            ?? engine.audioTracks.first(where: \.isDefault))?.language
+        return Self.initialEmbeddedPGS(embeddedPGSTracks, audioLanguage: audioLanguage)
+    }
+
+    // The Flagged default admits a forced track only when its language can be read.
+    nonisolated static func initialEmbeddedPGS(_ tracks: [PlaybackSubtitleTrack], audioLanguage: String?) -> Int? {
+        let language = audioLanguage.map(SecondarySubtitleRules.canonicalLanguage)
+        var firstForced: Int?
+        for track in tracks {
+            guard let metadata = track.embeddedPGSMetadata else { continue }
+            if metadata.isForced {
+                let code = SecondarySubtitleRules.canonicalLanguage(metadata.language ?? "")
+                guard language == nil || language == "" || code == "" || code == "und" || code == language else { continue }
+                if firstForced == nil { firstForced = track.id }
+            }
+            if metadata.isDefault { return track.id }
+        }
+        return firstForced
+    }
+
     init() throws { engine = try AetherEngine() }
 
     func open(url: URL, position: Double) async throws {
@@ -76,6 +112,12 @@ final class AetherCompatibilityPlayback {
     func timelineSample(rate: Double) -> VideoPlaybackTimelineSample? {
         guard hasFirstFrame, engine.sourceTimeFollowsPicture, let duration else { return nil }
         return VideoPlaybackTimelineSample(position: min(position, duration), duration: duration, seekRange: 0...duration, rate: rate)
+    }
+}
+
+private extension CGSize {
+    var nonempty: CGSize? {
+        width.isFinite && height.isFinite && width > 0 && height > 0 ? self : nil
     }
 }
 

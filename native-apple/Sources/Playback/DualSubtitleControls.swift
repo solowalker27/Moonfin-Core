@@ -99,6 +99,7 @@ private struct PrimarySubtitlePicker: View {
     private enum Primary: Hashable {
         case off
         case embedded(NativeMediaTrack.ID)
+        case localBitmap(Int)
         case external(Int)
         case rendered(Int)
     }
@@ -109,12 +110,16 @@ private struct PrimarySubtitlePicker: View {
 
     var body: some View {
         Picker(title, selection: Binding(get: { primary }, set: selectPrimary)) {
-            if session.canTurnSubtitlesOff || session.selectedBurnedSubtitleID != nil {
+            if session.canTurnSubtitlesOff || session.selectedBurnedSubtitleID != nil || session.offersDownloadedSubtitleOff {
                 Text("Off").tag(Primary.off)
             }
             if session.selectedBurnedSubtitleID == nil {
                 ForEach(session.embeddedSubtitleTracks) { track in
                     Text(track.title).tag(Primary.embedded(track.id))
+                }
+                ForEach(session.localEmbeddedPGSTracks) { track in
+                    Text(track.title).tag(Primary.localBitmap(track.id))
+                        .accessibilityIdentifier("playback.captions.primary.aether.\(track.id)")
                 }
             }
             if !session.burnedSubtitleTracks.isEmpty {
@@ -124,9 +129,9 @@ private struct PrimarySubtitlePicker: View {
                     }
                 }
             }
-            if !session.externalSubtitleTracks.isEmpty {
+            if !session.externalPrimarySubtitleTracks.isEmpty {
                 Section("External Subtitles") {
-                    ForEach(session.externalSubtitleTracks) { track in
+                    ForEach(session.externalPrimarySubtitleTracks) { track in
                         Text(track.title).tag(Primary.external(track.id))
                             .accessibilityIdentifier("playback.captions.primary.external.\(track.id)")
                     }
@@ -138,6 +143,7 @@ private struct PrimarySubtitlePicker: View {
 
     private var primary: Primary {
         if let id = session.selectedBurnedSubtitleID { return .rendered(id) }
+        if let id = session.selectedLocalEmbeddedPGS { return .localBitmap(id) }
         if let id = session.selectedExternalSubtitle { return .external(id) }
         if let id = session.selectedEmbeddedSubtitle { return .embedded(id) }
         return .off
@@ -147,6 +153,7 @@ private struct PrimarySubtitlePicker: View {
         switch primary {
         case .off: String(localized: "Off")
         case .embedded(let id): session.embeddedSubtitleTracks.first { $0.id == id }?.title ?? ""
+        case .localBitmap(let id): session.localEmbeddedPGSTracks.first { $0.id == id }?.title ?? ""
         case .external(let id): session.externalSubtitleTracks.first { $0.id == id }?.title ?? ""
         case .rendered(let id): session.burnedSubtitleTracks.first { $0.id == id }?.title ?? ""
         }
@@ -157,8 +164,9 @@ private struct PrimarySubtitlePicker: View {
         switch choice {
         case .off:
             if session.selectedBurnedSubtitleID != nil { switchRenderedSubtitle(nil) }
-            else { session.selectEmbeddedSubtitle(nil) }
+            else { session.turnPrimarySubtitlesOff() }
         case .embedded(let id): session.selectEmbeddedSubtitle(id)
+        case .localBitmap(let id): session.selectExternalSubtitle(id, explicitly: true)
         case .external(let id):
             if session.selectedBurnedSubtitleID != nil { switchRenderedSubtitle(nil, then: id) }
             else { session.selectExternalSubtitle(id, explicitly: true) }
@@ -377,7 +385,7 @@ struct NativeSubtitleOverlay: View {
     private func bitmapOverlay(_ frame: PGSSubtitleFrame) -> some View {
         GeometryReader { geometry in
             let viewport = CGRect(origin: .zero, size: geometry.size)
-            let presentation = session.player.currentItem?.presentationSize ?? .zero
+            let presentation = session.subtitlePresentationSize
             let videoSize = presentation.width > 0 && presentation.height > 0 ? presentation : frame.canvasSize
             let video = videoRect(size: videoSize, in: viewport)
             let scaleX = video.width / frame.canvasSize.width

@@ -466,10 +466,9 @@ struct NativePlayerView: View {
                     NativeAudioTrackMenu(session: session, onInteraction: revealPlayerActions)
                 }
                 if !session.isFinished, session.prompt == nil,
-                   canDownloadSubtitles || !session.externalSubtitleTracks.isEmpty || !session.embeddedSubtitleTracks.isEmpty
-                    || !session.burnedSubtitleTracks.isEmpty {
+                   canDownloadSubtitles || session.offersPrimarySubtitleTracks {
                     NativeSubtitleMenu(
-                        session: session, secondaryTracks: offeredSecondarySubtitles,
+                        session: session, secondaryTracks: session.offersDownloadedSubtitleOff ? [] : offeredSecondarySubtitles,
                         download: canDownloadSubtitles ? { subtitleDownload = subtitleSource } : nil,
                         adjustPrimaryDelay: { showsPrimarySubtitleDelay = true }, onInteraction: revealPlayerActions
                     )

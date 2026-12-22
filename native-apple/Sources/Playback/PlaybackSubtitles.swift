@@ -26,6 +26,12 @@ enum TextSubtitleFormat: Hashable, Sendable {
     }
 }
 
+struct EmbeddedPGSMetadata: Codable, Hashable, Sendable {
+    let language: String?
+    let isDefault: Bool
+    let isForced: Bool
+}
+
 struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
     let id: Int
     let title: String
@@ -37,6 +43,9 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
     var sourceLanguage: String? = nil
     var secondaryRestoreMetadata: SecondarySubtitleRestoreMetadata? = nil
     var savedFormat: SavedSubtitleFormat = .text
+    var embeddedPGSMetadata: EmbeddedPGSMetadata? = nil
+
+    var isExtractedEmbeddedPGS: Bool { embeddedPGSMetadata != nil }
 
     func matchesSourceMetadata(of other: PlaybackSubtitleTrack) -> Bool {
         if let plexSource, let otherSource = other.plexSource { return plexSource == otherSource }
@@ -48,14 +57,17 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
         let tracks: [PlaybackSubtitleTrack]
         let extractableEmbeddedText: [PlaybackSubtitleTrack]
         let externalPGS: [PlaybackSubtitleTrack]
+        let embeddedPGS: [PlaybackSubtitleTrack]
 
         init(from decoder: Decoder) throws {
             let entries = (try? decoder.singleValueContainer().decode([Entry].self)) ?? []
             var seen = Set<Int>()
             let external = entries.filter(\.isExternal).compactMap(\.track)
             tracks = external.filter { $0.savedFormat == .text && seen.insert($0.id).inserted }
-            extractableEmbeddedText = entries.filter { !$0.isExternal }.compactMap(\.track).filter { seen.insert($0.id).inserted }
+            let embedded = entries.filter { !$0.isExternal }.compactMap(\.track)
+            extractableEmbeddedText = embedded.filter { $0.savedFormat == .text && seen.insert($0.id).inserted }
             externalPGS = external.filter { $0.savedFormat == .pgs && seen.insert($0.id).inserted }
+            embeddedPGS = embedded.filter { $0.savedFormat == .pgs && seen.insert($0.id).inserted }
         }
     }
 
@@ -67,7 +79,7 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
             case type = "Type", index = "Index", codec = "Codec", isExternal = "IsExternal"
             case deliveryMethod = "DeliveryMethod", isText = "IsTextSubtitleStream", supportsExternal = "SupportsExternalStream"
             case title = "Title", displayTitle = "DisplayTitle", language = "Language", path = "Path", isForced = "IsForced"
-            case isHearingImpaired = "IsHearingImpaired"
+            case isHearingImpaired = "IsHearingImpaired", isDefault = "IsDefault"
         }
 
         private static let secondaryCodecs: Set<String> = ["subrip", "srt", "vtt", "webvtt"]
@@ -90,7 +102,7 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
             let knownTextCodec = codec.map(Self.textCodecs.contains) == true
             let isText = (try? fields.decode(Bool.self, forKey: .isText)) == true || knownTextCodec
             let canExtractText = knownTextCodec && (try? fields.decode(Bool.self, forKey: .supportsExternal)) == true
-            guard (isExternal ? (isPGS || isText) : canExtractText) else {
+            guard isPGS || (isExternal ? isText : canExtractText) else {
                 track = nil
                 return
             }
@@ -115,12 +127,16 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
                 isForced: try? fields.decode(Bool.self, forKey: .isForced),
                 isHearingImpaired: try? fields.decode(Bool.self, forKey: .isHearingImpaired)
             )
+            let bitmapMetadata = isPGS && !isExternal
+                ? EmbeddedPGSMetadata(language: language, isDefault: (try? fields.decode(Bool.self, forKey: .isDefault)) == true,
+                                      isForced: isForced)
+                : nil
             track = PlaybackSubtitleTrack(id: index, title: displayTitle ?? title ?? languageName ?? "Subtitle \(index)",
                                           supportsSecondary: codec.map(Self.secondaryCodecs.contains) == true,
                                           serverPath: text(.path), episodeIdentity:
                                             PlaybackEpisodeTrackIdentity(language: language, title: title ?? displayTitle, isForced: isForced),
                                           sourceLanguage: language, secondaryRestoreMetadata: restoreMetadata,
-                                          savedFormat: isPGS ? .pgs : .text)
+                                          savedFormat: isPGS ? .pgs : .text, embeddedPGSMetadata: bitmapMetadata)
         }
     }
 }

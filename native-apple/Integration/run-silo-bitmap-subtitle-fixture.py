@@ -23,7 +23,7 @@ MANIFEST = f"{HLS}/main.m3u8?st=bitmap-signed"
 WIDTH, HEIGHT = 320, 240
 
 
-def write_bitmap(path, display_times=(0.25,), clear_time=59):
+def write_bitmap(path, display_times=(0.25,), clear_time=59, *, color=(210, 146, 17)):
     glyphs = (
         ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
         ("01111", "10000", "10000", "10111", "10001", "10001", "01111"),
@@ -44,7 +44,7 @@ def write_bitmap(path, display_times=(0.25,), clear_time=59):
 
     reference = pack(">HBBHH", 0, 0, 0, x, y)
     window = pack(">BBHHHH", 1, 0, x, y, width, height)
-    palette = bytes((0, 0, 0, 16, 128, 128, 0, 1, 210, 146, 17, 255))
+    palette = bytes((0, 0, 0, 16, 128, 128, 0, 1, *color, 255))
     picture = pack(">HBB", 0, 0, 0xC0) + (len(bitmap) + 4).to_bytes(3, "big") + pack(">HH", width, height) + bitmap
     display_sets = []
     for number, time in enumerate(display_times):

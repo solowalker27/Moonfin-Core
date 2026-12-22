@@ -1,10 +1,22 @@
 import Foundation
+import UIKit
 import XCTest
 
 #if os(iOS)
 final class AetherCompatibilityUITests: XCTestCase {
     @MainActor
     func testStockDownloadedMatroskaResumesAndSeeksThroughLocalCompatibility() async throws {
+        try await verifyStockDownloadedMatroska(embeddedPGS: false)
+    }
+
+    // The local resolver exposes embedded original tracks and separately saved sidecars from the same edition.
+    @MainActor
+    func testStockDownloadedMatroskaEmbeddedPGSAndOffStayLocal() async throws {
+        try await verifyStockDownloadedMatroska(embeddedPGS: true)
+    }
+
+    @MainActor
+    private func verifyStockDownloadedMatroska(embeddedPGS: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_LOCAL_AETHER_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
               let key = environment["MOONFIN_LOCAL_AETHER_GATE"] else {
@@ -81,6 +93,36 @@ final class AetherCompatibilityUITests: XCTestCase {
         XCTAssertTrue(slider.waitForExistence(timeout: 8), "Aether must expose seek without an AVKit transport.")
         let first = try XCTUnwrap(assetSeconds())
         XCTAssertTrue((3...9).contains(first), "Compatibility playback must use the saved four-second position.")
+        if embeddedPGS {
+            let selectedID = try XCTUnwrap(environment["MOONFIN_LOCAL_AETHER_PGS"])
+            let defaultID = try XCTUnwrap(environment["MOONFIN_LOCAL_AETHER_PGS_DEFAULT"])
+            let textID = try XCTUnwrap(environment["MOONFIN_LOCAL_AETHER_TEXT"])
+            let captionMenu = app.buttons["playback.externalSubtitles"]
+            func option(_ identifier: String, label: String) -> XCUIElement {
+                let exact = app.buttons[identifier].firstMatch
+                if exact.exists { return exact }
+                return app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", label)).firstMatch
+            }
+            let yellow = { option("playback.captions.primary.aether.\(selectedID)", label: "Selected yellow PGS") }
+            let defaultTrack = { option("playback.captions.primary.aether.\(defaultID)", label: "Default magenta PGS") }
+            let savedText = { option("playback.captions.primary.external.\(textID)", label: "French") }
+            XCTAssertTrue(captionMenu.waitForExistence(timeout: 5), "The offline Matroska must expose its embedded subtitle tracks.")
+            let defaultPixels = try await waitsForCompatibilityBitmap(.magenta)
+            XCTAssertTrue(defaultPixels, "The flagged embedded default must appear in the decoded local picture. \(app.debugDescription)")
+            tapPlayer(captionMenu)
+            XCTAssertTrue(defaultTrack().waitForExistence(timeout: 5), app.debugDescription)
+            tap(yellow(), in: app)
+            let selectedPixels = try await waitsForCompatibilityBitmap(.yellow)
+            XCTAssertTrue(selectedPixels, "Selection must show only the distinct real embedded PGS.")
+            tapPlayer(captionMenu)
+            tap(savedText(), in: app)
+            XCTAssertTrue(app.staticTexts["playback.subtitleText"].waitForExistence(timeout: 5))
+            XCTAssertEqual(app.staticTexts["playback.subtitleText"].label, "Z Alternate caption")
+            let externalPixels = try await waitsForCompatibilityBitmap(.none)
+            XCTAssertTrue(externalPixels, "Switching to the exact repaired text must clear the embedded image.")
+            tapPlayer(captionMenu)
+            tap(yellow(), in: app)
+        }
         slider.adjust(toNormalizedSliderPosition: 0.61)
         let sought = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             assetSeconds().map { (9...13).contains($0) } ?? false
@@ -91,6 +133,19 @@ final class AetherCompatibilityUITests: XCTestCase {
         XCTAssertEqual(assetSeconds(), held)
         XCTAssertEqual(toggle.label, "Play")
 
+        if embeddedPGS {
+            let pausedPixels = try await waitsForCompatibilityBitmap(.yellow)
+            XCTAssertTrue(pausedPixels, "The selected embedded pixels must follow the paused source seek.")
+            tapPlayer(app.buttons["playback.externalSubtitles"])
+            tap(app.buttons["Off"].firstMatch, in: app)
+            let offPixels = try await waitsForCompatibilityBitmap(.none)
+            XCTAssertTrue(offPixels, "Off must remove both embedded bitmap colors at the same paused source clock.")
+            XCTAssertTrue(app.staticTexts["playback.subtitleText"].waitForNonExistence(timeout: 3))
+            XCTAssertEqual(assetSeconds(), held)
+            XCTAssertEqual(toggle.label, "Play")
+            print("Exact decoded default and selected embedded PGS, repaired local text and paused Off passed.")
+        }
+
         let offline = try await receipt("details-receipt")
         XCTAssertTrue(offline.offline)
         XCTAssertEqual(offline.episodeReads, 0)
@@ -98,6 +153,52 @@ final class AetherCompatibilityUITests: XCTestCase {
         print("Local Matroska compatibility Resume and paused seek used zero item or media requests.")
         tapPlayer(app.buttons["playback-close"])
         XCTAssertTrue(saved.waitForExistence(timeout: 8))
+    }
+
+    private enum CompatibilityBitmap { case magenta, yellow, none }
+
+    @MainActor
+    private func waitsForCompatibilityBitmap(_ expected: CompatibilityBitmap) async throws -> Bool {
+        let width = 160, height = 320
+        for attempt in 0..<20 {
+            let image = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            let drew = pixels.withUnsafeMutableBytes { bytes -> Bool in
+                let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info)
+                else { return false }
+                context.interpolationQuality = .none
+                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return true
+            }
+            XCTAssertTrue(drew)
+            var green = 0, yellow = 0, magenta = 0
+            for y in 108..<212 {
+                for x in 27..<133 {
+                    let index = (y * width + x) * 4
+                    let r = Int(pixels[index]), g = Int(pixels[index + 1]), b = Int(pixels[index + 2])
+                    if g > r + 45, g > b + 15 { green += 1 }
+                    if min(r, g) > max(b + 55, 115), abs(r - g) < 45 { yellow += 1 }
+                    if min(r, b) > max(g + 85, 125) { magenta += 1 }
+                }
+            }
+            let matched = switch expected {
+            case .magenta: magenta > 30 && yellow < 8
+            case .yellow: yellow > 30 && magenta < 8
+            case .none: yellow < 8 && magenta < 8
+            }
+            if green > 400, matched { return true }
+            if attempt == 19 {
+                let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                screenshot.name = "Local Matroska caption pixel failure"
+                screenshot.lifetime = .keepAlways
+                add(screenshot)
+                print("Caption pixel sample green=\(green) yellow=\(yellow) magenta=\(magenta).")
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        return false
     }
 
     @MainActor

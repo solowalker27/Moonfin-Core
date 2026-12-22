@@ -67,6 +67,20 @@ final class AetherCompatibilityTests: XCTestCase {
         XCTAssertEqual(downloaded.mediaSourceID, sourceID)
         XCTAssertEqual(downloaded.quality ?? .original, .original)
         XCTAssertEqual(library.file(for: downloaded).pathExtension, "mkv")
+        if let textID = environment["MOONFIN_LOCAL_AETHER_TEXT"].flatMap(Int.init) {
+            let bitmap = try XCTUnwrap(environment["MOONFIN_LOCAL_AETHER_PGS"].flatMap(Int.init))
+            let flagged = try XCTUnwrap(environment["MOONFIN_LOCAL_AETHER_PGS_DEFAULT"].flatMap(Int.init))
+            // Exercise the ordinary repair entry point. Jellyfin extracts both exact embedded streams.
+            await library.restoreOfflineSubtitles(session: account)
+            let repaired = try XCTUnwrap(library.items(for: account.accountID).first)
+            let tracks = library.offlineSubtitles(for: repaired)
+            XCTAssertEqual(Set(tracks.map(\.id)), [bitmap, flagged, textID])
+            XCTAssertEqual(tracks.filter(\.isExtractedEmbeddedPGS).count, 2)
+            XCTAssertEqual(tracks.first { $0.id == flagged }?.embeddedPGSMetadata?.isDefault, true)
+            XCTAssertEqual(tracks.first { $0.id == bitmap }?.embeddedPGSMetadata?.isDefault, false)
+            let text = try XCTUnwrap(tracks.first { $0.id == textID }?.localFile)
+            XCTAssertEqual(try PlaybackSubtitleCues.readable(Data(contentsOf: text)).text(at: 3), "Z Alternate caption")
+        }
         library.savePosition(40_000_000, for: downloaded)
         await library.refreshOfflinePlaybackProgress(session: account, includeSynced: false)
         XCTAssertEqual(library.items(for: account.accountID).first?.resumeTicks, 40_000_000)
@@ -127,6 +141,22 @@ final class AetherCompatibilityTests: XCTestCase {
                                           itemID: "item", mediaType: "Movie", mediaSourceID: "edition")
             XCTAssertNil(DownloadedMatroskaPlayback(invalid, accountID: "viewer", folder: library) { invalid })
         }
+    }
+
+    func testDownloadedPGSDefaultRespectsFlaggedTracksAndReadableForcedLanguage() {
+        func track(_ id: Int, language: String?, isDefault: Bool = false, isForced: Bool = false) -> PlaybackSubtitleTrack {
+            PlaybackSubtitleTrack(id: id, title: "Caption",
+                                  embeddedPGSMetadata: .init(language: language, isDefault: isDefault, isForced: isForced))
+        }
+        let foreign = track(2, language: "fra", isForced: true)
+        let alternate = track(3, language: "jpn")
+        let defaultTrack = track(4, language: "deu", isDefault: true)
+        let readable = track(5, language: "ger", isForced: true)
+        let unknown = track(6, language: "und", isForced: true)
+        XCTAssertEqual(AetherCompatibilityPlayback.initialEmbeddedPGS([foreign, alternate, defaultTrack], audioLanguage: "ger"), 4)
+        XCTAssertNil(AetherCompatibilityPlayback.initialEmbeddedPGS([foreign, alternate], audioLanguage: "deu"))
+        XCTAssertEqual(AetherCompatibilityPlayback.initialEmbeddedPGS([foreign, readable], audioLanguage: "deu"), 5)
+        XCTAssertEqual(AetherCompatibilityPlayback.initialEmbeddedPGS([foreign, unknown], audioLanguage: "deu"), 6)
     }
 
     @MainActor

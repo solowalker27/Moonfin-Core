@@ -46,6 +46,10 @@ final class NativePlayerSession {
     var compatibilityIsPaused: Bool { compatibilityPlayback?.paused == true }
     var compatibilityIsPlaying: Bool { compatibilityPlayback?.isPlaying == true }
 
+    private var downloadedCompatibilityPlayback: AetherCompatibilityPlayback? {
+        request.downloadedMatroskaPlayback == nil ? nil : compatibilityPlayback
+    }
+
     var canUseCompatibilityPlayback: Bool {
         guard let stream, !compatibilityAttempted, prompt != nil, !hasExplicitPlexTracks else { return false }
         if request.localURL != nil {
@@ -170,6 +174,53 @@ final class NativePlayerSession {
     var selectedAudioTrack: NativeMediaTrack.ID? { mediaTracks.selectedAudioTrack }
     var selectedEmbeddedSubtitle: NativeMediaTrack.ID? { mediaTracks.selectedEmbeddedSubtitle }
     var canTurnSubtitlesOff: Bool { mediaTracks.canTurnSubtitlesOff }
+
+    var offersPrimarySubtitleTracks: Bool {
+        !embeddedSubtitleTracks.isEmpty || !externalSubtitleTracks.isEmpty || !burnedSubtitleTracks.isEmpty
+            || !localEmbeddedPGSTracks.isEmpty
+    }
+
+    var offersDownloadedSubtitleOff: Bool {
+        #if MOONFIN_AETHER_COMPATIBILITY
+        downloadedCompatibilityPlayback != nil
+        #else
+        false
+        #endif
+    }
+
+    var localEmbeddedPGSTracks: [PlaybackSubtitleTrack] {
+        #if MOONFIN_AETHER_COMPATIBILITY
+        downloadedCompatibilityPlayback?.embeddedPGSTracks ?? []
+        #else
+        []
+        #endif
+    }
+
+    var selectedLocalEmbeddedPGS: Int? {
+        localEmbeddedPGSTracks.first { $0.id == selectedExternalSubtitle }?.id
+    }
+
+    var externalPrimarySubtitleTracks: [PlaybackSubtitleTrack] {
+        let embedded = Set(localEmbeddedPGSTracks.map(\.id))
+        return externalSubtitleTracks.filter { !embedded.contains($0.id) }
+    }
+
+    func turnPrimarySubtitlesOff() {
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if downloadedCompatibilityPlayback != nil {
+            selectExternalSubtitle(nil)
+            return
+        }
+        #endif
+        selectEmbeddedSubtitle(nil)
+    }
+
+    var subtitlePresentationSize: CGSize {
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if let playback = downloadedCompatibilityPlayback { return playback.videoPresentationSize }
+        #endif
+        return player.currentItem?.presentationSize ?? .zero
+    }
 
     var offersStreamingQuality: Bool {
         guard request.serverKind == .jellyfin || request.serverKind == .emby,
@@ -618,6 +669,10 @@ final class NativePlayerSession {
             finishCompatibilityFailure(playback)
             throw CancellationError()
         }
+        if downloadedCompatibilityPlayback != nil,
+           let initial = playback.prepareDownloadedSubtitles(externalSubtitleTracks) {
+            selectExternalSubtitle(initial)
+        }
         videoPlaybackSpeed = videoSpeedSelection.speed
         playback.engine.setRate(videoPlaybackSpeed.rawValue)
         compatibilityClock = Task { [weak self] in
@@ -643,6 +698,7 @@ final class NativePlayerSession {
                 }
                 if !self.isLoading {
                     let time = self.currentMediaTime
+                    if self.downloadedCompatibilityPlayback != nil { self.updateSubtitleText() }
                     self.updateNextUpWindow(at: time)
                     if self.canReportPosition, Date.now.timeIntervalSince(self.lastPositionReport ?? .distantPast) >= 2 {
                         self.reportPosition(time)
@@ -902,7 +958,10 @@ final class NativePlayerSession {
             await playback.engine.seek(toSourceTime: position)
             guard attempt == generation, compatibilityPlayback === playback else { return }
             playback.sample()
-            if request.localURL != nil, canReportPosition { reportPosition(currentMediaTime) }
+            if request.localURL != nil {
+                updateSubtitleText()
+                if canReportPosition { reportPosition(currentMediaTime) }
+            }
             if startedReporting { reportProgress() }
             if reportsActivity { onActivity?() }
             return
@@ -1108,8 +1167,14 @@ final class NativePlayerSession {
             nativeSubtitleSelection = nil
             player.currentItem?.select(option, in: group)
         }
-        guard let trackID, let track = externalSubtitleTracks.first(where: { $0.id == trackID }),
-              let playerItem = player.currentItem else { return }
+        guard let trackID, let track = externalSubtitleTracks.first(where: { $0.id == trackID }) else { return }
+        #if MOONFIN_AETHER_COMPATIBILITY
+        if let playback = downloadedCompatibilityPlayback {
+            selectSavedCompatibilitySubtitle(track, for: playback)
+            return
+        }
+        #endif
+        guard let playerItem = player.currentItem else { return }
 
         if case .explicit = mode {
             rememberEpisodeSubtitle(track.episodeIdentity.map(PlaybackEpisodeTrackSelection.Subtitle.track))
@@ -1127,11 +1192,11 @@ final class NativePlayerSession {
             do {
                 let isCarriedPlexSRT = if case .plexEpisode = mode { true } else { false }
                 let content: PrimaryExternalSubtitle
-                if track.savedFormat == .pgs {
-                    guard request.localURL != nil, request.serverKind == .jellyfin, let file = track.localFile else {
-                        throw PlaybackFailure("The selected subtitle is unavailable.")
-                    }
-                    content = .bitmap(try await PGSSubtitleTimeline.load(from: file))
+                if request.localURL != nil, let file = track.localFile,
+                   track.savedFormat != .pgs || request.serverKind == .jellyfin {
+                    content = try await loadSavedExternalSubtitle(track, from: file)
+                } else if track.savedFormat == .pgs {
+                    throw PlaybackFailure("The selected subtitle is unavailable.")
                 } else {
                     content = .text(try await loadExternalSubtitle(track, verifiedPlexSidecar: isCarriedPlexSRT || keepsNativeSubtitlesOff))
                 }
@@ -1153,10 +1218,7 @@ final class NativePlayerSession {
                     nativeSubtitleSelection = (group, playerItem.currentMediaSelection.selectedMediaOption(in: group))
                     playerItem.select(nil, in: group)
                 }
-                switch content {
-                case .text(let cues): setExternalSubtitle(cues)
-                case .bitmap(let cues): setExternalSubtitle(nil, bitmap: cues)
-                }
+                applyExternalSubtitle(content)
                 if let plexEpisodeIdentity, !keepsNativeSubtitlesOff {
                     recordedEpisodeTracks.subtitle = .track(plexEpisodeIdentity)
                 }
@@ -1278,6 +1340,43 @@ final class NativePlayerSession {
         return true
     }
 
+    #if MOONFIN_AETHER_COMPATIBILITY
+    private func selectSavedCompatibilitySubtitle(_ track: PlaybackSubtitleTrack, for playback: AetherCompatibilityPlayback) {
+        guard let local = request.localURL, request.downloadedMatroskaPlayback?.permits(request, url: local) == true,
+              let file = track.localFile, file.isFileURL,
+              file.deletingLastPathComponent() == local.deletingLastPathComponent(),
+              let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true, let size = values.fileSize,
+              (1...track.savedFormat.maximumBytes).contains(size) else { return }
+        selectedExternalSubtitle = track.id
+        let attempt = generation
+        subtitleLoad = Task {
+            do {
+                let content = try await loadSavedExternalSubtitle(track, from: file)
+                guard generation == attempt, compatibilityPlayback === playback, !Task.isCancelled,
+                      request.downloadedMatroskaPlayback?.permits(request, url: local) == true else { return }
+                applyExternalSubtitle(content)
+            } catch {
+                guard generation == attempt, compatibilityPlayback === playback, !Task.isCancelled else { return }
+                selectedExternalSubtitle = nil
+                subtitleError = "The selected subtitle could not be loaded."
+            }
+        }
+    }
+    #endif
+
+    private func loadSavedExternalSubtitle(_ track: PlaybackSubtitleTrack, from file: URL) async throws -> PrimaryExternalSubtitle {
+        if track.savedFormat == .pgs { return .bitmap(try await PGSSubtitleTimeline.load(from: file)) }
+        return .text(try PlaybackSubtitleCues.readable(Data(contentsOf: file, options: .mappedIfSafe)))
+    }
+
+    private func applyExternalSubtitle(_ content: PrimaryExternalSubtitle) {
+        switch content {
+        case .text(let cues): setExternalSubtitle(cues)
+        case .bitmap(let cues): setExternalSubtitle(nil, bitmap: cues)
+        }
+    }
+
     private func resetExternalSubtitles() {
         selectExternalSubtitle(nil)
         selectSecondaryExternalSubtitle(nil)
@@ -1378,7 +1477,7 @@ final class NativePlayerSession {
                 player.removeTimeObserver(subtitleObserver)
                 self.subtitleObserver = nil
             }
-        } else if subtitleObserver == nil {
+        } else if subtitleObserver == nil, player.currentItem != nil {
             subtitleObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) {
                 [weak self] _ in MainActor.assumeIsolated { self?.updateSubtitleText() }
             }

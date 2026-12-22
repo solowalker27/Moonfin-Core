@@ -67,6 +67,16 @@ struct DownloadedMedia: Codable, Identifiable {
         records.filter { $0.localFileSize(in: folder) != nil }
     }
 
+    #if MOONFIN_AETHER_COMPATIBILITY
+    func supportsMatroskaCompatibility(in folder: URL) -> Bool {
+        itemID?.isEmpty == false && mediaSourceID?.isEmpty != true
+            && ["Movie", "Episode", "Video", "MusicVideo"].contains(mediaType ?? "")
+            && (quality ?? .original) == .original && folder.isFileURL
+            && folder.appendingPathComponent(fileName).pathExtension.lowercased() == "mkv"
+            && localFileSize(in: folder) != nil
+    }
+    #endif
+
     func localFileSize(in folder: URL) -> Int64? {
         guard fileName == URL(fileURLWithPath: fileName).lastPathComponent else { return nil }
         let url = folder.appendingPathComponent(fileName)
@@ -940,14 +950,17 @@ final class DownloadLibrary {
     private func saveOfflineSubtitles(_ incoming: [OfflineSubtitleDownload], at index: Int) throws {
         let item = items[index]
         let available = offlineSubtitles(for: item)
-        var saved = available.map { OfflineSubtitleRecord(id: $0.id, title: $0.title,
-                                                         format: $0.savedFormat == .text ? nil : $0.savedFormat) }
+        let availableIDs = Set(available.map(\.id))
+        var saved = (item.offlineCaptions ?? []).filter { availableIDs.contains($0.id) }
         var known = Set(saved.map(\.id))
         var written: [URL] = []
         do {
             for subtitle in incoming where !known.contains(subtitle.id) {
+                if let source = subtitle.extractedFromMediaSourceID, source != item.mediaSourceID { continue }
                 let record = OfflineSubtitleRecord(id: subtitle.id, title: subtitle.title,
-                                                   format: subtitle.format == .text ? nil : subtitle.format)
+                                                   format: subtitle.format == .text ? nil : subtitle.format,
+                                                   extractedFromMediaSourceID: subtitle.extractedFromMediaSourceID,
+                                                   embeddedPGSMetadata: subtitle.embeddedPGSMetadata)
                 guard let destination = record.file(in: folder, beside: item) else { continue }
                 try subtitle.data.write(to: destination, options: .atomic)
                 known.insert(record.id)
