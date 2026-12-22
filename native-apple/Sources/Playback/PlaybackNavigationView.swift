@@ -45,7 +45,8 @@ struct PlaybackNavigationView: View {
     }
 
     var body: some View {
-        let slots = previewSlots
+        let mode = storyboardMode
+        let slots = previewSlots(mode: mode)
         let keys = previewKeys(for: slots)
         let images = cachedImages
         let navigation = Group {
@@ -68,7 +69,7 @@ struct PlaybackNavigationView: View {
                         #endif
                         if seeksBackwardOnSelect {
                             skipBackwardButton
-                            if preview != nil {
+                            if mode == .disabled || preview != nil {
                                 Button("Preview Earlier", systemImage: "backward.frame", action: previewEarlier)
                                     .accessibilityIdentifier("playback.timeline.previewEarlier")
                             }
@@ -172,11 +173,19 @@ struct PlaybackNavigationView: View {
         return PreviewFrame(key: .local(position.rounded(.down)), sourceRect: nil)
     }
 
-    private var previewSlots: [PreviewSlot] {
+    private var storyboardMode: VideoTimelineStoryboardMode {
         #if os(tvOS)
-        if seeksBackwardOnSelect, case .grid = session.navigation.previewManifest,
-           let duration = session.navigationDuration,
-           VideoPlaybackTimePreferences(data: playbackTimeData).layout(for: session.request.accountID).storyboard.mode == .strip {
+        if seeksBackwardOnSelect {
+            return VideoPlaybackTimePreferences(data: playbackTimeData).layout(for: session.request.accountID).storyboard.mode
+        }
+        #endif
+        return .single
+    }
+
+    private func previewSlots(mode: VideoTimelineStoryboardMode) -> [PreviewSlot] {
+        guard mode.showsPreview else { return [] }
+        #if os(tvOS)
+        if mode == .strip, case .grid = session.navigation.previewManifest, let duration = session.navigationDuration {
             let interval = playbackSkips.offset(for: .forward)
             return (-1...1).map { offset in
                 let target = position + Double(offset) * interval

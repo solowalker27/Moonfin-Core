@@ -82,7 +82,7 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
         elif path == "/Videos/ActiveEncodings" and self.command == "DELETE":
             event, item, source, report = "encoderRelease", self.server.fixture_item, None, {}
         elif len(fields) >= 3 and fields[0].lower() == "videos" and self.command == "GET":
-            if len(fields) == 5 and fields[2] == "Trickplay":
+            if len(fields) == 5 and fields[2].lower() == "trickplay":
                 event = "preview"
             elif fields[-1].endswith(".m3u8"):
                 event = "hls"
@@ -301,13 +301,15 @@ def main():
                           help="Exercise staged backward Trickplay and source-time commit for the selected edition.")
     scenario.add_argument("--seek-filmstrip", action="store_true",
                           help="Exercise the Apple TV Filmstrip setting and adjacent exact-edition previews.")
+    scenario.add_argument("--seek-preview-disabled", action="store_true",
+                          help="Verify staging and seeking with Disabled Trick Play, then re-enable Single Thumbnail.")
     parser.add_argument("--plugin-build", type=Path, required=True, help="Output of the local Jellyfin EDL plugin build")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     arguments = parser.parse_args()
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
-    seek_preview = arguments.seek_preview or arguments.seek_filmstrip
+    seek_preview = arguments.seek_preview or arguments.seek_filmstrip or arguments.seek_preview_disabled
     if (arguments.quality_stop or seek_preview) and arguments.mode != "direct":
         parser.error("This workflow starts with the exact eligible Direct Play edition.")
     if arguments.result_bundle.exists():
@@ -356,6 +358,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_QUALITY_STOP": arguments.quality_stop or "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW": "1" if seek_preview else "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_FILMSTRIP": "1" if arguments.seek_filmstrip else "",
+                    "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW_DISABLED": "1" if arguments.seek_preview_disabled else "",
                 })
                 try:
                     subprocess.run([

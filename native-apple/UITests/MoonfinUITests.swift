@@ -9484,6 +9484,7 @@ final class MoonfinUITests: XCTestCase {
             throw XCTSkip("Run with the disposable stock Jellyfin exact-edition Trickplay fixture.")
         }
         let filmstripEnabled = fixture["MOONFIN_TV_SEEK_FILMSTRIP"] == "1"
+        let previewsDisabled = fixture["MOONFIN_TV_SEEK_PREVIEW_DISABLED"] == "1"
         continueAfterFailure = false
         struct Event: Decodable {
             let event: String
@@ -9534,7 +9535,7 @@ final class MoonfinUITests: XCTestCase {
             remote.press(.select)
         }
 
-        if filmstripEnabled {
+        func setTrickPlayMode(from previous: String, to mode: String, direction: XCUIRemote.Button) {
             let home = element("Home", in: app)
             for _ in 0..<5 where !home.hasFocus { remote.press(.up) }
             XCTAssertTrue(home.hasFocus, app.debugDescription)
@@ -9553,36 +9554,45 @@ final class MoonfinUITests: XCTestCase {
             select(found, directions: Array(repeating: .down, count: 6))
             XCTAssertTrue(app.navigationBars["Playback"].waitForExistence(timeout: 8), app.debugDescription)
 
-            // The reference defaults to Single Thumbnail and remembers Filmstrip for the viewer.
             let setting = element("settings.playback.trickPlay", in: app)
             XCTAssertTrue(setting.waitForExistence(timeout: 8),
                           "Jellyfin Apple TV Playback settings must offer the Trick Play presentation choice. \(app.debugDescription)")
             select(setting, directions: Array(repeating: .down, count: 16))
-            let single = app.buttons["settings.playback.trickPlay.single"].firstMatch
-            let strip = app.buttons["settings.playback.trickPlay.strip"].firstMatch
-            XCTAssertTrue(single.waitForExistence(timeout: 8), app.debugDescription)
-            XCTAssertTrue(single.isSelected)
-            select(strip, directions: [.down])
-            XCTAssertTrue(strip.isSelected)
+            let initial = app.buttons["settings.playback.trickPlay.\(previous)"].firstMatch
+            let target = app.buttons["settings.playback.trickPlay.\(mode)"].firstMatch
+            XCTAssertTrue(initial.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(initial.isSelected)
+            XCTAssertTrue(target.waitForExistence(timeout: 8), "Missing Trick Play choice \(mode). \(app.debugDescription)")
+            select(target, directions: [direction])
+            XCTAssertTrue(target.isSelected)
             remote.press(.menu)
-            XCTAssertTrue(single.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(initial.waitForNonExistence(timeout: 8), app.debugDescription)
             XCTAssertTrue(setting.exists, "One Back should return to Playback settings.")
             app.terminate()
             app.launch()
         }
 
-        let featured = element("catalog.featured", in: app)
-        XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
-        let card = featured.label.contains("Playback Diagnostics Fixture") && !featured.label.contains("Unplayed")
-            ? featured : element("catalog.item.\(item)", in: app)
-        select(card, directions: Array(repeating: .down, count: 7))
-        let version = app.buttons["detail.version"].firstMatch
-        select(version, directions: Array(repeating: .down, count: 7))
-        let choice = app.buttons[edition].firstMatch
-        select(choice, directions: Array(repeating: .down, count: 6))
-        XCTAssertTrue(choice.waitForNonExistence(timeout: 8), app.debugDescription)
-        XCTAssertEqual(version.value as? String, edition)
-        select(app.buttons["detail.play"].firstMatch, directions: [.up, .left, .left, .up, .left])
+        if previewsDisabled {
+            setTrickPlayMode(from: "single", to: "disabled", direction: .up)
+        } else if filmstripEnabled {
+            setTrickPlayMode(from: "single", to: "strip", direction: .down)
+        }
+
+        func playSelectedEdition() {
+            let featured = element("catalog.featured", in: app)
+            XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
+            let card = featured.label.contains("Playback Diagnostics Fixture") && !featured.label.contains("Unplayed")
+                ? featured : element("catalog.item.\(item)", in: app)
+            select(card, directions: Array(repeating: .down, count: 7))
+            let version = app.buttons["detail.version"].firstMatch
+            select(version, directions: Array(repeating: .down, count: 7))
+            let choice = app.buttons[edition].firstMatch
+            select(choice, directions: Array(repeating: .down, count: 6))
+            XCTAssertTrue(choice.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(version.value as? String, edition)
+            select(app.buttons["detail.play"].firstMatch, directions: [.up, .left, .left, .up, .left])
+        }
+        playSelectedEdition()
         let close = app.playerCloseControl
         XCTAssertTrue(close.waitForExistence(timeout: 16), app.debugDescription)
         let opened = try await until { $0.contains { $0.event == "start" } }
@@ -9605,7 +9615,7 @@ final class MoonfinUITests: XCTestCase {
         let earlier = app.buttons["playback.timeline.previewEarlier"].firstMatch
         let later = app.buttons["playback.timeline.skipForward"].firstMatch
         let jump = app.buttons["Jump to Position"].firstMatch
-        func openTimeline() {
+        func openTimeline(expectsImage: Bool) {
             if !speed.exists { remote.press(.up) }
             XCTAssertTrue(speed.waitForExistence(timeout: 8), app.debugDescription)
             let options = app.cells["Playback Options"].firstMatch
@@ -9628,7 +9638,7 @@ final class MoonfinUITests: XCTestCase {
                 select(action, directions: Array(repeating: .down, count: 7))
             }
             XCTAssertTrue(elapsed.waitForExistence(timeout: 8), app.debugDescription)
-            if !preview.waitForExistence(timeout: 8) {
+            if expectsImage, !preview.waitForExistence(timeout: 8) {
                 let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
                 screenshot.name = "Timeline without the expected center preview"
                 screenshot.lifetime = .keepAlways
@@ -9655,6 +9665,17 @@ final class MoonfinUITests: XCTestCase {
             }
             XCTFail("The authorized Trickplay sprite did not render color channel \(channel): \(RGB). \(app.debugDescription)")
         }
+        func assertTimelinePreview(channel: Int) async throws {
+            if previewsDisabled {
+                XCTAssertFalse(preview.exists, app.debugDescription)
+                XCTAssertFalse(previousPreview.exists)
+                XCTAssertFalse(nextPreview.exists)
+                let events = try await receipt()
+                XCTAssertFalse(events.contains { $0.event == "preview" }, "Disabled previews must never request sprite sheets.")
+            } else {
+                try await assertPreviewColor(channel: channel)
+            }
+        }
         func dismissTimeline() {
             remote.press(.menu)
             XCTAssertTrue(elapsed.waitForNonExistence(timeout: 8), app.debugDescription)
@@ -9670,11 +9691,16 @@ final class MoonfinUITests: XCTestCase {
             })
         }
 
-        openTimeline()
+        openTimeline(expectsImage: !previewsDisabled)
         let beginning = elapsedSeconds()
         XCTAssertLessThanOrEqual(abs(beginning - Int(sourceSeconds)), 1)
-        try await assertPreviewColor(channel: 2)
-        if filmstripEnabled {
+        try await assertTimelinePreview(channel: 2)
+        if previewsDisabled {
+            let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            screenshot.name = "Jellyfin Timeline with Trick Play disabled"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+        } else if filmstripEnabled {
             try await assertPreviewColor(channel: 1, in: previousPreview)
             try await assertPreviewColor(channel: 0, in: nextPreview)
             XCTAssertLessThan(previousPreview.frame.midX, preview.frame.midX)
@@ -9690,19 +9716,19 @@ final class MoonfinUITests: XCTestCase {
         let beforeForward = try await receipt()
         select(later, directions: Array(repeating: .down, count: 8))
         XCTAssertEqual(elapsedSeconds(), beginning + 10)
-        try await assertPreviewColor(channel: 0)
+        try await assertTimelinePreview(channel: 0)
         dismissTimeline()
         try await assertNoSeek(after: beforeForward)
 
-        openTimeline()
+        openTimeline(expectsImage: !previewsDisabled)
         XCTAssertEqual(elapsedSeconds(), beginning)
-        try await assertPreviewColor(channel: 2)
+        try await assertTimelinePreview(channel: 2)
         XCTAssertTrue(earlier.waitForExistence(timeout: 6),
                       "The Timeline needs an earlier Trickplay preview that does not immediately seek. \(app.debugDescription)")
         let beforeEarlier = try await receipt()
         select(earlier, directions: Array(repeating: .down, count: 8))
         XCTAssertEqual(elapsedSeconds(), beginning - 10)
-        try await assertPreviewColor(channel: 1)
+        try await assertTimelinePreview(channel: 1)
         if filmstripEnabled {
             try await assertPreviewColor(channel: 0, in: previousPreview)
             try await assertPreviewColor(channel: 2, in: nextPreview)
@@ -9715,10 +9741,10 @@ final class MoonfinUITests: XCTestCase {
         dismissTimeline()
         try await assertNoSeek(after: beforeEarlier)
 
-        openTimeline()
+        openTimeline(expectsImage: !previewsDisabled)
         XCTAssertEqual(elapsedSeconds(), beginning, "Closing a staged preview must restore the original source clock.")
         select(earlier, directions: Array(repeating: .down, count: 8))
-        try await assertPreviewColor(channel: 1)
+        try await assertTimelinePreview(channel: 1)
         let beforeJump = try await receipt()
         select(jump, directions: Array(repeating: .down, count: 8))
         XCTAssertTrue(elapsed.waitForNonExistence(timeout: 8), app.debugDescription)
@@ -9747,6 +9773,44 @@ final class MoonfinUITests: XCTestCase {
                 && ($0.source == nil || $0.source.map(normalized) == normalized(source))
         })
         let sprites = final.filter { $0.event == "preview" }
+        if previewsDisabled {
+            XCTAssertTrue(sprites.isEmpty, "Disabled Trick Play must never request a sprite for any title or edition.")
+            app.terminate()
+            app.launch()
+            setTrickPlayMode(from: "disabled", to: "single", direction: .down)
+            let beforeReplaying = try await receipt()
+            XCTAssertFalse(beforeReplaying.contains { $0.event == "preview" })
+            playSelectedEdition()
+            XCTAssertTrue(close.waitForExistence(timeout: 16), app.debugDescription)
+            let replayed = try await until { $0.dropFirst(final.count).contains { $0.event == "start" } }
+            let replay = try XCTUnwrap(replayed.dropFirst(final.count).first { $0.event == "start" })
+            let newSession = try XCTUnwrap(replay.session)
+            XCTAssertNotEqual(newSession, session)
+            XCTAssertEqual(replay.source, source)
+            remote.press(.playPause)
+            let replayPaused = try await until { $0.contains { $0.event == "progress" && $0.session == newSession && $0.paused == true } }
+            let replayProgress = try XCTUnwrap(replayPaused.last {
+                $0.event == "progress" && $0.session == newSession && $0.paused == true
+            })
+            XCTAssertEqual(replayProgress.source, source)
+            let replayClock = Int(try XCTUnwrap(replayProgress.ticks) / 10_000_000)
+            openTimeline(expectsImage: true)
+            let renderedClock = elapsedSeconds()
+            XCTAssertLessThanOrEqual(abs(renderedClock - replayClock), 1)
+            XCTAssertTrue((20..<40).contains(renderedClock), "Expected a known green or blue frame from the selected edition.")
+            try await assertPreviewColor(channel: renderedClock < 30 ? 1 : 2)
+            let enabled = try await until { $0.dropFirst(final.count).contains { $0.event == "preview" } }
+            XCTAssertTrue(enabled.dropFirst(final.count).filter { $0.event == "preview" }.allSatisfy {
+                normalized($0.item) == normalized(item) && $0.source.map(normalized) == normalized(source)
+                    && $0.authorized && $0.status == 200
+            })
+            dismissTimeline()
+            for _ in 0..<3 where close.exists { remote.press(.menu) }
+            XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+            let closed = try await until { $0.contains { $0.event == "stop" && $0.session == newSession } }
+            XCTAssertEqual(closed.filter { $0.event == "stop" }.map(\.status), [204, 204])
+            return
+        }
         XCTAssertFalse(sprites.isEmpty)
         XCTAssertTrue(sprites.allSatisfy { $0.source.map(normalized) == normalized(source) && $0.status == 200 })
         if filmstripEnabled {

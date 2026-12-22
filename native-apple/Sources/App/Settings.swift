@@ -766,7 +766,7 @@ struct MoonfinSettingsView: View {
         let revision = accounts.activeProfileRevision
         return Binding(get: {
             let saved = VideoPlaybackTimePreferences(data: videoPlaybackTimeData).layout(for: account.accountID).storyboard.mode
-            return saved == .strip ? .strip : .single
+            return saved == .full ? .single : saved
         }, set: { mode in
             guard accounts.activeProfileRevision == revision, accounts.active == account, !kidsModePolicy.enabled else { return }
             var preferences = VideoPlaybackTimePreferences(data: videoPlaybackTimeData)
@@ -1158,7 +1158,7 @@ private struct TVTrickPlaySettings: View {
 
     var body: some View {
         Form {
-            ForEach([VideoTimelineStoryboardMode.single, .strip]) { mode in
+            ForEach([VideoTimelineStoryboardMode.disabled, .single, .strip]) { mode in
                 Button {
                     selection = mode
                 } label: {
