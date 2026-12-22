@@ -1,4 +1,5 @@
 #if os(tvOS) && targetEnvironment(simulator)
+import AVFoundation
 import Foundation
 import XCTest
 @testable import MoonfinNative
@@ -46,7 +47,7 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
         let address = try XCTUnwrap(URL(string: "https://fixture.invalid"))
         let session = ServerSession(baseURL: address, serverName: "Fixture", kind: .jellyfin, userID: "viewer", userName: "Viewer",
                                     token: "fixture-token", deviceID: "fixture-device")
-        return .init(server: MediaServer(session: session), itemID: "alternate", sourceID: "alternate", jellyfinPreplayParentID: "feature",
+        return .init(server: MediaServer(session: session), itemID: "alternate", sourceID: "alternate", jellyfinEditionParentID: "feature",
                      transport: { try await transport.send($0) })
     }
 
@@ -155,6 +156,60 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
                                                   deviceID: "fixture-preplay-remote-subtitles-tv")
         XCTAssertEqual(viewer.userID, userID)
         try seedAccount(viewer)
+    }
+
+    @MainActor
+    func testPlayingEditionDownloadPreservesTheEditedNativeItemAndItsJapaneseAudio() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["MOONFIN_TV_INPLAYER_REMOTE_SUBTITLE_MODE"] == "native-item",
+              let rawAddress = env["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_URL"], let address = URL(string: rawAddress),
+              address.host == "127.0.0.1",
+              let user = env["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_USER"],
+              let password = env["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_PASSWORD"],
+              let itemID = env["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_ITEM"],
+              let sourceID = env["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_SOURCE"] else {
+            throw XCTSkip("Run with the stock Jellyfin exact edition and subtitle provider.")
+        }
+        let account = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: user, password: password,
+                                                   deviceID: "fixture-stock-edition-audio-tv")
+        let movie = try await MediaServer(session: account).item(itemID)
+        let player = NativePlayerSession(request: PlaybackRequest(
+            title: movie.name, itemID: movie.id, serverURL: address, userID: account.userID,
+            authorization: account.authorization, accessToken: account.token, usesJellyfinEDL: true,
+            mediaSourceID: sourceID, runtimeTicks: movie.runtimeTicks, deviceID: account.deviceID,
+            serverKind: .jellyfin, accountID: account.accountID
+        ))
+        defer { player.stop() }
+        await player.start()
+        player.player.pause()
+        let playingItem = try XCTUnwrap(player.player.currentItem)
+        let target = try XCTUnwrap(player.remoteSubtitleTarget)
+        XCTAssertEqual(target.sourceID, sourceID)
+        XCTAssertEqual(player.navigationPosition, 7, accuracy: 1)
+        let selectionDeadline = ContinuousClock.now + .seconds(8)
+        while player.audioTracks.count < 2, ContinuousClock.now < selectionDeadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let japanese = try XCTUnwrap(player.audioTracks.first { $0.languageTag?.hasPrefix("ja") == true })
+        player.selectAudioTrack(japanese.id)
+        XCTAssertEqual(player.selectedAudioTrack, japanese.id)
+        let client = try XCTUnwrap(player.remoteSubtitleClient(for: target))
+        let results = try await client.search(language: "fre")
+        let match = try XCTUnwrap(results.first { $0.label == "Moonfin integration French subtitle" },
+                                  "Stock only offers this result for the authorized Video of the playing edition.")
+        let selection = try await client.download(match) { player.remoteSubtitleTarget == target }
+        let installed = try XCTUnwrap(selection)
+        XCTAssertTrue(installed.track.serverPath?.hasSuffix(".fra.srt") == true)
+        XCTAssertTrue(player.selectDownloadedSubtitle(installed, for: target))
+        let cueDeadline = ContinuousClock.now + .seconds(12)
+        while player.subtitleText != "Sous-titre de Jellyfin", ContinuousClock.now < cueDeadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(player.subtitleText, "Sous-titre de Jellyfin")
+        XCTAssertTrue(player.player.currentItem === playingItem)
+        XCTAssertEqual(player.remoteSubtitleTarget, target)
+        XCTAssertEqual(player.selectedAudioTrack, japanese.id)
+        XCTAssertEqual(player.navigationPosition, 7, accuracy: 1)
     }
 
     @MainActor

@@ -750,7 +750,8 @@ struct NativePlayerView: View {
             else if onDismissPlaybackPrompt?() != true { close() }
         }
         .sheet(isPresented: $showsTVExternalSubtitles) {
-            TVExternalSubtitleControls(session: session)
+            TVExternalSubtitleControls(session: session, downloadTarget: canDownloadSubtitles ? subtitleSource : nil,
+                                       isDownloadCurrent: { canDownloadSubtitles && subtitleSource == $0 })
         }
         .onChange(of: canOpenTVExternalSubtitles) { _, available in
             if !available { showsTVExternalSubtitles = false }
@@ -1150,7 +1151,7 @@ struct NativePlayerView: View {
     private var canOpenTVExternalSubtitles: Bool {
         isStandaloneJellyfinVideo && !session.request.accessToken.isEmpty && !session.isLoading && !session.isFinished
             && !isPresentingNextUp && session.prompt == nil && !session.isSwitchingBurnedSubtitle
-            && !session.externalSubtitleTracks.isEmpty
+            && (!session.externalSubtitleTracks.isEmpty || canDownloadSubtitles)
     }
 
     private func openTVExternalSubtitles() {

@@ -29,7 +29,7 @@ def build_plugin(source, destination, command):
         "mcr.microsoft.com/dotnet/sdk:10.0", "sh", "-c", command)
 
 
-def prepare_media(media, french_default):
+def prepare_media(media, french_default, without_alternate_subtitles):
     SHARED["fixture_media"](media, False, False)
     folder = media / f"movies/{TITLE} (2025)"
     original = folder / folder.name
@@ -39,11 +39,14 @@ def prepare_media(media, french_default):
             shutil.copyfile(str(original) + suffix, str(edition) + suffix)
         (folder / "edl" / f"{edition.name}.edl").write_text(SHARED["EDL"])
     selected = editions[1]
-    if french_default:
+    if french_default or without_alternate_subtitles:
         Path(str(selected) + ".en.srt").unlink()
+    if without_alternate_subtitles:
+        Path(str(selected) + ".fr.srt").unlink()
     with_audio = folder / "two-tracks.mp4"
+    selected_streams = ["-map", "0:v", "-map", "0:a"] if without_alternate_subtitles else ["-map", "0"]
     RUN("ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(selected) + ".mp4",
-        "-f", "lavfi", "-i", "sine=frequency=880:duration=24", "-map", "0", "-map", "1:a",
+        "-f", "lavfi", "-i", "sine=frequency=880:duration=24", *selected_streams, "-map", "1:a",
         "-c", "copy", "-c:a:1", "aac", "-metadata:s:a:1", "language=jpn",
         "-disposition:a:1", "0", "-movflags", "+faststart", str(with_audio))
     with_audio.replace(str(selected) + ".mp4")
@@ -134,12 +137,12 @@ class FixtureControl(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def serve(root, environment_path, plugin_source, french_default):
+def serve(root, environment_path, plugin_source, french_default, without_alternate_subtitles):
     config, cache, media = (root / name for name in ("config", "cache", "media"))
     edl, subtitles = config / "plugins/Edl", config / "plugins/SubtitleFixture"
     for directory in (cache, edl, subtitles):
         directory.mkdir(parents=True)
-    folder, selected_file = prepare_media(media, french_default)
+    folder, selected_file = prepare_media(media, french_default, without_alternate_subtitles)
     build_plugin(plugin_source, edl, "mkdir /build && cp -R /source/src /build/ && "
                  "dotnet publish /build/src/Jellyfin.Plugin.Edl/Jellyfin.Plugin.Edl.csproj -c Release -o /out")
     build_plugin(NATIVE / "Integration/RemoteSubtitleProvider", subtitles,
@@ -178,6 +181,8 @@ def serve(root, environment_path, plugin_source, french_default):
         german = viewer.request(f"/Items/{selected['Id']}/RemoteSearch/Subtitles/ger")
         if [match["Name"] for match in german] != ["Moonfin integration German subtitle"]:
             raise RuntimeError("The alternate edition must expose the deterministic German preference result.")
+        if without_alternate_subtitles and any(track["Type"] == "Subtitle" for track in selected["MediaStreams"]):
+            raise RuntimeError("The signed empty-subtitle case requires no existing subtitle on the alternate edition.")
         if french_default:
             primary = title["MediaSources"][0]
             first_subtitles = tuple(next(track["Language"] for track in source["MediaStreams"] if track["Type"] == "Subtitle")
@@ -213,13 +218,16 @@ def main():
     arguments = argparse.ArgumentParser(description=__doc__)
     arguments.add_argument("--environment-file", required=True, type=Path)
     arguments.add_argument("--plugin-source", type=Path, default=NATIVE.parents[1] / "jellyfin-edl")
-    arguments.add_argument("--french-default", action="store_true", help="Give the exact alternate edition French-first subtitle metadata.")
+    subtitles = arguments.add_mutually_exclusive_group()
+    subtitles.add_argument("--french-default", action="store_true", help="Give the exact alternate edition French-first subtitle metadata.")
+    subtitles.add_argument("--without-alternate-subtitles", action="store_true", help="Start the exact alternate edition without subtitle tracks.")
     options = arguments.parse_args()
     def finish(_signal, _frame):
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, finish)
     with tempfile.TemporaryDirectory(prefix="moonfin-live-tvos-preplay-subtitles-") as temporary:
-        serve(Path(temporary), options.environment_file, options.plugin_source, options.french_default)
+        serve(Path(temporary), options.environment_file, options.plugin_source, options.french_default,
+              options.without_alternate_subtitles)
 
 
 if __name__ == "__main__":

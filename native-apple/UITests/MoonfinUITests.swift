@@ -8139,6 +8139,182 @@ final class MoonfinUITests: XCTestCase {
         add(evidence)
     }
 
+    // The pinned tvOS player can search from playback. Stock Jellyfin returns this result only for the current edition.
+    @MainActor
+    func testAppleTVStockJellyfinDownloadsSubtitlesForThePlayingEdition() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let edition = environment["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_EDITION"],
+              let itemID = environment["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_ITEM"],
+              let sourceID = environment["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_SOURCE"],
+              let address = environment["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_CONTROL"],
+              let control = URL(string: address), control.host == "127.0.0.1",
+              let key = environment["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_KEY"],
+              let mode = environment["MOONFIN_TV_INPLAYER_REMOTE_SUBTITLE_MODE"] else {
+            throw XCTSkip("Run with the stock Jellyfin exact edition and subtitle provider.")
+        }
+
+        struct Receipt: Decodable {
+            let changedFiles: [String: [String]]
+            let activeItem: String?
+            let activeSource: String?
+            let positionTicks: Int64?
+            let preferencesUnchanged: Bool
+            let originalAudioIndex: Int
+            let editionAudioIndex: Int?
+        }
+        func state(_ route: String = "state", method: String = "GET") async throws -> Data {
+            var request = URLRequest(url: control.appending(path: "fixture/\(route)"))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func receipt() async throws -> Receipt {
+            let data = try await state()
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func assertSameSource(_ receipt: Receipt) {
+            XCTAssertEqual(receipt.activeItem, itemID)
+            XCTAssertEqual(receipt.activeSource, sourceID)
+            XCTAssertTrue(receipt.preferencesUnchanged)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-resumePlayback", "YES", "-applyEDL", "YES"]
+        app.launch()
+        defer { app.terminate() }
+
+        func focused(_ target: XCUIElement) -> Bool {
+            hasTVPlaylistFocus(target)
+                || app.cells.containing(.button, identifier: target.identifier).allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+        func select(_ target: XCUIElement, directions: [XCUIRemote.Button]) {
+            XCTAssertTrue(target.waitForExistence(timeout: 8), app.debugDescription)
+            for direction in directions where !focused(target) { remote.press(direction) }
+            XCTAssertTrue(focused(target), app.debugDescription)
+            remote.press(.select)
+        }
+
+        let featured = element("catalog.featured", in: app)
+        XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
+        let card = featured.label.contains("Moonfin EDL Fixture") ? featured : element("catalog.item.\(itemID)", in: app)
+        select(card, directions: Array(repeating: .down, count: 7))
+        let version = app.buttons["detail.version"].firstMatch
+        let alternate = app.buttons[edition].firstMatch
+        let play = app.buttons["detail.play"].firstMatch
+        select(version, directions: Array(repeating: .down, count: 7))
+        select(alternate, directions: [.down, .down, .down])
+        XCTAssertTrue(version.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(version.value as? String, edition)
+        select(play, directions: [.up, .up, .left, .left, .up, .left])
+
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 15), app.debugDescription)
+        let deadline = ContinuousClock.now + .seconds(10)
+        var started = try await receipt()
+        while started.activeSource == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+            started = try await receipt()
+        }
+        assertSameSource(started)
+        XCTAssertEqual(Double(try XCTUnwrap(started.positionTicks)) / 10_000_000, 7, accuracy: 1)
+        remote.press(.playPause)
+
+        let options = app.cells["Playback Options"].firstMatch
+        let captions = app.cells.containing(.staticText, identifier: "External Subtitles")
+        let primary = element("playback.captions.primary", in: app)
+        func openCaptions() {
+            let speed = app.cells["Playback Speed"].firstMatch
+            if !speed.exists { remote.press(.up) }
+            XCTAssertTrue(speed.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertTrue(options.waitForExistence(timeout: 6), app.debugDescription)
+            let transport = [options, speed, app.cells["AVAudibleSettings"].firstMatch, app.cells["AVLegibleSettings"].firstMatch]
+            if !transport.contains(where: { $0.exists && $0.hasFocus }) { remote.press(.up) }
+            if !transport.contains(where: { $0.exists && $0.hasFocus }) { remote.press(.down) }
+            for _ in 0..<6 where !options.hasFocus {
+                guard let current = transport.first(where: { $0.exists && $0.hasFocus }) else { break }
+                remote.press(current.frame.midX < options.frame.midX ? .right : .left)
+            }
+            XCTAssertTrue(options.hasFocus, app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(captions.firstMatch.waitForExistence(timeout: 6), app.debugDescription)
+            for _ in 0..<6 where !captions.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(.down) }
+            XCTAssertTrue(captions.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        openCaptions()
+        let download = element("playback.captions.download", in: app)
+        if mode == "denied" {
+            XCTAssertFalse(download.exists, app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(primary.waitForNonExistence(timeout: 8), app.debugDescription)
+            let current = try await receipt()
+            assertSameSource(current)
+            XCTAssertTrue(current.changedFiles.values.allSatisfy(\.isEmpty))
+            return
+        }
+        XCTAssertTrue(download.waitForExistence(timeout: 8), "The authorized playing edition needs a Siri Remote Download Subtitles action.")
+        select(download, directions: Array(repeating: .down, count: 7))
+        let language = app.buttons["subtitle.search.language"].firstMatch
+        select(language, directions: [.up, .up, .up])
+        let french = app.buttons["subtitle.search.language.fre"].firstMatch
+        select(french, directions: Array(repeating: .down, count: 16))
+        let frenchResult = NSPredicate(format: "label BEGINSWITH %@", "Moonfin integration French subtitle")
+        let result = app.buttons.matching(frenchResult).firstMatch
+        let resultCell = app.cells.matching(frenchResult).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 12),
+                      "French search must target the playing alternate edition. Stock exposes this result only on that edition.")
+        let before = try await receipt()
+        assertSameSource(before)
+        XCTAssertTrue(before.changedFiles.values.allSatisfy(\.isEmpty))
+
+        if mode == "cancel" {
+            remote.press(.menu)
+        } else {
+            func resultFocused() -> Bool {
+                hasTVPlaylistFocus(result) || resultCell.exists && resultCell.hasFocus
+            }
+            for direction in [XCUIRemote.Button.down, .down, .right, .down] where !resultFocused() { remote.press(direction) }
+            XCTAssertTrue(resultFocused(), app.debugDescription)
+            if mode == "revoked" { _ = try await state("revoke", method: "POST") }
+            remote.press(.select)
+            if mode == "revoked" {
+                let refusal = app.staticTexts["This account doesn’t have permission for that action."].firstMatch
+                XCTAssertTrue(refusal.waitForExistence(timeout: 8), app.debugDescription)
+                remote.press(.menu)
+            }
+        }
+        XCTAssertTrue(result.waitForNonExistence(timeout: 18), app.debugDescription)
+        XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(primary.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(close.exists, app.debugDescription)
+
+        let after = try await receipt()
+        assertSameSource(after)
+        if mode == "save" {
+            XCTAssertEqual(after.changedFiles.filter { !$0.value.isEmpty }.keys.sorted(), [sourceID])
+            XCTAssertEqual(after.changedFiles[sourceID]?.count, 1)
+            XCTAssertEqual(after.changedFiles[sourceID]?.first?.hasSuffix(".fra.srt"), true)
+            XCTAssertNotEqual(try XCTUnwrap(after.editionAudioIndex), after.originalAudioIndex)
+            let cue = app.staticTexts["playback.subtitleText"]
+            XCTAssertTrue(cue.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertEqual(cue.label, "Sous-titre de Jellyfin")
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = "Stock Jellyfin alternate subtitle during original Apple TV playback"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        } else {
+            XCTAssertTrue(after.changedFiles.values.allSatisfy(\.isEmpty))
+            XCTAssertEqual(after.editionAudioIndex, after.originalAudioIndex)
+        }
+        XCTAssertEqual(try XCTUnwrap(after.positionTicks), try XCTUnwrap(before.positionTicks))
+    }
+
     @MainActor
     private func openAppleTVSavedSubtitleSearchLanguages(in app: XCUIApplication, remote: XCUIRemote) {
         XCTAssertTrue(element("catalog.featured", in: app).waitForExistence(timeout: 12), app.debugDescription)

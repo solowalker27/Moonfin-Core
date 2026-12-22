@@ -1323,6 +1323,12 @@ final class NativePlayerSession {
         let account = ServerSession(baseURL: baseURL, serverName: kind.name, kind: kind, userID: request.userID,
                                     userName: "", token: request.accessToken, deviceID: deviceID)
         guard request.accountID == account.accountID else { return nil }
+        #if os(tvOS)
+        if kind == .jellyfin {
+            return RemoteSubtitleDownloadClient(server: MediaServer(session: account), itemID: target.sourceID,
+                                                sourceID: target.sourceID, jellyfinEditionParentID: request.itemID)
+        }
+        #endif
         return RemoteSubtitleDownloadClient(server: MediaServer(session: account), itemID: request.itemID,
                                             sourceID: target.sourceID, plexPartID: target.plexPartID)
     }

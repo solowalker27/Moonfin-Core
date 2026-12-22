@@ -51,7 +51,7 @@ struct RemoteSubtitleDownloadClient: Sendable {
     let itemID: String
     let sourceID: String
     var plexPartID: Int? = nil
-    var jellyfinPreplayParentID: String? = nil
+    var jellyfinEditionParentID: String? = nil
     var transport: @Sendable (URLRequest) async throws -> Data = MediaServer.sendRequest
 
     private var hasBoundSource: Bool {
@@ -75,7 +75,7 @@ struct RemoteSubtitleDownloadClient: Sendable {
     }
 
     func approveJellyfinPreplaySearch() async throws -> JellyfinPreplaySearchApproval? {
-        guard hasBoundSource, server.session.kind == .jellyfin, jellyfinPreplayParentID != nil,
+        guard hasBoundSource, server.session.kind == .jellyfin, jellyfinEditionParentID != nil,
               let account = try await permittedViewer() else { return nil }
         return .init(primarySubtitleLanguage: account.primarySubtitleLanguage)
     }
@@ -88,7 +88,7 @@ struct RemoteSubtitleDownloadClient: Sendable {
         let account = try JSONDecoder().decode(Account.self, from: data)
         guard account.id.caseInsensitiveCompare(session.userID) == .orderedSame,
               account.policy?.canDownload == true else { return nil }
-        if let jellyfinPreplayParentID, try await !isAuthorizedJellyfinPreplayEdition(parentID: jellyfinPreplayParentID) {
+        if let jellyfinEditionParentID, try await !isAuthorizedJellyfinEdition(parentID: jellyfinEditionParentID) {
             return nil
         }
         return account
@@ -102,7 +102,7 @@ struct RemoteSubtitleDownloadClient: Sendable {
 
     #if os(tvOS)
     func searchSavedLanguages(_ languages: [String]) async throws -> [RemoteSubtitleResult] {
-        guard server.session.kind == .jellyfin, jellyfinPreplayParentID != nil,
+        guard server.session.kind == .jellyfin, jellyfinEditionParentID != nil,
               (1...JellyfinTVSavedSubtitleSearchLanguages.limit).contains(languages.count),
               languages.allSatisfy(Self.isSearchLanguage) else { throw MediaServerError.invalidURL }
         guard try await hasPermission() else { throw MediaServerError.http(403) }
@@ -225,7 +225,7 @@ struct RemoteSubtitleDownloadClient: Sendable {
         return source.streams?.tracks ?? []
     }
 
-    private func isAuthorizedJellyfinPreplayEdition(parentID: String) async throws -> Bool {
+    private func isAuthorizedJellyfinEdition(parentID: String) async throws -> Bool {
         guard server.session.kind == .jellyfin, itemID == sourceID else { return false }
         let parent = try await jellyfinOrEmbyDetail(parentID)
         guard parent.isVideoItem(parentID), parent.sources?.filter({

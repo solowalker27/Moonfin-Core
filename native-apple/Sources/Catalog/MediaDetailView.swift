@@ -58,7 +58,7 @@ struct MediaDetailView: View {
 
         var client: RemoteSubtitleDownloadClient {
             RemoteSubtitleDownloadClient(server: MediaServer(session: session), itemID: sourceID, sourceID: sourceID,
-                                         jellyfinPreplayParentID: itemID)
+                                         jellyfinEditionParentID: itemID)
         }
     }
 

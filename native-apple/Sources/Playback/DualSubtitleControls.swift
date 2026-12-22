@@ -300,7 +300,11 @@ struct TVSecondarySubtitleSettings: View {
 
 struct TVExternalSubtitleControls: View {
     let session: NativePlayerSession
+    let downloadTarget: RemoteSubtitleDownloadTarget?
+    let isDownloadCurrent: @MainActor (RemoteSubtitleDownloadTarget) -> Bool
     @Environment(\.dismiss) private var dismiss
+    @State private var subtitleDownload: RemoteSubtitleDownloadTarget?
+    @FocusState private var downloadFocused: Bool
     private var preferences = TVSecondarySubtitlePreferences()
 
     var body: some View {
@@ -326,14 +330,32 @@ struct TVExternalSubtitleControls: View {
                     }
                     .accessibilityIdentifier("playback.captions.secondary.settings")
                 }
+                if let downloadTarget {
+                    Button("Download Subtitles", systemImage: "magnifyingglass") {
+                        guard isDownloadCurrent(downloadTarget) else { return }
+                        subtitleDownload = downloadTarget
+                    }
+                    .accessibilityIdentifier("playback.captions.download")
+                    .focused($downloadFocused)
+                }
             }
             .navigationTitle("External Subtitles")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
-        .frame(idealWidth: 920, idealHeight: 560)
+        .frame(idealWidth: 920, idealHeight: downloadTarget == nil ? 560 : 640)
         .presentationSizing(.fitted)
+        .onChange(of: downloadTarget) { _, current in
+            if subtitleDownload != current { subtitleDownload = nil }
+        }
+        .sheet(item: $subtitleDownload, onDismiss: { downloadFocused = true }) { target in
+            if let client = session.remoteSubtitleClient(for: target) {
+                RemoteSubtitleDownloadView(client: client, isCurrent: { isDownloadCurrent(target) }) { track in
+                    session.selectDownloadedSubtitle(track, for: target)
+                }
+            }
+        }
     }
 
     private var selectedSecondaryTitle: String {
