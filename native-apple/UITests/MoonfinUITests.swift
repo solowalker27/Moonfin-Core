@@ -7749,6 +7749,11 @@ final class MoonfinUITests: XCTestCase {
         let remote = XCUIRemote.shared
         app.launchArguments = ["-resumePlayback", "YES", "-applyEDL", "YES"]
         app.launch()
+        if mode == "saved-languages" {
+            configureAppleTVSavedSubtitleSearchLanguages(in: app, remote: remote)
+            app.terminate()
+            app.launch()
+        }
         func move(to target: XCUIElement, directions: [XCUIRemote.Button]) {
             for direction in directions where !hasTVPlaylistFocus(target) { remote.press(direction) }
             XCTAssertTrue(hasTVPlaylistFocus(target), app.debugDescription)
@@ -8018,6 +8023,10 @@ final class MoonfinUITests: XCTestCase {
         }
         XCTAssertTrue(match.waitForExistence(timeout: 12), app.debugDescription)
         try await verifyNoDownload()
+        if mode == "saved-languages" {
+            verifyAppleTVSavedSubtitleSearchResults(in: app, remote: remote)
+            try await verifyNoDownload()
+        }
         if mode == "language" {
             verifyAppleTVRemoteSubtitleLanguage(in: app, englishResult: match, remote: remote)
             try await verifyNoDownload()
@@ -8026,13 +8035,18 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(download.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
         XCTAssertFalse(match.exists, app.debugDescription)
         XCTAssertTrue(off.exists, app.debugDescription)
-        if mode == "cancel" || mode == "language" || automaticLanguage != nil {
+        if mode == "cancel" || mode == "language" || mode == "saved-languages" || automaticLanguage != nil {
             remote.press(.menu)
             XCTAssertTrue(subtitles.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
             XCTAssertEqual(subtitles.value as? String, "Automatic")
             XCTAssertEqual(version.value as? String, editionName)
             XCTAssertEqual(audio.value as? String, audioName)
             try await verifyNoDownload()
+            if mode == "saved-languages" {
+                app.terminate()
+                app.launch()
+                clearAppleTVSavedSubtitleSearchLanguages(in: app, remote: remote)
+            }
             return
         }
 
@@ -8123,6 +8137,137 @@ final class MoonfinUITests: XCTestCase {
         evidence.name = "Stock Jellyfin source and audio readback"
         evidence.lifetime = .keepAlways
         add(evidence)
+    }
+
+    @MainActor
+    private func openAppleTVSavedSubtitleSearchLanguages(in app: XCUIApplication, remote: XCUIRemote) {
+        XCTAssertTrue(element("catalog.featured", in: app).waitForExistence(timeout: 12), app.debugDescription)
+        let home = element("Home", in: app)
+        for _ in 0..<5 where !home.hasFocus { remote.press(.up) }
+        XCTAssertTrue(home.hasFocus, app.debugDescription)
+        let settings = element("Settings", in: app)
+        for _ in 0..<6 where !settings.hasFocus { remote.press(.right) }
+        XCTAssertTrue(settings.hasFocus, app.debugDescription)
+        if !app.navigationBars["Settings"].exists { remote.press(.select) }
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
+        remote.press(.down)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        search.typeText("Subtitle Download Languages")
+        selectAppleTVSavedSubtitleSearchSettingsResult(in: app, remote: remote)
+    }
+
+    @MainActor
+    private func selectAppleTVSavedSubtitleSearchSettingsResult(in app: XCUIApplication, remote: XCUIRemote) {
+        let result = element("settings.search.result.subtitle-download-languages", in: app)
+        XCTAssertTrue(result.waitForExistence(timeout: 8), "Playback Settings search needs a Subtitle Download Languages destination.")
+        func focused() -> Bool {
+            hasTVPlaylistFocus(result) || app.cells.containing(.button, identifier: result.identifier)
+                .allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+        for _ in 0..<6 where !focused() { remote.press(.down) }
+        XCTAssertTrue(focused(), app.debugDescription)
+        remote.press(.select)
+    }
+
+    @MainActor
+    private func moveAppleTVSavedSubtitleLanguageFocus(to target: XCUIElement, in app: XCUIApplication,
+                                                       remote: XCUIRemote, directions: [XCUIRemote.Button]) {
+        for direction in directions where !hasTVPlaylistFocus(target) { remote.press(direction) }
+        XCTAssertTrue(hasTVPlaylistFocus(target), app.debugDescription)
+    }
+
+    @MainActor
+    private func configureAppleTVSavedSubtitleSearchLanguages(in app: XCUIApplication, remote: XCUIRemote) {
+        openAppleTVSavedSubtitleSearchLanguages(in: app, remote: remote)
+        let summary = app.staticTexts["settings.subtitleDownloadLanguages.summary"].firstMatch
+        let save = app.buttons["settings.subtitleDownloadLanguages.save"].firstMatch
+        let arabic = app.buttons["settings.subtitleDownloadLanguages.choice.ara"].firstMatch
+        XCTAssertTrue(summary.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(summary.label, "Automatic")
+        XCTAssertFalse(save.isEnabled)
+        moveAppleTVSavedSubtitleLanguageFocus(to: arabic, in: app, remote: remote, directions: [.down, .left, .up])
+        remote.press(.select)
+        XCTAssertTrue(arabic.isSelected)
+        remote.press(.menu)
+        XCTAssertTrue(summary.waitForNonExistence(timeout: 8), app.debugDescription)
+        app.terminate()
+        app.launch()
+        openAppleTVSavedSubtitleSearchLanguages(in: app, remote: remote)
+        XCTAssertTrue(summary.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(summary.label, "Automatic")
+        XCTAssertFalse(arabic.isSelected)
+
+        let picks: [(String, [XCUIRemote.Button])] = [
+            ("deu", [.down, .down, .down]), ("fra", [.down, .down, .down, .down]),
+            ("eng", [.up, .up, .up]), ("fin", [.down, .down]),
+            ("ara", Array(repeating: .up, count: 7)),
+        ]
+        for (code, directions) in picks {
+            let choice = app.buttons["settings.subtitleDownloadLanguages.choice.\(code)"].firstMatch
+            moveAppleTVSavedSubtitleLanguageFocus(to: choice, in: app, remote: remote, directions: directions)
+            remote.press(.select)
+            XCTAssertTrue(choice.isSelected, app.debugDescription)
+        }
+        let limit = app.buttons["settings.subtitleDownloadLanguages.choice.dan"].firstMatch
+        XCTAssertTrue(limit.exists, app.debugDescription)
+        XCTAssertFalse(limit.isEnabled)
+        let labels = ["German", "French", "English", "Finnish", "Arabic"]
+        let selectedNames = summary.label
+        var position = selectedNames.startIndex
+        for name in labels {
+            let range = selectedNames.range(of: name, range: position..<selectedNames.endIndex)
+            XCTAssertNotNil(range, selectedNames)
+            if let range { position = range.upperBound }
+        }
+        moveAppleTVSavedSubtitleLanguageFocus(to: save, in: app, remote: remote, directions: [.right, .up, .right])
+        remote.press(.select)
+        XCTAssertTrue(save.waitForNonExistence(timeout: 8), app.debugDescription)
+    }
+
+    @MainActor
+    private func verifyAppleTVSavedSubtitleSearchResults(in app: XCUIApplication, remote: XCUIRemote) {
+        let language = app.buttons["subtitle.search.language"].firstMatch
+        XCTAssertTrue(language.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(language.value as? String, "Saved Languages")
+        let german = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Moonfin integration German subtitle")).firstMatch
+        let french = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Moonfin integration French subtitle")).firstMatch
+        let english = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Moonfin integration subtitle")).firstMatch
+        XCTAssertTrue(german.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(french.exists, app.debugDescription)
+        XCTAssertLessThan(german.frame.minY, french.frame.minY)
+        XCTAssertLessThan(french.frame.minY, english.frame.minY)
+        let saved = app.buttons["subtitle.search.language.saved"].firstMatch
+        moveAppleTVSavedSubtitleLanguageFocus(to: language, in: app, remote: remote, directions: [.up, .up, .up])
+        remote.press(.select)
+        XCTAssertTrue(saved.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(saved.isSelected)
+        let englishChoice = app.buttons["subtitle.search.language.eng"].firstMatch
+        moveAppleTVSavedSubtitleLanguageFocus(to: englishChoice, in: app, remote: remote,
+                                               directions: Array(repeating: .down, count: 12))
+        remote.press(.select)
+        XCTAssertTrue(language.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(language.value as? String, "English")
+        XCTAssertTrue(english.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(german.exists)
+        XCTAssertFalse(french.exists)
+    }
+
+    @MainActor
+    private func clearAppleTVSavedSubtitleSearchLanguages(in app: XCUIApplication, remote: XCUIRemote) {
+        openAppleTVSavedSubtitleSearchLanguages(in: app, remote: remote)
+        let german = app.buttons["settings.subtitleDownloadLanguages.choice.deu"].firstMatch
+        XCTAssertTrue(german.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(german.isSelected)
+        let clear = app.buttons["settings.subtitleDownloadLanguages.clear"].firstMatch
+        moveAppleTVSavedSubtitleLanguageFocus(to: clear, in: app, remote: remote, directions: [.right, .down, .right])
+        remote.press(.select)
+        let summary = app.staticTexts["settings.subtitleDownloadLanguages.summary"].firstMatch
+        XCTAssertEqual(summary.label, "Automatic")
+        let save = app.buttons["settings.subtitleDownloadLanguages.save"].firstMatch
+        moveAppleTVSavedSubtitleLanguageFocus(to: save, in: app, remote: remote, directions: [.up, .right, .down])
+        remote.press(.select)
+        XCTAssertTrue(save.waitForNonExistence(timeout: 8), app.debugDescription)
     }
 
     @MainActor

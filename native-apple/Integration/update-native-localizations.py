@@ -20,6 +20,8 @@ TRANSLATION_KEYS = {
     "Apple TV Home Screen": "appleTvHomeScreen",
     "Latest Media": "topShelfLatestMedia",
     "Secondary Subtitles": "secondarySubtitleTrack",
+    "Subtitle Download Languages": "subtitleDownloadLanguages",
+    "Languages to search when downloading subtitles, up to 5. Auto searches one language picked from your default subtitle language or the video.": "subtitleDownloadLanguagesDescription",
     "Subtitle Track": "subtitleTrack",
     "Embedded": "embedded",
     "Internal": "internal",

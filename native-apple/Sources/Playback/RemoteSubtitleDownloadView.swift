@@ -29,23 +29,31 @@ enum RemoteSubtitleSearchLanguages {
     #endif
 }
 
+private enum RemoteSubtitleSearchChoice: Hashable {
+    case saved
+    case language(String)
+}
+
 struct RemoteSubtitleDownloadView<Match: RemoteSubtitleListItem, Selection>: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var language: String
+    @State private var searchChoice: RemoteSubtitleSearchChoice
     @State private var results: [Match] = []
     @State private var downloaded: Match?
     @State private var isSearching = true
     @State private var outcome: String?
 
     let searchProvider: @MainActor (String) async throws -> [Match]
+    let savedSearchProvider: (@MainActor () async throws -> [Match])?
     let download: @MainActor (Match) async throws -> Selection?
     let isCurrent: @MainActor () -> Bool
     let activate: @MainActor (Selection) async throws -> Bool
 
-    init(initialLanguage: String = "eng", searchProvider: @escaping @MainActor (String) async throws -> [Match],
+    init(initialLanguage: String = "eng", savedSearchProvider: (@MainActor () async throws -> [Match])? = nil,
+         searchProvider: @escaping @MainActor (String) async throws -> [Match],
          download: @escaping @MainActor (Match) async throws -> Selection?,
          isCurrent: @escaping @MainActor () -> Bool, activate: @escaping @MainActor (Selection) async throws -> Bool) {
-        _language = State(initialValue: initialLanguage)
+        _searchChoice = State(initialValue: savedSearchProvider == nil ? .language(initialLanguage) : .saved)
+        self.savedSearchProvider = savedSearchProvider
         self.searchProvider = searchProvider
         self.download = download
         self.isCurrent = isCurrent
@@ -56,16 +64,14 @@ struct RemoteSubtitleDownloadView<Match: RemoteSubtitleListItem, Selection>: Vie
         NavigationStack {
             List {
                 #if os(tvOS)
-                TVRemoteSubtitleLanguagePicker(language: language) { code in
-                    guard code != language else { return }
-                    results = []
-                    outcome = nil
-                    isSearching = true
-                    language = code
-                }
-                .disabled(downloaded != nil)
+                TVRemoteSubtitleLanguagePicker(choice: searchChoice, hasSavedLanguages: savedSearchProvider != nil,
+                                               select: selectSearchChoice)
+                    .disabled(downloaded != nil || !isCurrent())
                 #else
-                Picker("Language", selection: $language) {
+                Picker("Language", selection: Binding(get: {
+                    if case .language(let code) = searchChoice { return code }
+                    return "eng"
+                }, set: { selectSearchChoice(.language($0)) })) {
                     ForEach(RemoteSubtitleSearchLanguages.choices.sorted { languageLabel($0).localizedCompare(languageLabel($1)) == .orderedAscending },
                             id: \.self) { code in
                         Text(languageLabel(code)).tag(code)
@@ -79,7 +85,7 @@ struct RemoteSubtitleDownloadView<Match: RemoteSubtitleListItem, Selection>: Vie
                     ProgressView("Searching Subtitles…")
                 } else if let outcome {
                     Text(outcome).foregroundStyle(.secondary)
-                } else if results.isEmpty {
+                } else if results.isEmpty || !isCurrent() {
                     Text("No Subtitles Found").foregroundStyle(.secondary)
                 } else {
                     ForEach(results) { result in
@@ -97,7 +103,7 @@ struct RemoteSubtitleDownloadView<Match: RemoteSubtitleListItem, Selection>: Vie
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
             }
         }
-        .task(id: language) { await search() }
+        .task(id: searchChoice) { await search() }
         .task(id: downloaded?.id) {
             guard let downloaded else { return }
             await install(downloaded)
@@ -108,17 +114,30 @@ struct RemoteSubtitleDownloadView<Match: RemoteSubtitleListItem, Selection>: Vie
         Locale.current.localizedString(forLanguageCode: code) ?? code
     }
 
+    private func selectSearchChoice(_ choice: RemoteSubtitleSearchChoice) {
+        guard choice != searchChoice else { return }
+        results = []
+        outcome = nil
+        isSearching = true
+        searchChoice = choice
+    }
+
     private func search() async {
         guard isCurrent() else { return }
+        let choice = searchChoice
         isSearching = true
         outcome = nil
         results = []
         do {
-            let matches = try await searchProvider(language)
-            guard !Task.isCancelled, isCurrent() else { return }
+            let matches: [Match]
+            switch choice {
+            case .saved: matches = try await savedSearchProvider?() ?? []
+            case .language(let code): matches = try await searchProvider(code)
+            }
+            guard !Task.isCancelled, isCurrent(), searchChoice == choice else { return }
             results = matches
         } catch {
-            guard !Task.isCancelled, isCurrent() else { return }
+            guard !Task.isCancelled, isCurrent(), searchChoice == choice else { return }
             outcome = (error as? LocalizedError)?.errorDescription ?? String(localized: "The subtitle search failed.")
         }
         isSearching = false
@@ -142,19 +161,143 @@ struct RemoteSubtitleDownloadView<Match: RemoteSubtitleListItem, Selection>: Vie
 }
 
 #if os(tvOS)
+enum JellyfinTVSavedSubtitleSearchLanguages {
+    static let storageKey = "jellyfinTVSubtitleDownloadLanguages"
+    static let limit = 5
+
+    // Keep the pinned practical ISO 639-2 catalogue in its displayed order.
+    static let choices = """
+        ara dan deu eng fin fra hin ita jpn kor nld nor pol por rus spa
+        swe tha tur zho afr aka amh asm aze bak bel bem ben bod bos bre
+        bul cat ces cha che chv cos cre crh cym div dzo ell est eus ewe
+        fao fas fij fil frc ful gla gle glg grn guj hat hau haw heb hil
+        hmn hrv hun hye ibo iii iku ind isl jav kal kan kas kat kau kaz
+        khm kik kin kir kok kom kon kua kur lao lat lav lim lin lit ltz
+        lug luo mal mar mkd mlg mlt mon mri msa mya nav nbl nde ndo nds
+        nep new nno nob nya oci oji ori orm oss pan pus que roh ron run
+        san sin slk slv sme sna snd som sot sqi srd srp ssw sun swa syr
+        tam tat tel tgk tgl tir tsn tso tuk uig ukr urd uzb vie wol xho
+        yid yor zha zul
+        """.split(whereSeparator: \.isWhitespace).map(String.init)
+
+    // Retain the existing Jellyfin search codes for the supported bibliographic aliases.
+    private static let searchAliases = [
+        "zho": "chi", "ces": "cze", "nld": "dut", "fra": "fre", "deu": "ger",
+        "ell": "gre", "msa": "may", "ron": "rum", "slk": "slo"
+    ]
+
+    static func selected(in stored: String) -> [String] {
+        var selected: [String] = []
+        for entry in stored.split(separator: ",") {
+            let normalized = entry.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard let code = catalogueCode(for: normalized), !selected.contains(code) else { continue }
+            selected.append(code)
+            if selected.count == limit { break }
+        }
+        return selected
+    }
+
+    static func requestCodes(for languages: [String]) -> [String] {
+        languages.map { searchAliases[$0] ?? $0 }
+    }
+
+    static func summary(for languages: [String], locale: Locale) -> String {
+        guard !languages.isEmpty else { return String(localized: "Automatic", locale: locale) }
+        let names = languages.map { locale.localizedString(forLanguageCode: $0) ?? $0 }
+        let formatter = ListFormatter()
+        formatter.locale = locale
+        return formatter.string(from: names) ?? names.joined(separator: ", ")
+    }
+
+    private static func catalogueCode(for code: String) -> String? {
+        if choices.contains(code) { return code }
+        if let canonical = searchAliases.first(where: { $0.value == code })?.key { return canonical }
+        guard let language = RemoteSubtitleDownloadClient.twoLetterLanguage(code) else { return nil }
+        return choices.first { RemoteSubtitleDownloadClient.twoLetterLanguage($0) == language }
+    }
+}
+
+struct TVSubtitleDownloadLanguagesSettings: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
+    @FocusState private var focusedLanguage: String?
+    @State private var draft: [String]
+
+    let saved: [String]
+    let orderedChoices: [String]
+    let save: ([String]) -> Bool
+
+    init(saved: [String], save: @escaping ([String]) -> Bool) {
+        self.saved = saved
+        self.save = save
+        _draft = State(initialValue: saved)
+        let selected = Set(saved)
+        orderedChoices = saved + JellyfinTVSavedSubtitleSearchLanguages.choices.filter { !selected.contains($0) }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 48) {
+            List(orderedChoices, id: \.self) { code in
+                let selected = draft.contains(code)
+                Button {
+                    if selected { draft.removeAll { $0 == code } }
+                    else if draft.count < JellyfinTVSavedSubtitleSearchLanguages.limit { draft.append(code) }
+                } label: {
+                    HStack {
+                        Text(locale.localizedString(forLanguageCode: code) ?? code)
+                        Spacer()
+                        if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!selected && draft.count >= JellyfinTVSavedSubtitleSearchLanguages.limit)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("settings.subtitleDownloadLanguages.choice.\(code)")
+                .focused($focusedLanguage, equals: code)
+            }
+            .defaultFocus($focusedLanguage, orderedChoices.first)
+            .focusSection()
+
+            VStack(alignment: .leading, spacing: 28) {
+                Button("Save") {
+                    if save(draft) { dismiss() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(draft == saved)
+                .accessibilityIdentifier("settings.subtitleDownloadLanguages.save")
+                Button("Clear") { draft = [] }
+                    .disabled(draft.isEmpty)
+                    .accessibilityIdentifier("settings.subtitleDownloadLanguages.clear")
+                Text(JellyfinTVSavedSubtitleSearchLanguages.summary(for: draft, locale: locale))
+                    .accessibilityIdentifier("settings.subtitleDownloadLanguages.summary")
+                Text("Languages to search when downloading subtitles, up to 5. Auto searches one language picked from your default subtitle language or the video.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: 460, alignment: .leading)
+            .focusSection()
+        }
+        .padding(.horizontal, 48)
+        .navigationTitle("Subtitle Download Languages")
+    }
+}
+
 private struct TVRemoteSubtitleLanguagePicker: View {
-    let language: String
-    let select: (String) -> Void
+    let choice: RemoteSubtitleSearchChoice
+    let hasSavedLanguages: Bool
+    let select: (RemoteSubtitleSearchChoice) -> Void
     @Environment(\.locale) private var locale
     @State private var showsChoices = false
     @FocusState private var rowFocused: Bool
-    @FocusState private var focusedLanguage: String?
+    @FocusState private var focusedLanguage: RemoteSubtitleSearchChoice?
 
-    private var choices: [String] {
-        let remaining = RemoteSubtitleSearchLanguages.choices.filter { $0 != language }.sorted {
-            name($0).compare(name($1), options: .caseInsensitive, locale: locale) == .orderedAscending
+    private var choices: [RemoteSubtitleSearchChoice] {
+        let orderedLanguages = RemoteSubtitleSearchLanguages.choices.sorted {
+            name(.language($0)).compare(name(.language($1)), options: .caseInsensitive, locale: locale) == .orderedAscending
         }
-        return [language] + remaining
+        let available: [RemoteSubtitleSearchChoice] = (hasSavedLanguages ? [.saved] : []) + orderedLanguages.map { .language($0) }
+        return [choice] + available.filter { $0 != choice }
     }
 
     var body: some View {
@@ -162,25 +305,25 @@ private struct TVRemoteSubtitleLanguagePicker: View {
             HStack {
                 Text("Language")
                 Spacer()
-                Text(name(language)).foregroundStyle(.secondary)
+                Text(name(choice)).foregroundStyle(.secondary)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Language"))
-        .accessibilityValue(Text(name(language)))
+        .accessibilityValue(Text(name(choice)))
         .accessibilityIdentifier("subtitle.search.language")
         .focused($rowFocused)
         .sheet(isPresented: $showsChoices, onDismiss: { rowFocused = true }) {
             NavigationStack {
-                List(choices, id: \.self) { code in
-                    let isSelected = code == language
+                List(choices, id: \.self) { item in
+                    let isSelected = item == choice
                     Button {
-                        select(code)
+                        select(item)
                         showsChoices = false
                     } label: {
                         HStack {
-                            Text(name(code))
+                            Text(name(item))
                             Spacer()
                             if isSelected { Image(systemName: "checkmark").accessibilityHidden(true) }
                         }
@@ -188,10 +331,10 @@ private struct TVRemoteSubtitleLanguagePicker: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
-                    .accessibilityIdentifier("subtitle.search.language.\(code)")
-                    .focused($focusedLanguage, equals: code)
+                    .accessibilityIdentifier(identifier(for: item))
+                    .focused($focusedLanguage, equals: item)
                 }
-                .defaultFocus($focusedLanguage, language)
+                .defaultFocus($focusedLanguage, choice)
                 .navigationTitle("Language")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showsChoices = false } }
@@ -200,8 +343,18 @@ private struct TVRemoteSubtitleLanguagePicker: View {
         }
     }
 
-    private func name(_ code: String) -> String {
-        locale.localizedString(forLanguageCode: code) ?? code
+    private func name(_ item: RemoteSubtitleSearchChoice) -> String {
+        switch item {
+        case .saved: String(localized: "Saved Languages", locale: locale)
+        case .language(let code): locale.localizedString(forLanguageCode: code) ?? code
+        }
+    }
+
+    private func identifier(for item: RemoteSubtitleSearchChoice) -> String {
+        switch item {
+        case .saved: "subtitle.search.language.saved"
+        case .language(let code): "subtitle.search.language.\(code)"
+        }
     }
 }
 #endif

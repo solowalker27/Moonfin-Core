@@ -4,6 +4,89 @@ import XCTest
 @testable import MoonfinNative
 
 final class JellyfinTVNextUpFixtureTests: XCTestCase {
+    private actor SavedSubtitleSearchTransport {
+        let holdResults: Bool
+        var started: [String] = []
+        var completed: [String] = []
+
+        init(holdResults: Bool = false) {
+            self.holdResults = holdResults
+        }
+
+        func send(_ request: URLRequest) async throws -> Data {
+            guard request.httpMethod == "GET",
+                  request.value(forHTTPHeaderField: "Authorization")?.contains("Token=\"fixture-token\"") == true,
+                  let path = request.url?.path else { throw MediaServerError.http(403) }
+            switch path {
+            case "/Users/Me":
+                return Data(#"{"Id":"viewer","Policy":{"EnableSubtitleManagement":true}}"#.utf8)
+            case "/Users/viewer/Items/feature":
+                return Data(#"{"Id":"feature","MediaType":"Video","MediaSources":[{"Id":"feature"},{"Id":"alternate"}]}"#.utf8)
+            case "/Users/viewer/Items/alternate":
+                return Data(#"{"Id":"alternate","MediaType":"Video","MediaSources":[{"Id":"alternate"}]}"#.utf8)
+            default:
+                guard path.hasPrefix("/Items/alternate/RemoteSearch/Subtitles/"),
+                      let language = request.url?.lastPathComponent else { throw MediaServerError.http(404) }
+                started.append(language)
+                if holdResults { try await Task.sleep(for: .seconds(3)) }
+                if language == "spa" { throw MediaServerError.http(503) }
+                if language == "ger" {
+                    for _ in 0..<50 {
+                        if completed.contains("fre") { break }
+                        try await Task.sleep(for: .milliseconds(10))
+                    }
+                }
+                completed.append(language)
+                return language == "ger" ? Data(#"[{"Id":"german"}]"#.utf8) : Data(#"[{"Id":"french"}]"#.utf8)
+            }
+        }
+    }
+
+    private func savedSubtitleSearchClient(using transport: SavedSubtitleSearchTransport) throws -> RemoteSubtitleDownloadClient {
+        let address = try XCTUnwrap(URL(string: "https://fixture.invalid"))
+        let session = ServerSession(baseURL: address, serverName: "Fixture", kind: .jellyfin, userID: "viewer", userName: "Viewer",
+                                    token: "fixture-token", deviceID: "fixture-device")
+        return .init(server: MediaServer(session: session), itemID: "alternate", sourceID: "alternate", jellyfinPreplayParentID: "feature",
+                     transport: { try await transport.send($0) })
+    }
+
+    func testSavedSubtitleDownloadLanguagesNormalizeInSelectionOrderAndCapAtFive() {
+        let languages = JellyfinTVSavedSubtitleSearchLanguages.selected(in: " ger, fra, DEU , ,invalid,en,fin,ara,jpn")
+        XCTAssertEqual(languages, ["deu", "fra", "eng", "fin", "ara"])
+        XCTAssertEqual(JellyfinTVSavedSubtitleSearchLanguages.requestCodes(for: languages), ["ger", "fre", "eng", "fin", "ara"])
+        XCTAssertEqual(JellyfinTVSavedSubtitleSearchLanguages.selected(in: "   "), [])
+        XCTAssertTrue(JellyfinTVSavedSubtitleSearchLanguages.choices.contains("sqi"))
+    }
+
+    func testSavedSubtitleSearchStartsAuthorizedRequestsInParallelAndReturnsPickerOrder() async throws {
+        let transport = SavedSubtitleSearchTransport()
+        let client = try savedSubtitleSearchClient(using: transport)
+        let results = try await client.searchSavedLanguages(["ger", "fre", "spa"])
+        XCTAssertEqual(results.map(\.id), ["german", "french"])
+        let started = await transport.started
+        let completed = await transport.completed
+        XCTAssertEqual(Set(started), ["ger", "fre", "spa"])
+        XCTAssertEqual(completed, ["fre", "ger"])
+    }
+
+    func testSavedSubtitleSearchCancellationDiscardedLateResults() async throws {
+        let transport = SavedSubtitleSearchTransport(holdResults: true)
+        let client = try savedSubtitleSearchClient(using: transport)
+        let task = Task { try await client.searchSavedLanguages(["ger", "fre"]) }
+        for _ in 0..<50 {
+            if await transport.started.count == 2 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let started = await transport.started
+        XCTAssertEqual(Set(started), ["ger", "fre"])
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("A cancelled batch must discard its results.")
+        } catch is CancellationError {
+        }
+    }
+
     // Translated from the pinned remoteSubtitleLanguage tests and the native search language list.
     func testAutomaticPreplaySubtitleSearchLanguageUsesSupportedViewerAndEditionLanguages() {
         func initial(_ preferred: String?, _ subtitles: [String], _ audio: [String]) -> String {

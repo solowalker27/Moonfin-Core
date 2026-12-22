@@ -1,6 +1,6 @@
 import Foundation
 
-struct RemoteSubtitleResult: Decodable, RemoteSubtitleListItem {
+struct RemoteSubtitleResult: Decodable, RemoteSubtitleListItem, Sendable {
     let id: String
     let name: String?
     let provider: String?
@@ -41,7 +41,7 @@ struct DownloadedSubtitleSelection {
     let tracks: [PlaybackSubtitleTrack]
 }
 
-struct RemoteSubtitleDownloadClient {
+struct RemoteSubtitleDownloadClient: Sendable {
     static let appearanceDelays: [Duration] = [
         .milliseconds(300), .milliseconds(300), .milliseconds(500), .milliseconds(700), .seconds(1), .seconds(1),
         .milliseconds(1500), .seconds(2), .seconds(2), .seconds(3), .seconds(3), .seconds(4)
@@ -95,10 +95,48 @@ struct RemoteSubtitleDownloadClient {
     }
 
     func search(language: String) async throws -> [RemoteSubtitleResult] {
-        guard (2...3).contains(language.utf8.count), language.utf8.allSatisfy({ (97...122).contains($0) }) else {
-            throw MediaServerError.invalidURL
-        }
+        guard Self.isSearchLanguage(language) else { throw MediaServerError.invalidURL }
         guard try await hasPermission() else { throw MediaServerError.http(403) }
+        return try await searchAuthorized(language: language)
+    }
+
+    #if os(tvOS)
+    func searchSavedLanguages(_ languages: [String]) async throws -> [RemoteSubtitleResult] {
+        guard server.session.kind == .jellyfin, jellyfinPreplayParentID != nil,
+              (1...JellyfinTVSavedSubtitleSearchLanguages.limit).contains(languages.count),
+              languages.allSatisfy(Self.isSearchLanguage) else { throw MediaServerError.invalidURL }
+        guard try await hasPermission() else { throw MediaServerError.http(403) }
+        try Task.checkCancellation()
+
+        var byLanguage = Array(repeating: [RemoteSubtitleResult](), count: languages.count)
+        var firstError: Error?
+        await withTaskGroup(of: (Int, Result<[RemoteSubtitleResult], Error>).self) { group in
+            for (index, language) in languages.enumerated() {
+                group.addTask {
+                    do { return (index, .success(try await searchAuthorized(language: language))) }
+                    catch { return (index, .failure(error)) }
+                }
+            }
+            for await (index, result) in group {
+                switch result {
+                case .success(let matches): byLanguage[index] = matches
+                case .failure(let error): if firstError == nil { firstError = error }
+                }
+            }
+        }
+        try Task.checkCancellation()
+        var seen = Set<String>()
+        let matches = byLanguage.flatMap { $0 }.filter { seen.insert($0.id).inserted }
+        if matches.isEmpty, let firstError { throw firstError }
+        return matches
+    }
+    #endif
+
+    private static func isSearchLanguage(_ language: String) -> Bool {
+        (2...3).contains(language.utf8.count) && language.utf8.allSatisfy { (97...122).contains($0) }
+    }
+
+    private func searchAuthorized(language: String) async throws -> [RemoteSubtitleResult] {
         try Task.checkCancellation()
         let matches: [RemoteSubtitleResult]
         if server.session.kind == .plex {

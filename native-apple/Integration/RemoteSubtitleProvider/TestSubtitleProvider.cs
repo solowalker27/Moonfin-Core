@@ -30,7 +30,7 @@ public sealed class TestSubtitleProvider : ISubtitleProvider
     public string Name => "Moonfin Subtitle Fixture";
     public IEnumerable<VideoContentType> SupportedMediaTypes => [VideoContentType.Movie];
 
-    public Task<IEnumerable<RemoteSubtitleInfo>> Search(SubtitleSearchRequest request, CancellationToken cancellationToken)
+    public async Task<IEnumerable<RemoteSubtitleInfo>> Search(SubtitleSearchRequest request, CancellationToken cancellationToken)
     {
         IEnumerable<RemoteSubtitleInfo> result = request switch
         {
@@ -53,7 +53,11 @@ public sealed class TestSubtitleProvider : ISubtitleProvider
                 }],
             _ => [],
         };
-        return Task.FromResult(result);
+        if (request is { IsAutomated: false, Language: "ger", Name: "Moonfin EDL Fixture" })
+        {
+            await Task.Delay(500, cancellationToken);
+        }
+        return result;
     }
 
     public Task<SubtitleResponse> GetSubtitles(string id, CancellationToken cancellationToken)

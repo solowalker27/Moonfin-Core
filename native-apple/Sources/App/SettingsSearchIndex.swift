@@ -6,7 +6,7 @@ enum SettingsSearchIndex {
         case administration, family, calendar
         case appearance, personalRating, appTheme, themeStore, homeRows, mediaBar, mediaBarSources, detailStyle, screensaver, topShelf
         case downloads, playback, videoTimeline, musicPlaybackTime, cinemaMode, skipBack, skipSegments, subtitles, edl, nextUpTimeout, nextAirDate, watchParties, syncPlay, about
-        case secondarySubtitles
+        case secondarySubtitles, subtitleDownloadLanguages
 
         var symbol: String {
             switch self {
@@ -25,6 +25,7 @@ enum SettingsSearchIndex {
             case .topShelf: "tv"
             case .downloads: "arrow.down.circle"
             case .subtitles, .secondarySubtitles: "captions.bubble"
+            case .subtitleDownloadLanguages: "captions.bubble.fill"
             case .skipBack: "gobackward"
             case .skipSegments, .edl: "forward.end"
             case .videoTimeline: "slider.horizontal.3"
@@ -64,7 +65,7 @@ enum SettingsSearchIndex {
             case .calendar: return kind != nil && verified.contains(.calendar)
             case .screensaver: return verified.contains(.screensaver)
             case .topShelf: return platform == .tv && kind == .jellyfin && !demo
-            case .secondarySubtitles: return platform == .tv && kind == .jellyfin && !demo
+            case .secondarySubtitles, .subtitleDownloadLanguages: return platform == .tv && kind == .jellyfin && !demo
             case .downloads: return platform == .mobile
             case .videoTimeline, .musicPlaybackTime: return platform == .mobile && (demo || kind != nil)
             case .cinemaMode: return demo || CinemaModePlan.supports(kind)
@@ -159,6 +160,8 @@ enum SettingsSearchIndex {
         .init("skip-forward", "Skip Forward Length", .playback, ["Playback"], keywords: "seek seconds fast-forward", anchor: "skip-forward"),
         .init("skip-segments", "Skip Segments", .skipSegments, ["Playback"], keywords: "intro credits markers opening ending"),
         .init("subtitles", "Subtitle Appearance", .subtitles, ["Playback"], keywords: "accessibility closed captions font size color contrast HDR"),
+        .init("subtitle-download-languages", "Subtitle Download Languages", .subtitleDownloadLanguages, ["Playback"],
+              keywords: "captions remote search automatic preferred languages"),
         .init("secondary-subtitles", "Secondary Subtitles", .secondarySubtitles, ["Playback"],
               keywords: "dual subtitles two captions external preferred language"),
         .init("autoplay", "Autoplay Next Episode", .playback, ["Playback"], keywords: "automation continue next up", anchor: "autoplay"),
