@@ -2,13 +2,17 @@
 """Serve two stock Jellyfin editions and a deterministic pre-play subtitle provider for signed Apple TV tests."""
 
 import argparse
+from array import array
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 from runpy import run_path
 import secrets
 import shutil
+import subprocess
+import sys
 import signal
 import tempfile
 from urllib.parse import urlencode
@@ -102,6 +106,25 @@ def primary_series_details(viewer, viewer_id):
     return fixture
 
 
+def exact_file_audio(file):
+    # Jellyfin's reported stream positions include its external sidecars. Verify the
+    # actual source stream selected by FFmpeg using the original MP4 namespace.
+    metadata = json.loads(RUN("ffprobe", "-v", "error", "-select_streams", "a",
+                              "-show_entries", "stream=index:stream_tags=language", "-of", "json", str(file), capture=True))
+    audio = metadata["streams"][-1]
+    samples = array("h", subprocess.check_output([
+        "ffmpeg", "-nostdin", "-v", "error", "-i", str(file), "-map", f"0:{audio['index']}",
+        "-t", "2", "-ac", "1", "-ar", "8000", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1",
+    ]))
+    if sys.byteorder != "little":
+        samples.byteswap()
+    crossings = sum(left <= 0 < right for left, right in zip(samples, samples[1:]))
+    frequency = round(crossings * 8000 / len(samples))
+    if abs(frequency - 880) > 1:
+        raise RuntimeError(f"The fixture audio decoded to {frequency} Hz instead of 880 Hz.")
+    return audio["index"], frequency
+
+
 def set_permission(administrator, viewer_id, allowed):
     policy = administrator.request(f"/Users/{viewer_id}")["Policy"]
     policy.update(IsAdministrator=False, EnableSubtitleManagement=allowed)
@@ -139,6 +162,17 @@ class FixtureControl(BaseHTTPRequestHandler):
         play_state = current.get("PlayState", {}) if current else {}
         user = server.administrator.request(f"/Users/{server.viewer_id}")
         selected_item = exact_media(server.administrator, server.viewer_id, server.edition)
+        delivered_audio_index = None
+        if play_state.get("MediaSourceId") == server.edition:
+            for log in sorted(server.transcode_logs.glob("FFmpeg.*.log"), reverse=True):
+                for line in log.read_text(errors="replace").splitlines():
+                    if " -i " in line and " - Z Extended.mp4" in line and re.search(r" -(?:codec|c):a(?:[:0-9]*) ", line):
+                        maps = re.findall(r" -map 0:(\d+)(?=\s|$)", line)
+                        if len(maps) >= 2:
+                            delivered_audio_index = int(maps[1])
+                            break
+                if delivered_audio_index is not None:
+                    break
         self.respond({
             "changedFiles": changes, "activeItem": current["NowPlayingItem"]["Id"] if current else None,
             "activeSource": play_state.get("MediaSourceId"), "positionTicks": play_state.get("PositionTicks"),
@@ -146,6 +180,10 @@ class FixtureControl(BaseHTTPRequestHandler):
             "itemPositionTicks": selected_item.get("UserData", {}).get("PlaybackPositionTicks", 0),
             "originalAudioIndex": server.audio_index, "editionAudioIndex": audio["Index"] if audio else None,
             "configuredSubtitleLanguage": user["Configuration"].get("SubtitleLanguagePreference"),
+            "deliveredAudioIndex": delivered_audio_index,
+            "japaneseFileAudioIndex": server.japanese_file_audio_index,
+            "deliveredJapaneseFrequency": server.japanese_file_audio_frequency
+                if delivered_audio_index == server.japanese_file_audio_index else None,
         })
 
     def do_POST(self):
@@ -257,6 +295,9 @@ def serve(root, environment_path, plugin_source, french_default, without_alterna
         with ThreadingHTTPServer(("127.0.0.1", 0), FixtureControl) as control:
             control.administrator, control.viewer, control.item, control.viewer_id = administrator, viewer, item_id, viewer_id
             control.edition, control.audio_index = source_id, audio["Index"]
+            control.transcode_logs = config / "log"
+            control.japanese_file_audio_index, control.japanese_file_audio_frequency = exact_file_audio(
+                Path(str(selected_file) + ".mp4"))
             control.without_alternate_language_metadata = without_alternate_language_metadata
             control.fixture_key = secrets.token_urlsafe(18)
             control.initial_tracks = {source["Id"]: subtitle_paths(source) for source in title["MediaSources"]}

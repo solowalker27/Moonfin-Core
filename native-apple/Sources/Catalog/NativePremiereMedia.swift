@@ -96,6 +96,13 @@ private struct JellyfinPreplayTrack: Identifiable {
     }
 }
 
+struct JellyfinPreplaySubtitleDownload {
+    let client: RemoteSubtitleDownloadClient
+    let initialLanguage: String
+    let isCurrent: @MainActor () -> Bool
+    let activate: @MainActor (DownloadedSubtitleSelection) async throws -> Bool
+}
+
 #if os(iOS)
 struct JellyfinPhonePreplayTrackPicker: View {
     enum Kind { case audio, subtitles }
@@ -111,8 +118,11 @@ struct JellyfinPhonePreplayTrackPicker: View {
     let tracks: [PlaybackInformation.Track]
     let isCurrent: @MainActor () -> Bool
     @Binding var selection: PlaybackTrackSelection
+    var remoteDownload: JellyfinPreplaySubtitleDownload?
     @Environment(\.locale) private var locale
     @State private var showsChoices = false
+    @State private var showsRemoteSearch = false
+    @State private var installedRemoteSubtitle = false
 
     private var current: Choice {
         guard selection.sourceID == sourceID else { return .automatic }
@@ -141,7 +151,7 @@ struct JellyfinPhonePreplayTrackPicker: View {
 
     var body: some View {
         let choices = choices
-        if choices.count >= (kind == .audio ? 2 : 1) {
+        if kind == .audio ? choices.count > 1 : !choices.isEmpty || remoteDownload != nil {
             let automatic = String(localized: "Automatic", locale: locale)
             let off = String(localized: "Off", locale: locale)
             let selected = switch current {
@@ -175,6 +185,25 @@ struct JellyfinPhonePreplayTrackPicker: View {
                         ForEach(choices) { track in
                             let details = details(for: track)
                             row(track.name, choice: .track(track.id), details: details.isEmpty ? nil : details)
+                        }
+                        if kind == .subtitles, let remoteDownload {
+                            Button {
+                                guard remoteDownload.isCurrent() else { return }
+                                installedRemoteSubtitle = false
+                                showsRemoteSearch = true
+                            } label: {
+                                Label("Download Subtitles", systemImage: "magnifyingglass")
+                            }
+                            .accessibilityIdentifier("detail.subtitles.download")
+                            .sheet(isPresented: $showsRemoteSearch, onDismiss: {
+                                if installedRemoteSubtitle { showsChoices = false }
+                            }) {
+                                RemoteSubtitleDownloadView(client: remoteDownload.client, initialLanguage: remoteDownload.initialLanguage,
+                                                           isCurrent: remoteDownload.isCurrent) {
+                                    installedRemoteSubtitle = try await remoteDownload.activate($0)
+                                    return installedRemoteSubtitle
+                                }
+                            }
                         }
                     }
                     .navigationTitle(sheetTitle)
@@ -304,7 +333,7 @@ struct JellyfinTVPreplaySubtitlePicker: View {
     let tracks: [PlaybackInformation.Track]
     let selection: PlaybackSubtitleChoice
     let select: (PlaybackSubtitleChoice) -> Void
-    var remoteDownload: JellyfinTVPreplaySubtitleDownload?
+    var remoteDownload: JellyfinPreplaySubtitleDownload?
     @Environment(\.locale) private var locale
 
     private var choices: [TVPreplayChoice<PlaybackSubtitleChoice>] {
@@ -333,15 +362,8 @@ struct JellyfinTVPreplaySubtitlePicker: View {
 
 }
 
-struct JellyfinTVPreplaySubtitleDownload {
-    let client: RemoteSubtitleDownloadClient
-    let initialLanguage: String
-    let isCurrent: @MainActor () -> Bool
-    let activate: @MainActor (DownloadedSubtitleSelection) async throws -> Bool
-}
-
 private struct JellyfinTVPreplaySubtitleDownloadButton: View {
-    let download: JellyfinTVPreplaySubtitleDownload
+    let download: JellyfinPreplaySubtitleDownload
     let didInstall: () -> Void
     @AppStorage(JellyfinTVSavedSubtitleSearchLanguages.storageKey) private var savedSubtitleSearchLanguages = ""
     @State private var showsSearch = false

@@ -638,6 +638,219 @@ final class NativeMediaTrackUITests: XCTestCase {
     }
 
     // Flutter's ordinary Details audio action uses the selected edition and only commits on selection.
+    // Pinned Nouveau includes Search Subtitles for an authorized edition even before it has caption tracks.
+    @MainActor
+    func testStockJellyfinNouveauSearchesAndInstallsTheExactEditionSubtitleBeforePlay() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_IPHONE_PREPLAY_REMOTE_SUBTITLE_"
+        guard let address = environment[prefix + "URL"].flatMap(URL.init(string:)), address.host() == "127.0.0.1",
+              let control = environment[prefix + "CONTROL"].flatMap(URL.init(string:)), control.host() == "127.0.0.1",
+              let itemID = environment[prefix + "ITEM"], let sourceID = environment[prefix + "SOURCE"],
+              let username = environment[prefix + "USER"], let password = environment[prefix + "PASSWORD"],
+              let controlKey = environment[prefix + "KEY"], let edition = environment[prefix + "EDITION"],
+              let audioName = environment[prefix + "AUDIO"], let mode = environment[prefix + "MODE"] else {
+            throw XCTSkip("Run against the disposable stock Jellyfin subtitle provider.")
+        }
+
+        struct Receipt: Decodable {
+            let changedFiles: [String: [String]]
+            let activeItem: String?
+            let activeSource: String?
+            let positionTicks: Int64?
+            let preferencesUnchanged: Bool
+            let itemPositionTicks: Int64
+            let originalAudioIndex: Int
+            let editionAudioIndex: Int?
+            let deliveredAudioIndex: Int?
+            let japaneseFileAudioIndex: Int
+            let deliveredJapaneseFrequency: Int?
+        }
+
+        func controlData(_ route: String, method: String = "GET") async throws -> Data {
+            var request = URLRequest(url: control.appending(path: "fixture/\(route)"))
+            request.httpMethod = method
+            request.setValue(controlKey, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+
+        func receipt() async throws -> Receipt {
+            try await JSONDecoder().decode(Receipt.self, from: controlData("state"))
+        }
+
+        func waitForReceipt(_ condition: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var state = try await receipt()
+            while !condition(state), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                state = try await receipt()
+            }
+            return state
+        }
+
+        func assertNoWrite() async throws {
+            let state = try await receipt()
+            XCTAssertTrue(state.changedFiles.values.allSatisfy(\.isEmpty))
+            XCTAssertTrue(state.preferencesUnchanged)
+            XCTAssertNil(state.activeItem)
+            XCTAssertEqual(state.editionAudioIndex, state.originalAudioIndex)
+        }
+
+        _ = try await controlData("prefer-french", method: "POST")
+        if mode == "denied" { _ = try await controlData("revoke", method: "POST") }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "YES", "-applyEDL", "YES",
+                               "-maximumBitrate", "0", "-deviceID", "fixture-preplay-remote-subtitles-tv"]
+        app.launch()
+        for (field, value) in [(app.textFields["login.address"], address.absoluteString),
+                               (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            tap(field, in: app)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"], in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
+        let passwordSave = app.sheets["Save Password?"]
+        let postponePasswordSave = passwordSave.buttons["Not Now"]
+        if postponePasswordSave.waitForExistence(timeout: 3) {
+            postponePasswordSave.tap()
+            if !passwordSave.waitForNonExistence(timeout: 2), postponePasswordSave.isHittable {
+                postponePasswordSave.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(passwordSave.waitForNonExistence(timeout: 5))
+        }
+        tap(destination("Search", in: app), in: app)
+        let search = app.searchFields.firstMatch
+        tap(search, in: app)
+        search.typeText("Moonfin EDL Fixture")
+        tap(app.buttons["catalog.item.\(itemID)"].firstMatch, in: app)
+        XCTAssertTrue(app.staticTexts["detail.style.nouveau"].waitForExistence(timeout: 8))
+
+        let version = app.buttons["detail.version"].firstMatch
+        let audio = app.buttons["detail.audio"].firstMatch
+        let subtitles = app.buttons["detail.subtitles"].firstMatch
+        choose(edition, from: version, in: app)
+        XCTAssertTrue(awaitSelection(on: version, containing: edition))
+        choose(audioName, from: audio, in: app)
+        XCTAssertTrue(awaitSelection(on: audio, containing: audioName))
+        XCTAssertTrue(subtitles.waitForExistence(timeout: 8), "An authorized empty edition must still offer Search Subtitles.")
+        XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"))
+        tap(subtitles, in: app)
+
+        let picker = app.navigationBars["Subtitle Track"]
+        let download = app.buttons["detail.subtitles.download"].firstMatch
+        let off = app.buttons["Off"].firstMatch
+        XCTAssertTrue(off.waitForExistence(timeout: 8))
+        if mode == "denied" {
+            XCTAssertFalse(download.exists)
+            tap(picker.buttons["Cancel"], in: app)
+            try await assertNoWrite()
+            XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"))
+            XCTAssertTrue(awaitSelection(on: version, containing: edition))
+            XCTAssertTrue(awaitSelection(on: audio, containing: audioName))
+            return
+        }
+        XCTAssertTrue(download.waitForExistence(timeout: 8),
+                      "The authorized Nouveau edition needs pre-play Search Subtitles inside its Subtitle sheet.")
+        tap(download, in: app)
+
+        let results = app.navigationBars["Download Subtitles"]
+        let french = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Moonfin integration French subtitle")).firstMatch
+        XCTAssertTrue(results.waitForExistence(timeout: 8))
+        XCTAssertTrue(french.waitForExistence(timeout: 12))
+        try await assertNoWrite()
+        if mode == "cancel" {
+            tap(results.buttons["Close"], in: app)
+        } else {
+            if mode == "revoked" { _ = try await controlData("revoke", method: "POST") }
+            tap(french, in: app)
+            if mode == "revoked" {
+                let refusal = app.staticTexts["This account doesn’t have permission for that action."].firstMatch
+                XCTAssertTrue(refusal.waitForExistence(timeout: 8))
+                tap(results.buttons["Close"], in: app)
+            }
+        }
+        XCTAssertTrue(results.waitForNonExistence(timeout: 16))
+        if mode == "cancel" || mode == "revoked" {
+            XCTAssertTrue(picker.waitForExistence(timeout: 8))
+            tap(picker.buttons["Cancel"], in: app)
+            XCTAssertTrue(awaitSelection(on: subtitles, containing: "Automatic"))
+            XCTAssertTrue(awaitSelection(on: version, containing: edition))
+            XCTAssertTrue(awaitSelection(on: audio, containing: audioName))
+            try await assertNoWrite()
+            return
+        }
+
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(awaitSelection(on: version, containing: edition))
+        XCTAssertTrue(awaitSelection(on: audio, containing: audioName))
+        let selectedCaption = try XCTUnwrap(subtitles.value as? String)
+        XCTAssertTrue(selectedCaption.localizedCaseInsensitiveContains("French"))
+        let saved = try await receipt()
+        XCTAssertEqual(saved.changedFiles.filter { !$0.value.isEmpty }.keys.sorted(), [sourceID])
+        XCTAssertEqual(saved.changedFiles[sourceID]?.count, 1)
+        XCTAssertEqual(saved.changedFiles[sourceID]?.first?.hasSuffix(".fra.srt"), true)
+        XCTAssertTrue(saved.preferencesUnchanged)
+        XCTAssertNil(saved.activeItem)
+        let audioIndex = try XCTUnwrap(saved.editionAudioIndex)
+        if mode != "no-captions" { XCTAssertNotEqual(audioIndex, saved.originalAudioIndex) }
+
+        let play = app.buttons["detail.play"].firstMatch
+        for _ in 0..<6 where !play.isHittable { app.swipeDown() }
+        tap(play, in: app)
+        let started = try await waitForReceipt { $0.activeSource != nil && $0.positionTicks != nil }
+        XCTAssertEqual(started.activeItem, itemID)
+        XCTAssertEqual(started.activeSource, sourceID)
+        XCTAssertEqual(Double(try XCTUnwrap(started.positionTicks)) / 10_000_000, 7, accuracy: 0.9)
+        let deadline = ContinuousClock.now + .seconds(16)
+        var renderedCue: XCUIScreenshot?
+        while renderedCue == nil, ContinuousClock.now < deadline {
+            let screenshot = XCUIScreen.main.screenshot()
+            let recognition = VNRecognizeTextRequest()
+            try VNImageRequestHandler(data: screenshot.pngRepresentation).perform([recognition])
+            let text = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+            if text.localizedCaseInsensitiveContains("Sous-titre de Jellyfin") {
+                renderedCue = screenshot
+            } else {
+                try await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        let capture = XCTAttachment(screenshot: try XCTUnwrap(renderedCue, "The downloaded stock French cue must render on the same edition."))
+        capture.name = "Stock Jellyfin iPhone pre-play subtitle cue"
+        capture.lifetime = .keepAlways
+        add(capture)
+        let playing = try await waitForReceipt { $0.deliveredAudioIndex != nil }
+        XCTAssertEqual(playing.activeItem, itemID)
+        XCTAssertEqual(playing.activeSource, sourceID)
+        XCTAssertEqual(playing.deliveredAudioIndex, playing.japaneseFileAudioIndex)
+        XCTAssertEqual(try XCTUnwrap(playing.deliveredJapaneseFrequency), 880, accuracy: 1)
+        XCTAssertTrue(playing.preferencesUnchanged)
+
+        let close = app.playerCloseControl
+        for point in [CGVector(dx: 0.53, dy: 0.41), CGVector(dx: 0.27, dy: 0.60)]
+        where !close.exists || !close.isHittable || !app.showsPlaybackControl(in: close.frame) {
+            app.coordinate(withNormalizedOffset: point).tap()
+            _ = close.waitForExistence(timeout: 2)
+        }
+        XCTAssertTrue(close.isHittable)
+        let frame = close.frame
+        app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)
+        ).tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(awaitSelection(on: version, containing: edition))
+        XCTAssertTrue(awaitSelection(on: audio, containing: audioName))
+        XCTAssertTrue(awaitSelection(on: subtitles, containing: selectedCaption))
+        let ended = try await waitForReceipt { $0.activeItem == nil && $0.itemPositionTicks >= 70_000_000 }
+        XCTAssertNil(ended.activeItem)
+        XCTAssertGreaterThanOrEqual(ended.itemPositionTicks, 70_000_000)
+        print("Exact stock French caption, same alternate EDL start at \(started.positionTicks ?? 0) ticks, Japanese stream mapped from \(saved.originalAudioIndex) to \(audioIndex) and FFmpeg delivered physical stream \(playing.japaneseFileAudioIndex) at 880 Hz. One Back matched.")
+    }
+
     @MainActor
     func testJellyfinNouveauPreplaySubtitleUsesExactEditionPixelsAndSourceClock() async throws {
         try await verifyJellyfinPreplaySubtitle(premiere: false)

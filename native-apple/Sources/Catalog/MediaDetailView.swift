@@ -40,12 +40,7 @@ struct MediaDetailView: View {
     @State private var spotlightChapter: TitleChapter?
     @State private var lastSpotlightCard: NativeTitleSection?
     @FocusState private var focusedSpotlightCard: NativeTitleSection?
-    #if os(tvOS)
-    @Environment(\.opensJellyfinTVTitleLink) private var opensJellyfinTVTitleLink
-    @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     @State private var approvedPreplaySubtitleSearch: ApprovedPreplaySubtitleSearch?
-    @AppStorage(JellyfinSeriesPrimarySubtitleChoices.storageKey) private var primarySeriesSubtitleChoices = Data()
-    @State private var explicitPrimarySeriesSubtitleScope: PreplaySubtitleScope?
 
     private struct ApprovedPreplaySubtitleSearch {
         let scope: PreplaySubtitleScope
@@ -63,6 +58,12 @@ struct MediaDetailView: View {
                                          jellyfinEditionParentID: itemID)
         }
     }
+
+    #if os(tvOS)
+    @Environment(\.opensJellyfinTVTitleLink) private var opensJellyfinTVTitleLink
+    @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
+    @AppStorage(JellyfinSeriesPrimarySubtitleChoices.storageKey) private var primarySeriesSubtitleChoices = Data()
+    @State private var explicitPrimarySeriesSubtitleScope: PreplaySubtitleScope?
 
     private enum TVPlaybackAction: Hashable {
         case primary, shuffle, playlistOrder, moreActions
@@ -248,6 +249,7 @@ struct MediaDetailView: View {
         }
         .onChange(of: item.id) { clearCollectionPlaylistOrder() }
         .onChange(of: accounts?.activeProfileRevision) { clearCollectionPlaylistOrder() }
+        #endif
         .task(id: preplaySubtitleScope) {
             guard !Task.isCancelled else { return }
             approvedPreplaySubtitleSearch = nil
@@ -255,7 +257,6 @@ struct MediaDetailView: View {
                   !Task.isCancelled, preplaySubtitleScope == scope else { return }
             approvedPreplaySubtitleSearch = .init(scope: scope, primaryLanguage: approval.primarySubtitleLanguage)
         }
-        #endif
         .task(id: item.id) { await load() }
         .onChange(of: item.id) { resetTrackSelection() }
         .onChange(of: premiereSourceDetails?.sourceID, initial: true) { _, sourceID in
@@ -514,32 +515,30 @@ struct MediaDetailView: View {
     }
 
     #if os(iOS)
-    private struct PhonePreplayTrackScope: Equatable {
-        let session: ServerSession
-        let profileRevision: UUID
-        let itemID: String
-        let sourceID: String
-    }
-
-    private var phonePreplayTrackScope: PhonePreplayTrackScope? {
+    private var phonePreplayTrackScope: PreplaySubtitleScope? {
         guard UIDevice.current.userInterfaceIdiom == .phone, detailStyle == .nouveau, canChoosePlaybackTracks,
               ["Movie", "Episode", "Video", "MusicVideo"].contains(current.type),
               let session = catalog.server?.session, session.kind == .jellyfin, let accounts, accounts.active == session,
               let sourceID = premiereSourceDetails?.sourceID else { return nil }
-        return PhonePreplayTrackScope(session: session, profileRevision: accounts.activeProfileRevision,
-                                      itemID: current.id, sourceID: sourceID)
+        return .init(session: session, profileRevision: accounts.activeProfileRevision, itemID: current.id, sourceID: sourceID)
     }
     #endif
 
-    #if os(tvOS)
     private var preplaySubtitleScope: PreplaySubtitleScope? {
+        #if os(iOS)
+        return phonePreplayTrackScope
+        #elseif os(tvOS)
         guard detailStyle == .nouveau, canChoosePlaybackTracks, !tvPlaybackIsPresented,
               current.type == "Movie" || current.type == "Episode",
               let session = catalog.server?.session, session.kind == .jellyfin, let accounts,
               accounts.active == session, let sourceID = premiereSourceDetails?.sourceID else { return nil }
         return .init(session: session, profileRevision: accounts.activeProfileRevision, itemID: current.id, sourceID: sourceID)
+        #else
+        return nil
+        #endif
     }
 
+    #if os(tvOS)
     private struct PrimarySeriesSubtitleContext {
         let source: PreplaySubtitleScope
         let series: JellyfinSeriesPrimarySubtitleChoices.Scope
@@ -588,7 +587,9 @@ struct MediaDetailView: View {
         }
     }
 
-    private var preplaySubtitleDownload: JellyfinTVPreplaySubtitleDownload? {
+    #endif
+
+    private var preplaySubtitleDownload: JellyfinPreplaySubtitleDownload? {
         guard let scope = preplaySubtitleScope, let approval = approvedPreplaySubtitleSearch, approval.scope == scope,
               let edition = premiereSourceDetails, edition.sourceID == scope.sourceID else { return nil }
         let initialLanguage = RemoteSubtitleSearchLanguages.initialLanguage(
@@ -620,10 +621,11 @@ struct MediaDetailView: View {
         selection.subtitles = .track(track.id)
         fetched = refreshed
         trackSelection = selection
+        #if os(tvOS)
         if let context = primarySeriesSubtitleContext { explicitPrimarySeriesSubtitleScope = context.source }
+        #endif
         return true
     }
-    #endif
 
     private func resetTrackSelection() {
         trackSelection = PlaybackTrackSelection()
@@ -1030,7 +1032,8 @@ struct MediaDetailView: View {
                 .accessibilityIdentifier("detail.audio")
                 .id(scope.profileRevision)
             JellyfinPhonePreplayTrackPicker(kind: .subtitles, sourceID: scope.sourceID, tracks: details.subtitles,
-                                           isCurrent: { phonePreplayTrackScope == scope }, selection: $trackSelection)
+                                           isCurrent: { phonePreplayTrackScope == scope }, selection: $trackSelection,
+                                           remoteDownload: preplaySubtitleDownload)
                 .accessibilityIdentifier("detail.subtitles")
                 .id(scope.profileRevision)
         }

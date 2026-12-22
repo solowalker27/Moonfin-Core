@@ -12,7 +12,6 @@ enum RemoteSubtitleSearchLanguages {
         "swe", "tam", "tel", "tha", "tur", "ukr", "vie"
     ]
 
-    #if os(tvOS)
     static func initialLanguage(preferred: String?, subtitleLanguages: [String], audioLanguages: [String]) -> String {
         preferred.flatMap(supportedCode) ?? subtitleLanguages.lazy.compactMap(supportedCode).first
             ?? audioLanguages.lazy.compactMap(supportedCode).first ?? "eng"
@@ -26,7 +25,6 @@ enum RemoteSubtitleSearchLanguages {
         guard let canonical = RemoteSubtitleDownloadClient.twoLetterLanguage(normalized) else { return nil }
         return choices.first { RemoteSubtitleDownloadClient.twoLetterLanguage($0) == canonical }
     }
-    #endif
 }
 
 private enum RemoteSubtitleSearchChoice: Hashable {
@@ -382,10 +380,10 @@ extension RemoteSubtitleDownloadView where Match == RemoteSubtitleResult, Select
     #endif
 
 
-    init(client: RemoteSubtitleDownloadClient, isCurrent: @escaping @MainActor () -> Bool,
-         activate: @escaping @MainActor (DownloadedSubtitleSelection) -> Bool) {
-        self.init(searchProvider: { try await client.search(language: $0) },
+    init(client: RemoteSubtitleDownloadClient, initialLanguage: String = "eng", isCurrent: @escaping @MainActor () -> Bool,
+         activate: @escaping @MainActor (DownloadedSubtitleSelection) async throws -> Bool) {
+        self.init(initialLanguage: initialLanguage, searchProvider: { try await client.search(language: $0) },
                   download: { try await client.download($0, isCurrent: isCurrent) },
-                  isCurrent: isCurrent, activate: { activate($0) })
+                  isCurrent: isCurrent, activate: activate)
     }
 }

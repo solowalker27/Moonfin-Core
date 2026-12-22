@@ -69,7 +69,6 @@ struct RemoteSubtitleDownloadClient: Sendable {
         return try await permittedViewer() != nil
     }
 
-    #if os(tvOS)
     struct JellyfinSearchApproval {
         let primarySubtitleLanguage: String?
     }
@@ -79,7 +78,6 @@ struct RemoteSubtitleDownloadClient: Sendable {
               let account = try await permittedViewer() else { return nil }
         return .init(primarySubtitleLanguage: account.primarySubtitleLanguage)
     }
-    #endif
 
     private func permittedViewer() async throws -> Account? {
         let session = server.session
