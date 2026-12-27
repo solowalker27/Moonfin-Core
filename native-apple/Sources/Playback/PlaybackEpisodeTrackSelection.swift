@@ -6,6 +6,9 @@ struct PlaybackEpisodeTrackSelection: Equatable {
         case track(PlaybackEpisodeTrackIdentity)
         case plexEmbedded(PlaybackEpisodeTrackIdentity)
         case jellyfinExternalPGS(PlaybackEpisodeTrackIdentity)
+        #if os(tvOS)
+        case jellyfinEmbeddedPGS(PlaybackEpisodeTrackIdentity?)
+        #endif
     }
 
     var audio: PlaybackEpisodeTrackIdentity?
@@ -248,6 +251,32 @@ struct JellyfinSeriesPrimarySubtitleChoices {
         })
     }
 
+    #if os(tvOS)
+    static func embeddedPGSEpisodeSelection(subtitle: PlaybackEpisodeTrackIdentity?, audio: PlaybackEpisodeTrackIdentity?,
+                                            episode: MediaItem, sourceID: String?) -> PlaybackTrackSelection? {
+        let sources = episode.mediaSources ?? []
+        let expectedSource = sourceID ?? episode.id
+        let matches = sources.filter { $0.id.caseInsensitiveCompare(expectedSource) == .orderedSame }
+        let source = matches.count == 1 ? matches.first : (sourceID == nil && sources.count == 1 ? sources.first : nil)
+        guard let source, !source.id.isEmpty, source.container?.caseInsensitiveCompare("mkv") == .orderedSame,
+              let information = source.mediaInformation else { return nil }
+
+        let bitmaps = information.tracks.filter { $0.kind == .subtitle && $0.isExternal == false && $0.codec == "PGS" }
+        let bitmapIDs = Set(bitmaps.map(\.id))
+        let eligible = candidates(in: information.tracks).compactMap { entry -> (id: Int, track: PlaybackEpisodeTrackIdentity)? in
+            guard bitmapIDs.contains(entry.id), case .tagged(let identity) = entry.identity else { return nil }
+            return (entry.id, identity)
+        }
+        let bitmap = subtitle?.match(in: eligible).flatMap { id in bitmaps.first { $0.id == id } }
+        var selection = PlaybackTrackSelection()
+        selection.changeSource(to: source.id)
+        selection.subtitles = .off
+        selection.audioIndex = audio.flatMap { JellyfinSeriesAudioChoices.match($0, in: information.tracks)?.id }
+        if !bitmaps.isEmpty { selection.embeddedJellyfinPGS = .episode(bitmap) }
+        return selection
+    }
+    #endif
+
     private static func candidates(in tracks: [PlaybackInformation.Track]) -> [(id: Int, identity: TrackIdentity)] {
         let byID = Dictionary(grouping: tracks.filter { $0.kind == .subtitle }, by: \.id)
         return tracks.compactMap { track in
@@ -311,7 +340,7 @@ struct JellyfinSeriesAudioChoices {
         return Startup(scope: scope, itemID: next.itemID, sourceID: next.mediaSourceID, identity: identity)
     }
 
-    private static func match(_ identity: PlaybackEpisodeTrackIdentity, in tracks: [PlaybackInformation.Track]) -> PlaybackInformation.Track? {
+    fileprivate static func match(_ identity: PlaybackEpisodeTrackIdentity, in tracks: [PlaybackInformation.Track]) -> PlaybackInformation.Track? {
         let audio = tracks.filter { $0.kind == .audio }
         let candidates = audio.compactMap { track in Self.identity(of: track).map { (track.id, $0) } }
         guard let id = identity.match(in: candidates) else { return nil }

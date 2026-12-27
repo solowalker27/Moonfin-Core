@@ -511,8 +511,25 @@ struct QueuePlayerView: View {
                   !confirmsJellyfinStop || authorizesAutomation() else { return }
             switch result {
             case .ordinary(var tracks):
+                #if os(tvOS)
+                var restoresSeriesTracks = confirmsJellyfinStop
+                if confirmsJellyfinStop, case .jellyfinEmbeddedPGS(let subtitle) = tracks.subtitle {
+                    let selection = JellyfinSeriesPrimarySubtitleChoices.embeddedPGSEpisodeSelection(
+                        subtitle: subtitle, audio: tracks.audio, episode: choice.episodes[choice.index],
+                        sourceID: picked.mediaSourceID
+                    )
+                    if let selection {
+                        requests[choice.index].mediaSourceID = selection.sourceID
+                        requests[choice.index].trackSelection = selection
+                    }
+                    restoresSeriesTracks = false
+                    tracks = PlaybackEpisodeTrackSelection()
+                }
+                #else
+                let restoresSeriesTracks = confirmsJellyfinStop
+                #endif
                 guard queue.replaceSeason(with: requests, startingAt: choice.index) else { return }
-                if confirmsJellyfinStop {
+                if restoresSeriesTracks {
                     let subtitle = restoredEpisodePrimarySubtitle(
                         from: previous, to: picked, viewer: browser.profile, carrying: tracks.subtitle
                     )
@@ -520,6 +537,8 @@ struct QueuePlayerView: View {
                         ? restoredEpisodeAudio(from: previous, to: picked, viewer: browser.profile) : nil
                     episodeSeriesStartup = subtitle == nil && audio == nil ? nil : (queue.playbackID, subtitle, audio)
                     tracks.subtitle = nil
+                } else if confirmsJellyfinStop {
+                    episodeSeriesStartup = nil
                 }
                 pickedEpisodeTracks = carriesTracks && !tracks.isEmpty ? (queue.playbackID, tracks) : nil
             case .capped(let bitrate, let tracks):

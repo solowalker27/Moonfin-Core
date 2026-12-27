@@ -2,6 +2,7 @@
 """Verify stock Jellyfin PGS handoff through Episodes and Next Up."""
 
 import argparse
+from hashlib import sha256
 from http.server import ThreadingHTTPServer
 import json
 import os
@@ -33,13 +34,14 @@ IPHONE_TESTS = {
 }
 TESTS = {
     "episodes": "testStockJellyfinEpisodesCarryTheExactExternalPGSAfterAcceptedStop",
+    "embedded-episodes": "testStockJellyfinEpisodesCarryTheExactEmbeddedPGSAfterAcceptedStop",
     "next-up": "testStockJellyfinNextUpCarriesTheExactExternalPGSAfterAcceptedStop",
     "autoplay": "testStockJellyfinTimedNextUpCarriesTheExactExternalPGSAfterAcceptedStop",
 }
 
 
 def episode_edl(ordinal, route):
-    if ordinal == 1 and route != "episodes":
+    if ordinal == 1 and route in {"next-up", "autoplay"}:
         return "0 6 0\n27 101 0\n"
     return "0 6 0\n" if ordinal == 1 else "0 9 0\n"
 
@@ -68,6 +70,9 @@ def authored_media(root, mode, route):
         stem.with_suffix(".nfo").write_text(
             f"<episodedetails><title>{name}</title><season>1</season><episode>{ordinal}</episode></episodedetails>\n")
         (season / "edl" / f"{stem.name}.edl").write_text(episode_edl(ordinal, route))
+        if route == "embedded-episodes":
+            embedded_media(root, file, mode, ordinal, cut)
+            continue
         suffix = ".spa.sup" if ordinal == 1 else ".spa.sdh.sup"
         color = (210, 146, 17) if ordinal == 1 else (145, 34, 54)
         BITMAP(Path(str(stem) + suffix), display_times=(cut - 0.1,), clear_time=93, color=color)
@@ -81,6 +86,44 @@ def authored_media(root, mode, route):
             alternate.with_suffix(".nfo").write_text(
                 "<episodedetails><title>Other Edition</title><season>1</season><episode>2</episode></episodedetails>\n")
             BITMAP(Path(str(alternate) + ".spa.sup"), display_times=(3,), color=(170, 220, 220))
+
+
+def embedded_media(root, video, mode, ordinal, cut):
+    chosen = root / f"embedded-full-{ordinal}.sup"
+    forced = root / "embedded-forced.sup"
+    duplicate = root / "embedded-duplicate.sup"
+    text = root / "embedded-text.srt"
+    color = (210, 146, 17) if ordinal == 1 else (145, 34, 54)
+    BITMAP(chosen, display_times=(cut - 0.1,), clear_time=93, color=color)
+    BITMAP(forced, display_times=(cut - 0.1,), clear_time=93, color=(114, 210, 225))
+    BITMAP(duplicate, display_times=(cut - 0.1,), clear_time=93, color=(150, 220, 190))
+    text.write_text("1\n00:00:08,000 --> 00:01:26,000\nWrong same-language text\n")
+    after = ordinal == 2
+    subtitles = ([(forced, "Forced Spanish", True)] if after else []) + [
+        (chosen, "Spanish Full Captions" if after else "Spanish Complete", False),
+    ]
+    if after:
+        subtitles.append((text, "Spanish Complete", False))
+        if mode == "ambiguous":
+            subtitles.append((duplicate, "Spanish Other Full Captions", False))
+
+    def mux(output, captions):
+        args = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-copyts", "-i", str(video)]
+        for caption, _, _ in captions:
+            args += ["-i", str(caption)]
+        args += ["-map", "0:v", "-map", "0:a"]
+        for index, (_, title, is_forced) in enumerate(captions):
+            args += ["-map", f"{index + 1}:s:0", f"-metadata:s:s:{index}", "language=spa",
+                     f"-metadata:s:s:{index}", f"title={title}", f"-disposition:s:{index}", "forced" if is_forced else "0"]
+        subprocess.run([*args, "-c", "copy", str(output)], check=True)
+
+    mux(video.with_suffix(".mkv"), subtitles)
+    if after:
+        alternate = video.with_name(f"{video.stem} - Alternate.mkv")
+        mux(alternate, [(forced, "Spanish Complete", False)])
+        alternate.with_suffix(".nfo").write_text(
+            "<episodedetails><title>Other Edition</title><season>1</season><episode>2</episode></episodedetails>\n")
+    video.unlink()
 
 
 def prepare(address, root, mode, route):
@@ -127,15 +170,19 @@ def prepare(address, root, mode, route):
     expected_labels = []
     for ordinal, key, episode in ((1, "first", first), (2, "second", sequel)):
         detail = viewer.request(f"/Users/{user}/Items/{episode['Id']}?Fields=MediaSources")
-        source, = [row for row in detail["MediaSources"] if row["Container"] == "mp4"]
+        embedded = route == "embedded-episodes"
+        source, = [row for row in detail["MediaSources"]
+                   if (row["Id"] == detail["Id"] if embedded else row["Container"] == "mp4")]
+        if embedded:
+            assert source["Container"] == "mkv"
         if ordinal == 2:
-            alternative, = [row for row in detail["MediaSources"] if row["Container"] == "mkv"]
-            assert any(track["Type"] == "Subtitle" and track.get("IsExternal") is True
+            alternative, = [row for row in detail["MediaSources"] if row["Id"] != source["Id"]]
+            assert any(track["Type"] == "Subtitle" and track.get("IsExternal") is (not embedded)
                        for track in alternative["MediaStreams"])
             stock["otherSource"] = alternative["Id"]
         streams = source["MediaStreams"]
         spanish = [row for row in streams if row["Type"] == "Subtitle" and row.get("Language") in {"spa", "es"}]
-        pgs = [row for row in spanish if row.get("IsExternal") is True and row["Codec"].lower() in {"pgssub", "pgs"}]
+        pgs = [row for row in spanish if row.get("IsExternal") is (not embedded) and row["Codec"].lower() in {"pgssub", "pgs"}]
         matching = [row for row in pgs if not row.get("IsForced")]
         assert len(matching) == (2 if key == "second" and mode == "ambiguous" else 1), spanish
         expected_labels.append({row.get("Title") or row["DisplayTitle"] for row in spanish})
@@ -148,7 +195,16 @@ def prepare(address, root, mode, route):
         else:
             selected = matching[0]
         exact_pgs_route = f"/Videos/{episode['Id']}/{source['Id']}/Subtitles/{selected['Index']}/0/Stream.pgssub"
-        if mode != "ambiguous" or ordinal == 1:
+        if embedded:
+            extracted = viewer.request(exact_pgs_route)
+            assert extracted.startswith(b"PG")
+            assert int.from_bytes(extracted[2:6], "big") / 90_000 == (5.9 if ordinal == 1 else 8.9)
+            if ordinal == 2:
+                forced, = [row for row in pgs if row.get("IsForced")]
+                decoy = viewer.request(f"/Videos/{episode['Id']}/{source['Id']}/Subtitles/{forced['Index']}/0/Stream.pgssub")
+                assert extracted != decoy
+                stock["forcedBitmap"] = forced["Index"]
+        elif mode != "ambiguous" or ordinal == 1:
             suffix = ".spa.sup" if ordinal == 1 else ".spa.sdh.sup"
             file, = (root / "media").glob(f"**/*S01E0{ordinal}{suffix}")
             assert viewer.request(exact_pgs_route) == file.read_bytes()
@@ -157,23 +213,30 @@ def prepare(address, root, mode, route):
         edl = f"/Plugins/Edl/ByItem/{episode['Id']}?" + urlencode({"mediaSourceId": source["Id"]})
         assert viewer.request(edl).decode().strip() == episode_edl(ordinal, route).strip()
         stock[key] = {"id": episode["Id"], "source": source["Id"], "start": start, "runtime": detail["RunTimeTicks"],
-                      "bitmap": selected["Index"],
-                      "audio": japanese["Index"], "title": detail["Name"], "bitmapName": selected["DisplayTitle"],
+                      "bitmap": selected["Index"], "audio": japanese["Index"], "audioName": japanese["DisplayTitle"],
+                      "title": detail["Name"], "bitmapName": selected["DisplayTitle"],
                       "bitmapTitle": selected.get("Title") or selected["DisplayTitle"]}
+        if embedded:
+            stock[key]["bitmapSHA256"] = sha256(extracted).hexdigest()
         if ordinal == 2:
             text, = [row for row in spanish if row["Codec"].lower() in {"subrip", "srt"}]
             stock[key]["textName"] = text["DisplayTitle"]
     assert stock["first"]["bitmap"] != stock["second"]["bitmap"] and stock["first"]["audio"] != stock["second"]["audio"]
-    if mode == "accepted":
+    if mode == "accepted" and not embedded:
         assert stock["first"]["bitmapTitle"] not in expected_labels[1], expected_labels
     return stock, password
 
 
 class EpisodePGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
     def request_rejection(self, path, query, body):
+        server = self.server
+        if server.mode == "unavailable" and self.command == "GET":
+            target = server.stock["second"]
+            if path == f"/Videos/{target['id']}/{target['source']}/Subtitles/{target['bitmap']}/0/Stream.pgssub":
+                self.observe_response(path, query, body, 404)
+                return 404
         if path != "/Sessions/Playing/Stopped" or not body:
             return None
-        server = self.server
         report = json.loads(body)
         token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
         with server.lock:
@@ -186,24 +249,39 @@ class EpisodePGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
             server.intercepted_stop = True
             server.receipt["events"].append(dict(active, event="stopPending", ticks=report.get("PositionTicks")))
         if server.mode == "refused":
-            if server.route != "episodes":
+            if server.route not in {"episodes", "embedded-episodes"}:
                 server.released.wait(timeout=30)
         elif server.released.wait(timeout=30):
             return None
         self.observe_response(path, query, body, 409)
         return 409
 
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        if self.server.route == "embedded-episodes" and status == 200 and path.lower().endswith(".m3u8"):
+            rendition = {"source": query.get("mediasourceid"), "session": query.get("playsessionid"),
+                         "audio": query.get("audiostreamindex"), "subtitle": query.get("subtitlestreamindex"),
+                         "method": query.get("subtitlemethod")}
+            with self.server.lock:
+                if rendition not in self.server.receipt["captionRoutes"]:
+                    self.server.receipt["captionRoutes"].append(rendition)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
-    parser.add_argument("--mode", choices=("accepted", "refused", "off", "ambiguous"), required=True)
+    parser.add_argument("--mode", choices=("accepted", "refused", "off", "ambiguous", "unavailable"), required=True)
     parser.add_argument("--route", choices=TESTS, default="episodes")
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="tvos")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
+    parser.add_argument("--probe-only", action="store_true", help="Verify stock media and EDL discovery without starting Xcode")
     args = parser.parse_args()
+    if args.platform == "iphone" and args.route == "embedded-episodes":
+        parser.error("Embedded Episodes exercises the Apple TV picker.")
+    if args.mode == "unavailable" and args.route != "embedded-episodes":
+        parser.error("The unavailable extraction check is for embedded Episodes.")
     with TemporaryDirectory(prefix="moonfin-stock-pgs-episodes-") as temporary:
         root = Path(temporary)
         authored_media(root, args.mode, args.route)
@@ -220,11 +298,14 @@ def main():
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             stock, password = prepare(address, root, args.mode, args.route)
             print(json.dumps({"stock": stock, "mode": args.mode, "route": args.route}), flush=True)
+            if args.probe_only:
+                return
             with ThreadingHTTPServer(("127.0.0.1", 0), EpisodePGSRelay) as relay:
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.stock = stock
                 relay.viewer_id = stock["viewer"]
+                relay.fixture_item = stock["first"]["id"]
                 relay.mode = args.mode
                 relay.route = args.route
                 relay.quality_stop = None
@@ -235,7 +316,7 @@ def main():
                 relay.released = Event()
                 relay.lock = Lock()
                 relay.tokens = set()
-                relay.receipt = {"events": []}
+                relay.receipt = {"events": [], "captionRoutes": []}
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 environment = dict(os.environ, **{

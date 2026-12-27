@@ -19,6 +19,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     enum EmbeddedJellyfinPGS: Hashable, Sendable {
         case off
         case track(PlaybackInformation.Track)
+        case episode(PlaybackInformation.Track?)
     }
     #endif
 

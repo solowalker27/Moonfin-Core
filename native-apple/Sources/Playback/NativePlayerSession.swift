@@ -1674,6 +1674,9 @@ final class NativePlayerSession {
             case nil: break
             }
         case .plexEmbedded, .jellyfinExternalPGS, nil: break
+        #if os(tvOS)
+        case .jellyfinEmbeddedPGS: break
+        #endif
         }
     }
 
@@ -2083,11 +2086,18 @@ final class NativePlayerSession {
         case .plexOriginal(let original):
             return await stopForDirectEpisodeSwitch(original)
         case .confirmedJellyfin:
-            let audio = episodeTrackSelection.audio
-            let subtitle = finishedReport?.jellyfinPrimarySubtitle
-                ?? activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: true)
+            #if os(tvOS)
+            let embedded = jellyfinEmbeddedPGSForManualEpisodeSwitch()
+            #else
+            let embedded: PlaybackEpisodeTrackSelection? = nil
+            #endif
+            let tracks = embedded ?? PlaybackEpisodeTrackSelection(
+                audio: episodeTrackSelection.audio,
+                subtitle: finishedReport?.jellyfinPrimarySubtitle
+                    ?? activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: true)
+            )
             guard await confirmJellyfinStopForQueueSelection() else { return .unconfirmedJellyfinStop }
-            return .ordinary(PlaybackEpisodeTrackSelection(audio: audio, subtitle: subtitle))
+            return .ordinary(tracks)
         case .ordinary:
             break
         }
@@ -2257,14 +2267,26 @@ final class NativePlayerSession {
                 throw PlaybackFailure("The selected audio track is unavailable.")
             }
 
-            let bitmap: (id: Int, timeline: PGSSubtitleTimeline)?
+            let expected: PlaybackInformation.Track?
+            let carriesEpisodeSelection: Bool
             switch choice {
             case .off:
                 guard selection.subtitles == .off else { throw PlaybackFailure("The selected subtitle is unavailable.") }
-                bitmap = nil
-            case .track(let expected):
+                expected = nil
+                carriesEpisodeSelection = false
+            case .track(let track):
+                guard selection.subtitles == .track(track.id) else { throw PlaybackFailure("The selected subtitle is unavailable.") }
+                expected = track
+                carriesEpisodeSelection = false
+            case .episode(let track):
+                guard request.isEpisode, selection.subtitles == .off else { throw PlaybackFailure("The selected subtitle is unavailable.") }
+                expected = track
+                carriesEpisodeSelection = true
+            }
+            let bitmap: (id: Int, timeline: PGSSubtitleTimeline)?
+            if let expected {
                 let matches = information.subtitles.filter { $0.id == expected.id }
-                guard selection.subtitles == .track(expected.id), matches.count == 1, let actual = matches.first,
+                guard matches.count == 1, let actual = matches.first,
                       actual.isExternal == false, actual.codec == "PGS", actual.isForced == expected.isForced,
                       actual.language == expected.language,
                       (actual.title ?? actual.displayTitle) == (expected.title ?? expected.displayTitle),
@@ -2274,15 +2296,20 @@ final class NativePlayerSession {
                 let timeline = try? await client.loadPGS(trackID: actual.id)
                 try Task.checkCancellation()
                 guard attempt == generation else { throw CancellationError() }
-                guard let timeline else { throw NativeSubtitleUnavailable.fallback }
-                bitmap = (actual.id, timeline)
+                if timeline == nil, !carriesEpisodeSelection { throw NativeSubtitleUnavailable.fallback }
+                bitmap = timeline.map { (actual.id, $0) }
+            } else {
+                bitmap = nil
             }
             var item = try await prepareItem(for: resolved)
             let off = await PreparedNativeSubtitleOff(asset: item.playerItem.asset)
             try Task.checkCancellation()
             guard attempt == generation else { throw CancellationError() }
-            guard let off else { throw NativeSubtitleUnavailable.fallback }
-            item.jellyfinEmbeddedPGS = .init(bitmap: bitmap, off: off)
+            if let off {
+                item.jellyfinEmbeddedPGS = .init(bitmap: bitmap, off: off)
+            } else if !carriesEpisodeSelection {
+                throw NativeSubtitleUnavailable.fallback
+            }
             return (resolved, item)
         } catch {
             // A cancelled startup still owns its unused server plan.
@@ -4088,6 +4115,35 @@ final class NativePlayerSession {
             return nil
         }
     }
+
+    #if os(tvOS)
+    private func jellyfinEmbeddedPGSForManualEpisodeSwitch() -> PlaybackEpisodeTrackSelection? {
+        guard startedReporting, permitsEpisodeTracks, request.isEpisode, request.serverKind == .jellyfin,
+              !tvEmbeddedPGSTracks.isEmpty, let stream, let item = player.currentItem else { return nil }
+        let identity: PlaybackEpisodeTrackIdentity?
+        if let id = selectedTVEmbeddedPGS, bitmapSubtitleCues != nil,
+           let track = stream.information?.subtitles.first(where: { $0.id == id }) {
+            let title = track.title ?? track.displayTitle
+            let forced = track.isForced || PlaybackEpisodeTrackIdentity.namesForcedSubtitles(title)
+            guard let matched = PlaybackEpisodeTrackIdentity(language: track.language, title: title, isForced: forced)
+            else { return nil }
+            identity = matched
+        } else {
+            mediaTracks.synchronizeSelection(for: item)
+            let startup = request.trackSelection?.embeddedJellyfinPGS
+            guard selectedExternalSubtitle == nil, selectedEmbeddedSubtitle == nil,
+                  recordedEpisodeTracks.subtitle == .off || startup == .off || startup == .episode(nil) else { return nil }
+            identity = nil
+        }
+        let plannedAudio: PlaybackEpisodeTrackIdentity?
+        if let audio = stream.information?.negotiatedJellyfinAudio, audio.id == request.trackSelection?.audioIndex {
+            plannedAudio = PlaybackEpisodeTrackIdentity(language: audio.language, title: audio.title ?? audio.displayTitle)
+        } else {
+            plannedAudio = nil
+        }
+        return PlaybackEpisodeTrackSelection(audio: episodeTrackSelection.audio ?? plannedAudio, subtitle: .jellyfinEmbeddedPGS(identity))
+    }
+    #endif
 
     private func beginReporting(at time: Double) {
         let shouldReport = server != nil && stream != nil

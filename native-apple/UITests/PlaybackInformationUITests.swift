@@ -1896,6 +1896,11 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinEpisodesCarryTheExactEmbeddedPGSAfterAcceptedStop() async throws {
+        try await verifyStockJellyfinEpisodePGSHandoff(.embeddedEpisodes)
+    }
+
+    @MainActor
     func testStockJellyfinNextUpCarriesTheExactExternalPGSAfterAcceptedStop() async throws {
         try await verifyStockJellyfinEpisodePGSHandoff(.nextUp)
     }
@@ -1906,7 +1911,9 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     private enum StockPGSEpisodeRoute {
-        case episodes, nextUp, autoplay
+        case episodes, embeddedEpisodes, nextUp, autoplay
+
+        var usesEpisodePicker: Bool { self == .episodes || self == .embeddedEpisodes }
     }
 
     @MainActor
@@ -1915,7 +1922,8 @@ final class PlaybackInformationUITests: XCTestCase {
         guard let address = environment["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_URL"].flatMap(URL.init(string:)),
               address.host == "127.0.0.1", let key = environment["MOONFIN_TV_PGS_EPISODES_KEY"],
               let encoded = environment["MOONFIN_TV_PGS_EPISODES_STOCK"],
-              let mode = environment["MOONFIN_TV_PGS_EPISODES_MODE"], ["accepted", "refused", "off", "ambiguous"].contains(mode) else {
+              let mode = environment["MOONFIN_TV_PGS_EPISODES_MODE"],
+              ["accepted", "refused", "off", "ambiguous", "unavailable"].contains(mode) else {
             throw XCTSkip("Run with the stock TV PGS episode fixture.")
         }
         struct Episode: Decodable {
@@ -1924,7 +1932,9 @@ final class PlaybackInformationUITests: XCTestCase {
             let start: Double
             let runtime: Int64
             let bitmap: Int
+            let bitmapTitle: String
             let audio: Int
+            let audioName: String
         }
         struct Stock: Decodable {
             let library: String
@@ -1934,17 +1944,38 @@ final class PlaybackInformationUITests: XCTestCase {
             let first: Episode
             let second: Episode
         }
-        struct Receipt: Decodable { let events: [Event] }
+        struct CaptionRoute: Decodable {
+            let source: String?
+            let session: String?
+            let audio: String?
+            let subtitle: String?
+            let method: String?
+        }
+        struct Receipt: Decodable {
+            let events: [Event]
+            let captionRoutes: [CaptionRoute]
+        }
+        let embedded = route == .embeddedEpisodes
         let stock = try JSONDecoder().decode(Stock.self, from: Data(encoded.utf8))
         XCTAssertNotEqual(stock.first.bitmap, stock.second.bitmap)
         XCTAssertNotEqual(stock.first.audio, stock.second.audio)
-        func events(_ route: String = "state", method: String = "GET") async throws -> [Event] {
+        func receipt(_ route: String = "state", method: String = "GET") async throws -> Receipt {
             var request = URLRequest(url: address.appending(path: "fixture/" + route))
             request.httpMethod = method
             request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
             let (data, response) = try await URLSession.shared.data(for: request)
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-            return try JSONDecoder().decode(Receipt.self, from: data).events
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func events(_ route: String = "state", method: String = "GET") async throws -> [Event] {
+            try await receipt(route, method: method).events
+        }
+        func assertEmbeddedRendition(_ playback: Event, audio: Int, in receipt: Receipt) throws {
+            let hls = try XCTUnwrap(receipt.captionRoutes.first { $0.session == playback.session })
+            XCTAssertEqual(hls.source, playback.source)
+            XCTAssertEqual(hls.audio, String(audio))
+            XCTAssertTrue(hls.subtitle == nil || hls.subtitle == "-1")
+            XCTAssertNotEqual(hls.method?.lowercased(), "encode")
         }
         func wait(_ description: String, for predicate: (Event) -> Bool) async throws -> Event {
             let deadline = ContinuousClock.now + .seconds(18)
@@ -1983,18 +2014,26 @@ final class PlaybackInformationUITests: XCTestCase {
         select(element("catalog.item.\(stock.series)"), down)
         select(element("catalog.item.\(stock.season)"), down)
         select(element("catalog.item.\(stock.first.id)"), down)
-        select(app.buttons["detail.play"].firstMatch, [.up, .left, .up])
+        if embedded {
+            let audio = app.buttons["detail.audio"].firstMatch
+            select(audio, [.down, .down, .down, .right, .down, .right])
+            select(app.buttons[stock.first.audioName].firstMatch, down)
+            XCTAssertTrue((audio.value as? String)?.contains("Japanese") == true)
+            select(app.buttons["detail.play"].firstMatch, [.up, .up, .left, .left, .up, .left])
+        } else {
+            select(app.buttons["detail.play"].firstMatch, [.up, .left, .up])
+        }
         let close = app.playerCloseControl
         XCTAssertTrue(close.waitForExistence(timeout: 12))
-        let first = try await wait("The first original episode should start Direct Play.") {
+        let first = try await wait("The exact first episode should start on its original source clock.") {
             $0.event == "start" && $0.item == stock.first.id
         }
         XCTAssertEqual(first.source, stock.first.source)
-        XCTAssertEqual(first.method, "DirectPlay")
+        XCTAssertEqual(first.method, embedded ? "Transcode" : "DirectPlay")
         XCTAssertEqual(first.ticks, Int64(stock.first.start * 10_000_000))
         _ = try await wait("The first episode must advance on its original clock.") {
             $0.event == "progress" && $0.session == first.session && $0.paused == false
-                && ($0.ticks ?? 0) > Int64(stock.first.start * 10_000_000)
+                && ($0.ticks ?? 0) >= Int64(stock.first.start * 10_000_000) + (embedded ? 0 : 1)
         }
         remote.press(.playPause)
         let paused = try await wait("Pause the exact original episode.") {
@@ -2037,20 +2076,28 @@ final class PlaybackInformationUITests: XCTestCase {
             for _ in 0..<2 where audioRows("Japanese").firstMatch.exists { remote.press(.menu) }
         }
 
-        showAudio()
-        XCTAssertTrue(audioSelected("English"), app.debugDescription)
-        let japanese = audioRows("Japanese")
-        for direction in down where !japanese.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(direction) }
-        XCTAssertTrue(japanese.allElementsBoundByIndex.contains(where: \.hasFocus))
-        remote.press(.select)
-        if !japanese.firstMatch.waitForExistence(timeout: 2) { showAudio() }
-        XCTAssertTrue(audioSelected("Japanese"), app.debugDescription)
-        leaveAudio()
+        if embedded {
+            try await assertEmbeddedRendition(first, audio: stock.first.audio, in: receipt())
+        } else {
+            showAudio()
+            XCTAssertTrue(audioSelected("English"), app.debugDescription)
+            let japanese = audioRows("Japanese")
+            for direction in down where !japanese.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(direction) }
+            XCTAssertTrue(japanese.allElementsBoundByIndex.contains(where: \.hasFocus))
+            remote.press(.select)
+            if !japanese.firstMatch.waitForExistence(timeout: 2) { showAudio() }
+            XCTAssertTrue(audioSelected("Japanese"), app.debugDescription)
+            leaveAudio()
+        }
 
         app.openTVExternalSubtitles(with: remote)
-        let primary = element("playback.captions.primary")
+        let primary = embedded ? app.buttons.matching(NSPredicate(format: "identifier == %@ AND label BEGINSWITH %@",
+                                                                  "playback.captions.primary", "Primary Subtitle")).firstMatch
+            : element("playback.captions.primary")
         select(primary, [.up, .up, .down, .up])
-        select(element("playback.captions.primary.external.\(stock.first.bitmap)"), down)
+        let bitmap = embedded ? app.cells.matching(NSPredicate(format: "label == %@", stock.first.bitmapTitle)).firstMatch
+            : element("playback.captions.primary.external.\(stock.first.bitmap)")
+        select(bitmap, down)
         if !primary.waitForExistence(timeout: 2) { remote.press(.menu) }
         XCTAssertTrue(primary.waitForExistence(timeout: 8))
         _ = try await wait("The current viewer should fetch only the selected first-episode bitmap.") {
@@ -2059,14 +2106,15 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         if mode == "off" {
             select(element("playback.captions.primary.off"), down)
-            XCTAssertEqual(primary.value as? String, "Off")
+            if embedded { XCTAssertTrue(primary.label.hasSuffix("Off"), app.debugDescription) }
+            else { XCTAssertEqual(primary.value as? String, "Off") }
         }
         remote.press(.menu)
         XCTAssertTrue(primary.waitForNonExistence(timeout: 8))
         try await assertSubtitleBitmap(mode == "off" ? nil : .yellow, in: app)
 
         var countdownEnds: ContinuousClock.Instant?
-        if route == .episodes {
+        if route.usesEpisodePicker {
             selectTransport("Episodes")
             let current = element("playback.episodes.item.\(stock.first.id)")
             XCTAssertTrue(current.waitForExistence(timeout: 8), app.debugDescription)
@@ -2093,7 +2141,7 @@ final class PlaybackInformationUITests: XCTestCase {
             $0.event == "stopPending" && $0.item == stock.first.id && $0.source == stock.first.source && $0.session == first.session
         }
         XCTAssertTrue(retiring.authorized)
-        if route != .episodes {
+        if !route.usesEpisodePicker {
             XCTAssertEqual(retiring.ticks, stock.first.runtime, "Next Up retires the exact completed original on its source clock.")
         }
         if let countdownEnds {
@@ -2103,7 +2151,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let held = try await events()
         XCTAssertFalse(held.contains { $0.item == stock.second.id },
                        "No successor negotiation, EDL, media, or caption may happen before the old Stop is accepted.")
-        if route == .episodes {
+        if route.usesEpisodePicker {
             XCTAssertEqual(held.last(where: { $0.session == first.session && $0.event == "progress" })?.ticks, paused.ticks)
         } else {
             XCTAssertFalse(held.contains { $0.event == "stop" }, "Only the viewer's exact original Stop may be pending.")
@@ -2117,10 +2165,10 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual(refused.source, stock.first.source)
             let alert = app.alerts["Playback Unavailable"].firstMatch
             XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
-            XCTAssertTrue(alert.buttons[route == .episodes ? "OK" : "Close Player"].exists, app.debugDescription)
+            XCTAssertTrue(alert.buttons[route.usesEpisodePicker ? "OK" : "Close Player"].exists, app.debugDescription)
             remote.press(.select)
             XCTAssertTrue(alert.waitForNonExistence(timeout: 8))
-            if route == .episodes {
+            if route.usesEpisodePicker {
                 XCTAssertTrue(close.exists)
                 try await assertSubtitleBitmap(.yellow, in: app)
             } else {
@@ -2128,7 +2176,7 @@ final class PlaybackInformationUITests: XCTestCase {
                 XCTAssertTrue(app.buttons["detail.play"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
             }
         } else {
-            if route == .episodes { _ = try await events("release", method: "POST") }
+            if route.usesEpisodePicker { _ = try await events("release", method: "POST") }
             _ = try await wait("The first Stop must be accepted.") {
                 $0.event == "stop" && $0.session == first.session && $0.status == 204
             }
@@ -2137,38 +2185,56 @@ final class PlaybackInformationUITests: XCTestCase {
             }
             XCTAssertNotEqual(successor.session, first.session)
             XCTAssertEqual(successor.source, stock.second.source)
-            XCTAssertEqual(successor.method, "DirectPlay")
+            XCTAssertEqual(successor.method, embedded ? "Transcode" : "DirectPlay")
             XCTAssertEqual(successor.ticks, Int64(stock.second.start * 10_000_000))
-            if mode == "accepted" {
+            if mode == "accepted" || mode == "unavailable" {
                 _ = try await wait("Carry the active bitmap to its uniquely matching reindexed sidecar on the chosen successor edition.") {
                     $0.event == "subtitle" && $0.item == stock.second.id && $0.source == stock.second.source
-                        && $0.subtitleIndex == stock.second.bitmap && $0.authorized && $0.status == 200
+                        && $0.subtitleIndex == stock.second.bitmap && $0.authorized && $0.status == (mode == "unavailable" ? 404 : 200)
                 }
             }
             try await assertSubtitleBitmap(mode == "accepted" ? .green : nil, in: app)
-            showAudio()
-            XCTAssertTrue(audioSelected("Japanese"), "The independently chosen Japanese audio must survive the episode handoff.")
-            leaveAudio()
+            if embedded {
+                try await assertEmbeddedRendition(successor, audio: stock.second.audio, in: receipt())
+            } else {
+                showAudio()
+                XCTAssertTrue(audioSelected("Japanese"), "The independently chosen Japanese audio must survive the episode handoff.")
+                leaveAudio()
+            }
             let carried = try await events()
             let stopped = try XCTUnwrap(carried.firstIndex { $0.event == "stop" && $0.session == first.session && $0.status == 204 })
             let firstSuccessorActivity = try XCTUnwrap(carried.firstIndex { $0.item == stock.second.id })
             XCTAssertLessThan(stopped, firstSuccessorActivity)
             let newCaptions = carried.filter { $0.event == "subtitle" && $0.item == stock.second.id }
-            XCTAssertEqual(newCaptions.compactMap(\.subtitleIndex), mode == "accepted" ? [stock.second.bitmap] : [])
+            XCTAssertEqual(newCaptions.compactMap(\.subtitleIndex), ["accepted", "unavailable"].contains(mode) ? [stock.second.bitmap] : [])
             XCTAssertTrue(newCaptions.allSatisfy { $0.source == stock.second.source && $0.authorized })
-            XCTAssertFalse(carried.contains { $0.source == stock.otherSource || $0.event == "hls" })
+            XCTAssertFalse(carried.contains { $0.source == stock.otherSource || (!embedded && $0.event == "hls") })
+            if embedded {
+                XCTAssertEqual(carried.filter { $0.item == stock.second.id && $0.event == "negotiate" }.count, 1)
+                let released = try XCTUnwrap(carried.firstIndex {
+                    $0.event == "encoderRelease" && $0.session == first.session && $0.status == 204
+                })
+                XCTAssertLessThan(stopped, released)
+                XCTAssertLessThan(released, firstSuccessorActivity)
+            }
         }
         for _ in 0..<3 where close.exists {
             remote.press(.menu)
             if close.waitForNonExistence(timeout: 2) { break }
         }
         XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        if mode == "refused" && route.usesEpisodePicker {
+            _ = try await wait("Back should retire the still-active original session after the refused episode switch.") {
+                $0.event == "stop" && $0.session == first.session && $0.status == 204
+            }
+        }
         let final = try await events()
         XCTAssertEqual(final.filter { $0.event == "start" }.count, mode == "refused" ? 1 : 2)
         XCTAssertTrue(final.allSatisfy(\.authorized))
-        if mode == "refused" && route != .episodes {
+        if mode == "refused" {
             XCTAssertFalse(final.contains { $0.item == stock.second.id || $0.source == stock.otherSource })
-            XCTAssertEqual(final.filter { $0.event == "stop" && $0.session == first.session }.map(\.status), [409])
+            let statuses = final.filter { $0.event == "stop" && $0.session == first.session }.map(\.status)
+            XCTAssertEqual(statuses, route.usesEpisodePicker ? [409, 204] : [409])
         }
     }
 
