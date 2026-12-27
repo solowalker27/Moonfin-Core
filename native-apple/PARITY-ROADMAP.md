@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV fullscreen Record Series | Checking the pinned series action for the exact current live airing | Verify authorized ordinary confirmation, exact stock series timer scope, and continued playback and tuner ownership. |
 | Jellyfin iPhone Full Screen Trick Play | Checking the pinned aspect-fit preview and existing native cover | Verify an exact held edition frame behind usable controls, release and Back restoring the original video and clock. |
-| Jellyfin Apple TV Skip Credits | Checking pinned credit marker and Next Up priority on the native remote | Verify deliberate exact source timing, ordinary transport afterward, and one safe handoff when Next Up is selected. |
+| Jellyfin Apple TV early Next Up during Credits | Checking the pinned opt-in replacement preference | Verify authorized early card timing, exact written source position and accepted or refused old Stop, while the default retains Skip Credits. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Skip Credits, `1d61497c8`. Signed stock Jellyfin verified deliberate nonterminal Credits seek, Back, native transport, terminal marker behavior and Next Up priority, and a real refused Stop leaving the successor unopened. Intro and composed stock Cinema passed. Dedicated resources were retired.
 
 - Jellyfin iPhone inline Timeline Filmstrip, `9b755c928`. Signed stock Jellyfin verified real three-tile previews across two selected-edition sheets, On and Off pause intent, exact EDL release and Stop, stale scope and navigation regressions. Dedicated resources were retired.
 
