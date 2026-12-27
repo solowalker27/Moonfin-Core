@@ -195,6 +195,36 @@ private actor ShelfArtworkGate {
 
 @MainActor
 final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
+    func testSeedStockJellyfinHomeHideViewer() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_TV_HOME_HIDE_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let username = environment["MOONFIN_TV_HOME_HIDE_USERNAME"],
+              let password = environment["MOONFIN_TV_HOME_HIDE_PASSWORD"],
+              let viewerID = environment["MOONFIN_TV_HOME_HIDE_VIEWER"] else {
+            throw XCTSkip("Seed only the disposable stock Jellyfin Home Hide viewer.")
+        }
+        let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: username,
+                                                  password: password, deviceID: "moonfin-stock-home-hide-tv")
+        XCTAssertEqual(viewer.userID, viewerID)
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(false, forKey: "mergeOpenServerLibraries")
+        defaults.set(true, forKey: "resumePlayback")
+        defaults.removeObject(forKey: PlaybackRewindPreferences.resumeStorageKey)
+        defaults.removeObject(forKey: "hiddenHomeTitles")
+        var bar = NativeMediaBarPreferences(data: Data())
+        bar.set(.off, for: viewer.accountID)
+        defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
+        var layout = HomeLayout()
+        layout.setEnabled(false, row: HomeLayout.pinnedLibraries, accountID: viewer.accountID)
+        defaults.set(layout.data, forKey: HomeLayout.storageKey)
+        let accounts = Accounts(demo: false, defaults: defaults)
+        try accounts.add(viewer)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, viewer)
+    }
+
     func testSeedStockJellyfinMergedHomeViewers() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let scenario = environment["MOONFIN_TV_MERGED_HOME_CASE"] else {

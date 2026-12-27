@@ -1359,6 +1359,180 @@ final class NativeMediaBarUITests: XCTestCase {
 #elseif os(tvOS)
 final class NativeMediaBarUITests: XCTestCase {
     @MainActor
+    func testStockJellyfinHomeHideResetsOnlyTheSelectedEpisode() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_TV_HOME_HIDE_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let key = environment["MOONFIN_TV_HOME_HIDE_KEY"],
+              let fixture = environment["MOONFIN_TV_HOME_HIDE_STOCK"] else {
+            throw XCTSkip("Run with the ordinary stock Jellyfin Home Hide fixture.")
+        }
+        struct Stock: Decodable {
+            struct Item: Decodable {
+                let id: String
+                let source: String
+                let title: String
+                let synopsis: String
+            }
+            let items: [String: Item]
+            let survivorTicks: Int64
+        }
+        struct Receipt: Decodable {
+            struct Write: Decodable {
+                let method: String
+                let item: String
+                let route: String
+                let status: Int
+                let authorized: Bool
+            }
+            struct Transport: Decodable {
+                let event: String
+                let item: String
+                let position: Int64?
+                let source: String?
+                let session: String?
+                let authorized: Bool
+                let status: Int
+            }
+            let writes: [Write]
+            let transport: [Transport]
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(_ condition: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(15)
+            var state = try await receipt()
+            while !condition(state), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                state = try await receipt()
+            }
+            XCTAssertTrue(condition(state), "Stock Jellyfin should receive the exact ordinary-viewer action.")
+            return state
+        }
+
+        continueAfterFailure = false
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        let target = try XCTUnwrap(stock.items["target"])
+        let sibling = try XCTUnwrap(stock.items["sibling"])
+        let survivor = try XCTUnwrap(stock.items["survivor"])
+        let fresh = try XCTUnwrap(stock.items["fresh"])
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let targetCard = app.buttons[target.title].firstMatch
+        let siblingCard = app.buttons[sibling.title].firstMatch
+        let survivorCard = app.buttons[survivor.title].firstMatch
+        let freshCard = app.buttons[fresh.title].firstMatch
+        let survivorDetails = app.staticTexts[survivor.synopsis].firstMatch
+        let hideLabel = "Hide from Continue Watching"
+        let hideRow = app.cells.containing(.other, identifier: hideLabel).firstMatch
+        let player = app.playerCloseControl
+        let resumeHeading = app.staticTexts["catalog.shelf.heading.builtin:resume"].firstMatch
+
+        func isOnResumeShelf(_ item: Stock.Item) -> Bool {
+            guard resumeHeading.exists else { return false }
+            let lower = resumeHeading.frame.maxY
+            let headings = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@", "catalog.shelf.heading."))
+            let upper = headings.allElementsBoundByIndex.map { $0.frame.minY }.filter { $0 > lower }.min() ?? .greatestFiniteMagnitude
+            return app.buttons.matching(identifier: "catalog.item.\(item.id)").allElementsBoundByIndex.contains {
+                $0.frame.midY > lower && $0.frame.midY < upper
+            }
+        }
+
+        XCTAssertTrue(targetCard.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<5 where !targetCard.hasFocus && !survivorCard.hasFocus && !(siblingCard.exists && siblingCard.hasFocus) {
+            remote.press(.down)
+        }
+        for _ in 0..<3 where !targetCard.hasFocus { remote.press(.left) }
+        XCTAssertTrue(targetCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(isOnResumeShelf(target))
+
+        func focusHide() {
+            remote.press(.select, forDuration: 1)
+            XCTAssertTrue(hideRow.waitForExistence(timeout: 5), app.debugDescription)
+            if !hideRow.hasFocus { remote.press(.down) }
+            XCTAssertTrue(hideRow.hasFocus, app.debugDescription)
+        }
+        focusHide()
+        remote.press(.menu)
+        XCTAssertTrue(hideRow.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(targetCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let canceled = try await receipt()
+        XCTAssertTrue(canceled.writes.isEmpty && canceled.transport.isEmpty)
+        focusHide()
+        remote.press(.select)
+        let hideDeadline = ContinuousClock.now + .seconds(8)
+        while isOnResumeShelf(target), ContinuousClock.now < hideDeadline {
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        XCTAssertTrue(resumeHeading.exists)
+        XCTAssertFalse(isOnResumeShelf(target) || isOnResumeShelf(sibling),
+                       "The selected series should stay hidden from this viewer’s Resume shelf.")
+        let hidden = try await received { $0.writes.count == 1 }
+        let write = try XCTUnwrap(hidden.writes.first)
+        XCTAssertEqual(write.method, "DELETE")
+        XCTAssertEqual(write.route, "UserPlayedItems")
+        XCTAssertEqual(write.item, target.id)
+        XCTAssertTrue(write.authorized && (200..<300).contains(write.status))
+        XCTAssertTrue(hidden.transport.isEmpty, "Hide should not begin playback of the removed episode or its neighbor.")
+        XCTAssertTrue(survivorCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(survivorDetails.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(app.buttons["detail.play"].label, "Resume")
+        XCTAssertFalse(player.exists)
+        remote.press(.menu)
+        XCTAssertTrue(survivorDetails.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(survivorCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+
+        remote.press(.select, forDuration: 1)
+        let resume = app.cells.containing(.other, identifier: "Resume").firstMatch
+        XCTAssertTrue(resume.wait(for: \.hasFocus, toEqual: true, timeout: 5), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(player.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await received { state in
+            state.transport.contains { $0.event == "start" }
+                && state.transport.contains { $0.event == "progress" && ($0.position ?? 0) > stock.survivorTicks + 5_000_000 }
+        }
+        let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.source, survivor.source)
+        XCTAssertEqual(start.position, stock.survivorTicks)
+        remote.press(.menu)
+        XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(survivorDetails.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["detail.play"].wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(survivorDetails.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(survivorCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+
+        for _ in 0..<5 where !freshCard.hasFocus { remote.press(.down) }
+        XCTAssertTrue(freshCard.hasFocus, app.debugDescription)
+        remote.press(.select, forDuration: 1)
+        let play = app.cells.containing(.other, identifier: "Play").firstMatch
+        XCTAssertTrue(play.wait(for: \.hasFocus, toEqual: true, timeout: 5), app.debugDescription)
+        XCTAssertFalse(hideRow.exists, "An unstarted Next Up episode does not offer Hide from Continue Watching.")
+        remote.press(.menu)
+        XCTAssertTrue(play.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(freshCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+
+        let stopped = try await received { $0.transport.contains { $0.event == "stop" && $0.session == session } }
+        XCTAssertEqual(stopped.writes.count, 1)
+        XCTAssertTrue(stopped.transport.allSatisfy { $0.item == survivor.id && $0.authorized && (200..<300).contains($0.status) })
+        let lifecycle = stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }
+        XCTAssertEqual(lifecycle.map(\.event), ["negotiate", "start", "stop"])
+        XCTAssertEqual(lifecycle.last?.session, session)
+        XCTAssertEqual(lifecycle.last?.source, survivor.source)
+        for _ in 0..<5 where !survivorCard.hasFocus { remote.press(.up) }
+        XCTAssertTrue(survivorCard.hasFocus && resumeHeading.exists, app.debugDescription)
+        XCTAssertFalse(isOnResumeShelf(target) || isOnResumeShelf(sibling))
+    }
+
+    @MainActor
     func testStockJellyfinMergedHomeUsesTheOwnerOfTheSelectedEpisode() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let ownerURL = environment["MOONFIN_TV_MERGED_HOME_OWNER_URL"].flatMap(URL.init(string:)),

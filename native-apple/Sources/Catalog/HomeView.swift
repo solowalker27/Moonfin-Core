@@ -963,7 +963,7 @@ struct HomeView: View {
                                     hits: hits, catalog: catalog, open: playsActivityOnSelect ? playFederatedActivityItem : openFederatedHomeHit,
                                     openDetails: playsActivityOnSelect ? openFederatedActivityDetails : nil,
                                     playFromMenu: offersFederatedActivityPlaybackMenu ? playFederatedActivityFromMenu : nil,
-                                    hide: isResume ? hide : nil, canHideFromContinueWatching: canHideFromContinueWatching,
+                                    hide: isResume ? hideVideoActivity : nil, canHideFromContinueWatching: canHideFromContinueWatching,
                                     rowStyle: rowStyle, imageType: rowImageType(row), returnFocus: federatedActivityReturnFocus
                                 )
                             } else if let shelf = latest[row] {
@@ -1509,6 +1509,27 @@ struct HomeView: View {
         saveVisibility(updated)
     }
 
+    private func hideVideoActivity(_ item: MediaItem) {
+        #if os(tvOS)
+        if let viewer = catalog.server?.session, viewer.kind == .jellyfin {
+            guard viewer == accounts.active, !kidsModePolicy.enabled, canHideFromContinueWatching(item),
+                  visibility.showsInContinueWatching(item, accountID: viewer.accountID) else { return }
+            let progress = catalog.resolved(item).userData
+            let profileRevision = accounts.activeProfileRevision
+            hide(item)
+            guard (progress?.positionTicks ?? 0) > 0, progress?.played != true else { return }
+            // Jellyfin clears the selected resume point through its ordinary mark-unplayed action.
+            Task {
+                guard accounts.active == viewer, accounts.activeProfileRevision == profileRevision,
+                      catalog.server?.session == viewer else { return }
+                try? await catalog.updatePlayed(for: item, enabled: false)
+            }
+            return
+        }
+        #endif
+        hide(item)
+    }
+
     private func loadFederatedActivity(_ request: FederatedActivityLoad?, row: String) async {
         guard !Task.isCancelled, request == federatedActivityLoad(for: row) else { return }
         let isResume = row == HomeLayout.resume
@@ -1550,7 +1571,7 @@ struct HomeView: View {
             catalog: catalog, shelf: shelf, open: playsOnSelect ? playActivityItem : open,
             openDetails: playsOnSelect ? openActivityDetails : nil,
             playFromMenu: offersAlternatePlayback ? playActivityItem : nil,
-            hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hide : nil,
+            hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hideVideoActivity : nil,
             canHideFromContinueWatching: canHideFromContinueWatching,
             seeAll: customRows.first { $0.id == row }.map(customRowAction),
             rowStyle: rowStyle, imageType: rowImageType(row),
