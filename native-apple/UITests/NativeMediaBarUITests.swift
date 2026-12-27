@@ -1359,6 +1359,146 @@ final class NativeMediaBarUITests: XCTestCase {
 #elseif os(tvOS)
 final class NativeMediaBarUITests: XCTestCase {
     @MainActor
+    func testStockJellyfinHiddenCombinedHomePagesKeepTheirRawOffsets() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_TV_HIDDEN_PAGING_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let key = environment["MOONFIN_TV_HIDDEN_PAGING_KEY"],
+              let fixture = environment["MOONFIN_TV_HIDDEN_PAGING_STOCK"] else {
+            throw XCTSkip("Run with the ordinary stock Jellyfin hidden Home paging fixture.")
+        }
+        struct Stock: Decodable {
+            struct Item: Decodable { let id: String }
+            let exhaust: Bool
+            let visibleResume: [Item]
+            let visibleNextUp: [Item]
+            let details: [String: String]
+        }
+        struct Receipt: Decodable {
+            struct Page: Decodable {
+                let source: String
+                let offset: Int
+                let limit: Int
+                let status: Int
+                let authorized: Bool
+            }
+            struct Detail: Decodable {
+                let item: String
+                let status: Int
+                let authorized: Bool
+            }
+            struct OtherRequest: Decodable {}
+            let pages: [Page]
+            let details: [Detail]
+            let otherPaging: [OtherRequest]
+            let transport: [OtherRequest]
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func assertRawOffsets(_ read: Receipt, nextUp: [Int] = [0, 18, 36]) {
+            XCTAssertEqual(read.pages.filter { $0.source == "resume" }.map(\.offset), [0, 18, 36])
+            XCTAssertEqual(read.pages.filter { $0.source == "nextUp" }.map(\.offset), nextUp)
+            XCTAssertTrue(read.pages.allSatisfy { $0.authorized && $0.limit == 18 && $0.status == 200 })
+            XCTAssertTrue(read.otherPaging.isEmpty && read.transport.isEmpty)
+        }
+
+        continueAfterFailure = false
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let heading = app.staticTexts["catalog.shelf.heading.builtin:resume"].firstMatch
+        let latest = app.staticTexts["catalog.shelf.heading.builtin:latest"].firstMatch
+        let more = app.buttons["home.activity.loadMore"].firstMatch
+        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(latest.waitForExistence(timeout: 12), app.debugDescription)
+        let fillDeadline = ContinuousClock.now + .seconds(14)
+        var initial = try await receipt()
+        while initial.pages.count < 6, ContinuousClock.now < fillDeadline {
+            try await Task.sleep(for: .milliseconds(150))
+            initial = try await receipt()
+        }
+        XCTAssertGreaterThanOrEqual(initial.pages.count, 6, "The fully hidden leading pages must still advance both raw cursors.")
+        assertRawOffsets(initial)
+        if stock.exhaust {
+            XCTAssertTrue(heading.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(more.exists)
+            for _ in 0..<3 where !home.hasFocus { remote.press(.up) }
+            remote.press(.down)
+            XCTAssertTrue(latest.exists, app.debugDescription)
+            assertRawOffsets(try await receipt())
+            return
+        }
+
+        XCTAssertTrue(heading.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(more.waitForExistence(timeout: 8), "Later stock items should remain available through native Load More.")
+        let items = stock.visibleResume + stock.visibleNextUp
+        let identifiers = Set(items.map { "catalog.item." + $0.id })
+        let first = try XCTUnwrap(stock.visibleResume.first)
+        let target = try XCTUnwrap(stock.visibleNextUp.first)
+        let firstCard = app.buttons["catalog.item.\(first.id)"].firstMatch
+        let targetCard = app.buttons["catalog.item.\(target.id)"].firstMatch
+        let details = app.staticTexts[try XCTUnwrap(stock.details[target.id])].firstMatch
+        XCTAssertTrue(firstCard.waitForExistence(timeout: 8), app.debugDescription)
+        let rowCards = app.buttons.matching(NSPredicate(format: "identifier IN %@", Array(identifiers)))
+        func focusedRowCard() -> XCUIElement? {
+            let lower = heading.frame.maxY
+            let upper = latest.frame.minY
+            return rowCards.allElementsBoundByIndex.first {
+                $0.hasFocus && $0.frame.midY > lower && $0.frame.midY < upper
+            }
+        }
+        for _ in 0..<4 where !home.hasFocus && focusedRowCard() == nil { remote.press(.up) }
+        for _ in 0..<4 where focusedRowCard() == nil { remote.press(.down) }
+        for _ in 0..<10 where !targetCard.exists || !targetCard.hasFocus {
+            let focused = try XCTUnwrap(focusedRowCard(), app.debugDescription)
+            remote.press(targetCard.exists && targetCard.frame.midX < focused.frame.midX ? .left : .right)
+        }
+        XCTAssertTrue(targetCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let lower = heading.frame.maxY
+        let upper = latest.frame.minY
+        let displayed = app.buttons.allElementsBoundByIndex.filter {
+            $0.identifier.hasPrefix("catalog.item.") && $0.frame.midY > lower && $0.frame.midY < upper
+        }.map(\.identifier)
+        XCTAssertTrue(displayed.contains("catalog.item.\(target.id)"))
+        XCTAssertTrue(Set(displayed).isSubset(of: identifiers))
+        XCTAssertEqual(displayed.count, Set(displayed).count)
+
+        remote.press(.select)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.playerCloseControl.exists)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(targetCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.left)
+        XCTAssertFalse(targetCard.hasFocus, "The neighboring paged card should remain reachable.")
+        remote.press(.right)
+        XCTAssertTrue(targetCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let returned = try await receipt()
+        assertRawOffsets(returned)
+        XCTAssertTrue(returned.details.contains { $0.item == target.id && $0.authorized && $0.status == 200 })
+        XCTAssertTrue(returned.details.filter { identifiers.contains("catalog.item." + $0.item) }.allSatisfy { $0.item == target.id })
+
+        for _ in 0..<3 where !more.hasFocus { remote.press(.up) }
+        XCTAssertTrue(more.hasFocus, app.debugDescription)
+        remote.press(.select)
+        let manualDeadline = ContinuousClock.now + .seconds(10)
+        var manual = try await receipt()
+        while manual.pages.count < 7, ContinuousClock.now < manualDeadline {
+            try await Task.sleep(for: .milliseconds(150))
+            manual = try await receipt()
+        }
+        assertRawOffsets(manual, nextUp: [0, 18, 36, 54])
+        XCTAssertTrue(more.waitForNonExistence(timeout: 8), app.debugDescription)
+    }
+
+    @MainActor
     func testStockJellyfinHomeNextUpHideSuppressesOnlyTheSelectedSeries() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_TV_NEXT_UP_HIDE_URL"].flatMap(URL.init(string:)),

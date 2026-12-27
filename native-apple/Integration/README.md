@@ -1469,6 +1469,17 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-next
 
 Repeat with `--case combined` and fresh result and receipt paths. The stock Jellyfin 12.4 fixture has two ordinary profiles on one server. A selected episode appears in Next Up while another episode in its series has a bookmark in Continue Watching. The signed test backs out of the context menu, selects Hide from Next Up, checks the surviving focus, and relaunches to verify both rows and older Resume-only preferences. The second profile still sees the original series. Hiding an unstarted item changes local visibility. The combined-row case gives the selected episode a bookmark and verifies one authorized reset of that episode plus separate readback of its sibling and the other viewer’s data.
 
+## Hidden Jellyfin Home activity paging on Apple TV
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-hidden-paging.py SIMULATOR_ID \
+  --case later-visible --derived-data /private/tmp/MoonfinHiddenPagingDerived \
+  --result-bundle /private/tmp/MoonfinHiddenPaging.xcresult \
+  --receipt /private/tmp/MoonfinHiddenPaging.json
+```
+
+Repeat with `--case exhausted` and fresh result and receipt paths. One ordinary stock Jellyfin viewer has 40 real Resume movies and 58 Next Up episodes in the later-visible case. The fixture verifies the raw 18-item pages and seeds the existing per-viewer visibility keys. The signed test observes offsets 0, 18 and 36 on both endpoints, reveals the later visible cards, and verifies Details and Back with the selected card and its neighbor. The same Home scope retains its existing pages. Siri Remote Load More then requests the remaining Next Up offset 54. The exhausted case has 40 episodes, hides every item, and checks that the combined row and Load More disappear when both cursors finish. Native Home tries up to three additional raw pages while the entire combined row is hidden and then leaves the existing Load More action available.
+
 ## Apple TV channel carousel
 
 Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and set `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_URL` to its printed address. With `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_SEED=1`, run `MoonfinNativeTVTests/LiveTVChannelPickerTests` and `MoonfinNativeTVUITests/LiveTVChannelPickerUITests` on the same signed Apple TV simulator with parallel testing disabled. The Siri Remote test uses the current and upcoming programs and authenticated logo artwork, opens the full channel list, and checks that browsing, Back, and selecting the current channel leave the tuner alone. Selecting a different channel must close the old tuner before opening the new one.

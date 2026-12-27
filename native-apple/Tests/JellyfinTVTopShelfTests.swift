@@ -195,6 +195,40 @@ private actor ShelfArtworkGate {
 
 @MainActor
 final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
+    func testSeedStockJellyfinHiddenHomePagingViewer() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_TV_HIDDEN_PAGING_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let username = environment["MOONFIN_TV_HIDDEN_PAGING_USERNAME"],
+              let password = environment["MOONFIN_TV_HIDDEN_PAGING_PASSWORD"],
+              let fixture = environment["MOONFIN_TV_HIDDEN_PAGING_STOCK"] else {
+            throw XCTSkip("Seed only the ordinary stock hidden Home paging viewer.")
+        }
+        struct Stock: Decodable {
+            let viewer: String
+            let hidden: Set<String>
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: username,
+                                                  password: password, deviceID: "moonfin-stock-hidden-paging-tv")
+        XCTAssertEqual(viewer.userID, stock.viewer)
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(false, forKey: "mergeOpenServerLibraries")
+        var bar = NativeMediaBarPreferences(data: Data())
+        bar.set(.off, for: viewer.accountID)
+        defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
+        var layout = HomeLayout()
+        layout.setEnabled(false, row: HomeLayout.pinnedLibraries, accountID: viewer.accountID)
+        layout.setMergesContinueWatchingAndNextUp(true, accountID: viewer.accountID)
+        defaults.set(layout.data, forKey: HomeLayout.storageKey)
+        defaults.set(try JSONEncoder().encode([viewer.accountID: stock.hidden]), forKey: "hiddenHomeTitles")
+        let accounts = Accounts(demo: false, defaults: defaults)
+        try accounts.add(viewer)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, viewer)
+    }
+
     func testSeedStockJellyfinHomeNextUpHideViewers() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_TV_NEXT_UP_HIDE_URL"].flatMap(URL.init(string:)),

@@ -168,6 +168,10 @@ struct HomeView: View {
     @State private var refreshingHome = false
     #endif
     @State private var activityPaging: CombinedHomeActivityPaging?
+    #if os(tvOS)
+    @State private var automaticHiddenActivityRequests = 0
+    @State private var jellyfinActivityPageTask: Task<Void, Never>?
+    #endif
     @State private var listeningResult: (ListeningLoad, HomeListeningPage)?
     @State private var sharedListeningResult: (ListeningLoad, FederatedHomeActivity.Snapshot)?
     @State private var listeningPageTask: Task<Void, Never>?
@@ -369,14 +373,56 @@ struct HomeView: View {
         return activityPaging
     }
 
+    private var canPageFilteredActivity: Bool {
+        #if os(tvOS)
+        guard let paging = currentActivityPaging, paging.scope.session.kind == .jellyfin,
+              paging.canLoadMore, !paging.items.isEmpty else { return false }
+        return combinedLocalItems.isEmpty
+        #else
+        return false
+        #endif
+    }
+
+    #if os(tvOS)
+    private var shouldPageFilteredActivityAutomatically: Bool {
+        // Keep Load More available if a long hidden prefix consumes the automatic budget.
+        guard automaticHiddenActivityRequests < 3, atCatalogRoot, !catalog.loadingHome,
+              let paging = currentActivityPaging, paging.request == nil, !paging.hasFailure else { return false }
+        return canPageFilteredActivity
+    }
+    #endif
+
     private var activityPagingRequest: CombinedHomeActivityPaging.Request? {
         guard !catalog.loadingHome, atCatalogRoot else { return nil }
         return currentActivityPaging?.request
     }
 
+    private var observedActivityPagingRequest: CombinedHomeActivityPaging.Request? {
+        let request = activityPagingRequest
+        #if os(tvOS)
+        if request?.scope.session.kind == .jellyfin { return nil }
+        #endif
+        return request
+    }
+
     private func loadMoreActivity() {
         guard !catalog.loadingHome, atCatalogRoot, currentActivityPaging != nil else { return }
+        #if os(tvOS)
+        if let request = activityPaging?.start(), request.scope.session.kind == .jellyfin {
+            // Loading placeholders can be rebuilt while the raw cursor request is still in flight.
+            jellyfinActivityPageTask = Task { await loadActivityPage(request) }
+        }
+        #else
         _ = activityPaging?.start()
+        #endif
+    }
+
+    private func cancelActivityPaging() {
+        #if os(tvOS)
+        jellyfinActivityPageTask?.cancel()
+        jellyfinActivityPageTask = nil
+        #endif
+        activityPaging?.cancel()
     }
 
     private func loadActivityPage(_ request: CombinedHomeActivityPaging.Request?) async {
@@ -384,6 +430,9 @@ struct HomeView: View {
         let pages = await CombinedHomeActivityPaging.load(request)
         guard !Task.isCancelled, request == activityPagingRequest else { return }
         activityPaging?.finish(request, pages: pages, currentScope: activityPagingScope)
+        #if os(tvOS)
+        if request.scope.session.kind == .jellyfin { jellyfinActivityPageTask = nil }
+        #endif
     }
 
     private var combinedLocalItems: [MediaItem] {
@@ -862,9 +911,13 @@ struct HomeView: View {
         }
         if mergesActivity {
             let combined = combinedLocalItems
-            shelves[HomeLayout.resume] = combined.isEmpty ? nil : CatalogModel.Shelf(
-                title: String(localized: CombinedHomeActivity.title), items: combined, wide: true, stableID: HomeLayout.resume
-            )
+            if combined.isEmpty && !canPageFilteredActivity {
+                shelves[HomeLayout.resume] = nil
+            } else {
+                shelves[HomeLayout.resume] = CatalogModel.Shelf(
+                    title: String(localized: CombinedHomeActivity.title), items: combined, wide: true, stableID: HomeLayout.resume
+                )
+            }
         }
         if kidsModePolicy.enabled {
             let continuing = kidsModePolicy.continuing(resume: shelves[HomeLayout.resume]?.items ?? [],
@@ -1097,20 +1150,37 @@ struct HomeView: View {
             if enabled { customGenre = nil }
         }
         .onChange(of: activityPagingScope, initial: true) { _, scope in
+            guard activityPaging?.scope != scope else { return }
+            cancelActivityPaging()
+            #if os(tvOS)
+            automaticHiddenActivityRequests = 0
+            #endif
             activityPaging = scope.map {
                 CombinedHomeActivityPaging(scope: $0, resume: catalog.homeResumePage, nextUp: catalog.homeNextUpPage)
             }
         }
+        #if os(tvOS)
+        .onChange(of: shouldPageFilteredActivityAutomatically, initial: true) { _, shouldPage in
+            guard shouldPage else { return }
+            automaticHiddenActivityRequests += 1
+            loadMoreActivity()
+        }
+        #endif
         .onChange(of: catalog.loadingHome) { _, loading in
-            if loading { activityPaging?.cancel() }
+            if loading { cancelActivityPaging() }
         }
         .onChange(of: localNextUpWindow) { _, window in
             Task { await catalog.updateHomeNextUpWindow(window) }
         }
         .onChange(of: atCatalogRoot) { _, atRoot in
-            if !atRoot { activityPaging?.cancel() }
+            if !atRoot { cancelActivityPaging() }
         }
-        .task(id: activityPagingRequest) { await loadActivityPage(activityPagingRequest) }
+        #if os(tvOS)
+        .onDisappear {
+            if jellyfinActivityPageTask != nil { cancelActivityPaging() }
+        }
+        #endif
+        .task(id: observedActivityPagingRequest) { await loadActivityPage(observedActivityPagingRequest) }
         .task { await catalog.loadHome() }
         #if os(iOS)
         .task(id: homeAvailabilityScope) {
