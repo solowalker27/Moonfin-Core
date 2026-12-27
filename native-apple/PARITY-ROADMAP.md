@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Home paging with hidden titles | Verify the pinned sparse activity window and native remote focus | Check bounded later pages after saved hidden entries, precise visible rows, and one exact Details Back. |
+| Jellyfin Apple TV standalone Next Up paging | Verify the pinned sparse Home row with its own cursor | Check hidden leading items, exact later visible episode, no unrelated requests, and Back focus. |
 | Jellyfin iPhone external PGS across manual Episodes | Carry a verified exact bitmap choice on an authorized successor | Verify reordered bitmap, native audio, source EDL, exact accepted Stop, Off and refusal. |
 | Jellyfin Apple TV embedded PGS selection | Audit stock bitmap delivery for the exact native edition | Verify chosen embedded cue, retained audio and EDL clock, explicit Off and safe replacement. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV combined Home paging after hidden titles, `fd29ef15c`. Four signed stock checks proved authorized 0/18/36 without duplicates, exact Back focus without reloading, explicit offset 54 through Load More, and terminal all-hidden exhaustion. The native bootstrap is bounded to three additional pages. Dedicated resources were retired.
 
 - Jellyfin iPhone Nouveau Details external PGS, `389e7fd1f`. Signed stock confirmed exact native Direct Play through the MP4/MOV representation, PGS with Automatic and Japanese audio, and Off with Japanese retained. Each original EDL session sent one accepted Stop. iPhone in-player and signed Apple TV Details and Episodes regressions passed. Dedicated resources were retired.
 
