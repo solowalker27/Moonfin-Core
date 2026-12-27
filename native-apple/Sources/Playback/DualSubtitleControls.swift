@@ -337,9 +337,17 @@ struct TVExternalSubtitleControls: View {
             Form {
                 PrimarySubtitlePicker(title: "Primary Subtitle", session: session, onPrimarySeriesChoice: onPrimarySeriesChoice)
                     .pickerStyle(.navigationLink)
-                if session.canClearTVSeriesExternalSubtitle {
+                if let track = primaryTextTrackForDelay {
+                    NavigationLink {
+                        TVPrimarySubtitleTiming(session: session, trackID: track.id)
+                    } label: {
+                        Label("Subtitle Delay", systemImage: "timer")
+                    }
+                    .accessibilityIdentifier("playback.primarySubtitleDelay.open")
+                }
+                if session.canClearTVExternalSubtitle {
                     Button("Off", systemImage: "captions.bubble") {
-                        if session.clearTVSeriesExternalSubtitle() {
+                        if session.clearTVExternalSubtitle() {
                             onPrimarySeriesChoice?(.off)
                         }
                     }
@@ -386,9 +394,33 @@ struct TVExternalSubtitleControls: View {
         }
     }
 
+    private var primaryTextTrackForDelay: PlaybackSubtitleTrack? {
+        guard session.offersPrimarySubtitleDelay, let selected = session.selectedExternalSubtitle else { return nil }
+        return session.externalPrimarySubtitleTracks.first { $0.id == selected && $0.savedFormat == .text }
+    }
+
     private var selectedSecondaryTitle: String {
         session.secondarySubtitleTracks.first { $0.id == session.selectedSecondaryExternalSubtitle }?.title
             ?? String(localized: "Off")
+    }
+}
+
+private struct TVPrimarySubtitleTiming: View {
+    let session: NativePlayerSession
+    let trackID: Int
+    @Environment(\.dismiss) private var dismiss
+
+    private var canAdjust: Bool { session.offersPrimarySubtitleDelay && session.selectedExternalSubtitle == trackID }
+
+    var body: some View {
+        PrimarySubtitleDelayPanel(milliseconds: Binding(
+            get: { session.primarySubtitleDelayMilliseconds },
+            set: { if canAdjust { session.setPrimarySubtitleDelay($0) } }
+        ), preview: { canAdjust ? session.primarySubtitlePreview : nil }) { dismiss() }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onChange(of: canAdjust) { _, available in
+                if !available { dismiss() }
+            }
     }
 }
 #endif

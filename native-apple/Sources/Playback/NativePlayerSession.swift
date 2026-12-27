@@ -207,14 +207,16 @@ final class NativePlayerSession {
     }
 
     #if os(tvOS)
-    var canClearTVSeriesExternalSubtitle: Bool {
-        request.serverKind == .jellyfin && request.isEpisode && remoteSubtitleTarget != nil
-            && selectedExternalSubtitle != nil && selectedEmbeddedSubtitle == nil && nativeSubtitleSelection?.1 == nil
+    var canClearTVExternalSubtitle: Bool {
+        guard request.serverKind == .jellyfin, let selectedExternalSubtitle,
+              selectedEmbeddedSubtitle == nil, nativeSubtitleSelection?.1 == nil else { return false }
+        if request.isEpisode { return remoteSubtitleTarget != nil }
+        return externalSubtitleTracks.contains { $0.id == selectedExternalSubtitle && $0.savedFormat == .text }
     }
 
-    func clearTVSeriesExternalSubtitle() -> Bool {
-        guard canClearTVSeriesExternalSubtitle else { return false }
-        rememberEpisodeSubtitle(.off)
+    func clearTVExternalSubtitle() -> Bool {
+        guard canClearTVExternalSubtitle else { return false }
+        if request.isEpisode { rememberEpisodeSubtitle(.off) }
         selectExternalSubtitle(nil)
         onActivity?()
         return true

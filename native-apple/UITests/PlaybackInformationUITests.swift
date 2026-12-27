@@ -68,6 +68,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let status: Int
         let authorized: Bool
         let videoStreamCopy: String?
+        let subtitleIndex: Int?
     }
 
     @MainActor
@@ -79,11 +80,12 @@ final class PlaybackInformationUITests: XCTestCase {
               let source = environment["MOONFIN_TV_PLAYBACK_INFO_SOURCE"],
               let cut = environment["MOONFIN_TV_PLAYBACK_INFO_CUT"], !cut.isEmpty,
               let scenario = environment["MOONFIN_TV_PLAYER_SHEET"],
-              ["subtitles-paused", "subtitles-moving", "timeline-paused", "timeline-moving"].contains(scenario) else {
+              ["subtitles-paused", "subtitles-moving", "subtitles-delay-paused", "timeline-paused", "timeline-moving"].contains(scenario) else {
             throw XCTSkip("Run with the disposable stock Jellyfin Apple TV player-sheet fixture.")
         }
         continueAfterFailure = false
         let beginsPaused = scenario.hasSuffix("-paused")
+        let testsPrimaryDelay = scenario == "subtitles-delay-paused"
         let expectsFirstPressLoss = environment["MOONFIN_TV_PLAYER_SHEET_EXPECT_FIRST_PRESS_LOSS"] == "1"
         let sheetTitle = scenario.hasPrefix("subtitles-") ? "External Subtitles" : "Playback Timeline"
         struct Receipt: Decodable { let events: [Event] }
@@ -141,6 +143,9 @@ final class PlaybackInformationUITests: XCTestCase {
         }
 
         app.launchArguments = ["-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        if testsPrimaryDelay {
+            app.launchArguments += ["-tvJellyfinSecondarySubtitlesEnabled", "YES"]
+        }
         app.launch()
         defer { app.terminate() }
         let featured = element("catalog.featured")
@@ -164,7 +169,7 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(start.source, source)
         XCTAssertEqual(start.method, "DirectPlay")
         XCTAssertEqual(start.status, 204)
-        XCTAssertEqual(Double(initialTicks) / 10_000_000, 4, accuracy: 0.7)
+        XCTAssertEqual(Double(initialTicks) / 10_000_000, testsPrimaryDelay ? 8 : 4, accuracy: 0.7)
         XCTAssertTrue(initial.contains { $0.event == "edl" && $0.source == source && $0.status == 200 })
         func progress(_ report: Event, paused: Bool) -> Bool {
             report.event == "progress" && report.session == session && report.source == source && report.paused == paused
@@ -200,6 +205,23 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         let sheetContent = element(testsSubtitles ? "playback.captions.primary" : "playback.timeline.elapsed")
         XCTAssertTrue(sheetContent.waitForExistence(timeout: 8), app.debugDescription)
+        if testsPrimaryDelay {
+            let encoded = try XCTUnwrap(environment["MOONFIN_TV_PRIMARY_DELAY_TRACKS"])
+            let tracks = try JSONDecoder().decode([String: Int].self, from: Data(encoded.utf8))
+            let primary = try XCTUnwrap(tracks["primary"])
+            let secondary = try XCTUnwrap(tracks["secondary"])
+            let bitmap = try XCTUnwrap(tracks["bitmap"])
+            func requireSubtitle(_ index: Int) async throws {
+                _ = try await waitForEvent(message: "Read the authorized subtitle from the exact playing edition.") {
+                    $0.event == "subtitle" && $0.subtitleIndex == index && $0.authorized && $0.status == 200
+                }
+            }
+            try await verifyPrimarySubtitleDelay(in: app, remote: remote, originalTicks: originalTicks,
+                                                 primaryIndex: primary, secondaryIndex: secondary, bitmapIndex: bitmap,
+                                                 requireSubtitle: requireSubtitle)
+            let captionActivity = try await events()
+            XCTAssertFalse(captionActivity.contains { $0.event == "subtitle" && $0.subtitleIndex == bitmap })
+        }
         let inSheet = try await events()
         XCTAssertEqual(inSheet.last(where: { $0.event == "progress" })?.paused, beginsPaused)
         if beginsPaused {
@@ -267,6 +289,131 @@ final class PlaybackInformationUITests: XCTestCase {
         func normalized(_ value: String) -> String { value.replacingOccurrences(of: "-", with: "").lowercased() }
         XCTAssertTrue(ended.allSatisfy { $0.authorized && normalized($0.item) == normalized(item)
             && ($0.source == nil || $0.source.map(normalized) == normalized(source)) })
+    }
+
+    @MainActor
+    // Translates the reference cue ruler's 100 ms adjustment and the subtitle-session delay separation.
+    private func verifyPrimarySubtitleDelay(in app: XCUIApplication, remote: XCUIRemote, originalTicks: Int64,
+                                            primaryIndex: Int, secondaryIndex: Int, bitmapIndex: Int,
+                                            requireSubtitle: (Int) async throws -> Void) async throws {
+        func element(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+        func focused(_ target: XCUIElement) -> Bool {
+            guard target.exists else { return false }
+            let matchingRows = app.cells.matching(NSPredicate(format: "label == %@", target.label))
+            return target.hasFocus || matchingRows.allElementsBoundByIndex.contains(where: \.hasFocus)
+                || app.cells.containing(.button, identifier: target.identifier).allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+        func select(_ target: XCUIElement, moving directions: [XCUIRemote.Button]) {
+            XCTAssertTrue(target.waitForExistence(timeout: 8), app.debugDescription)
+            for direction in directions {
+                if focused(target) { break }
+                remote.press(direction)
+            }
+            XCTAssertTrue(focused(target), app.debugDescription)
+            remote.press(.select)
+        }
+        let down = Array(repeating: XCUIRemote.Button.down, count: 7)
+        let up = Array(repeating: XCUIRemote.Button.up, count: 7)
+        let primary = element("playback.captions.primary")
+        let delay = element("playback.primarySubtitleDelay.open")
+        let secondary = element("playback.captions.secondary")
+        let secondarySettings = element("playback.captions.secondary.settings")
+        let value = element("playback.primarySubtitleDelay.value")
+        let ruler = element("playback.primarySubtitleDelay.timeline")
+        let earlier = element("playback.primarySubtitleDelay.earlier")
+        let later = element("playback.primarySubtitleDelay.later")
+        let reset = element("playback.primarySubtitleDelay.reset")
+        let off = element("playback.captions.primary.off")
+
+        func adjust(_ target: XCUIElement) {
+            let controls = [earlier, later, reset, element("playback.primarySubtitleDelay.earlierLarge"),
+                            element("playback.primarySubtitleDelay.laterLarge"), element("playback.primarySubtitleDelay.done")]
+            XCTAssertTrue(target.exists, app.debugDescription)
+            for _ in 0..<7 {
+                if focused(target) { break }
+                guard let current = controls.first(where: focused) else { remote.press(.down); continue }
+                if abs(target.frame.midY - current.frame.midY) > 28 {
+                    remote.press(target.frame.midY > current.frame.midY ? .down : .up)
+                } else {
+                    remote.press(target.frame.midX > current.frame.midX ? .right : .left)
+                }
+            }
+            XCTAssertTrue(focused(target), app.debugDescription)
+            remote.press(.select)
+        }
+
+        func assertCue(_ index: Int) {
+            let matches = NSPredicate(format: "value == %@", "Original cue \(index)")
+            let expectation = XCTNSPredicateExpectation(predicate: matches, object: ruler)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 6), .completed, app.debugDescription)
+        }
+
+        func choosePrimary(_ choice: XCUIElement) {
+            select(primary, moving: up + down)
+            select(choice, moving: down + up)
+            if !primary.waitForExistence(timeout: 2) { remote.press(.menu) }
+            XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        XCTAssertFalse(delay.exists, "Primary Delay should stay hidden when the playing edition's subtitles are Off.")
+        choosePrimary(element("playback.captions.primary.external.\(primaryIndex)"))
+        try await requireSubtitle(primaryIndex)
+        XCTAssertTrue(delay.waitForExistence(timeout: 8), "A selected and loaded Jellyfin text subtitle should expose its primary Delay in the native tab.")
+
+        select(secondary, moving: down + up)
+        select(element("playback.captions.secondary.\(secondaryIndex)"), moving: down + up)
+        if !primary.waitForExistence(timeout: 2) { remote.press(.menu) }
+        XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
+        try await requireSubtitle(secondaryIndex)
+
+        select(secondarySettings, moving: down + up)
+        let secondaryLater = app.buttons["Show Later"].firstMatch
+        select(secondaryLater, moving: down + up)
+        XCTAssertTrue(app.cells["Delay, +100 ms"].waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
+
+        select(delay, moving: up + down)
+        XCTAssertTrue(ruler.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(value.label, "0 ms", "The separate secondary adjustment must not have changed the primary offset.")
+        let cue = try XCTUnwrap((ruler.value as? String).flatMap { Int($0.replacingOccurrences(of: "Original cue ", with: "")) })
+        let sourceSeconds = Double(originalTicks) / 10_000_000
+        XCTAssertEqual(8.017 + Double(cue) / 10, sourceSeconds, accuracy: 0.15,
+                       "The original-source cue index must follow the actual Jellyfin position after the eight-second EDL cut.")
+        adjust(later)
+        XCTAssertEqual(value.label, "+100 ms")
+        assertCue(cue - 1)
+        adjust(reset)
+        XCTAssertEqual(value.label, "0 ms")
+        assertCue(cue)
+        adjust(earlier)
+        XCTAssertEqual(value.label, "-100 ms")
+        assertCue(cue + 1)
+        adjust(reset)
+        XCTAssertEqual(value.label, "0 ms")
+        assertCue(cue)
+        remote.press(.menu)
+        XCTAssertTrue(delay.waitForExistence(timeout: 8), "One Back from timing must return to the native External Subtitles tab.")
+        XCTAssertFalse(value.exists)
+
+        select(secondarySettings, moving: down + up)
+        XCTAssertTrue(app.cells["Delay, +100 ms"].waitForExistence(timeout: 8),
+                      "Adjusting and resetting the primary delay must preserve the selected secondary delay.")
+        remote.press(.menu)
+        XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
+
+        select(primary, moving: up + down)
+        let selectedPrimary = element("playback.captions.primary.external.\(primaryIndex)")
+        XCTAssertTrue(selectedPrimary.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(element("playback.captions.primary.external.\(bitmapIndex)").exists,
+                       "The Direct Play picker should omit the unsupported external bitmap advertised by Jellyfin.")
+        remote.press(.menu)
+        XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
+        select(off, moving: down + up)
+        XCTAssertEqual(primary.value as? String, "Off")
+        XCTAssertFalse(delay.exists, "The primary delay should disappear when switching captions Off.")
+        XCTAssertEqual(app.staticTexts["playback.secondarySubtitleText"].label, "Independent secondary cue")
     }
 
     // The pinned tvOS OSD opens the selected source's stream information over the same player.
