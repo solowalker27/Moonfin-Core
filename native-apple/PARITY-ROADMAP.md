@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Live TV quality Stop refusal | Preserve original playback during accepted-Stop handoff | Verify original Stop refusal after a valid candidate manifest and closing with Stop pending, including exact tuner reference retirement. |
-| Jellyfin iPhone compact Trick Play placement | Distance From Seekbar and Follow Scrub Position | Verify viewer defaults and persistence, actual Single and Filmstrip placement and edge clamping, native controls, and original-source seek. |
+| Jellyfin iPhone Credits watched state | Match the pinned deliberate and Automatic Outro behavior | Verify exact viewer and title, one watched update, original EDL seek, Back and Off, and unchanged playback after refusal. |
 | Jellyfin Apple TV in-player Guide to recording playback | Audit the pinned DVR navigation and reproduce the missing native Watch handoff | Verify exact authorized recording, old tuner lifecycle, refused handoff and Back. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone compact Trick Play placement, `f5ade0d59`. Four signed stock cases verified viewer-local Distance and Follow, fixed centers and edge clamps, stable dimensions, readable native controls, and the original EDL playback clock. All 31 focused playback regressions passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Live TV Quality, `bead51d52`. Eighteen signed checks verified native Quality, pure Cancel, stock 2 Mbps encoding, candidate manifest validation and candidate-only cleanup on a relay refusal. One physical tuner served two distinct sessions. Live Info, Guide and both VOD quality paths passed. A refusal of the original Stop after a valid candidate remains active. Dedicated resources were retired.
 
