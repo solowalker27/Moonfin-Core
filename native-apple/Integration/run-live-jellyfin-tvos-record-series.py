@@ -26,6 +26,8 @@ UNRELATED = "Paper Observatory"
 SEED = ACTIVE["TV_SEED"]
 TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
         "testSiriRemoteRecordsTheExactStockJellyfinSeriesFromFullscreen")
+CANCEL_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
+               "testSiriRemoteCancelsTheExactStockJellyfinSeriesScopeFromFullscreen")
 
 
 def series_episode(element, name, episode, is_new):
@@ -98,7 +100,7 @@ class SeriesRelay(LIBRARY["LibraryRelay"]):
                 rows = json.loads(body)["Items"]
                 active = next((row for row in rows if row.get("ProgramId") == self.server.program), {})
                 event = {"kind": "timers", "currentTimer": active.get("Id"), "seriesTimer": active.get("SeriesTimerId"),
-                         "viewer": query.get("userid")}
+                         "currentStatus": active.get("Status"), "viewer": query.get("userid")}
             elif route == "/livetv/timers/defaults":
                 event = {"kind": "defaults", "program": query.get("programid")}
             elif route.startswith("/livetv/seriestimers/"):
@@ -155,13 +157,56 @@ def verify_series(viewer, user, selected, next_new, next_repeat, repeat, expecte
                       "currentBooked": not repeat, "unrelatedRuleUnchanged": True, "oneTimeTimerUnchanged": True}), flush=True)
 
 
+def seed_cancellation(viewer, user, defaults, current, next_new, unrelated):
+    viewer.request("/LiveTv/SeriesTimers", "POST", dict(defaults, RecordNewOnly=True, SkipEpisodesInLibrary=True))
+    other = unrelated["Id"]
+    rule, = [candidate for candidate in listing(viewer, "/LiveTv/SeriesTimers", user) if candidate["Id"] != other]
+    assert rule["Name"] == TARGET and rule["ChannelId"] == current["ChannelId"]
+    assert not defaults.get("SeriesId") or rule.get("SeriesId") == defaults["SeriesId"]
+    rule = viewer.request("/LiveTv/SeriesTimers/" + rule["Id"])
+
+    def scheduled_pair():
+        rows = {row["ProgramId"]: row for row in listing(viewer, "/LiveTv/Timers", user)
+                if row.get("SeriesTimerId") == rule["Id"]}
+        airing, future = rows.get(current["Id"]), rows.get(next_new["Id"])
+        if airing and future and airing["Status"] == "InProgress" and future["Status"] == "New":
+            return {"rule": rule, "current": airing, "future": future}
+        return None
+
+    return ACTIVE["wait_for"](scheduled_pair, "The selected series did not start its current timer and reserve its next new episode.")
+
+
+def verify_cancellation(viewer, user, selected, mode, unrelated, one_time):
+    timers = {entry["Id"]: entry["Status"] for entry in listing(viewer, "/LiveTv/Timers", user)}
+    rules = {entry["Id"] for entry in listing(viewer, "/LiveTv/SeriesTimers", user)}
+    current = timers.get(selected["current"]["Id"])
+    future = timers.get(selected["future"]["Id"])
+    rule_id = selected["rule"]["Id"]
+    assert current in {None, "Cancelled"}
+    if mode == "episode":
+        assert rules == {rule_id, unrelated["Id"]}
+        assert future == "New"
+        assert viewer.request("/LiveTv/SeriesTimers/" + rule_id) == selected["rule"]
+    else:
+        assert rules == {unrelated["Id"]}
+        assert future in {None, "Cancelled"}
+    assert viewer.request("/LiveTv/SeriesTimers/" + unrelated["Id"]) == unrelated
+    assert viewer.request("/LiveTv/Timers/" + one_time["Id"])["Status"] == "New"
+    print(json.dumps({"canceledScope": mode, "currentBooking": current, "futureBooking": future,
+                      "selectedRuleRetained": rule_id in rules, "unrelatedRuleUnchanged": True,
+                      "oneTimeTimerUnchanged": True}), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
-    parser.add_argument("--repeat-current", action="store_true",
-                        help="Choose New Episodes Only while the current episode is a rerun.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--repeat-current", action="store_true",
+                       help="Choose New Episodes Only while the current episode is a rerun.")
+    modes.add_argument("--cancel", choices=("episode", "series"),
+                       help="Cancel the current episode or its series rule using the Siri Remote.")
     options = parser.parse_args()
     result = options.result_bundle.resolve()
     if result.exists():
@@ -187,6 +232,7 @@ def main():
         expected = viewer.request("/LiveTv/Timers/Defaults?" + urlencode({"ProgramId": selected["Id"]}))
         assert expected["ProgramId"] == selected["Id"] and expected["ChannelId"] == selected["ChannelId"]
         print("The ordinary DVR viewer can read the exact current episode, separate series rule, and unrelated one-time timer.", flush=True)
+        cancellation = seed_cancellation(viewer, user, expected, selected, next_new, unrelated) if options.cancel else None
 
         relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), SeriesRelay))
         relay.upstream = urlsplit(address)
@@ -206,6 +252,9 @@ def main():
                 "URL": f"http://127.0.0.1:{relay.server_port}", "USER_ID": user, "TOKEN": token,
                 "SERIES_KEY": relay.fixture_key, "SERIES_CHANNEL": selected["ChannelId"],
                 "SERIES_PROGRAM": selected["Id"], "SERIES_REPEAT": "1" if options.repeat_current else "0",
+                "SERIES_CANCEL_MODE": options.cancel or "",
+                "SERIES_CANCEL_TIMER": cancellation["current"]["Id"] if cancellation else "",
+                "SERIES_CANCEL_RULE": cancellation["rule"]["Id"] if cancellation else "",
             }.items()
         })
         try:
@@ -213,13 +262,17 @@ def main():
                 "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNativeTV",
                 "-derivedDataPath", str(options.derived_data or root / "DerivedData"), "-destination", "id=" + options.device,
                 "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-parallel-testing-enabled", "NO",
-                "-only-testing:" + SEED, "-only-testing:" + TEST, "-resultBundlePath", str(result),
+                "-only-testing:" + SEED, "-only-testing:" + (CANCEL_TEST if cancellation else TEST),
+                "-resultBundlePath", str(result),
             ], env=environment, check=True)
             summary = json.loads(subprocess.check_output([
                 "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result),
             ]))
             assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (2, 0, 0)
-            verify_series(viewer, user, selected, next_new, next_repeat, options.repeat_current, expected, unrelated, one_time)
+            if cancellation:
+                verify_cancellation(viewer, user, cancellation, options.cancel, unrelated, one_time)
+            else:
+                verify_series(viewer, user, selected, next_new, next_repeat, options.repeat_current, expected, unrelated, one_time)
             assert ACTIVE["docker"]("logs", tuner).count("Opened tuner channel") == 1
         finally:
             with relay.lock:
