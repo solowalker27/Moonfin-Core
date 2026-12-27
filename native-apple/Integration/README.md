@@ -69,6 +69,8 @@ Use `--iphone-external-pgs` with the same runner to verify external bitmap subti
 
 Use `--iphone-preplay-pgs` to verify the iPhone Details picker on the same stock server. Cancel and changing editions leave playback and sidecar reads idle. The selected external PGS starts Direct Play on the exact MP4 at its original EDL clock with Automatic audio and with independently verified Japanese audio. Stock PlaybackInfo describes that same MP4 original as MOV. A play with Off keeps the native audio and makes no bitmap request. Each native Close produces one accepted Stop.
 
+Run `python3 native-apple/Integration/run-live-jellyfin-tvos-pgs-episodes.py SIMULATOR_ID --platform iphone --mode accepted --plugin-build EDL_BUILD --derived-data BUILD --result-bundle RESULT` for iPhone Episodes on stock Jellyfin. The fixture reorders Japanese audio and the full PGS on the successor, and adds forced, text, and alternate-edition decoys. The test verifies the old Stop blocks successor playback, the exact original starts at EDL second nine, and a fresh Details visit keeps its own subtitle choice. Run the same fixture with `--mode refused`, `--mode off`, and `--mode ambiguous` to verify a refused switch, explicit Off, and an ambiguous PGS with a separate saved text choice.
+
 The standard test scheme skips the live suites unless the environment is configured. The runner passes the generated credentials to a separate test launch and prints the XCTest result bundle path.
 
 ## Simulator background services

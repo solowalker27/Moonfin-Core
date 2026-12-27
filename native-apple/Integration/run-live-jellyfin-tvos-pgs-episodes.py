@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the authorized stock Jellyfin PGS handoff through Apple TV Episodes or Next Up."""
+"""Verify stock Jellyfin PGS handoff through Episodes and Apple TV Next Up."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -26,6 +26,7 @@ LIBRARY = "PGS Handoff Library"
 VIEWER = "PGS Handoff Viewer"
 IMAGE = "ghcr.io/jellyfin/jellyfin:12.4"
 SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVStockJellyfinPreplaySubtitleViewer"
+IPHONE_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneEpisodesCarriesExactExternalPGSAfterAcceptedStop"
 TESTS = {
     "episodes": "testStockJellyfinEpisodesCarryTheExactExternalPGSAfterAcceptedStop",
     "next-up": "testStockJellyfinNextUpCarriesTheExactExternalPGSAfterAcceptedStop",
@@ -153,7 +154,11 @@ def prepare(address, root, mode, route):
         assert viewer.request(edl).decode().strip() == episode_edl(ordinal, route).strip()
         stock[key] = {"id": episode["Id"], "source": source["Id"], "start": start, "runtime": detail["RunTimeTicks"],
                       "bitmap": selected["Index"],
-                      "audio": japanese["Index"], "title": detail["Name"], "bitmapTitle": selected.get("Title") or selected["DisplayTitle"]}
+                      "audio": japanese["Index"], "title": detail["Name"], "bitmapName": selected["DisplayTitle"],
+                      "bitmapTitle": selected.get("Title") or selected["DisplayTitle"]}
+        if ordinal == 2:
+            text, = [row for row in spanish if row["Codec"].lower() in {"subrip", "srt"}]
+            stock[key]["textName"] = text["DisplayTitle"]
     assert stock["first"]["bitmap"] != stock["second"]["bitmap"] and stock["first"]["audio"] != stock["second"]["audio"]
     if mode == "accepted":
         assert stock["first"]["bitmapTitle"] not in expected_labels[1], expected_labels
@@ -190,10 +195,13 @@ def main():
     parser.add_argument("device")
     parser.add_argument("--mode", choices=("accepted", "refused", "off", "ambiguous"), required=True)
     parser.add_argument("--route", choices=TESTS, default="episodes")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="tvos")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     args = parser.parse_args()
+    if args.platform == "iphone" and args.route != "episodes":
+        parser.error("iPhone exercises the manual Episodes picker.")
     with TemporaryDirectory(prefix="moonfin-stock-pgs-episodes-") as temporary:
         root = Path(temporary)
         authored_media(root, args.mode, args.route)
@@ -201,7 +209,7 @@ def main():
         (root / "cache").mkdir()
         container = subprocess.check_output([
             "docker", "run", "--rm", "--detach", "--publish", "127.0.0.1::8096",
-            "--label", "org.moonfin.fixture=stock-tvos-pgs-episodes",
+            "--label", f"org.moonfin.fixture=stock-{args.platform}-pgs-episodes",
             "--mount", f"type=bind,source={root / 'config'},target=/config",
             "--mount", f"type=bind,source={root / 'cache'},target=/cache",
             "--mount", f"type=bind,source={root / 'media'},target=/media,readonly", IMAGE,
@@ -237,18 +245,31 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PGS_EPISODES_STOCK": json.dumps(stock),
                     "TEST_RUNNER_MOONFIN_TV_PGS_EPISODES_MODE": args.mode,
                 })
+                if args.platform == "iphone":
+                    environment.update({
+                        "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
+                        "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": VIEWER,
+                        "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
+                        "TEST_RUNNER_MOONFIN_IPHONE_PGS_EPISODES_KEY": relay.fixture_key,
+                        "TEST_RUNNER_MOONFIN_IPHONE_PGS_EPISODES_STOCK": json.dumps(stock),
+                        "TEST_RUNNER_MOONFIN_IPHONE_PGS_EPISODES_MODE": args.mode,
+                    })
+                    scheme = "MoonfinNative"
+                    tests = [IPHONE_TEST]
+                else:
+                    scheme = "MoonfinNativeTV"
+                    tests = [SEED, "MoonfinNativeTVUITests/PlaybackInformationUITests/" + TESTS[args.route]]
                 try:
                     subprocess.run([
-                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNativeTV",
+                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                         "-destination", f"id={args.device}", "-jobs", "3", "-parallel-testing-enabled", "NO",
                         "-derivedDataPath", str(args.derived_data), "-resultBundlePath", str(args.result_bundle),
-                        "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + SEED,
-                        "-only-testing:MoonfinNativeTVUITests/PlaybackInformationUITests/" + TESTS[args.route],
+                        "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", *("-only-testing:" + test for test in tests),
                     ], env=environment, check=True)
                     summary = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle),
                     ]))
-                    assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (2, 0, 0)
+                    assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
                 finally:
                     relay.released.set()
                     relay.shutdown()

@@ -5,9 +5,7 @@ struct PlaybackEpisodeTrackSelection: Equatable {
         case off
         case track(PlaybackEpisodeTrackIdentity)
         case plexEmbedded(PlaybackEpisodeTrackIdentity)
-        #if os(tvOS)
         case jellyfinExternalPGS(PlaybackEpisodeTrackIdentity)
-        #endif
     }
 
     var audio: PlaybackEpisodeTrackIdentity?
@@ -122,9 +120,7 @@ struct JellyfinSeriesPrimarySubtitleChoices {
         fileprivate let scope: Scope
         fileprivate let saved: Choice?
         fileprivate let carried: Choice?
-        #if os(tvOS)
         fileprivate var carriedExternalPGS: PlaybackEpisodeTrackIdentity? = nil
-        #endif
 
         func resolve(for request: PlaybackRequest, in stream: PlaybackServer.Stream) -> Resolution? {
             guard request.serverKind == .jellyfin, request.isEpisode, request.localURL == nil,
@@ -143,7 +139,6 @@ struct JellyfinSeriesPrimarySubtitleChoices {
                 else { return nil }
                 return Resolution(selection: .embedded(identity), carriesChoice: false)
             }
-            #if os(tvOS)
             if let carriedExternalPGS {
                 let sidecars = Set(stream.externalSubtitles.filter(\.isExternalPGSSidecar).map(\.id))
                 let candidates = JellyfinSeriesPrimarySubtitleChoices.candidates(in: stream.information?.subtitles ?? [])
@@ -155,7 +150,6 @@ struct JellyfinSeriesPrimarySubtitleChoices {
                     Resolution(selection: .external($0), carriesChoice: true)
                 }
             }
-            #endif
             if let carried, let selection = selection(for: carried, in: stream) {
                 return Resolution(selection: selection, carriesChoice: true)
             }
@@ -198,11 +192,9 @@ struct JellyfinSeriesPrimarySubtitleChoices {
     func episodeStartup(from current: PlaybackRequest, to next: PlaybackRequest, viewer: ServerSession,
                        carrying subtitle: PlaybackEpisodeTrackSelection.Subtitle?) -> Startup? {
         guard let scope = Self.episodeScope(from: current, to: next, viewer: viewer) else { return nil }
-        #if os(tvOS)
         if case .jellyfinExternalPGS(let identity) = subtitle {
             return Startup(scope: scope, saved: nil, carried: nil, carriedExternalPGS: identity)
         }
-        #endif
         let carried: Choice?
         switch subtitle {
         case .off: carried = .off
