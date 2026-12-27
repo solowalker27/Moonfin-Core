@@ -106,6 +106,9 @@ private struct PrimarySubtitlePicker: View {
         case localBitmap(Int)
         case external(Int)
         case rendered(Int)
+        #if os(tvOS)
+        case streamedBitmap(Int)
+        #endif
     }
 
     let title: LocalizedStringKey
@@ -115,7 +118,7 @@ private struct PrimarySubtitlePicker: View {
 
     var body: some View {
         Picker(title, selection: Binding(get: { primary }, set: selectPrimary)) {
-            if session.canTurnSubtitlesOff || session.selectedBurnedSubtitleID != nil || session.offersDownloadedSubtitleOff {
+            if offersOff {
                 Text("Off").tag(Primary.off)
             }
             if session.selectedBurnedSubtitleID == nil {
@@ -126,6 +129,11 @@ private struct PrimarySubtitlePicker: View {
                     Text(track.title).tag(Primary.localBitmap(track.id))
                         .accessibilityIdentifier("playback.captions.primary.aether.\(track.id)")
                 }
+                #if os(tvOS)
+                ForEach(session.tvEmbeddedPGSTracks) { track in
+                    Text(track.title).tag(Primary.streamedBitmap(track.id))
+                }
+                #endif
             }
             if !session.burnedSubtitleTracks.isEmpty {
                 Section("Server-Rendered Subtitles") {
@@ -149,9 +157,19 @@ private struct PrimarySubtitlePicker: View {
     private var primary: Primary {
         if let id = session.selectedBurnedSubtitleID { return .rendered(id) }
         if let id = session.selectedLocalEmbeddedPGS { return .localBitmap(id) }
+        #if os(tvOS)
+        if let id = session.selectedTVEmbeddedPGS { return .streamedBitmap(id) }
+        #endif
         if let id = session.selectedExternalSubtitle { return .external(id) }
         if let id = session.selectedEmbeddedSubtitle { return .embedded(id) }
         return .off
+    }
+
+    private var offersOff: Bool {
+        #if os(tvOS)
+        if session.selectedTVEmbeddedPGS != nil, session.canClearTVExternalSubtitle { return true }
+        #endif
+        return session.canTurnSubtitlesOff || session.selectedBurnedSubtitleID != nil || session.offersDownloadedSubtitleOff
     }
 
     var selectedTitle: String {
@@ -161,6 +179,9 @@ private struct PrimarySubtitlePicker: View {
         case .localBitmap(let id): session.localEmbeddedPGSTracks.first { $0.id == id }?.title ?? ""
         case .external(let id): session.externalSubtitleTracks.first { $0.id == id }?.title ?? ""
         case .rendered(let id): session.burnedSubtitleTracks.first { $0.id == id }?.title ?? ""
+        #if os(tvOS)
+        case .streamedBitmap(let id): session.tvEmbeddedPGSTracks.first { $0.id == id }?.title ?? ""
+        #endif
         }
     }
 
@@ -168,6 +189,12 @@ private struct PrimarySubtitlePicker: View {
         onInteraction()
         switch choice {
         case .off:
+            #if os(tvOS)
+            if session.selectedTVEmbeddedPGS != nil, session.clearTVExternalSubtitle() {
+                onPrimarySeriesChoice?(.off)
+                return
+            }
+            #endif
             if session.selectedBurnedSubtitleID != nil {
                 switchRenderedSubtitle(nil)
             } else {
@@ -192,6 +219,9 @@ private struct PrimarySubtitlePicker: View {
                 #endif
             }
         case .rendered(let id): switchRenderedSubtitle(id)
+        #if os(tvOS)
+        case .streamedBitmap(let id): session.selectTVEmbeddedPGS(id)
+        #endif
         }
     }
 
@@ -335,8 +365,17 @@ struct TVExternalSubtitleControls: View {
         let secondaryTracks = preferences.tracks(for: session)
         NavigationStack {
             Form {
-                PrimarySubtitlePicker(title: "Primary Subtitle", session: session, onPrimarySeriesChoice: onPrimarySeriesChoice)
-                    .pickerStyle(.navigationLink)
+                if session.tvEmbeddedPGSTracks.isEmpty {
+                    primaryPicker.pickerStyle(.navigationLink)
+                } else {
+                    NavigationLink {
+                        List { primaryPicker.pickerStyle(.inline) }
+                            .navigationTitle("Primary Subtitle")
+                    } label: {
+                        LabeledContent("Primary Subtitle", value: primaryPicker.selectedTitle)
+                    }
+                    .accessibilityIdentifier("playback.captions.primary")
+                }
                 if let track = primaryTextTrackForDelay {
                     NavigationLink {
                         TVPrimarySubtitleTiming(session: session, trackID: track.id)
@@ -392,6 +431,10 @@ struct TVExternalSubtitleControls: View {
                 }
             }
         }
+    }
+
+    private var primaryPicker: PrimarySubtitlePicker {
+        PrimarySubtitlePicker(title: "Primary Subtitle", session: session, onPrimarySeriesChoice: onPrimarySeriesChoice)
     }
 
     private var primaryTextTrackForDelay: PlaybackSubtitleTrack? {

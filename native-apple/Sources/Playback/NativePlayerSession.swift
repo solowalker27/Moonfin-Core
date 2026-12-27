@@ -207,17 +207,39 @@ final class NativePlayerSession {
     }
 
     #if os(tvOS)
+    var tvEmbeddedPGSTracks: [PlaybackSubtitleTrack] {
+        guard !startsPaused, !isFinished, !isLoading, request.cinemaPreroll == nil,
+              let stream, !stream.hasEncodedJellyfinSubtitle, jellyfinPGSClient(for: stream) != nil else { return [] }
+        return stream.jellyfinBitmapTracks.map {
+            PlaybackSubtitleTrack(id: $0.id, title: $0.title, supportsSecondary: false, savedFormat: .pgs)
+        }
+    }
+
+    var selectedTVEmbeddedPGS: Int? {
+        tvEmbeddedPGSTracks.first { $0.id == selectedExternalSubtitle }?.id
+    }
+
+    func selectTVEmbeddedPGS(_ id: Int) {
+        guard tvEmbeddedPGSTracks.contains(where: { $0.id == id }) else { return }
+        selectExternalSubtitle(id)
+    }
+
     var canClearTVExternalSubtitle: Bool {
+        if selectedTVEmbeddedPGS != nil { return true }
         guard request.serverKind == .jellyfin, let selectedExternalSubtitle,
               selectedEmbeddedSubtitle == nil, nativeSubtitleSelection?.1 == nil else { return false }
-        guard let track = externalSubtitleTracks.first(where: { $0.id == selectedExternalSubtitle }) else { return false }
-        if jellyfinExternalPGSClient(for: track) != nil { return true }
+        guard let track = primarySubtitleTrack(selectedExternalSubtitle) else { return false }
+        if jellyfinPrimaryPGSClient(for: track) != nil { return true }
         if request.isEpisode { return remoteSubtitleTarget != nil }
         return track.savedFormat == .text
     }
 
     func clearTVExternalSubtitle() -> Bool {
         guard canClearTVExternalSubtitle else { return false }
+        if selectedTVEmbeddedPGS != nil, mediaTracks.canSelectEmbeddedSubtitle(nil) {
+            selectEmbeddedSubtitle(nil)
+            return true
+        }
         if request.isEpisode { rememberEpisodeSubtitle(.off) }
         selectExternalSubtitle(nil)
         onActivity?()
@@ -1227,7 +1249,7 @@ final class NativePlayerSession {
             nativeSubtitleSelection = nil
             player.currentItem?.select(option, in: group)
         }
-        guard let trackID, let track = externalSubtitleTracks.first(where: { $0.id == trackID }) else { return }
+        guard let trackID, let track = primarySubtitleTrack(trackID) else { return }
         #if MOONFIN_AETHER_COMPATIBILITY
         if let playback = downloadedCompatibilityPlayback {
             selectSavedCompatibilitySubtitle(track, for: playback)
@@ -1261,7 +1283,7 @@ final class NativePlayerSession {
                    track.savedFormat != .pgs || request.serverKind == .jellyfin {
                     content = try await loadSavedExternalSubtitle(track, from: file)
                 } else if track.savedFormat == .pgs {
-                    guard let client = jellyfinExternalPGSClient(for: track) else {
+                    guard let client = jellyfinPrimaryPGSClient(for: track) else {
                         throw PlaybackFailure("The selected subtitle is unavailable.")
                     }
                     content = .bitmap(try await client.loadPGS(trackID: track.id))
@@ -1542,12 +1564,28 @@ final class NativePlayerSession {
         externalSubtitleTracks = []
     }
 
-    private func jellyfinExternalPGSClient(for track: PlaybackSubtitleTrack) -> PlaybackSubtitleClient? {
+    private func primarySubtitleTrack(_ id: Int) -> PlaybackSubtitleTrack? {
+        #if os(tvOS)
+        if let track = tvEmbeddedPGSTracks.first(where: { $0.id == id }) { return track }
+        #endif
+        return externalSubtitleTracks.first { $0.id == id }
+    }
+
+    private func jellyfinPrimaryPGSClient(for track: PlaybackSubtitleTrack) -> PlaybackSubtitleClient? {
+        guard let stream else { return nil }
+        if track.isExternalPGSSidecar, stream.method == "DirectPlay", stream.externalSubtitles.contains(track) {
+            return jellyfinPGSClient(for: stream)
+        }
+        #if os(tvOS)
+        if tvEmbeddedPGSTracks.contains(track) { return jellyfinPGSClient(for: stream) }
+        #endif
+        return nil
+    }
+
+    private func jellyfinPGSClient(for stream: PlaybackServer.Stream) -> PlaybackSubtitleClient? {
         guard request.serverKind == .jellyfin, request.localURL == nil, !request.isAudio, !request.isLive,
               !request.userID.isEmpty, !request.accessToken.isEmpty, !request.authorization.isEmpty,
-              track.isExternalPGSSidecar, let baseURL = server?.baseURL,
-              let stream, stream.method == "DirectPlay", let sourceID = stream.sourceID, !sourceID.isEmpty,
-              stream.externalSubtitles.contains(track) else { return nil }
+              let baseURL = server?.baseURL, let sourceID = stream.sourceID, !sourceID.isEmpty else { return nil }
         return PlaybackSubtitleClient(baseURL: baseURL, authorization: request.authorization,
                                       itemID: request.itemID, mediaSourceID: sourceID)
     }

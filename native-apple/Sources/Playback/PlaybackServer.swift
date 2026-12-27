@@ -28,6 +28,15 @@ struct PlaybackServer {
         var jellyfinBitmapTracks: [ServerRenderedSubtitleTrack] = []
         var jellyfinBitmapSelection: PlaybackSubtitleChoice?
 
+        #if os(tvOS)
+        var hasEncodedJellyfinSubtitle: Bool {
+            guard method == "Transcode", let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            else { return false }
+            let selection = PlaybackServer.jellyfinSubtitleQuery(in: items)
+            return selection.methods.contains("encode") && selection.indices.contains { $0 != "-1" }
+        }
+        #endif
+
         var hasMultipleParts: Bool { (plexMedia?.parts.count ?? 0) > 1 }
 
         var plexPart: PlexCatalog.Playable.Part? {

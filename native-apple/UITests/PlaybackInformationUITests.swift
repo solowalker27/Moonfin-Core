@@ -1094,6 +1094,158 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
+    // The reference player selects the current edition's embedded track and exposes an explicit Off action.
+    func testStockJellyfinAppleTVSelectsTheExactEmbeddedPGSOnItsActiveSource() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let key = environment["MOONFIN_TV_EMBEDDED_PGS_KEY"],
+              let encoded = environment["MOONFIN_TV_EMBEDDED_PGS_STOCK"] else {
+            throw XCTSkip("Run with the signed stock Apple TV embedded PGS fixture.")
+        }
+        struct Stock: Decodable {
+            let item: String
+            let source: String
+            let alternate: String
+            let cut: String
+            let library: String
+            let bitmap: Int
+            let bitmapName: String
+            let decoyName: String
+            let audio: Int
+            let audioName: String
+        }
+        struct Receipt: Decodable { let events: [Event] }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(encoded.utf8))
+        func events() async throws -> [Event] {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data).events
+        }
+        func wait(_ description: String, after count: Int = 0, matching predicate: (Event) -> Bool) async throws -> Event {
+            let deadline = ContinuousClock.now + .seconds(25)
+            repeat {
+                if let event = try await events().dropFirst(count).first(where: predicate) { return event }
+                try await Task.sleep(for: .milliseconds(150))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as Event?, description)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let down = Array(repeating: XCUIRemote.Button.down, count: 8)
+        app.launchArguments = ["-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        func element(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+        func select(_ target: XCUIElement, _ directions: [XCUIRemote.Button]) {
+            selectCaptionPaneControl(target, in: app, remote: remote, moving: directions)
+        }
+        let home = element("Home")
+        let libraries = element("Libraries")
+        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<6 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        let library = element("catalog.library.\(stock.library)")
+        if !library.waitForExistence(timeout: 2) { remote.press(.select) }
+        select(library, [.down, .down, .right, .down, .right])
+        select(element("catalog.item.\(stock.item)"), down)
+        let play = app.buttons["detail.play"].firstMatch
+        let version = app.buttons["detail.version"].firstMatch
+        select(version, down)
+        select(app.buttons[stock.cut].firstMatch, down)
+        XCTAssertEqual(version.value as? String, stock.cut)
+        let audio = app.buttons["detail.audio"].firstMatch
+        select(audio, [.down, .down, .right, .right, .down, .right, .down])
+        select(app.buttons[stock.audioName].firstMatch, down)
+        XCTAssertNotEqual(audio.value as? String, "Automatic")
+        select(play, [.up, .up, .up, .left, .left, .left, .up, .left])
+
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 12))
+        let start = try await wait("The selected exact edition should start at the EDL opening cut.") {
+            $0.event == "start" && $0.item == stock.item
+        }
+        XCTAssertTrue(start.authorized)
+        XCTAssertEqual(start.source, stock.source)
+        XCTAssertEqual(start.ticks, 80_000_000)
+        let session = try XCTUnwrap(start.session)
+        _ = try await wait("The exact original source should be playing at the opening EDL position.") {
+            $0.event == "progress" && $0.session == session && $0.paused == false && ($0.ticks ?? 0) >= 80_000_000
+        }
+        let beforePause = try await events()
+        XCTAssertTrue(beforePause.contains { $0.event == "negotiate" && $0.item == stock.item && $0.requestedAudioIndex == stock.audio })
+        XCTAssertFalse(beforePause.contains { $0.event == "subtitle" || $0.source == stock.alternate })
+        remote.press(.playPause)
+        let paused = try await wait("Pause the exact original source before choosing a subtitle.", after: beforePause.count) {
+            $0.event == "progress" && $0.session == session && $0.paused == true
+        }
+        XCTAssertTrue((80_000_000..<180_000_000).contains(try XCTUnwrap(paused.ticks)))
+        try await assertSubtitleBitmap(nil, in: app)
+
+        let primary = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label BEGINSWITH %@",
+                                                       "playback.captions.primary", "Primary Subtitle")).firstMatch
+        app.openTVExternalSubtitles(with: remote)
+        select(primary, [.up, .up, .down, .up])
+        let selection = app.cells.matching(NSPredicate(format: "label == %@", stock.bitmapName)).firstMatch
+        let competitor = app.cells.matching(NSPredicate(format: "label == %@", stock.decoyName)).firstMatch
+        XCTAssertTrue(competitor.waitForExistence(timeout: 8), "The picker must distinguish the independently indexed embedded bitmap tracks.\n" + app.debugDescription)
+        select(selection, down)
+        if !primary.waitForExistence(timeout: 2) { remote.press(.menu) }
+        XCTAssertTrue(primary.waitForExistence(timeout: 8))
+        _ = try await wait("The active viewer may load only the chosen embedded bitmap on the exact current edition.") {
+            $0.event == "subtitle" && $0.item == stock.item && $0.source == stock.source
+                && $0.authorized && $0.status == 200 && $0.subtitleIndex == stock.bitmap
+        }
+        XCTAssertFalse(element("playback.primarySubtitleDelay.open").exists)
+        remote.press(.menu)
+        XCTAssertTrue(primary.waitForNonExistence(timeout: 8))
+        try await assertSubtitleBitmap(.yellow, in: app)
+        let selected = try await events()
+        XCTAssertEqual(selected.last { $0.event == "progress" && $0.session == session }?.ticks, paused.ticks)
+        XCTAssertFalse(selected.contains { $0.event == "stop" })
+
+        remote.press(.playPause)
+        _ = try await wait("Native Play/Pause should reach the later source-clock cue after the EDL cut.", after: selected.count) {
+            $0.event == "progress" && $0.session == session && $0.paused == false && ($0.ticks ?? 0) >= 260_000_000
+        }
+        remote.press(.playPause)
+        let secondPause = try await wait("Native Play/Pause should pause the same source after the cut.", after: selected.count) {
+            $0.event == "progress" && $0.session == session && $0.paused == true && ($0.ticks ?? 0) >= 260_000_000
+        }
+        try await assertSubtitleBitmap(.green, in: app)
+
+        app.openTVExternalSubtitles(with: remote)
+        select(element("playback.captions.primary.off"), [.down, .down, .up])
+        XCTAssertTrue(primary.label.hasSuffix("Off"), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(primary.waitForNonExistence(timeout: 8))
+        try await assertSubtitleBitmap(nil, in: app)
+        let cleared = try await events()
+        XCTAssertEqual(cleared.last { $0.event == "progress" && $0.session == session }?.ticks, secondPause.ticks)
+        XCTAssertEqual(cleared.filter { $0.event == "subtitle" }.compactMap(\.subtitleIndex), [stock.bitmap])
+        XCTAssertFalse(cleared.contains { $0.event == "stop" || $0.source == stock.alternate })
+        for _ in 0..<3 where close.exists {
+            remote.press(.menu)
+            if close.waitForNonExistence(timeout: 2) { break }
+        }
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        let stopped = try await wait("Only Back may stop the selected edition's one live session.") {
+            $0.event == "stop" && $0.session == session && $0.status == 204
+        }
+        XCTAssertEqual(stopped.source, stock.source)
+        XCTAssertEqual(stopped.ticks, secondPause.ticks)
+        let final = try await events()
+        XCTAssertEqual(final.filter { $0.event == "start" }.count, 1)
+        XCTAssertEqual(final.filter { $0.event == "stop" }.count, 1)
+        XCTAssertTrue(final.allSatisfy(\.authorized))
+    }
+
+    @MainActor
     // The reference Details chooser forwards the explicit subtitle on the exact selected edition.
     func testStockJellyfinDetailsStartsExactExternalPGSWithNativeAudioAndOff() async throws {
         let env = ProcessInfo.processInfo.environment
