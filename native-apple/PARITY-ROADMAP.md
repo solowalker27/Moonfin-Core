@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Live TV rewind and Go Live | Checking the pinned remote controls and the existing native time-shift path | Verify a real retained stock tuner window, exact rewind and live edge, one Back and a single tuner release. |
+| Jellyfin Apple TV current-program Cancel Recording | Checking the pinned authorization and confirmation when the live airing already has a timer | Verify one deliberate cancellation for the exact current timer, no write on Back, and continued playback on the same tuner. |
 | Jellyfin iPhone inline Pause While Scrubbing | Checking the pinned preview-dependent hold on the native inline Timeline | Verify moving playback holds only when enabled and a preview is available, release resumes the original intent, and the exact selected edition and EDL clock stay intact. |
 | Jellyfin Apple TV Skip Intro | Checking pinned marker navigation and native Siri Remote reachability | Verify a deliberate skip to the exact source time, existing EDL mapping and continued playback on the same session. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Live TV rewind and Go Live, `1a3d06346`. Signed stock Jellyfin verified native Timeline after a minute of history, exact live rewinds and Go Live on one tuner, one Back to the same playback, Guide regression and one accepted tuner release. Dedicated resources were retired.
 
 - Jellyfin Apple TV stock Cinema Mode, `1bf1010bb`. Signed stock Jellyfin 12.4 with official Local Intros and real EDL verified exact accepted pre-roll Stop, selected feature Direct Play at six source seconds, native Playback Info and Back. The synthetic regression passed. Dedicated resources were retired.
 
