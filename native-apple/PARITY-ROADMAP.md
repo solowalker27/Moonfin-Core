@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Edit Home row movement | Match the pinned order of visible rows | Verify one remote Move Up across disabled rows, persisted order, exact focus and Back. |
-| Jellyfin iPhone external PGS in Next Up | Apply the exact matching bitmap on the eligible successor | Verify deliberate and timed Next Up, original EDL, accepted or refused Stop, Off and ambiguity. |
+| Jellyfin iPhone external PGS in early Next Up | Verify the opt-in offer during Credits with the same caption identity | Check deliberate and timed offer, exact edited successor, refusal, Off and unambiguous matching. |
 | Jellyfin Apple TV embedded PGS in manual Episodes | Carry only the uniquely matching embedded bitmap to the authorized successor | Verify accepted Stop ordering, original EDL, retained audio, Off, refusal and ambiguous cases. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone terminal Next Up external PGS, `f2da9613a`. Seven signed iPhone cases verified deliberate and timed handoff after one exact Stop, original Direct Play at successor EDL second nine with Japanese and the reordered bitmap, and safe refusal, Off and ambiguity. Four Apple TV regressions passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV standalone Continue Watching paging, `378457dc8`. Nine signed stock cases covered exact later bookmark and focus, independent held Resume and Next Up paging, deliberate Load More and exhaustion, plus standalone Next Up and combined regressions. The signed iPhone build passed. Dedicated resources were retired.
 
