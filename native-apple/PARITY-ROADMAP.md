@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Live TV quality Stop refusal | Preserve original playback during accepted-Stop handoff | Verify original Stop refusal after a valid candidate manifest and closing with Stop pending, including exact tuner reference retirement. |
+| Jellyfin Apple TV transport after player sheets | Restore immediate native Play/Pause after Remote Back | Verify External Subtitles and Timeline on the same paused and moving source, repeated Play/Pause, and no extra seek or session. |
 | Jellyfin iPhone Credits watched state | Match the pinned deliberate and Automatic Outro behavior | Verify exact viewer and title, one watched update, original EDL seek, Back and Off, and unchanged playback after refusal. |
 | Jellyfin Apple TV Guide in-progress recordings and return to live | Verify the remaining live Guide and DVR playback routes | Check a growing recording, an explicit same-channel Watch after the old tuner has retired, and the original Recordings focus on Back. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -21,11 +21,13 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 ## Completed slices
 
+- Jellyfin Apple TV Live TV quality handoff, `492e39127`. Sixteen signed checks verified original Stop refusal after a valid manifest, exact pause or play restoration, visible Close Player or Back during a held Stop, and one cleanup per live reference with no late Start. The accepted 2 Mbps path restored Info and Guide. Dedicated resources were retired.
+
 - Jellyfin Apple TV in-player Guide to completed recording, `e9a37c77d`. Signed stock verified exact recording playback after the old live Stop and tuner release, Back to recording Details and the retired Guide, a refused Stop preserving live playback, and exactly one release when closing during a held Stop. Dedicated resources were retired.
 
 - Jellyfin iPhone compact Trick Play placement, `f5ade0d59`. Four signed stock cases verified viewer-local Distance and Follow, fixed centers and edge clamps, stable dimensions, readable native controls, and the original EDL playback clock. All 31 focused playback regressions passed. Dedicated resources were retired.
 
-- Jellyfin Apple TV Live TV Quality, `bead51d52`. Eighteen signed checks verified native Quality, pure Cancel, stock 2 Mbps encoding, candidate manifest validation and candidate-only cleanup on a relay refusal. One physical tuner served two distinct sessions. Live Info, Guide and both VOD quality paths passed. A refusal of the original Stop after a valid candidate remains active. Dedicated resources were retired.
+- Jellyfin Apple TV Live TV Quality, `bead51d52`. Eighteen signed checks verified native Quality, pure Cancel, stock 2 Mbps encoding, candidate manifest validation and candidate-only cleanup on a relay refusal. One physical tuner served two distinct sessions. Live Info, Guide and both VOD quality paths passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV automatic Credits watched state, `f9ccc66ff`. Signed stock verified one exact watched update and the original 36-second seek. Stock refusal still allowed seek and Stop. Off and the late old marker made no watched write. Deliberate Credits, Intro and both Next Up paths passed. Dedicated resources were retired.
 
