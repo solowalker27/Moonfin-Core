@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Back from DVR to the retired Guide | Restore Recordings shortcut focus after completed and growing playback | Verify one Back at each level, exact recorded item, usable focus and no implicit retune. |
-| Jellyfin iPhone Skip Button Auto-Hide | Apply the pinned Off, five- and ten-second choices to touch offers | Verify persisted Settings and search, one exact marker deadline, native Skip and Dismiss, and unchanged source playback. |
+| Jellyfin iPhone in-player Guide to Saved Recordings | Match the pinned explicit DVR shortcut in the native Program Guide | Verify exact live Stop and release before opening the scoped recording list, refusal and safe Back. |
 | Jellyfin Apple TV Home Media Bar | Audit non-Banner styles and native remote behavior | Verify one identified gap with exact title selection, playback and restored focus across Back. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone Skip Button Auto-Hide, `8fc1f479b`. Seven signed stock cases verified searchable settings, paused and moving controls, one-tap reveal, independent EDL deadlines, and deliberate Skip and Dismiss. Three early, terminal and automatic regressions, 33 focused checks and the signed Apple TV build passed. Dedicated resources were retired.
 
 - Checked-in Xcode project, `8ba7a12a9`. Restored Apple TV Live Quality test membership and verified both tests with the rolling HLS fixture. Signed stock Quality, iPhone setup and actual simulator Top Shelf passed through the normal project. Deterministic XcodeGen comparison confirmed target, resource and scheme parity. Dedicated resources were retired.
 
