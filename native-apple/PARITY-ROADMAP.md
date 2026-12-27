@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV standalone Next Up paging | Verify the pinned sparse Home row with its own cursor | Check hidden leading items, exact later visible episode, no unrelated requests, and Back focus. |
+| Jellyfin Apple TV standalone Continue Watching paging | Verify the pinned sparse Resume row with an independent cursor | Check hidden leading pages, exact later bookmarks, native Back and no unrelated Next Up requests. |
 | Jellyfin iPhone external PGS across manual Episodes | Carry a verified exact bitmap choice on an authorized successor | Verify reordered bitmap, native audio, source EDL, exact accepted Stop, Off and refusal. |
 | Jellyfin Apple TV pre-play embedded PGS | Apply the selected bitmap from Details to the exact authorized rendition | Verify real stock bitmap, retained chosen audio, startup EDL, Off and no extra replan. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV standalone Next Up paging, `b87b2da6f`. Five signed stock cases verified a hidden leading prefix, exact 0/18/36 and manual 54 without unrelated Resume paging, cancellation while Details was open, exact Back focus, exhaustion and combined regressions. Dedicated resources were retired.
 
 - Jellyfin Apple TV embedded PGS in-player, `67836d9c8`. Signed stock rendered both exact bitmap cues on the same existing HLS session with Japanese, crossed the original EDL cut and cleared with Off without reopening playback. External PGS, primary delay and the signed iPhone build passed. Dedicated resources were retired.
 
