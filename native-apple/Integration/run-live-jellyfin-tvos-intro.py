@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify Apple TV Intro markers with the stock Jellyfin Chapter Segments and EDL providers."""
+"""Verify Apple TV Intro and Credits markers with the stock Jellyfin Chapter Segments and EDL providers."""
 
 import argparse
 from contextlib import contextmanager
@@ -28,12 +28,12 @@ IMAGE = CINEMA["IMAGE"]
 CHAPTER_SHA256 = "b8dc37e2f3522495e5a41d1d04d21506840f06d659ffe1189532d70e4aae5337"
 SERIES = "Anchor House"
 TITLE = "Morning Watch"
-EDL = "0 6 0\n"
-INTRO_START = 40_000_000
-INTRO_END = 360_000_000
+NEXT_TITLE = "Evening Watch"
+MARKER_START = 40_000_000
+MEDIA_END = 650_000_000
 
 
-def media(folder):
+def media(folder, credits, terminal):
     show = folder / "shows" / SERIES
     season = show / "Season 01"
     (season / "edl").mkdir(parents=True)
@@ -41,9 +41,18 @@ def media(folder):
     (show / "tvshow.nfo").write_text(f"<tvshow><title>{SERIES}</title><year>2026</year></tvshow>\n")
     stem.with_suffix(".nfo").write_text(
         f"<episodedetails><title>{TITLE}</title><season>1</season><episode>1</episode></episodedetails>\n")
-    (season / "edl" / f"{stem.name}.edl").write_text(EDL)
+    edl_start = 56 if terminal else 6
+    (season / "edl" / f"{stem.name}.edl").write_text(f"0 {edl_start} 0\n")
     chapters = folder / "chapters.txt"
-    chapters.write_text(""";FFMETADATA1
+    marker_title = "Credits" if credits else "Intro"
+    marker_end = 65000 if terminal else 36000
+    tail = "" if terminal else """[CHAPTER]
+TIMEBASE=1/1000
+START=36000
+END=65000
+title=Main Episode
+"""
+    chapters.write_text(f""";FFMETADATA1
 [CHAPTER]
 TIMEBASE=1/1000
 START=0
@@ -52,22 +61,25 @@ title=Cold Open
 [CHAPTER]
 TIMEBASE=1/1000
 START=4000
-END=36000
-title=Intro
-[CHAPTER]
-TIMEBASE=1/1000
-START=36000
-END=65000
-title=Main Episode
-""")
+END={marker_end}
+title={marker_title}
+{tail}""")
     RUN("ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
         "-i", "testsrc2=size=320x180:rate=24:duration=65", "-f", "lavfi", "-i", "sine=frequency=477:duration=65",
         "-f", "ffmetadata", "-i", str(chapters), "-map_chapters", "2", "-c:v", "libx264", "-preset", "ultrafast",
         "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(stem.with_suffix(".mp4")))
     chapters.unlink()
+    if credits:
+        next_stem = season / f"{SERIES} S01E02"
+        next_stem.with_suffix(".nfo").write_text(
+            f"<episodedetails><title>{NEXT_TITLE}</title><season>1</season><episode>2</episode></episodedetails>\n")
+        RUN("ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+            "-i", "color=blue:size=320x180:rate=24:duration=65", "-f", "lavfi",
+            "-i", "sine=frequency=625:duration=65", "-c:v", "libx264", "-preset", "ultrafast",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(next_stem.with_suffix(".mp4")))
 
 
-def prepare(address):
+def prepare(address, credits, terminal):
     bootstrap = JELLYFIN(address)
     for _ in range(40):
         try:
@@ -96,50 +108,67 @@ def prepare(address):
     viewer, viewer_id = AUTHENTICATE(address, "viewer", password)
     if viewer.request("/Users/Me")["Policy"]["IsAdministrator"]:
         raise RuntimeError("Expected an ordinary stock viewer.")
-    query = urlencode({"Recursive": "true", "IncludeItemTypes": "Episode", "SearchTerm": TITLE, "Fields": "MediaSources,Chapters"})
+    query = urlencode({"Recursive": "true", "IncludeItemTypes": "Episode", "Fields": "MediaSources,Chapters"})
+    required = {TITLE, NEXT_TITLE} if credits else {TITLE}
     for _ in range(45):
-        episodes = viewer.request(f"/Users/{viewer_id}/Items?{query}")["Items"]
-        if len(episodes) == 1 and episodes[0].get("Chapters"):
-            episode = episodes[0]
+        episodes = {item["Name"]: item for item in viewer.request(f"/Users/{viewer_id}/Items?{query}")["Items"]}
+        if required <= episodes.keys() and episodes[TITLE].get("Chapters"):
+            episode = episodes[TITLE]
             break
         time.sleep(1)
     else:
         raise RuntimeError("Stock Jellyfin did not index the exact episode and authored chapters.")
     episode_id = episode["Id"]
     source = episode["MediaSources"][0]["Id"]
+    edl_start = 56 if terminal else 6
     actual_edl = viewer.request(f"/Plugins/Edl/ByItem/{episode_id}?" + urlencode({"mediaSourceId": source}))
-    if actual_edl.decode().splitlines() != EDL.splitlines():
+    if actual_edl.decode().splitlines() != [f"0 {edl_start} 0"]:
         raise RuntimeError("The real EDL plugin did not publish the opening cut on the exact episode.")
     task = next((entry for entry in admin.request("/ScheduledTasks") if entry["Name"] == "Media Segment Scan"), None)
     if not task:
         raise RuntimeError("Stock Jellyfin did not expose its Media Segment Scan task.")
     admin.request(f"/ScheduledTasks/Running/{task['Id']}", "POST")
+    marker_type = "Outro" if credits else "Intro"
+    marker_end = MEDIA_END if terminal else 360_000_000
     for _ in range(45):
         segments = viewer.request(f"/MediaSegments/{episode_id}")["Items"]
-        intro = next((segment for segment in segments if segment["Type"] == "Intro"), None)
-        if intro:
+        marker = next((segment for segment in segments if segment["Type"] == marker_type), None)
+        if marker:
             break
         time.sleep(1)
     else:
-        raise RuntimeError(f"The official Chapter Segments Provider did not publish Intro. Chapters: {episode['Chapters']}")
-    if (intro["StartTicks"], intro["EndTicks"]) != (INTRO_START, INTRO_END):
-        raise RuntimeError("The official provider did not preserve the Intro chapter's original range.")
+        raise RuntimeError(f"The Chapter Segments Provider did not publish {marker_type}: {episode['Chapters']}")
+    if (marker["StartTicks"], marker["EndTicks"]) != (MARKER_START, marker_end):
+        raise RuntimeError(f"The official provider did not preserve the {marker_type} chapter's original range.")
+    successor = episodes.get(NEXT_TITLE)
     return {
         "version": version, "series": episode["SeriesId"], "season": episode["SeasonId"], "episode": episode_id,
-        "source": source, "introStart": INTRO_START, "introEnd": INTRO_END, "edlStart": 60_000_000,
-        "preroll": None,
-    }, password
+        "source": source, "introStart": MARKER_START, "introEnd": marker_end, "edlStart": edl_start * 10_000_000,
+        "markerType": marker_type, "runtime": MEDIA_END, "next": successor["Id"] if successor else None,
+        "nextSource": successor["MediaSources"][0]["Id"] if successor else None, "holdsEpisodeStop": terminal,
+    }, password, admin, viewer_id
 
 
 class IntroRelay(CINEMA["Relay"]):
     def dispatch(self):
         route = urlsplit(self.path).path
+        if self.command == "POST" and route == "/fixture/release-marker-stop":
+            if self.server.refuses_stop:
+                viewer = self.server.administrator.request(f"/Users/{self.server.viewer_id}")
+                policy = viewer["Policy"]
+                policy["IsDisabled"] = True
+                self.server.administrator.request(f"/Users/{self.server.viewer_id}/Policy", "POST", policy)
+            self.server.release_stop.set()
+            return self.status(204)
         if self.command == "GET" and route == "/fixture/intro-episode":
             return self.status(200, json.dumps(self.server.stock).encode())
         if self.command == "GET" and route == "/fixture/intro-transport":
             with self.server.lock:
                 return self.status(200, json.dumps(self.server.receipt).encode())
         return super().dispatch()
+
+    def stop_hold_item(self):
+        return self.server.stock["episode"] if self.server.stock["holdsEpisodeStop"] else None
 
     def event(self, original, details):
         route = original.path.strip("/").split("/")
@@ -164,7 +193,9 @@ def server(options):
         with ZipFile(options.chapter_segments) as archive:
             for name in ("Jellyfin.Plugin.ChapterSegments.dll", "meta.json"):
                 (chapters_dir / name).write_bytes(archive.read(name))
-        media(library)
+        credits = options.case.startswith("credits-")
+        terminal = options.case in ("credits-next", "credits-refuse")
+        media(library, credits, terminal)
         container = RUN("docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
                         "--label", "org.moonfin.fixture=stock-tvos-intro",
                         "--mount", f"type=bind,source={config},target=/config",
@@ -172,10 +203,13 @@ def server(options):
                         "--mount", f"type=bind,source={library},target=/media,readonly", IMAGE, capture=True).strip()
         try:
             stock_port = int(RUN("docker", "port", container, "8096/tcp", capture=True).strip().rsplit(":", 1)[-1])
-            stock, password = prepare(f"http://127.0.0.1:{stock_port}")
+            stock, password, admin, viewer_id = prepare(f"http://127.0.0.1:{stock_port}", credits, terminal)
             with ThreadingHTTPServer(("127.0.0.1", 0), IntroRelay) as relay:
                 relay.stock_port = stock_port
                 relay.stock = stock
+                relay.administrator = admin
+                relay.viewer_id = viewer_id
+                relay.refuses_stop = options.case == "credits-refuse"
                 relay.lock = Lock()
                 relay.release_stop = Event()
                 relay.receipt = {"intros": [], "transport": []}
@@ -197,7 +231,8 @@ def main():
     parser.add_argument("--simulator")
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
-    parser.add_argument("--case", choices=("activate", "cancel"), default="activate")
+    parser.add_argument("--case", choices=("activate", "cancel", "credits-activate", "credits-cancel",
+                                             "credits-next", "credits-refuse"), default="activate")
     parser.add_argument("--receipt", type=Path, required=True)
     options = parser.parse_args()
     if options.simulator and (options.result_bundle is None or options.derived_data is None):
@@ -205,6 +240,10 @@ def main():
     test = {
         "activate": "testStockJellyfinIntroSelectSeeksToItsOriginalEndOnAppleTV",
         "cancel": "testStockJellyfinIntroBackHidesTheExactOfferWithoutSeekingOnAppleTV",
+        "credits-activate": "testStockJellyfinCreditsSelectSeeksToThePostCreditsSceneOnAppleTV",
+        "credits-cancel": "testStockJellyfinCreditsBackDismissesOnlyTheOfferOnAppleTV",
+        "credits-next": "testStockJellyfinCreditsYieldToNextUpAfterTheExactAcceptedStopOnAppleTV",
+        "credits-refuse": "testStockJellyfinCreditsNextUpBlocksAfterStockRefusesStopOnAppleTV",
     }[options.case]
     with server(options) as (relay, password):
         print(json.dumps(relay.stock), flush=True)
@@ -215,6 +254,7 @@ def main():
                 "TEST_RUNNER_MOONFIN_TV_INTRO_SEED": "1",
                 "TEST_RUNNER_MOONFIN_TV_INTRO_URL": f"http://127.0.0.1:{relay.server_port}",
                 "TEST_RUNNER_MOONFIN_TV_INTRO_PASSWORD": password,
+                "TEST_RUNNER_MOONFIN_TV_INTRO_CASE": options.case,
             }
             result = subprocess.run([
                 "xcodebuild", "test", "-project", str(SCRIPTS.parent / "MoonfinNative.xcodeproj"),

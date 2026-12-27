@@ -53,9 +53,9 @@ struct NativePlayerView: View {
     @State private var castingSelection: GoogleCastCoordinator.Selection?
     #elseif os(tvOS)
     @State private var showsTVExternalSubtitles = false
-    @State private var dismissedTVIntro: PlaybackServer.Segment?
-    @State private var handledTVIntroRemote = false
-    @FocusState private var tvIntroFocused: Bool
+    @State private var dismissedTVMarker: PlaybackServer.Segment?
+    @State private var handledTVMarkerRemote = false
+    @FocusState private var tvMarkerFocused: Bool
     @State private var liveChannelFavorite = LiveTVChannelFavoriteCoordinator()
     private var tvSecondarySubtitlePreferences = TVSecondarySubtitlePreferences()
     #endif
@@ -317,7 +317,7 @@ struct NativePlayerView: View {
         playerBody
             #if os(tvOS)
             .modifier(TVPlaybackIdleHandling(player: session.player))
-            .onPlayPauseCommand(perform: tvIntroTransportCommand)
+            .onPlayPauseCommand(perform: tvMarkerTransportCommand)
             #endif
             .task(id: subtitleSource) {
                 guard let target = subtitleSource, let approval = await approveSubtitleSearch(for: target),
@@ -702,8 +702,8 @@ struct NativePlayerView: View {
                     if showsCinemaSkip { cinemaSkipHidden = true }
                     else { close() }
                 })
-            } else if tvJellyfinIntroMarker != nil {
-                if let marker = visibleTVIntro { tvIntroButton(marker) }
+            } else if tvJellyfinMarker != nil {
+                if let marker = visibleTVMarker { tvMarkerButton(marker) }
             } else {
                 playbackMarkerOverlay
             }
@@ -825,11 +825,11 @@ struct NativePlayerView: View {
             else if showsTVLiveTimeShift { showsTVLiveTimeShift = false }
             else if showsPrimarySubtitleDelay { showsPrimarySubtitleDelay = false }
             else if usesTVCinemaControls, showsCinemaSkip { cinemaSkipHidden = true }
-            else if let marker = visibleTVIntro { dismissTVIntro(marker) }
+            else if let marker = visibleTVMarker { dismissTVMarker(marker) }
             else if onDismissPlaybackPrompt?() != true { close() }
         }
         .onChange(of: session.marker) { _, marker in
-            if marker != dismissedTVIntro { dismissedTVIntro = nil }
+            if marker != dismissedTVMarker { dismissedTVMarker = nil }
         }
         .sheet(isPresented: $showsTVStreamingQuality, onDismiss: { tvStreamingQualityError = nil }) {
             tvStreamingQualityPicker
@@ -1836,54 +1836,55 @@ struct NativePlayerView: View {
 
 
     #if os(tvOS)
-    private var tvJellyfinIntroMarker: PlaybackServer.Segment? {
+    private var tvJellyfinMarker: PlaybackServer.Segment? {
         guard isStandaloneJellyfinVideo, let marker = session.marker,
-              marker.type.caseInsensitiveCompare("Intro") == .orderedSame else { return nil }
+              ["intro", "outro"].contains(marker.type.lowercased()) else { return nil }
         return marker
     }
 
-    private var visibleTVIntro: PlaybackServer.Segment? {
-        guard ordinaryTVIntroTransportAvailable, let marker = tvJellyfinIntroMarker, marker != dismissedTVIntro else { return nil }
+    private var visibleTVMarker: PlaybackServer.Segment? {
+        guard ordinaryTVMarkerTransportAvailable, let marker = tvJellyfinMarker, marker != dismissedTVMarker else { return nil }
         return marker
     }
 
-    private var ordinaryTVIntroTransportAvailable: Bool {
+    private var ordinaryTVMarkerTransportAvailable: Bool {
         isStandaloneJellyfinVideo && !session.isLoading && !session.isFinished && session.prompt == nil && !isPresentingNextUp
             && !showsNavigation && !showsPlaybackInformation && !showsTVExternalSubtitles
             && !showsTVStreamingQuality && !showsPrimarySubtitleDelay
     }
 
-    private var tvIntroTransportCommand: (() -> Void)? {
-        // Keep the play/pause command available after the focused Intro button leaves the view.
-        guard handledTVIntroRemote, ordinaryTVIntroTransportAvailable, visibleTVIntro == nil else { return nil }
+    private var tvMarkerTransportCommand: (() -> Void)? {
+        // Keep the play/pause command available after the focused skip button leaves the view.
+        guard handledTVMarkerRemote, ordinaryTVMarkerTransportAvailable, visibleTVMarker == nil else { return nil }
         return session.togglePlayback
     }
 
-    private func dismissTVIntro(_ marker: PlaybackServer.Segment) {
-        dismissedTVIntro = marker
-        handledTVIntroRemote = true
+    private func dismissTVMarker(_ marker: PlaybackServer.Segment) {
+        dismissedTVMarker = marker
+        handledTVMarkerRemote = true
     }
 
-    private func tvIntroButton(_ marker: PlaybackServer.Segment) -> some View {
-        Button(PlaybackMarkerKind.intro.skipTitle, systemImage: "forward.end") {
-            guard visibleTVIntro == marker else { return }
-            dismissTVIntro(marker)
+    private func tvMarkerButton(_ marker: PlaybackServer.Segment) -> some View {
+        let kind: PlaybackMarkerKind = marker.type.caseInsensitiveCompare("Intro") == .orderedSame ? .intro : .credits
+        return Button(kind.skipTitle, systemImage: "forward.end") {
+            guard visibleTVMarker == marker else { return }
+            dismissTVMarker(marker)
             Task {
-                guard tvJellyfinIntroMarker == marker else { return }
+                guard tvJellyfinMarker == marker else { return }
                 await session.skipMarker()
             }
         }
         .buttonStyle(.glass)
-        .accessibilityIdentifier("playback.marker.intro")
-        .focused($tvIntroFocused)
+        .accessibilityIdentifier("playback.marker.\(kind.preferenceKey)")
+        .focused($tvMarkerFocused)
         .padding(.horizontal)
         .padding(.bottom, 64)
         .onPlayPauseCommand(perform: session.togglePlayback)
         .onExitCommand {
-            if visibleTVIntro == marker { dismissTVIntro(marker) }
+            if visibleTVMarker == marker { dismissTVMarker(marker) }
         }
         .task(id: marker) {
-            tvIntroFocused = true
+            tvMarkerFocused = true
         }
     }
     #endif

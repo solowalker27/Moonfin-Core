@@ -188,7 +188,7 @@ class Relay(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length", "0"))) or None
         details = json.loads(body) if body and self.headers.get("Content-Type", "").startswith("application/json") else {}
         event = self.event(original, details)
-        if event and event["kind"] == "stop" and event["item"] == self.server.stock["preroll"]:
+        if event and event["kind"] == "stop" and event["item"] == self.stop_hold_item():
             with self.server.lock:
                 self.server.receipt["transport"].append({**event, "kind": "stop-request", "status": None})
             if not self.server.release_stop.wait(30):
@@ -227,6 +227,9 @@ class Relay(BaseHTTPRequestHandler):
             pass
         finally:
             upstream.close()
+
+    def stop_hold_item(self):
+        return self.server.stock["preroll"]
 
     def event(self, original, details):
         route = original.path.strip("/").split("/")
