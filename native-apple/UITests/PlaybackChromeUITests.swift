@@ -304,5 +304,24 @@ import XCTest
 
 extension XCUIApplication {
     var playerCloseControl: XCUIElement { buttons["playback-close"] }
+
+    func openTVExternalSubtitles(with remote: XCUIRemote) {
+        let primary = descendants(matching: .any).matching(identifier: "playback.captions.primary").firstMatch
+        let tabs = descendants(matching: .any).matching(NSPredicate(format: "label == %@", "External Subtitles"))
+        let speed = cells["Playback Speed"].firstMatch
+        if !speed.exists { remote.press(.up) }
+        XCTAssertTrue(speed.waitForExistence(timeout: 8), debugDescription)
+        for direction in [XCUIRemote.Button.down, .down, .down] where !primary.exists {
+            remote.press(direction)
+        }
+        func tabFocused() -> Bool { tabs.allElementsBoundByIndex.contains(where: { $0.hasFocus }) }
+        for direction in [XCUIRemote.Button.left, .left, .left, .right, .right, .right]
+            where !primary.exists && !tabFocused() {
+            remote.press(direction)
+        }
+        if !primary.exists, tabFocused() { remote.press(.select) }
+        XCTAssertTrue(primary.waitForExistence(timeout: 8), "External Subtitles should open from the native AVKit content tabs.\n" + debugDescription)
+        XCTAssertTrue(tabs.firstMatch.exists, "The native content tab should be labeled External Subtitles.")
+    }
 }
 #endif

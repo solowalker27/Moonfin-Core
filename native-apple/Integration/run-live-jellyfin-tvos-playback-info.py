@@ -28,6 +28,7 @@ SELECTED_CUT = "Verified Cut"
 OTHER_CUT = "Unplayed Cut"
 EDL = "0 4 0\n"
 TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinPlaybackInformationKeepsThePausedSource"
+PLAYER_SHEET_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinRemotePlayPauseReturnsFromPlayerSheet"
 QUALITY_TEST = "MoonfinNativeTVUITests/StreamingQualityUITests/testStockJellyfinQualityResolvesOnlyThePlayingEdition"
 PREVIEW_TEST = "MoonfinNativeTVUITests/MoonfinUITests/testAppleTVStockJellyfinTimelinePreviewsEarlierWithoutSeeking"
 IPHONE_PREVIEW_TEST = ("MoonfinNativeUITests/NativeMediaTrackUITests/"
@@ -204,7 +205,7 @@ def write_movie(output, codec, size, high_bitrate=False, duration=48, color=None
 
 
 def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_pause=False, fullscreen=False,
-                  preview_edl=PREVIEW_EDL, phone_motion=False, phone_filmstrip=False):
+                  preview_edl=PREVIEW_EDL, phone_motion=False, phone_filmstrip=False, player_sheet=False):
     for name in (TITLE, DECOY):
         folder = media / f"{name} (2025)"
         folder.mkdir(parents=True)
@@ -220,6 +221,8 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
         testing_preview = name == TITLE and seek_preview
         motion_marker = testing_preview and scrub_pause
         duration = 120 if motion_marker and not phone_motion else 64 if testing_preview else 70 if testing_quality and quality_stop == "refused" else 48
+        if name == TITLE and player_sheet:
+            duration = 100
         size = "640x272" if testing_preview and fullscreen else "640x360"
         write_movie(folder / f"{stem}.{extension}", codec, size, high_bitrate=testing_quality, duration=duration,
                     color="red" if testing_preview else None, preview_bands=testing_preview, motion_marker=motion_marker,
@@ -303,7 +306,7 @@ def assert_stock_previews(administrator, viewer, user_id, item, selected, altern
 
 
 def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstrip=False, fullscreen=False,
-                   preview_edl=PREVIEW_EDL, phone_filmstrip=False, second_viewer=False):
+                   preview_edl=PREVIEW_EDL, phone_filmstrip=False, second_viewer=False, player_sheet=False):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     # A scan may start as soon as the library is added, so install the sprite layout first.
@@ -358,6 +361,14 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
     video = next(track for track in source["MediaStreams"] if track["Type"] == "Video")
     assert video["Codec"] == ("mpeg4" if mode == "encode" else "h264")
     assert source["Container"] == ("mp4" if mode == "direct" else "mkv")
+    if player_sheet:
+        playback_query = urlencode({"UserId": user["Id"], "MediaSourceId": source_id})
+        playback = viewer.request(f"/Items/{item_id}/PlaybackInfo?{playback_query}")
+        selected, = [candidate for candidate in playback["MediaSources"] if candidate["Id"] == source_id]
+        subtitles = [(track.get("Codec"), track.get("IsExternal")) for track in selected["MediaStreams"]
+                     if track.get("Type") == "Subtitle"]
+        if not any(external and codec in {"srt", "subrip"} for codec, external in subtitles):
+            raise RuntimeError(f"Stock Jellyfin did not advertise the selected cut's external SRT: {subtitles!r}")
     export = viewer.request(f"/Plugins/Edl/ByItem/{item_id}?" + urlencode({"mediaSourceId": source_id}))
     expected_edl = preview_edl if seek_preview else EDL
     assert export.decode().splitlines() == expected_edl.splitlines()
@@ -398,6 +409,8 @@ def main():
     parser.add_argument("device")
     parser.add_argument("--mode", choices=("direct", "remux", "encode"), default="direct")
     scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--tv-player-sheet", choices=("subtitles-paused", "subtitles-moving", "timeline-paused", "timeline-moving"),
+                          help="Verify the first Siri Remote Play/Pause after returning from a player sheet.")
     scenario.add_argument("--quality-stop", choices=("held", "refused"),
                           help="Exercise a quality replan holding or refusing the original exact Stop.")
     scenario.add_argument("--iphone-inline-preview", action="store_true",
@@ -431,10 +444,14 @@ def main():
                           help="Verify staging and seeking with Disabled Trick Play, then re-enable Single Thumbnail.")
     scenario.add_argument("--scrub-pause", choices=("on", "off", "paused", "disabled"),
                           help="Measure active source frames and pause reports during the Apple TV Timeline.")
+    parser.add_argument("--expect-tv-player-sheet-first-press-loss", action="store_true",
+                        help="Check the known first-press loss after Timeline Back and verify native focus and Stop.")
     parser.add_argument("--plugin-build", type=Path, required=True, help="Output of the local Jellyfin EDL plugin build")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     arguments = parser.parse_args()
+    if arguments.expect_tv_player_sheet_first_press_loss and arguments.tv_player_sheet not in {"timeline-paused", "timeline-moving"}:
+        parser.error("--expect-tv-player-sheet-first-press-loss requires a Timeline player-sheet mode.")
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
     iphone_size = arguments.iphone_preview_size
@@ -450,7 +467,7 @@ def main():
     seek_preview = any((arguments.seek_preview, arguments.seek_filmstrip, arguments.seek_fullscreen, compact_mode,
                         arguments.seek_preview_disabled, arguments.scrub_pause, iphone_inline))
     filmstrip = arguments.seek_filmstrip or compact_mode == "filmstrip" or phone_filmstrip
-    if (arguments.quality_stop or seek_preview) and arguments.mode != "direct":
+    if (arguments.quality_stop or arguments.tv_player_sheet or seek_preview) and arguments.mode != "direct":
         parser.error("This workflow starts with the exact eligible Direct Play edition.")
     if arguments.result_bundle.exists():
         parser.error("--result-bundle must point to a new test result.")
@@ -464,7 +481,7 @@ def main():
             preview_edl = IPHONE_PREVIEW_EDL
         arrange_media(root / "media", arguments.mode, arguments.quality_stop, seek_preview,
                       bool(arguments.scrub_pause or iphone_scrub), fullscreen, preview_edl,
-                      phone_motion=bool(iphone_scrub), phone_filmstrip=phone_filmstrip)
+                      phone_motion=bool(iphone_scrub), phone_filmstrip=phone_filmstrip, player_sheet=bool(arguments.tv_player_sheet))
         shutil.copytree(arguments.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -479,7 +496,8 @@ def main():
             address = "http://" + port
             password, viewer, library, item, source, cut, second_password = arrange_viewer(
                 address, arguments.mode, arguments.quality_stop, seek_preview, filmstrip,
-                fullscreen, preview_edl, phone_filmstrip, second_viewer=bool(iphone_compact))
+                fullscreen, preview_edl, phone_filmstrip, second_viewer=bool(iphone_compact),
+                player_sheet=bool(arguments.tv_player_sheet))
             if arguments.preview_size:
                 print(json.dumps({"compactPreviewFixture": {"viewer": viewer, "mode": arguments.preview_size,
                                                             "percent": arguments.preview_size_percent}}), flush=True)
@@ -515,6 +533,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_SOURCE": source,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_CUT": cut,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
+                    "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET": arguments.tv_player_sheet or "",
+                    "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET_EXPECT_FIRST_PRESS_LOSS": "1" if arguments.expect_tv_player_sheet_first_press_loss else "",
                     "TEST_RUNNER_MOONFIN_TV_QUALITY_STOP": arguments.quality_stop or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PREVIEW_SIZE": iphone_size or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PREVIEW_PLACEMENT": iphone_placement or "",
@@ -547,6 +567,8 @@ def main():
                     tests = [IPHONE_SIZE_TEST]
                 elif iphone_inline:
                     tests = [IPHONE_PREVIEW_TEST]
+                elif arguments.tv_player_sheet:
+                    tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], PLAYER_SHEET_TEST]
                 else:
                     tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"],
                              QUALITY_TEST if arguments.quality_stop else PREVIEW_TEST if seek_preview else TEST]

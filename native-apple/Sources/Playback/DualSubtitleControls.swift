@@ -325,8 +325,8 @@ struct TVExternalSubtitleControls: View {
     let initialDownloadLanguage: String
     let isDownloadCurrent: @MainActor (RemoteSubtitleDownloadTarget) -> Bool
     var onPrimarySeriesChoice: ((PrimarySeriesSubtitleAction) -> Void)?
+    let onContentFocus: (Bool) -> Void
     @AppStorage(JellyfinSavedSubtitleSearchLanguages.storageKey) private var savedSubtitleSearchLanguages = ""
-    @Environment(\.dismiss) private var dismiss
     @State private var subtitleDownload: RemoteSubtitleDownloadTarget?
     @FocusState private var downloadFocused: Bool
     private var preferences = TVSecondarySubtitlePreferences()
@@ -371,13 +371,7 @@ struct TVExternalSubtitleControls: View {
                     .focused($downloadFocused)
                 }
             }
-            .navigationTitle("External Subtitles")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
         }
-        .frame(idealWidth: 920, idealHeight: downloadTarget == nil ? 560 : 640)
-        .presentationSizing(.fitted)
         .onChange(of: downloadTarget) { _, current in
             if subtitleDownload != current { subtitleDownload = nil }
         }
@@ -403,6 +397,7 @@ struct NativeSubtitleOverlay: View {
     let session: NativePlayerSession
     let primaryAppearance: CaptionAppearance
     var videoGravity: AVLayerVideoGravity = .resizeAspect
+    var previewsTextAboveControls = false
     @AppStorage(SecondarySubtitleAppearance.storageKey) private var stored = Data()
 
     var body: some View {
@@ -429,8 +424,10 @@ struct NativeSubtitleOverlay: View {
                             }
                         }
                         .padding(.horizontal)
-                        .padding(.bottom, 44 + geometry.size.height * primaryAppearance.renderedOffset)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .padding(previewsTextAboveControls ? .top : .bottom,
+                                 previewsTextAboveControls ? 68 : 44 + geometry.size.height * primaryAppearance.renderedOffset)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity,
+                               alignment: previewsTextAboveControls ? .top : .bottom)
                     }
                 }
             }

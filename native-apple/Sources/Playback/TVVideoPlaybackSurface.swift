@@ -10,7 +10,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     let onSelectSpeed: (PlaybackVideoSpeed) -> Void
     var onOpenEpisodes: (() -> Void)?
     var onOpenTimeline: (() -> Void)?
-    var onOpenExternalSubtitles: (() -> Void)?
+    var externalSubtitleTab: TVExternalSubtitleControls? = nil
     var onOpenQueue: (() -> Void)?
     var onOpenPlaybackInformation: (() -> Void)?
     var onOpenStreamingQuality: (() -> Void)?
@@ -60,7 +60,6 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let coordinator = context.coordinator
         coordinator.onOpenEpisodes = onOpenEpisodes
         coordinator.onOpenTimeline = onOpenTimeline
-        coordinator.onOpenExternalSubtitles = onOpenExternalSubtitles
         coordinator.onOpenQueue = onOpenQueue
         coordinator.onOpenPlaybackInformation = onOpenPlaybackInformation
         coordinator.onOpenStreamingQuality = onOpenStreamingQuality
@@ -75,9 +74,10 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         coordinator.onSelectMediaOption = onSelectMediaOption
         controller.delegate = onSelectMediaOption == nil ? nil : coordinator
         configureLiveOverlay(controller, coordinator: coordinator)
+        configureExternalSubtitlesTab(controller, coordinator: coordinator)
         let configuration = MenuConfiguration(speeds: speeds, selectedSpeed: selectedSpeed,
                                               showsEpisodes: onOpenEpisodes != nil, showsTimeline: onOpenTimeline != nil,
-                                              showsExternalSubtitles: onOpenExternalSubtitles != nil,
+                                              hasExternalSubtitlesTab: externalSubtitleTab != nil,
                                               showsQueue: onOpenQueue != nil,
                                               showsPlaybackInformation: onOpenPlaybackInformation != nil,
                                               showsStreamingQuality: onOpenStreamingQuality != nil,
@@ -103,12 +103,6 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                 coordinator?.onOpenTimeline?()
             })
         }
-        if configuration.showsExternalSubtitles {
-            playbackOptions.append(UIAction(title: String(localized: "External Subtitles"), image: UIImage(systemName: "text.line.2.alt"),
-                                            identifier: UIAction.Identifier("playback.captions.open")) { [weak coordinator] _ in
-                coordinator?.onOpenExternalSubtitles?()
-            })
-        }
         if configuration.showsQueue {
             playbackOptions.append(UIAction(title: String(localized: "Playback Queue"), image: UIImage(systemName: "list.bullet.rectangle"),
                                             identifier: UIAction.Identifier("playback.queue.open")) { [weak coordinator] _ in
@@ -126,6 +120,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                 coordinator?.onOpenStreamingQuality?()
             } : nil
         let groupsPlaybackOptions = playbackOptions.count > 1
+            || (configuration.hasExternalSubtitlesTab && !playbackOptions.isEmpty)
         if groupsPlaybackOptions {
             if let playbackInformation { playbackOptions.append(playbackInformation) }
             if let streamingQuality { playbackOptions.append(streamingQuality) }
@@ -198,6 +193,23 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         controller.transportBarCustomMenuItems = items
     }
 
+    private func configureExternalSubtitlesTab(_ controller: AVPlayerViewController, coordinator: Coordinator) {
+        if let content = externalSubtitleTab {
+            if let tab = coordinator.externalSubtitleTab {
+                tab.rootView = content
+            } else {
+                let tab = ExternalSubtitlesTabController(rootView: content)
+                tab.title = String(localized: "External Subtitles")
+                tab.preferredContentSize = CGSize(width: 1500, height: 380)
+                coordinator.externalSubtitleTab = tab
+                controller.customInfoViewControllers = [tab]
+            }
+        } else if coordinator.externalSubtitleTab != nil {
+            controller.customInfoViewControllers = []
+            coordinator.externalSubtitleTab = nil
+        }
+    }
+
     private func configureLiveOverlay(_ controller: AVPlayerViewController, coordinator: Coordinator) {
         guard coordinator.liveChannels != liveChannels else { return }
         coordinator.liveChannels = liveChannels
@@ -225,7 +237,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let selectedSpeed: PlaybackVideoSpeed
         let showsEpisodes: Bool
         let showsTimeline: Bool
-        let showsExternalSubtitles: Bool
+        let hasExternalSubtitlesTab: Bool
         let showsQueue: Bool
         let showsPlaybackInformation: Bool
         let showsStreamingQuality: Bool
@@ -241,9 +253,9 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
         var configuration: MenuConfiguration?
         var liveChannels: LiveChannels?
+        var externalSubtitleTab: ExternalSubtitlesTabController?
         var onOpenEpisodes: (() -> Void)?
         var onOpenTimeline: (() -> Void)?
-        var onOpenExternalSubtitles: (() -> Void)?
         var onOpenQueue: (() -> Void)?
         var onOpenPlaybackInformation: (() -> Void)?
         var onOpenStreamingQuality: (() -> Void)?
@@ -263,4 +275,25 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         }
     }
 }
+@MainActor
+final class ExternalSubtitlesTabController: UIHostingController<TVExternalSubtitleControls> {
+    private var containsFocusedContent = false
+
+    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+        super.didUpdateFocus(in: context, with: coordinator)
+        updateContentFocus(context.nextFocusedItem.map { contains($0) } ?? false)
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        updateContentFocus(false)
+    }
+
+    private func updateContentFocus(_ focused: Bool) {
+        guard containsFocusedContent != focused else { return }
+        containsFocusedContent = focused
+        rootView.onContentFocus(focused)
+    }
+}
+
 #endif

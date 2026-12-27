@@ -70,6 +70,205 @@ final class PlaybackInformationUITests: XCTestCase {
         let videoStreamCopy: String?
     }
 
+    @MainActor
+    func testStockJellyfinRemotePlayPauseReturnsFromPlayerSheet() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = environment["MOONFIN_BROWSE_SEARCH_KEY"],
+              let item = environment["MOONFIN_TV_PLAYBACK_INFO_ITEM"],
+              let source = environment["MOONFIN_TV_PLAYBACK_INFO_SOURCE"],
+              let cut = environment["MOONFIN_TV_PLAYBACK_INFO_CUT"], !cut.isEmpty,
+              let scenario = environment["MOONFIN_TV_PLAYER_SHEET"],
+              ["subtitles-paused", "subtitles-moving", "timeline-paused", "timeline-moving"].contains(scenario) else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV player-sheet fixture.")
+        }
+        continueAfterFailure = false
+        let beginsPaused = scenario.hasSuffix("-paused")
+        let expectsFirstPressLoss = environment["MOONFIN_TV_PLAYER_SHEET_EXPECT_FIRST_PRESS_LOSS"] == "1"
+        let sheetTitle = scenario.hasPrefix("subtitles-") ? "External Subtitles" : "Playback Timeline"
+        struct Receipt: Decodable { let events: [Event] }
+        func events() async throws -> [Event] {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data).events
+        }
+        func waitForReports(after count: Int, matching predicate: (Event) -> Bool) async throws -> [Event] {
+            let deadline = ContinuousClock.now + .seconds(15)
+            var ledger = try await events()
+            while !ledger.dropFirst(count).contains(where: predicate), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                ledger = try await events()
+            }
+            return ledger
+        }
+        func waitForEvent(after count: Int = 0, message: String,
+                          matching predicate: (Event) -> Bool) async throws -> (Event, [Event]) {
+            let reports = try await waitForReports(after: count, matching: predicate)
+            return (try XCTUnwrap(reports.dropFirst(count).first(where: predicate), message), reports)
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        func element(_ id: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: id).firstMatch
+        }
+        func focused(_ control: XCUIElement) -> Bool {
+            control.exists && (control.hasFocus || control.otherElements.firstMatch.exists && control.otherElements.firstMatch.hasFocus)
+        }
+        func select(_ control: XCUIElement, moving directions: [XCUIRemote.Button]) {
+            XCTAssertTrue(control.waitForExistence(timeout: 8), app.debugDescription)
+            for direction in directions where !focused(control) { remote.press(direction) }
+            XCTAssertTrue(focused(control), app.debugDescription)
+            remote.press(.select)
+        }
+        let options = app.cells["Playback Options"].firstMatch
+        let speed = app.cells["Playback Speed"].firstMatch
+        let controls = [options, speed, app.cells["Playback Timeline"].firstMatch,
+                        app.cells["Playback Info"].firstMatch, app.cells["Quality"].firstMatch,
+                        app.cells["AVAudibleSettings"].firstMatch, app.cells["AVLegibleSettings"].firstMatch]
+        func focusTransport(_ control: XCUIElement) {
+            for direction in [XCUIRemote.Button.up, .up, .down, .up] where !controls.contains(where: focused) {
+                remote.press(direction)
+            }
+            XCTAssertTrue(control.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<8 where !focused(control) {
+                guard let current = controls.first(where: focused) else { break }
+                remote.press(current.frame.midX < control.frame.midX ? .right : .left)
+            }
+            XCTAssertTrue(focused(control), app.debugDescription)
+        }
+
+        app.launchArguments = ["-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        let featured = element("catalog.featured")
+        XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
+        let card = featured.label.contains("Playback Diagnostics Fixture") && !featured.label.contains("Unplayed")
+            ? featured : element("catalog.item.\(item)")
+        select(card, moving: Array(repeating: .down, count: 7))
+        let version = app.buttons["detail.version"].firstMatch
+        select(version, moving: Array(repeating: .down, count: 7))
+        let selectedCut = app.buttons[cut].firstMatch
+        select(selectedCut, moving: Array(repeating: .down, count: 6))
+        XCTAssertTrue(selectedCut.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(version.value as? String, cut)
+        select(app.buttons["detail.play"].firstMatch, moving: [.up, .left, .left, .up, .left, .down])
+
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 16), app.debugDescription)
+        let (start, initial) = try await waitForEvent(message: "Stock Jellyfin must start the selected edition.") { $0.event == "start" }
+        let session = try XCTUnwrap(start.session)
+        let initialTicks = try XCTUnwrap(start.ticks)
+        XCTAssertEqual(start.source, source)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.status, 204)
+        XCTAssertEqual(Double(initialTicks) / 10_000_000, 4, accuracy: 0.7)
+        XCTAssertTrue(initial.contains { $0.event == "edl" && $0.source == source && $0.status == 200 })
+        func progress(_ report: Event, paused: Bool) -> Bool {
+            report.event == "progress" && report.session == session && report.source == source && report.paused == paused
+        }
+
+        let (moving, movingLedger) = try await waitForEvent(message: "The original AVKit source must advance before this test.") {
+            progress($0, paused: false) && ($0.ticks ?? 0) > initialTicks + 10_000_000
+        }
+        let originalPosition: Event
+        if beginsPaused {
+            remote.press(.playPause)
+            let (paused, _) = try await waitForEvent(after: movingLedger.count, message: "The original source must actually be paused.") {
+                progress($0, paused: true)
+            }
+            originalPosition = paused
+        } else {
+            originalPosition = moving
+        }
+        let originalTicks = try XCTUnwrap(originalPosition.ticks)
+        let testsSubtitles = scenario.hasPrefix("subtitles-")
+        if testsSubtitles {
+            app.openTVExternalSubtitles(with: remote)
+        } else {
+            focusTransport(options)
+            remote.press(.select)
+            let actions = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", sheetTitle))
+            XCTAssertTrue(actions.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            func actionFocused() -> Bool { actions.allElementsBoundByIndex.contains(where: focused) }
+            let menuDirections = Array(repeating: XCUIRemote.Button.up, count: 4) + Array(repeating: .down, count: 4)
+            for direction in menuDirections where !actionFocused() { remote.press(direction) }
+            XCTAssertTrue(actionFocused(), app.debugDescription)
+            remote.press(.select)
+        }
+        let sheetContent = element(testsSubtitles ? "playback.captions.primary" : "playback.timeline.elapsed")
+        XCTAssertTrue(sheetContent.waitForExistence(timeout: 8), app.debugDescription)
+        let inSheet = try await events()
+        XCTAssertEqual(inSheet.last(where: { $0.event == "progress" })?.paused, beginsPaused)
+        if beginsPaused {
+            XCTAssertEqual(inSheet.last(where: { $0.event == "progress" })?.ticks, originalTicks)
+        }
+        XCTAssertEqual(inSheet.filter { $0.event == "start" }.count, 1)
+        XCTAssertFalse(inSheet.contains { $0.event == "stop" })
+        remote.press(.menu)
+        XCTAssertTrue(sheetContent.waitForNonExistence(timeout: 6), "One Back should dismiss only \(sheetTitle).")
+        XCTAssertTrue(close.exists, app.debugDescription)
+
+        var ledger = try await events()
+        XCTAssertEqual(ledger.last(where: { $0.event == "progress" })?.paused, beginsPaused,
+                       "Dismissing the sheet by itself must preserve the underlying play state.")
+        var previousPause = beginsPaused ? originalTicks : nil
+        for (index, paused) in [!beginsPaused, beginsPaused, !beginsPaused, beginsPaused].enumerated() {
+            remote.press(.playPause)
+            let action = paused ? "pause" : "resume"
+            let message = index == 0 ? "The first Play/Pause must \(action) immediately after Back from \(sheetTitle)."
+                : "Play/Pause press \(index + 1) must still \(action) the same source."
+            let reports = try await waitForReports(after: ledger.count) { progress($0, paused: paused) }
+            let transition = reports.dropFirst(ledger.count).first { progress($0, paused: paused) }
+            if expectsFirstPressLoss && index == 0 {
+                XCTAssertNil(transition, "The first press now works. Run without --expect-tv-player-sheet-first-press-loss.")
+                XCTAssertEqual(reports.last(where: { $0.event == "progress" })?.paused, beginsPaused)
+                if !beginsPaused {
+                    XCTAssertGreaterThan(reports.last(where: { $0.event == "progress" })?.ticks ?? 0, originalTicks)
+                }
+                break
+            }
+            let changed = try XCTUnwrap(transition, message)
+            let ticks = try XCTUnwrap(changed.ticks)
+            XCTAssertEqual(changed.method, "DirectPlay")
+            XCTAssertGreaterThanOrEqual(ticks, originalTicks - 1_000_000)
+            if let previousPause, !paused {
+                XCTAssertEqual(Double(ticks) / 10_000_000, Double(previousPause) / 10_000_000, accuracy: 1.0)
+            }
+            ledger = reports
+            previousPause = paused ? ticks : nil
+            if !paused && index < 3 {
+                (_, ledger) = try await waitForEvent(after: ledger.count, message: "The resumed source must advance before the next Pause.") {
+                    progress($0, paused: false) && ($0.ticks ?? 0) > ticks + 3_000_000
+                }
+            }
+        }
+
+        focusTransport(speed)
+        remote.press(.select)
+        let choices = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", "1×")).firstMatch
+        XCTAssertTrue(choices.waitForExistence(timeout: 6), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(choices.waitForNonExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(close.exists, "Back from the native speed menu should keep playback open.")
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        let (stop, ended) = try await waitForEvent(message: "Back should stop the original Jellyfin session once.") { $0.event == "stop" }
+        XCTAssertEqual(stop.session, session)
+        XCTAssertEqual(stop.source, source)
+        XCTAssertEqual(stop.status, 204)
+        XCTAssertEqual(ended.filter { $0.event == "negotiate" }.count, 1)
+        XCTAssertEqual(ended.filter { $0.event == "edl" }.count, 1)
+        XCTAssertEqual(ended.filter { $0.event == "start" }.count, 1)
+        XCTAssertEqual(ended.filter { $0.event == "stop" }.count, 1)
+        XCTAssertTrue(ended.contains { $0.event == "stream" && $0.authorized && [200, 206].contains($0.status) })
+        func normalized(_ value: String) -> String { value.replacingOccurrences(of: "-", with: "").lowercased() }
+        XCTAssertTrue(ended.allSatisfy { $0.authorized && normalized($0.item) == normalized(item)
+            && ($0.source == nil || $0.source.map(normalized) == normalized(source)) })
+    }
+
     // The pinned tvOS OSD opens the selected source's stream information over the same player.
     @MainActor
     func testStockJellyfinPlaybackInformationKeepsThePausedSource() async throws {

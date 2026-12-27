@@ -8635,30 +8635,8 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(Double(try XCTUnwrap(started.positionTicks)) / 10_000_000, 7, accuracy: 1)
         remote.press(.playPause)
 
-        let options = app.cells["Playback Options"].firstMatch
-        let captions = app.cells.containing(.staticText, identifier: "External Subtitles")
         let primary = element("playback.captions.primary", in: app)
-        func openCaptions() {
-            let speed = app.cells["Playback Speed"].firstMatch
-            if !speed.exists { remote.press(.up) }
-            XCTAssertTrue(speed.waitForExistence(timeout: 6), app.debugDescription)
-            XCTAssertTrue(options.waitForExistence(timeout: 6), app.debugDescription)
-            let transport = [options, speed, app.cells["AVAudibleSettings"].firstMatch, app.cells["AVLegibleSettings"].firstMatch]
-            if !transport.contains(where: { $0.exists && $0.hasFocus }) { remote.press(.up) }
-            if !transport.contains(where: { $0.exists && $0.hasFocus }) { remote.press(.down) }
-            for _ in 0..<6 where !options.hasFocus {
-                guard let current = transport.first(where: { $0.exists && $0.hasFocus }) else { break }
-                remote.press(current.frame.midX < options.frame.midX ? .right : .left)
-            }
-            XCTAssertTrue(options.hasFocus, app.debugDescription)
-            remote.press(.select)
-            XCTAssertTrue(captions.firstMatch.waitForExistence(timeout: 6), app.debugDescription)
-            for _ in 0..<6 where !captions.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(.down) }
-            XCTAssertTrue(captions.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
-            remote.press(.select)
-            XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
-        }
-        openCaptions()
+        app.openTVExternalSubtitles(with: remote)
         let download = element("playback.captions.download", in: app)
         if mode == "denied" {
             XCTAssertFalse(download.exists, app.debugDescription)
@@ -9005,7 +8983,6 @@ final class MoonfinUITests: XCTestCase {
             let pausedTicks = try XCTUnwrap(active.positionTicks)
 
             let options = app.cells["Playback Options"].firstMatch
-            let external = app.cells.containing(.staticText, identifier: "External Subtitles")
             let primary = element("playback.captions.primary", in: app)
             let firstFullIndex = try XCTUnwrap(environment["MOONFIN_TV_PRIMARY_SERIES_FIRST_FULL_INDEX"])
             let fullCaption = element("playback.captions.primary.external.\(firstFullIndex)", in: app)
@@ -9027,11 +9004,7 @@ final class MoonfinUITests: XCTestCase {
                 remote.press(.select)
             }
             func openPrimaryPlayerPicker() {
-                selectTransport(options)
-                XCTAssertTrue(external.firstMatch.waitForExistence(timeout: 6), app.debugDescription)
-                for _ in 0..<7 where !external.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(.down) }
-                XCTAssertTrue(external.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
-                remote.press(.select)
+                app.openTVExternalSubtitles(with: remote)
                 move(to: primary, directions: [.up, .up, .down, .up])
                 remote.press(.select)
                 XCTAssertTrue(fullCaption.waitForExistence(timeout: 8), app.debugDescription)

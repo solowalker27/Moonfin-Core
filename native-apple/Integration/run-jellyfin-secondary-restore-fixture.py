@@ -48,11 +48,11 @@ class CaptionRestoreFixture(NEXT_UP["NextUpFixture"]):
             item, source, index = subtitle.groups()
             playback = self.server.current.get((self.viewer(), item, source))
             cue = self.server.playbacks.get(playback, {}).get("cues", {}).get(int(index))
+            self.record("subtitle", item, source=source, subtitle=int(index), viewer=self.viewer(), session=playback)
             if cue is None:
                 return self.send_error(404)
-            self.record("subtitle", item, source=source, subtitle=int(index), viewer=self.viewer(), session=playback)
             return self.reply({"TrackEvents": [
-                {"StartPositionTicks": 115_000_000, "EndPositionTicks": 300_000_000, "Text": cue}
+                {"StartPositionTicks": 115_000_000 if item == FIRST else 0, "EndPositionTicks": 300_000_000, "Text": cue}
             ]})
         if path.startswith("/scope/Plugins/Edl/ByItem/"):
             if not self.authorized("scope"):
@@ -119,7 +119,7 @@ class CaptionRestoreFixture(NEXT_UP["NextUpFixture"]):
 
     def media(self, item):
         if item != FIRST:
-            return NEXT_UP["SOURCES"][item], [ENGLISH, FRENCH], {71: "Wrong episode French"}
+            return NEXT_UP["SOURCES"][item], [ENGLISH, FRENCH], {23: "Next episode English", 71: "Wrong episode French"}
         if self.server.edition == "alternate":
             return ALTERNATE, [ENGLISH, FRENCH], {71: "Wrong edition French"}
         if self.server.edition == "reindexed":

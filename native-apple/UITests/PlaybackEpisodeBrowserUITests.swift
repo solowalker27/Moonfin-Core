@@ -6939,7 +6939,8 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let target = element("playback.timeline.chapter.1", in: app)
         focusTransportEpisodes(in: app)
         XCTAssertTrue(speed.exists, app.debugDescription)
-        XCTAssertFalse(app.cells["External Subtitles"].exists, app.debugDescription)
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "External Subtitles")).firstMatch.exists,
+                       app.debugDescription)
         XCTAssertFalse(app.cells["Playback Options"].exists, app.debugDescription)
         remote.press(.right)
         XCTAssertTrue(timeline.exists && timeline.hasFocus, app.debugDescription)
@@ -7004,6 +7005,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
     // test/playback/appletv_secondary_subtitle_controls_test.dart covers stream identity,
     // primary exclusion, turning the secondary track off, and the spacing limits.
     func testJellyfinSiriRemoteSelectsSecondarySubtitleWithoutChangingPrimaryOrSourceTime() async throws {
+        continueAfterFailure = false
         let address = try fixture("MOONFIN_JELLYFIN_TV_CAPTIONS_URL")
         let app = launchEpisode(at: address, fixtureName: "Jellyfin Captions Fixture",
                                 preferences: ["-tvJellyfinSecondarySubtitlesEnabled", "YES"])
@@ -7065,6 +7067,9 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertTrue(primaryText.waitForExistence(timeout: 6), app.debugDescription)
         XCTAssertTrue(secondaryText.waitForExistence(timeout: 6), app.debugDescription)
         XCTAssertGreaterThan(primaryText.frame.minY - secondaryText.frame.minY, initialGap + 15)
+        let previewedPrimary = primaryText.frame
+        XCTAssertLessThan(previewedPrimary.maxY, primary.frame.minY, "Caption previews should stay above the native tab rows.")
+        XCTAssertLessThan(secondaryText.frame.maxY, previewedPrimary.minY, "Both preview cues should remain readable.")
         let capture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         capture.name = "Apple TV with primary and spaced secondary subtitles"
         capture.lifetime = .keepAlways
@@ -7078,6 +7083,8 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertTrue(secondaryText.waitForNonExistence(timeout: 6), app.debugDescription)
         XCTAssertTrue(primaryText.waitForExistence(timeout: 6), app.debugDescription)
         XCTAssertEqual(primaryText.label, "Source clock English")
+        XCTAssertGreaterThan(primaryText.frame.minY, previewedPrimary.minY,
+                             "Back should restore the regular playback caption position.")
         let after = try await receipt(at: address)
         XCTAssertEqual(after.transport, expectedTransport)
         XCTAssertFalse(after.events.contains { $0.event == "stopping" })
@@ -7229,7 +7236,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let off = try await openCaptionRestoreEpisode(at: address, startCount: 3)
         defer { off.app.terminate() }
         XCTAssertEqual(off.start.source, captionSource)
-        try await assertNoCaptionRestore(in: off.app, at: address, session: off.start.session)
+        try await assertSecondaryCaptionsStayOff(in: off.app, at: address, session: off.start.session)
         try await closeCaptionRestoreEpisode(off.app, at: address, session: off.start.session)
     }
 
@@ -7245,7 +7252,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         defer { otherSource.app.terminate() }
         XCTAssertEqual(otherSource.start.item, firstID)
         XCTAssertEqual(otherSource.start.source, alternateCaptionSource)
-        try await assertNoCaptionRestore(in: otherSource.app, at: address, session: otherSource.start.session)
+        try await assertSecondaryCaptionsStayOff(in: otherSource.app, at: address, session: otherSource.start.session)
 
         focusCaptionTransportEpisodes(in: otherSource.app)
         remote.press(.select)
@@ -7255,7 +7262,10 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             result.events.contains { $0.event == "start" && $0.item == self.nextID }
         }
         let nextStart = try XCTUnwrap(advanced.events.first { $0.event == "start" && $0.item == nextID })
-        try await assertNoCaptionRestore(in: otherSource.app, at: address, session: nextStart.session)
+        let nextPrimary = otherSource.app.staticTexts["playback.subtitleText"]
+        XCTAssertTrue(nextPrimary.waitForExistence(timeout: 6), otherSource.app.debugDescription)
+        XCTAssertEqual(nextPrimary.label, "Next episode English")
+        try await assertSecondaryCaptionsStayOff(in: otherSource.app, at: address, session: nextStart.session, expectedPrimaryIndex: 23)
         try await closeCaptionRestoreEpisode(otherSource.app, at: address, session: nextStart.session)
 
         try await selectCaptionFixtureEdition("reindexed", at: address)
@@ -7264,7 +7274,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(otherViewer.start.item, firstID)
         XCTAssertEqual(otherViewer.start.source, captionSource)
         XCTAssertEqual(otherViewer.start.viewer, "other-viewer")
-        try await assertNoCaptionRestore(in: otherViewer.app, at: address, session: otherViewer.start.session)
+        try await assertSecondaryCaptionsStayOff(in: otherViewer.app, at: address, session: otherViewer.start.session)
         try await closeCaptionRestoreEpisode(otherViewer.app, at: address, session: otherViewer.start.session)
     }
 
@@ -7305,11 +7315,17 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(secondaryCue.label, "Original source French")
     }
 
-    private func assertNoCaptionRestore(in app: XCUIApplication, at address: URL, session: String?) async throws {
+    private func assertSecondaryCaptionsStayOff(in app: XCUIApplication, at address: URL, session: String?,
+                                        expectedPrimaryIndex: Int? = nil) async throws {
         let secondaryCue = app.staticTexts["playback.secondarySubtitleText"]
         XCTAssertFalse(secondaryCue.waitForExistence(timeout: 2), app.debugDescription)
         let current = try await receipt(at: address)
-        XCTAssertFalse(current.events.contains { $0.session == session && $0.event == "subtitle" })
+        let requested = current.events.filter { $0.session == session && $0.event == "subtitle" }.compactMap(\.subtitle)
+        if let expectedPrimaryIndex {
+            XCTAssertEqual(requested, [expectedPrimaryIndex])
+        } else {
+            XCTAssertTrue(requested.isEmpty)
+        }
     }
 
     private func closeCaptionRestoreEpisode(_ app: XCUIApplication, at address: URL, session: String?) async throws {
@@ -7330,15 +7346,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
     }
 
     private func openExternalSubtitles(in app: XCUIApplication) {
-        focusCaptionTransportEpisodes(in: app)
-        let options = app.cells["Playback Options"].firstMatch
-        remote.press(.right)
-        XCTAssertTrue(options.exists && options.hasFocus, app.debugDescription)
-        XCTAssertTrue(app.cells["Playback Speed"].exists, app.debugDescription)
-        remote.press(.select)
-        XCTAssertTrue(app.cells["Playback Timeline"].waitForExistence(timeout: 6), app.debugDescription)
-        let captions = app.cells["External Subtitles"].firstMatch
-        selectCaptionControl(captions, in: app)
+        app.openTVExternalSubtitles(with: remote)
     }
 
     private func focusCaptionTransportEpisodes(in app: XCUIApplication) {

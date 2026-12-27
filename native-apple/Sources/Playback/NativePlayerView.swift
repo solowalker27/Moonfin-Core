@@ -57,7 +57,7 @@ struct NativePlayerView: View {
     @State private var castingSelection: GoogleCastCoordinator.Selection?
     @State private var dismissedIPhoneCreditsMarker: PlaybackServer.Segment?
     #elseif os(tvOS)
-    @State private var showsTVExternalSubtitles = false
+    @State private var isTVExternalSubtitlesFocused = false
     @AppStorage(PlaybackMarkerCountdownStyle.storageKey) private var tvMarkerCountdownStyle = PlaybackMarkerCountdownStyle.defaultValue
     @State private var dismissedTVMarker: PlaybackServer.Segment?
     @State private var handledTVMarkerRemote = false
@@ -766,9 +766,16 @@ struct NativePlayerView: View {
             #endif
         }
         .overlay(alignment: .bottom) {
+            #if os(tvOS)
+            // AVKit's native content tabs cover the lower part of the video.
+            let previewsTextAboveControls = isTVExternalSubtitlesFocused
+            #else
+            let previewsTextAboveControls = false
+            #endif
             NativeSubtitleOverlay(session: session, primaryAppearance: CaptionProfiles(
                 standard: captionAppearanceData, alternate: hdrCaptionAppearanceData, separateHDR: separatesHDRCaptionAppearance
-            ).appearance(isHDR: session.playbackInformation?.usesHDRCaptionProfile == true), videoGravity: captionVideoGravity)
+            ).appearance(isHDR: session.playbackInformation?.usesHDRCaptionProfile == true), videoGravity: captionVideoGravity,
+                                  previewsTextAboveControls: previewsTextAboveControls)
         }
         .overlay(alignment: .top) {
             if showsPrimarySubtitleDelay {
@@ -865,8 +872,7 @@ struct NativePlayerView: View {
                 content
             }
         }.onExitCommand {
-            if showsTVExternalSubtitles { showsTVExternalSubtitles = false }
-            else if showsTVLiveTimeShift { showsTVLiveTimeShift = false }
+            if showsTVLiveTimeShift { showsTVLiveTimeShift = false }
             else if showsPrimarySubtitleDelay { showsPrimarySubtitleDelay = false }
             else if usesTVCinemaControls, showsCinemaSkip { cinemaSkipHidden = true }
             else if let marker = visibleTVMarker { dismissTVMarker(marker) }
@@ -892,14 +898,8 @@ struct NativePlayerView: View {
                 tvStreamingQualityPicker.presentationSizing(.page)
             }
         }
-        .sheet(isPresented: $showsTVExternalSubtitles) {
-            TVExternalSubtitleControls(session: session, downloadTarget: canDownloadSubtitles ? subtitleSource : nil,
-                                       initialDownloadLanguage: approvedSubtitleSearch?.initialLanguage ?? "eng",
-                                       isDownloadCurrent: { canDownloadSubtitles && subtitleSource == $0 },
-                                       onPrimarySeriesChoice: rememberTVPrimarySeriesSubtitle)
-        }
         .onChange(of: canOpenTVExternalSubtitles) { _, available in
-            if !available { showsTVExternalSubtitles = false }
+            if !available { isTVExternalSubtitlesFocused = false }
         }
         #endif
         #if os(iOS)
@@ -1370,7 +1370,14 @@ struct NativePlayerView: View {
                                       selectedSpeed: session.videoPlaybackSpeed, onSelectSpeed: session.setVideoPlaybackSpeed,
                                       onOpenEpisodes: canBrowseEpisodes ? openEpisodeBrowser : nil,
                                       onOpenTimeline: offersTVJellyfinTimeline ? openPlaybackNavigation : nil,
-                                      onOpenExternalSubtitles: canOpenTVExternalSubtitles ? openTVExternalSubtitles : nil,
+                                      externalSubtitleTab: canOpenTVExternalSubtitles ? TVExternalSubtitleControls(
+                                          session: session, downloadTarget: canDownloadSubtitles ? subtitleSource : nil,
+                                          initialDownloadLanguage: approvedSubtitleSearch?.initialLanguage ?? "eng",
+                                          isDownloadCurrent: { canDownloadSubtitles && subtitleSource == $0 },
+                                          onPrimarySeriesChoice: rememberTVPrimarySeriesSubtitle,
+                                          onContentFocus: {
+                                              isTVExternalSubtitlesFocused = $0 && canOpenTVExternalSubtitles
+                                          }) : nil,
                                       onOpenQueue: tvPlaylistQueueAction,
                                       onOpenPlaybackInformation: usesTVNativePlaybackInformation
                                         ? openTVNativePlaybackInformation : nil,
@@ -1539,11 +1546,6 @@ struct NativePlayerView: View {
                   let choices = session.updatedSeriesAudio(for: option, in: group, viewer: viewer, data: seriesAudioChoices) {
             seriesAudioChoices = choices
         }
-    }
-
-    private func openTVExternalSubtitles() {
-        guard canOpenTVExternalSubtitles else { return }
-        showsTVExternalSubtitles = true
     }
 
     private var tvLiveChannels: TVVideoPlaybackSurface.LiveChannels? {
@@ -2049,7 +2051,7 @@ struct NativePlayerView: View {
 
     private var ordinaryTVMarkerTransportAvailable: Bool {
         isStandaloneJellyfinVideo && !session.isLoading && !session.isFinished && session.prompt == nil && !isPresentingNextUp
-            && !showsNavigation && !showsPlaybackInformation && !showsTVExternalSubtitles
+            && !showsNavigation && !showsPlaybackInformation && !isTVExternalSubtitlesFocused
             && !showsTVStreamingQuality && !showsPrimarySubtitleDelay
     }
 
