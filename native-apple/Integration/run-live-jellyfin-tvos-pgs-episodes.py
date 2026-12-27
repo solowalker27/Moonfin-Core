@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Verify the authorized stock Jellyfin PGS handoff through Apple TV Episodes."""
+
+import argparse
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import secrets
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Event, Lock, Thread
+from time import sleep
+from urllib.parse import urlencode, urlsplit
+
+
+NATIVE = Path(__file__).resolve().parents[1]
+DIAGNOSTICS = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-tvos-playback-info.py"))
+DVR = DIAGNOSTICS["DVR"]
+BITMAP = runpy.run_path(str(NATIVE / "Integration/run-silo-bitmap-subtitle-fixture.py"))["write_bitmap"]
+SERIES = "PGS Handoff Series"
+LIBRARY = "PGS Handoff Library"
+VIEWER = "PGS Handoff Viewer"
+IMAGE = "ghcr.io/jellyfin/jellyfin:12.4"
+SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVStockJellyfinPreplaySubtitleViewer"
+TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinEpisodesCarryTheExactExternalPGSAfterAcceptedStop"
+
+
+def authored_media(root, mode):
+    show = root / "media" / SERIES
+    season = show / "Season 01"
+    (season / "edl").mkdir(parents=True)
+    (show / "tvshow.nfo").write_text(f"<tvshow><title>{SERIES}</title></tvshow>\n")
+    for ordinal, name, cut in ((1, "First Signal", 6), (2, "Second Signal", 9)):
+        stem = season / f"{SERIES} S01E0{ordinal}"
+        file = stem.with_suffix(".mp4")
+        DIAGNOSTICS["write_movie"](file, "libx264", "640x360", duration=100, color="navy", dual_audio=True)
+        if ordinal == 2:
+            reordered = season / "reordered.mp4"
+            subprocess.run([
+                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(file),
+                "-f", "lavfi", "-i", "sine=frequency=790:duration=100",
+                "-map", "0:v:0", "-map", "0:a:0", "-map", "1:a:0", "-map", "0:a:1",
+                "-c", "copy", "-c:a:1", "aac", "-metadata:s:a:0", "language=eng",
+                "-metadata:s:a:1", "language=deu", "-metadata:s:a:2", "language=jpn",
+                "-disposition:a:0", "default", "-disposition:a:1", "0", "-disposition:a:2", "0",
+                "-movflags", "+faststart", str(reordered),
+            ], check=True)
+            reordered.replace(file)
+        stem.with_suffix(".nfo").write_text(
+            f"<episodedetails><title>{name}</title><season>1</season><episode>{ordinal}</episode></episodedetails>\n")
+        (season / "edl" / f"{stem.name}.edl").write_text(f"0 {cut} 0\n")
+        suffix = ".spa.sup" if ordinal == 1 else ".spa.sdh.sup"
+        color = (210, 146, 17) if ordinal == 1 else (145, 34, 54)
+        BITMAP(Path(str(stem) + suffix), display_times=(cut - 0.1,), clear_time=93, color=color)
+        if ordinal == 2:
+            BITMAP(Path(str(stem) + ".spa.forced.sup"), display_times=(8.9,), clear_time=93, color=(170, 220, 220))
+            Path(str(stem) + ".spa.srt").write_text("1\n00:00:08,000 --> 00:01:25,000\nWrong same-language text\n")
+            if mode == "ambiguous":
+                BITMAP(Path(str(stem) + ".es.sdh.sup"), display_times=(8.9,), clear_time=93, color=(175, 25, 170))
+            alternate = season / f"{stem.name} - Alternate"
+            DIAGNOSTICS["write_movie"](alternate.with_suffix(".mkv"), "mpeg4", "320x180", duration=30, color="purple")
+            alternate.with_suffix(".nfo").write_text(
+                "<episodedetails><title>Other Edition</title><season>1</season><episode>2</episode></episodedetails>\n")
+            BITMAP(Path(str(alternate) + ".spa.sup"), display_times=(3,), color=(170, 220, 220))
+
+
+def prepare(address, root, mode):
+    admin = DVR["Jellyfin"](address)
+    DVR["initialize_server"](admin, secrets.token_urlsafe(18))
+    version = admin.request("/System/Info/Public")["Version"]
+    assert version.startswith("12.4"), version
+    admin.add_library(LIBRARY, "tvshows", "/media")
+    password = secrets.token_urlsafe(18)
+    admin.request("/Users/New", "POST", {"Name": VIEWER, "Password": password})
+    viewer = DVR["Jellyfin"](address)
+    login = viewer.request("/Users/AuthenticateByName", "POST", {"Username": VIEWER, "Pw": password})
+    assert not login["User"]["Policy"]["IsAdministrator"]
+    user = login["User"]["Id"]
+    viewer.authorization += ', Token="' + login["AccessToken"] + '"'
+    configuration = viewer.request("/Users/Me")["Configuration"]
+    configuration["SubtitleMode"] = "None"
+    viewer.request("/Users/Configuration", "POST", configuration)
+    assert viewer.request("/Users/Me")["Configuration"]["SubtitleMode"] == "None"
+    admin.request("/Library/Refresh", "POST")
+    series_query = urlencode({"Recursive": "true", "IncludeItemTypes": "Series", "SearchTerm": SERIES})
+    for _ in range(50):
+        existing = viewer.request(f"/Users/{user}/Items?{series_query}")["Items"]
+        if len(existing) == 1:
+            series_id = existing[0]["Id"]
+            episodes = viewer.request(f"/Shows/{series_id}/Episodes?UserId={user}")["Items"]
+            if {row.get("IndexNumber") for row in episodes}.issuperset({1, 2}):
+                first, = [row for row in episodes if row["IndexNumber"] == 1]
+                second = [row for row in episodes if row["IndexNumber"] == 2]
+                if len(second) >= 2 or any(len(viewer.request(f"/Users/{user}/Items/{row['Id']}?Fields=MediaSources").get("MediaSources", [])) >= 2 for row in second):
+                    break
+        sleep(1)
+    else:
+        raise RuntimeError("Stock did not index both episodes and the alternate edition.")
+    if len(second) > 1:
+        main, = [row for row in second if row["Name"] == "Second Signal"]
+        alternate, = [row for row in second if row["Id"] != main["Id"]]
+        admin.request("/Videos/MergeVersions?" + urlencode([("ids", main["Id"]), ("ids", alternate["Id"])]), "POST")
+        second = [main]
+    sequel, = second
+    seasons = viewer.request(f"/Shows/{series_id}/Seasons?UserId={user}")["Items"]
+    library = next(row["Id"] for row in viewer.request(f"/Users/{user}/Views")["Items"] if row["Name"] == LIBRARY)
+    stock = {"version": version, "series": series_id, "season": seasons[0]["Id"], "library": library, "viewer": user}
+    expected_labels = []
+    for ordinal, key, episode in ((1, "first", first), (2, "second", sequel)):
+        detail = viewer.request(f"/Users/{user}/Items/{episode['Id']}?Fields=MediaSources")
+        source, = [row for row in detail["MediaSources"] if row["Container"] == "mp4"]
+        if ordinal == 2:
+            alternative, = [row for row in detail["MediaSources"] if row["Container"] == "mkv"]
+            assert any(track["Type"] == "Subtitle" and track.get("IsExternal") is True
+                       for track in alternative["MediaStreams"])
+            stock["otherSource"] = alternative["Id"]
+        streams = source["MediaStreams"]
+        spanish = [row for row in streams if row["Type"] == "Subtitle" and row.get("Language") in {"spa", "es"}]
+        pgs = [row for row in spanish if row.get("IsExternal") is True and row["Codec"].lower() in {"pgssub", "pgs"}]
+        matching = [row for row in pgs if not row.get("IsForced")]
+        assert len(matching) == (2 if key == "second" and mode == "ambiguous" else 1), spanish
+        expected_labels.append({row.get("Title") or row["DisplayTitle"] for row in spanish})
+        if ordinal == 2:
+            assert any(row.get("IsForced") for row in pgs)
+            assert len(spanish) > len(pgs)
+        if mode == "ambiguous" and ordinal == 2:
+            assert all((row.get("Title") or row["DisplayTitle"]) != stock["first"]["bitmapTitle"] for row in matching)
+            selected = next(row for row in matching if row["Index"] != stock["first"]["bitmap"])
+        else:
+            selected = matching[0]
+        exact_pgs_route = f"/Videos/{episode['Id']}/{source['Id']}/Subtitles/{selected['Index']}/0/Stream.pgssub"
+        if mode != "ambiguous" or ordinal == 1:
+            suffix = ".spa.sup" if ordinal == 1 else ".spa.sdh.sup"
+            file, = (root / "media").glob(f"**/*S01E0{ordinal}{suffix}")
+            assert viewer.request(exact_pgs_route) == file.read_bytes()
+        japanese, = [row for row in streams if row["Type"] == "Audio" and row.get("Language") == "jpn"]
+        start = 6 if ordinal == 1 else 9
+        edl = f"/Plugins/Edl/ByItem/{episode['Id']}?" + urlencode({"mediaSourceId": source["Id"]})
+        assert viewer.request(edl).decode().strip() == f"0 {start} 0"
+        stock[key] = {"id": episode["Id"], "source": source["Id"], "start": start, "bitmap": selected["Index"],
+                      "audio": japanese["Index"], "title": detail["Name"], "bitmapTitle": selected.get("Title") or selected["DisplayTitle"]}
+    assert stock["first"]["bitmap"] != stock["second"]["bitmap"] and stock["first"]["audio"] != stock["second"]["audio"]
+    if mode == "accepted":
+        assert stock["first"]["bitmapTitle"] not in expected_labels[1], expected_labels
+    return stock, password
+
+
+class EpisodePGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
+    def request_rejection(self, path, query, body):
+        if path != "/Sessions/Playing/Stopped" or not body:
+            return None
+        server = self.server
+        report = json.loads(body)
+        token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+        with server.lock:
+            active = next((entry for entry in server.receipt["events"]
+                           if entry["event"] == "start" and entry["item"] == server.stock["first"]["id"]), None)
+            if (server.intercepted_stop or not active or not token or token[1] not in server.tokens
+                    or report.get("ItemId") != active["item"] or report.get("MediaSourceId") != active["source"]
+                    or report.get("PlaySessionId") != active["session"]):
+                return None
+            server.intercepted_stop = True
+            server.receipt["events"].append(dict(active, event="stopPending"))
+        if server.mode != "refused" and server.released.wait(timeout=30):
+            return None
+        self.observe_response(path, query, body, 409)
+        return 409
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("device")
+    parser.add_argument("--mode", choices=("accepted", "refused", "off", "ambiguous"), required=True)
+    parser.add_argument("--plugin-build", type=Path, required=True)
+    parser.add_argument("--derived-data", type=Path, required=True)
+    parser.add_argument("--result-bundle", type=Path, required=True)
+    args = parser.parse_args()
+    with TemporaryDirectory(prefix="moonfin-stock-pgs-episodes-") as temporary:
+        root = Path(temporary)
+        authored_media(root, args.mode)
+        shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
+        (root / "cache").mkdir()
+        container = subprocess.check_output([
+            "docker", "run", "--rm", "--detach", "--publish", "127.0.0.1::8096",
+            "--label", "org.moonfin.fixture=stock-tvos-pgs-episodes",
+            "--mount", f"type=bind,source={root / 'config'},target=/config",
+            "--mount", f"type=bind,source={root / 'cache'},target=/cache",
+            "--mount", f"type=bind,source={root / 'media'},target=/media,readonly", IMAGE,
+        ], text=True).strip()
+        try:
+            address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
+            stock, password = prepare(address, root, args.mode)
+            print(json.dumps({"stock": stock, "mode": args.mode}), flush=True)
+            with ThreadingHTTPServer(("127.0.0.1", 0), EpisodePGSRelay) as relay:
+                relay.upstream = urlsplit(address)
+                relay.fixture_key = secrets.token_urlsafe(24)
+                relay.stock = stock
+                relay.viewer_id = stock["viewer"]
+                relay.mode = args.mode
+                relay.quality_stop = None
+                relay.recognizes_subtitle_reads = True
+                relay.intercepted_stop = False
+                relay.inline_capture = None
+                relay.inline_scrub = None
+                relay.released = Event()
+                relay.lock = Lock()
+                relay.tokens = set()
+                relay.receipt = {"events": []}
+                thread = Thread(target=relay.serve_forever, daemon=True)
+                thread.start()
+                environment = dict(os.environ, **{
+                    "TEST_RUNNER_MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_URL": f"http://127.0.0.1:{relay.server_port}",
+                    "TEST_RUNNER_MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_USER": VIEWER,
+                    "TEST_RUNNER_MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_PASSWORD": password,
+                    "TEST_RUNNER_MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_USER_ID": relay.viewer_id,
+                    "TEST_RUNNER_MOONFIN_TV_PGS_EPISODES_KEY": relay.fixture_key,
+                    "TEST_RUNNER_MOONFIN_TV_PGS_EPISODES_STOCK": json.dumps(stock),
+                    "TEST_RUNNER_MOONFIN_TV_PGS_EPISODES_MODE": args.mode,
+                })
+                try:
+                    subprocess.run([
+                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNativeTV",
+                        "-destination", f"id={args.device}", "-jobs", "3", "-parallel-testing-enabled", "NO",
+                        "-derivedDataPath", str(args.derived_data), "-resultBundlePath", str(args.result_bundle),
+                        "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + SEED, "-only-testing:" + TEST,
+                    ], env=environment, check=True)
+                    summary = json.loads(subprocess.check_output([
+                        "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle),
+                    ]))
+                    assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (2, 0, 0)
+                finally:
+                    relay.released.set()
+                    relay.shutdown()
+                    thread.join()
+                    print(json.dumps(relay.receipt, sort_keys=True), flush=True)
+        finally:
+            subprocess.run(["docker", "stop", container], stdout=subprocess.DEVNULL, check=True)
+
+
+if __name__ == "__main__":
+    main()

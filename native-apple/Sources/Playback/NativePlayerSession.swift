@@ -1619,6 +1619,9 @@ final class NativePlayerSession {
             case nil: break
             }
         case .plexEmbedded, nil: break
+        #if os(tvOS)
+        case .jellyfinExternalPGS: break
+        #endif
         }
     }
 
@@ -3914,10 +3917,15 @@ final class NativePlayerSession {
             return selectedExternalSubtitle == nil && selectedEmbeddedSubtitle == nil ? .off : nil
         case .track(let identity):
             if let id = selectedExternalSubtitle {
-                guard subtitleCues != nil,
-                      let supplied = stream.externalSubtitles.first(where: { $0.id == id }),
+                guard let supplied = stream.externalSubtitles.first(where: { $0.id == id }),
                       supplied == externalSubtitleTracks.first(where: { $0.id == id }),
                       supplied.episodeIdentity == identity else { return nil }
+                #if os(tvOS)
+                if supplied.isExternalPGSSidecar {
+                    return bitmapSubtitleCues == nil ? nil : .jellyfinExternalPGS(identity)
+                }
+                #endif
+                guard subtitleCues != nil else { return nil }
             } else {
                 guard embeddedSubtitleTracks.first(where: { $0.id == selectedEmbeddedSubtitle })?.episodeIdentity == identity,
                       JellyfinSeriesPrimarySubtitleChoices.matchingEmbeddedTrack(identity, in: stream.information?.subtitles ?? []) != nil
