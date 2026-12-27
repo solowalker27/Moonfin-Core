@@ -67,6 +67,8 @@ Use `--iphone-preview-placement single` and `--iphone-preview-placement filmstri
 
 Use `--iphone-external-pgs` with the same runner to verify external bitmap subtitles in the iPhone player. An ordinary viewer opens the exact MP4 edition, selects its authorized PGS sidecar, and sees yellow while paused. Playback crosses an original-source EDL cut to green. Turning primary subtitles Off clears the bitmap and leaves the independent text subtitle visible. The relay checks the exact edition and subtitle requests, one Direct Play session, and one accepted Stop after native Close.
 
+Use `--iphone-preplay-pgs` to verify the iPhone Details picker on the same stock server. Cancel and changing editions leave playback and sidecar reads idle. The selected external PGS starts Direct Play on the exact MP4 at its original EDL clock with Automatic audio and with independently verified Japanese audio. Stock PlaybackInfo describes that same MP4 original as MOV. A play with Off keeps the native audio and makes no bitmap request. Each native Close produces one accepted Stop.
+
 The standard test scheme skips the live suites unless the environment is configured. The runner passes the generated credentials to a separate test launch and prints the XCTest result bundle path.
 
 ## Simulator background services

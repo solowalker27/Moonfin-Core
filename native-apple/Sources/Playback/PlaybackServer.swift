@@ -112,7 +112,9 @@ struct PlaybackServer {
     let baseURL: URL
     var transport: JellyfinEdlService.Transport = PlaybackHTTP.data(for:)
     var plexTransport: PlexStreamClient.Transport = MediaServer.sendRequest
-    #if os(iOS)
+    #if os(tvOS)
+    let allowsExternalJellyfinPGS = true
+    #else
     var allowsExternalJellyfinPGS = false
     #endif
 
@@ -150,12 +152,10 @@ struct PlaybackServer {
            selectedTracks?.audioIndex == nil, request.serverKind == .jellyfin, !googleCast, !request.isLive, !request.isAudio {
             selectedTracks = nil
         }
-        #if os(tvOS)
-        if preferringNativeJellyfinSubtitle, selectedTracks?.prefersNativeJellyfinExternalPGS == true,
+        if preferringNativeJellyfinSubtitle, allowsExternalJellyfinPGS, selectedTracks?.prefersNativeJellyfinExternalPGS == true,
            request.serverKind == .jellyfin, !googleCast, !request.isAudio, !request.isLive {
             selectedTracks = nil
         }
-        #endif
         if let jellyfinBitmapSelection, request.serverKind == .jellyfin, !googleCast, let requestedSource {
             var selection = selectedTracks ?? PlaybackTrackSelection()
             selection.changeSource(to: requestedSource)
@@ -320,10 +320,8 @@ struct PlaybackServer {
             #if os(iOS)
             let offersExternalPGS = allowsExternalJellyfinPGS && !request.authorization.isEmpty
                 && Self.nativeVideoContainers.contains(source.information.container?.lowercased() ?? "")
-            #elseif os(tvOS)
-            let offersExternalPGS = true
             #else
-            let offersExternalPGS = false
+            let offersExternalPGS = allowsExternalJellyfinPGS
             #endif
             if offersExternalPGS, isJellyfinVideo, !googleCast, !request.userID.isEmpty, !request.accessToken.isEmpty {
                 let sidecars = source.mediaStreams?.externalPGS.filter(\.isExternalPGSSidecar) ?? []

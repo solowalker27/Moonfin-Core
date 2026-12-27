@@ -47,7 +47,7 @@ struct MediaDetailView: View {
     @AppStorage(JellyfinSeriesPrimarySubtitleChoices.storageKey) private var primarySeriesSubtitleChoices = Data()
     @AppStorage(JellyfinSeriesAudioChoices.storageKey) private var seriesAudioChoices = Data()
     @State private var explicitSeriesAudioScope: PreplaySubtitleScope?
-    @State private var explicitPrimarySeriesSubtitleScope: PreplaySubtitleScope?
+    @State private var explicitPrimarySubtitleScope: PreplaySubtitleScope?
 
     private struct ApprovedPreplaySubtitleSearch {
         let scope: PreplaySubtitleScope
@@ -274,7 +274,7 @@ struct MediaDetailView: View {
         .onChange(of: item.id) { resetTrackSelection() }
         .onChange(of: premiereSourceDetails?.sourceID, initial: true) { _, sourceID in
             trackSelection.changeSource(to: sourceID)
-            explicitPrimarySeriesSubtitleScope = nil
+            explicitPrimarySubtitleScope = nil
             explicitSeriesAudioScope = nil
         }
         .onChange(of: premiereSourceDetails?.plexPreplayCaptions) { resetTrackSelection() }
@@ -579,7 +579,7 @@ struct MediaDetailView: View {
             selection.subtitles = .automatic
             return selection
         }
-        if explicitPrimarySeriesSubtitleScope != context.source {
+        if explicitPrimarySubtitleScope != context.source {
             selection.subtitles = JellyfinSeriesPrimarySubtitleChoices(data: primarySeriesSubtitleChoices)
                 .restored(for: context.series, in: details.subtitles) ?? .automatic
         }
@@ -615,8 +615,8 @@ struct MediaDetailView: View {
         if case .track(let id) = choice, details.subtitles.filter({ $0.id == id }).count != 1 { return }
         trackSelection.changeSource(to: sourceID)
         trackSelection.subtitles = choice
+        explicitPrimarySubtitleScope = scope
         guard let context = primarySeriesSubtitleContext else { return }
-        explicitPrimarySeriesSubtitleScope = context.source
         var choices = JellyfinSeriesPrimarySubtitleChoices(data: primarySeriesSubtitleChoices)
         if choices.remember(choice, for: context.series, in: details.subtitles) {
             primarySeriesSubtitleChoices = choices.data
@@ -655,14 +655,14 @@ struct MediaDetailView: View {
         selection.subtitles = .track(track.id)
         fetched = refreshed
         trackSelection = selection
-        if let context = primarySeriesSubtitleContext { explicitPrimarySeriesSubtitleScope = context.source }
+        if let context = primarySeriesSubtitleContext { explicitPrimarySubtitleScope = context.source }
         return true
     }
 
     private func resetTrackSelection() {
         trackSelection = PlaybackTrackSelection()
         trackSelection.changeSource(to: premiereSourceDetails?.sourceID)
-        explicitPrimarySeriesSubtitleScope = nil
+        explicitPrimarySubtitleScope = nil
         explicitSeriesAudioScope = nil
     }
 
@@ -1289,14 +1289,17 @@ struct MediaDetailView: View {
                     choices.plexMultipartFiles = captions.files
                 }
                 #if os(iOS)
-                if let context = primarySeriesSubtitleContext, explicitPrimarySeriesSubtitleScope != context.source,
+                if let context = primarySeriesSubtitleContext, explicitPrimarySubtitleScope != context.source,
                    choices.audioIndex == nil, details.container == "MP4", let index = choices.subtitles.serverIndex,
                    details.subtitles.contains(where: { $0.id == index && $0.isExternal == false
                        && $0.codec?.caseInsensitiveCompare("mov_text") == .orderedSame }) {
                     choices.prefersNativeJellyfinSeriesSubtitle = true
                 }
-                #elseif os(tvOS)
-                if let scope = preplaySubtitleScope, scope.sourceID == choices.sourceID, details.container == "MP4" {
+                let nativePGSScope = explicitPrimarySubtitleScope == preplaySubtitleScope ? preplaySubtitleScope : nil
+                #else
+                let nativePGSScope = preplaySubtitleScope
+                #endif
+                if let scope = nativePGSScope, scope.sourceID == choices.sourceID, details.container == "MP4" {
                     let sidecars = details.subtitles.filter { $0.isExternal == true && $0.codec == "PGS" }
                     switch choices.subtitles {
                     case .track(let index):
@@ -1307,7 +1310,6 @@ struct MediaDetailView: View {
                         break
                     }
                 }
-                #endif
                 selected.preferredMediaSourceID = choices.sourceID
                 selected.preferredTrackSelection = choices
             }

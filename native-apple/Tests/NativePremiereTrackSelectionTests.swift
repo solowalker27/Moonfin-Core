@@ -1,5 +1,8 @@
 import Foundation
 import XCTest
+#if os(iOS)
+import UIKit
+#endif
 @testable import MoonfinNative
 
 final class NativePremiereTrackSelectionTests: XCTestCase {
@@ -116,8 +119,88 @@ final class NativePremiereTrackSelectionTests: XCTestCase {
         }
     }
 
+    #if os(iOS)
+    @MainActor
+    func testPhoneDetailsPGSRejectsWrongEditionAndAmbiguousTracksBeforeLoadingMedia() async throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone playback only.") }
+        let pgs = #"{"Type":"Subtitle","Index":4,"Codec":"pgssub","IsExternal":true,"Language":"spa"}"#
+        let embedded = #"{"Type":"Subtitle","Index":4,"Codec":"pgssub","IsExternal":false,"Language":"spa"}"#
+        let text = #"{"Type":"Subtitle","Index":4,"Codec":"subrip","IsExternal":true,"Language":"eng"}"#
+        let audio = #"{"Type":"Audio","Index":2,"Codec":"aac","Language":"jpn"}"#
+        let cases = [
+            ("different", [pgs, audio], "The server did not provide the selected media source."),
+            ("alternate", [embedded, audio], "The selected subtitle is unavailable."),
+            ("alternate", [pgs, pgs, audio], "The selected subtitle is unavailable."),
+            ("alternate", [pgs, text, audio], "The selected subtitle is unavailable."),
+            ("alternate", [pgs, audio, audio], "The selected audio track is unavailable."),
+        ]
+
+        var selection = PlaybackTrackSelection()
+        selection.changeSource(to: "alternate")
+        selection.audioIndex = 2
+        selection.subtitles = .track(4)
+        selection.prefersNativeJellyfinExternalPGS = true
+        for (source, streams, error) in cases {
+            let server = try fixture(kind: .jellyfin, selection: selection, responseSource: source,
+                                     givesTranscode: false, mediaStreams: "[" + streams.joined(separator: ",") + "]") { fields in
+                XCTAssertTrue(fields["EnableDirectPlay"] as? Bool == true)
+                XCTAssertNil(fields["AudioStreamIndex"])
+                XCTAssertNil(fields["SubtitleStreamIndex"])
+            }
+            var request = server.request
+            request.mediaSourceID = "alternate"
+            let player = NativePlayerSession(request: request, serverFactory: { request, url in
+                PlaybackServer(request: request, baseURL: url, transport: server.transport)
+            }, editLoader: { _, _ in
+                XCTFail("An unverified choice must fail before loading EDL, media, or a subtitle.")
+                throw PlaybackFailure("Unexpected playback preparation.")
+            })
+            await player.start()
+            XCTAssertEqual(player.prompt?.message, error)
+            XCTAssertNil(player.player.currentItem)
+            player.stop()
+        }
+    }
+
+    func testPhoneDetailsPGSStillUsesTheExplicitTrackFallbackWhenTheOriginalIsUnsupported() async throws {
+        var selection = PlaybackTrackSelection()
+        selection.changeSource(to: "alternate")
+        selection.audioIndex = 2
+        selection.subtitles = .track(4)
+        selection.prefersNativeJellyfinExternalPGS = true
+
+        let pgs = #"[{"Type":"Subtitle","Index":4,"Codec":"pgssub","IsExternal":true,"Language":"spa"}]"#
+        for (supportsDirectPlay, container) in [(false, "mp4"), (true, "mkv")] {
+            var probe = try fixture(kind: .jellyfin, selection: selection, responseSource: "alternate",
+                                    supportsDirectPlay: supportsDirectPlay, mediaStreams: pgs, container: container) { fields in
+                XCTAssertTrue(fields["EnableDirectPlay"] as? Bool == true)
+                XCTAssertNil(fields["AudioStreamIndex"])
+                XCTAssertNil(fields["SubtitleStreamIndex"])
+            }
+            probe.allowsExternalJellyfinPGS = true
+            let offered = try await probe.resolve(preferringNativeJellyfinSubtitle: true)
+            XCTAssertEqual(offered.method, supportsDirectPlay ? "DirectPlay" : "Transcode")
+            XCTAssertEqual(offered.sourceID, "alternate")
+            XCTAssertTrue(offered.externalSubtitles.isEmpty)
+        }
+
+        let fallback = try fixture(kind: .jellyfin, selection: selection, responseSource: "alternate",
+                                   supportsDirectPlay: false) { fields in
+            XCTAssertEqual(fields["EnableDirectPlay"] as? Bool, false)
+            XCTAssertEqual(fields["AudioStreamIndex"] as? Int, 2)
+            XCTAssertEqual(fields["SubtitleStreamIndex"] as? Int, 4)
+            XCTAssertEqual(fields["AlwaysBurnInSubtitleWhenTranscoding"] as? Bool, true)
+        }
+        let encoded = try await fallback.resolve()
+        XCTAssertEqual(encoded.method, "Transcode")
+        XCTAssertEqual(encoded.sourceID, "alternate")
+        XCTAssertTrue(encoded.externalSubtitles.isEmpty)
+    }
+    #endif
+
     private func fixture(kind: ServerKind, selection: PlaybackTrackSelection, responseSource: String, givesTranscode: Bool = true,
                          transcodePath: String = "/Videos/movie/main.m3u8?StartTimeTicks=50000000",
+                         supportsDirectPlay: Bool = true, mediaStreams: String? = nil, container: String = "mp4",
                          verify: @escaping @Sendable ([String: Any]) throws -> Void) throws -> PlaybackServer {
         let base = try XCTUnwrap(URL(string: "https://fixture.example/media"))
         let request = PlaybackRequest(title: "Fixture", itemID: "movie", serverURL: base, userID: "viewer",
@@ -129,7 +212,11 @@ final class NativePremiereTrackSelectionTests: XCTestCase {
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "MediaBrowser Token=fixture-token")
             let body = try XCTUnwrap(request.httpBody)
             try verify(XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any]))
-            var source: [String: Any] = ["Id": responseSource, "SupportsDirectPlay": true, "RunTimeTicks": 450_000_000]
+            var source: [String: Any] = ["Id": responseSource, "SupportsDirectPlay": supportsDirectPlay, "RunTimeTicks": 450_000_000]
+            if let mediaStreams {
+                source["Container"] = container
+                source["MediaStreams"] = try JSONSerialization.jsonObject(with: Data(mediaStreams.utf8))
+            }
             if givesTranscode { source["TranscodingUrl"] = transcodePath }
             return (try JSONSerialization.data(withJSONObject: ["MediaSources": [source], "PlaySessionId": "session"]),
                 try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))

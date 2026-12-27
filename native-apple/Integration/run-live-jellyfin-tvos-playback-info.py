@@ -32,6 +32,7 @@ IPHONE_PGS_EDL = "0 16 0\n27 37 0\n"
 TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinPlaybackInformationKeepsThePausedSource"
 PLAYER_SHEET_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinRemotePlayPauseReturnsFromPlayerSheet"
 PREPLAY_PGS_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinDetailsStartsExactExternalPGSWithNativeAudioAndOff"
+IPHONE_PREPLAY_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSelectsExternalPGSOnTheDirectPlaySource"
 QUALITY_TEST = "MoonfinNativeTVUITests/StreamingQualityUITests/testStockJellyfinQualityResolvesOnlyThePlayingEdition"
 PREVIEW_TEST = "MoonfinNativeTVUITests/MoonfinUITests/testAppleTVStockJellyfinTimelinePreviewsEarlierWithoutSeeking"
@@ -94,12 +95,18 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
 
     def reply(self, status, body=b"", content_type="application/json", headers=None):
         fields = urlsplit(self.path).path.strip("/").split("/")
-        if status == 200 and self.server.quality_stop and len(fields) == 3 and fields[0] == "Items" and fields[2] == "PlaybackInfo":
-            session = json.loads(body).get("PlaySessionId")
+        iphone_preplay_pgs = getattr(self.server, "iphone_preplay_pgs", False)
+        if (status == 200 and (self.server.quality_stop or iphone_preplay_pgs)
+                and len(fields) == 3 and fields[0] == "Items" and fields[2] == "PlaybackInfo"):
+            playback = json.loads(body)
             with self.server.lock:
                 for event in reversed(self.server.receipt["events"]):
                     if event["event"] == "negotiate" and event["item"] == fields[1] and event["session"] is None:
-                        event["session"] = session
+                        event["session"] = playback.get("PlaySessionId")
+                        if iphone_preplay_pgs:
+                            selected = next((source for source in playback["MediaSources"]
+                                             if source["Id"].casefold() == (event["source"] or "").casefold()), {})
+                            event["reportedContainer"] = selected.get("Container")
                         break
         super().reply(status, body, content_type, headers)
 
@@ -466,6 +473,8 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
             delay_tracks["audioName"] = japanese.get("DisplayTitle") or japanese["Title"]
         if expected_external_pgs is not None:
             other, = [entry for entry in sources if OTHER_CUT in entry["Name"]]
+            if iphone_pgs and preplay_pgs:
+                delay_tracks["alternateCut"] = other["Name"]
             decoys = {(track.get("IsExternal") is True, track.get("Codec", "").lower())
                       for track in other["MediaStreams"] if track["Type"] == "Subtitle"}
             if not {(True, "pgssub"), (False, "pgssub")}.issubset(decoys):
@@ -522,6 +531,8 @@ def main():
                           help="Verify the first Siri Remote Play/Pause after returning from a player sheet.")
     scenario.add_argument("--iphone-external-pgs", action="store_true",
                           help="Verify in-player PGS and independent text from the selected iPhone VOD edition.")
+    scenario.add_argument("--iphone-preplay-pgs", action="store_true",
+                          help="Verify iPhone Details PGS, native audio, Cancel, and Off on the selected edition.")
     scenario.add_argument("--tv-preplay-pgs", action="store_true",
                           help="Verify a selected edition's native pre-play PGS, independent audio and Off.")
     scenario.add_argument("--quality-stop", choices=("held", "refused"),
@@ -568,8 +579,9 @@ def main():
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
     primary_delay = arguments.tv_player_sheet == "subtitles-delay-paused"
-    preplay_pgs = arguments.tv_preplay_pgs
-    iphone_pgs = arguments.iphone_external_pgs
+    iphone_preplay_pgs = arguments.iphone_preplay_pgs
+    preplay_pgs = arguments.tv_preplay_pgs or iphone_preplay_pgs
+    iphone_pgs = arguments.iphone_external_pgs or iphone_preplay_pgs
     external_pgs = arguments.tv_player_sheet == "subtitles-pgs-paused" or preplay_pgs or iphone_pgs
     player_sheet = bool(arguments.tv_player_sheet) or preplay_pgs or iphone_pgs
     iphone_size = arguments.iphone_preview_size
@@ -635,6 +647,7 @@ def main():
                 relay.fixture_item = item
                 relay.recognizes_subtitle_reads = primary_delay or external_pgs
                 relay.quality_stop = arguments.quality_stop
+                relay.iphone_preplay_pgs = iphone_preplay_pgs
                 relay.intercepted_stop = False
                 relay.inline_capture = root / "iphone-held-preview.png" if arguments.iphone_inline_preview else None
                 relay.inline_scrub = iphone_scrub
@@ -660,7 +673,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET": arguments.tv_player_sheet or "",
                     "TEST_RUNNER_MOONFIN_TV_PRIMARY_DELAY_TRACKS": json.dumps(delay_tracks),
-                    "TEST_RUNNER_MOONFIN_IPHONE_EXTERNAL_PGS": json.dumps(delay_tracks) if iphone_pgs else "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_EXTERNAL_PGS": json.dumps(delay_tracks) if arguments.iphone_external_pgs else "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_PREPLAY_PGS": json.dumps(delay_tracks) if iphone_preplay_pgs else "",
                     "TEST_RUNNER_MOONFIN_TV_EXTERNAL_PGS_TRACKS": json.dumps(delay_tracks) if external_pgs else "",
                     "TEST_RUNNER_MOONFIN_TV_PREPLAY_PGS": "1" if preplay_pgs else "",
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET_EXPECT_FIRST_PRESS_LOSS": "1" if arguments.expect_tv_player_sheet_first_press_loss else "",
@@ -696,6 +710,8 @@ def main():
                     tests = [IPHONE_SIZE_TEST]
                 elif iphone_inline:
                     tests = [IPHONE_PREVIEW_TEST]
+                elif iphone_preplay_pgs:
+                    tests = [IPHONE_PREPLAY_PGS_TEST]
                 elif iphone_pgs:
                     tests = [IPHONE_PGS_TEST]
                 elif arguments.tv_player_sheet:

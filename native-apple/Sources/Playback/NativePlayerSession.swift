@@ -2148,11 +2148,9 @@ final class NativePlayerSession {
 
     private func prepareNativeJellyfinStartup(using server: PlaybackServer, attempt: Int) async throws
         -> (stream: PlaybackServer.Stream, item: PreparedItem)? {
-        #if os(tvOS)
-        if let selection = request.trackSelection, selection.prefersNativeJellyfinExternalPGS {
+        if server.allowsExternalJellyfinPGS, let selection = request.trackSelection, selection.prefersNativeJellyfinExternalPGS {
             return try await prepareJellyfinExternalPGS(selection, using: server, attempt: attempt)
         }
-        #endif
         guard request.trackSelection?.prefersNativeJellyfinSeriesSubtitle == true,
               let startup = request.jellyfinSeriesPrimarySubtitleStartup else { return nil }
         let stream: PlaybackServer.Stream
@@ -2174,10 +2172,10 @@ final class NativePlayerSession {
         return (stream, item)
     }
 
-    #if os(tvOS)
     private func prepareJellyfinExternalPGS(_ selection: PlaybackTrackSelection, using server: PlaybackServer,
                                             attempt: Int) async throws -> (stream: PlaybackServer.Stream, item: PreparedItem)? {
-        guard request.serverKind == .jellyfin, !request.userID.isEmpty, !request.accessToken.isEmpty,
+        guard request.serverKind == .jellyfin, !request.isAudio, !request.isLive, request.localURL == nil,
+              !request.userID.isEmpty, !request.accessToken.isEmpty, !request.authorization.isEmpty,
               let sourceID = selection.sourceID, request.mediaSourceID == sourceID else {
             throw PlaybackFailure("The selected subtitle is unavailable.")
         }
@@ -2193,7 +2191,8 @@ final class NativePlayerSession {
         let advertisedSidecars = information.subtitles.filter { $0.isExternal == true && $0.codec == "PGS" }
         let subtitleIndex = selection.subtitles.serverIndex
         if let subtitleIndex, subtitleIndex >= 0 {
-            guard advertisedSidecars.filter({ $0.id == subtitleIndex }).count == 1 else {
+            guard information.subtitles.filter({ $0.id == subtitleIndex }).count == 1,
+                  advertisedSidecars.contains(where: { $0.id == subtitleIndex }) else {
                 throw PlaybackFailure("The selected subtitle is unavailable.")
             }
         } else {
@@ -2206,6 +2205,10 @@ final class NativePlayerSession {
             throw PlaybackFailure("The selected audio track is unavailable.")
         }
         guard resolved.method == "DirectPlay" else { return nil }
+        #if os(iOS)
+        // The negotiated original can use a MOV alias for the MP4 described in Details.
+        guard resolved.externalSubtitles.contains(where: \.isExternalPGSSidecar) else { return nil }
+        #endif
         var item = try await prepareItem(for: resolved)
         let subtitle: PreparedSeriesPrimarySubtitle
         if let subtitleIndex, subtitleIndex >= 0 {
@@ -2233,7 +2236,6 @@ final class NativePlayerSession {
         keepsStream = true
         return (resolved, item)
     }
-    #endif
 
     private func replaceNativeItem(with item: PreparedItem?) {
         let previous = certificatePlayback
