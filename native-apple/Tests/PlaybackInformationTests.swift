@@ -42,6 +42,37 @@ final class PlaybackInformationTests: XCTestCase {
         }
     }
 
+    func testStockJellyfinLiveSourceShowsUnindexedAudioAndVideoAsSourceMetadata() throws {
+        let tracks = #"""
+        [{"Type":"Video","Index":-1,"Codec":"h264","Width":320,"Height":240},
+         {"Type":"Audio","Index":-1,"Codec":"aac","Channels":1},
+         {"Type":"Audio","Index":-1,"Codec":"ac3","Channels":6},
+         {"Type":"Audio","Index":-2,"Codec":"dts"},
+         {"Type":"Subtitle","Index":-1,"Codec":"srt"}]
+        """#
+        let url = try XCTUnwrap(URL(string: "https://jellyfin.example.invalid/Videos/channel/master.m3u8"
+                                      + "?MediaSourceId=tuner-source&PlaySessionId=live-play&VideoCodec=h264&AudioCodec=aac"))
+        for hasOpenedTuner in [true, false] {
+            let tuner = hasOpenedTuner ? #","LiveStreamId":"live-tuner""# : ""
+            let body = #"{"Container":"ts","IsInfiniteStream":true,"MediaStreams":"# + tracks + tuner + "}"
+            let source = try JSONDecoder().decode(PlaybackInformation.Source.self, from: Data(body.utf8))
+            let information = PlaybackInformation(method: "Transcode", streamURL: url, source: source,
+                                                  sourceID: "tuner-source", playSessionID: "live-play")
+            XCTAssertTrue(source.tracks.isEmpty)
+            XCTAssertNil(information.video)
+            XCTAssertTrue(information.audio.isEmpty)
+            XCTAssertTrue(information.subtitles.isEmpty)
+            XCTAssertEqual(information.sourceVideo?.codec, hasOpenedTuner ? "H.264" : nil)
+            XCTAssertEqual(information.sourceVideo?.resolution, hasOpenedTuner ? "320 × 240" : nil)
+            XCTAssertEqual(information.sourceAudio.compactMap(\.codec), hasOpenedTuner ? ["AAC", "Dolby Digital"] : [])
+            XCTAssertEqual(information.sourceAudio.compactMap(\.channels), hasOpenedTuner ? [1, 6] : [])
+            XCTAssertEqual(Set(information.sourceAudio.map(\.id)).count, information.sourceAudio.count)
+            XCTAssertEqual(information.displayedMethod(for: .jellyfin), "Server Stream")
+            XCTAssertNil(information.deliveredVideo)
+            XCTAssertNil(information.deliveredAudio)
+        }
+    }
+
     func testStockJellyfinRoutesThatExplicitlyDisallowCopyShowAnEncodeRequest() throws {
         let routes = [
             ("/jellyfin/Videos/title/master.m3u8", "VideoCodec=h264,hevc&allowVideoStreamCopy=false"),

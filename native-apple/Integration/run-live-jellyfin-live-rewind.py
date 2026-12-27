@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify that native rewind follows the history retained by a stock Jellyfin tuner."""
+"""Verify native rewind and playback information for a retained stock Jellyfin tuner."""
 
 import argparse
 from contextlib import ExitStack
@@ -13,7 +13,7 @@ import secrets
 import subprocess
 import tempfile
 from threading import Event, Lock, Thread
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 
 NATIVE = Path(__file__).resolve().parents[1]
@@ -25,6 +25,10 @@ TEST = "MoonfinNativeTests/LiveHLSRewindTests/testStockJellyfinGrowsASeekWindowO
 TV_SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVJellyfinLiveRewindAccount"
 TV_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
            "testSiriRemoteRewindsTheRetainedStockJellyfinChannelAndReturnsToLive")
+TV_INFO_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
+                "testSiriRemoteOpensStockJellyfinLivePlaybackInformationWithoutRetuning")
+TV_INFO_SOURCE_TEST = ("MoonfinNativeTVTests/PlaybackInformationTests/"
+                       "testStockJellyfinLiveSourceShowsUnindexedAudioAndVideoAsSourceMetadata")
 LIBRARY = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-browse-search.py"))
 
 
@@ -33,17 +37,39 @@ class RewindRelay(LIBRARY["LibraryRelay"]):
         return None
 
     def reply(self, status, body=b"", content_type="application/json", headers=None):
-        if status == 200 and urlsplit(self.path).path.endswith(".m3u8"):
+        route = urlsplit(self.path)
+        if self.server.playback_info and status == 200 and route.path.endswith("/PlaybackInfo"):
+            for source in json.loads(body).get("MediaSources", []):
+                streams = [{key: stream.get(key) for key in ("Type", "Index", "Codec", "Width", "Height", "Channels")}
+                           for stream in source.get("MediaStreams", [])]
+                metadata = {"id": source.get("Id"), "tuner": source.get("LiveStreamId"),
+                            "container": source.get("Container"), "infinite": source.get("IsInfiniteStream"),
+                            "streams": streams}
+                with self.server.lock:
+                    if metadata not in self.server.receipt["sources"]:
+                        self.server.receipt["sources"].append(metadata)
+        if status == 200 and route.path.endswith(".m3u8"):
             lines = body.decode().splitlines()
             duration = sum(float(line.split(":", 1)[1].split(",", 1)[0])
                            for line in lines if line.startswith("#EXTINF:"))
             with self.server.lock:
+                if self.server.playback_info and route.path.endswith("/master.m3u8"):
+                    query = {key.lower(): values[0] for key, values in parse_qs(route.query).items()}
+                    fields = {"videocodec", "audiocodec", "allowvideostreamcopy", "allowaudiostreamcopy",
+                              "mediasourceid", "playsessionid"}
+                    request = {key: value for key, value in query.items() if key in fields}
+                    if request not in self.server.receipt["requests"]:
+                        self.server.receipt["requests"].append(request)
                 if duration > 0 and "#EXT-X-ENDLIST" not in lines:
                     self.server.receipt["sawShortWindow"] |= duration < 60
                     self.server.receipt["windowSeconds"] = max(duration, self.server.receipt["windowSeconds"])
         return super().reply(status, body, content_type, headers)
 
     def observe_response(self, path, query, body, status):
+        if (self.server.playback_info and self.command in {"POST", "DELETE"}
+                and path.lower().startswith(("/livetv/timers", "/livetv/seriestimers"))):
+            with self.server.lock:
+                self.server.receipt["recordingWrites"] += 1
         phases = {"/Sessions/Playing": "start", "/Sessions/Playing/Progress": "progress",
                   "/Sessions/Playing/Stopped": "stop", "/LiveStreams/Close": "close"}
         phase = phases.get(path)
@@ -55,7 +81,7 @@ class RewindRelay(LIBRARY["LibraryRelay"]):
             self.server.receipt["events"].append({
                 "phase": phase, "status": status, "item": report.get("ItemId"),
                 "session": report.get("PlaySessionId"), "source": report.get("MediaSourceId"),
-                "canSeek": report.get("CanSeek"),
+                "canSeek": report.get("CanSeek"), "method": report.get("PlayMethod"),
                 "tuner": report.get("LiveStreamId", query.get("livestreamid")),
                 "ticks": report.get("PositionTicks"), "paused": report.get("IsPaused"),
                 "authorized": authorization is not None and authorization[1] in self.server.tokens,
@@ -75,7 +101,10 @@ def main():
     parser.add_argument("--result-bundle", required=True, type=Path)
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--appletv", action="store_true", help="Verify the Apple TV Siri Remote transport.")
+    parser.add_argument("--playback-info", action="store_true", help="Verify the Apple TV live playback information action.")
     options = parser.parse_args()
+    if options.playback_info and not options.appletv:
+        parser.error("--playback-info requires --appletv.")
     result = options.result_bundle.resolve()
     if result.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
@@ -102,15 +131,24 @@ def main():
         administrator = DVR["Jellyfin"](address)
         DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
         print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
-        administrator.request("/LiveTv/TunerHosts", "POST", {
-            "Type": "m3u", "Url": "/media/tuner.m3u", "FriendlyName": "Synthetic tuner", "TunerCount": 1,
-        })
-        viewer, user, password, _ = FIXTURE["authorize_viewer"](administrator, address)
+        if options.playback_info:
+            FIXTURE["configure_guide"](administrator)
+        else:
+            administrator.request("/LiveTv/TunerHosts", "POST", {
+                "Type": "m3u", "Url": "/media/tuner.m3u", "FriendlyName": "Synthetic tuner", "TunerCount": 1,
+            })
+        viewer, user, password, _ = FIXTURE["authorize_viewer"](administrator, address, can_manage=options.playback_info)
         query = urlencode({"UserId": user})
         channel = FIXTURE["wait_for"](
             lambda: next(iter(viewer.request("/LiveTv/Channels?" + query)["Items"]), None),
             "Stock Jellyfin did not offer the synthetic Live TV channel.",
         )
+        if options.playback_info:
+            FIXTURE["wait_for"](
+                lambda: next((program for program in viewer.request("/LiveTv/Programs?" + query)["Items"]
+                              if program["Name"] == FIXTURE["TITLE"] and program.get("ChannelId") == channel["Id"]), None),
+                "Stock Jellyfin did not offer the exact channel's current synthetic program.",
+            )
         native = DVR["Jellyfin"](address)
         device = "Apple TV" if options.appletv else "iPhone Simulator"
         identity = "moonfin-stock-rewind-tv" if options.appletv else "moonfin-stock-rewind-iphone"
@@ -118,7 +156,10 @@ def main():
         login = native.request("/Users/AuthenticateByName", "POST", {"Username": "dvr-viewer", "Pw": password})
         if login["User"]["Id"] != user:
             raise RuntimeError("The native playback credentials did not belong to the exact viewer.")
-        tests = [TV_SEED, TV_TEST] if options.appletv else [TEST]
+        if options.playback_info:
+            tests = [TV_SEED, TV_INFO_SOURCE_TEST, TV_INFO_TEST]
+        else:
+            tests = [TV_SEED, TV_TEST] if options.appletv else [TEST]
         relay = None
         if options.appletv:
             relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), RewindRelay))
@@ -127,7 +168,10 @@ def main():
             relay.lock = Lock()
             relay.released = Event()
             relay.tokens = {login["AccessToken"]}
+            relay.playback_info = options.playback_info
             relay.receipt = {"windowSeconds": 0, "sawShortWindow": False, "events": []}
+            if options.playback_info:
+                relay.receipt.update(sources=[], requests=[], recordingWrites=0)
             thread = Thread(target=relay.serve_forever, daemon=True)
             thread.start()
             cleanup.callback(stop_relay, relay, thread)
@@ -138,6 +182,7 @@ def main():
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_REWIND_USER": user,
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_REWIND_TOKEN": login["AccessToken"],
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_REWIND_KEY": relay.fixture_key if relay else "",
+            "TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_PROGRAM": FIXTURE["TITLE"] if options.playback_info else "",
         })
         try:
             subprocess.run([
@@ -158,7 +203,7 @@ def main():
                 with relay.lock:
                     print(json.dumps(relay.receipt, sort_keys=True), flush=True)
                 print(json.dumps({"tunerOpens": docker("logs", tuner).splitlines().count("Opened tuner channel")}), flush=True)
-    print(f"Stock Jellyfin rewind test result: {result}")
+    print(f"Stock Jellyfin {'live Playback Info' if options.playback_info else 'rewind'} test result: {result}")
 
 
 if __name__ == "__main__":

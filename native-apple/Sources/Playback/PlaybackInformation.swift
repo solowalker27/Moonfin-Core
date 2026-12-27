@@ -17,12 +17,15 @@ struct PlaybackInformation {
     private(set) var deliveredVideo: Track?
     private(set) var deliveredAudio: Track?
     private var tracks: [Track]
+    private let unindexedLiveTracks: [Track]
 
     enum ProcessingRequest { case copy, encode }
 
     var video: Track? { tracks.first { $0.kind == .video } }
     var audio: [Track] { tracks.filter { $0.kind == .audio } }
     var subtitles: [Track] { tracks.filter { $0.kind == .subtitle } }
+    var sourceVideo: Track? { video ?? unindexedLiveTracks.first { $0.kind == .video } }
+    var sourceAudio: [Track] { audio + unindexedLiveTracks.filter { $0.kind == .audio } }
     var usesHDRCaptionProfile: Bool { CaptionProfiles.isHDR(range: video?.range, isTranscoding: isTranscoding) }
 
     var convertedVideoSourceCodec: String? {
@@ -51,6 +54,7 @@ struct PlaybackInformation {
         size = source?.size
         let inputTracks = source?.tracks ?? []
         tracks = inputTracks
+        unindexedLiveTracks = source?.unindexedLiveTracks ?? []
 
         let query = streamURL.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
         let jellyfinRoute = isTranscoding
@@ -284,9 +288,11 @@ struct PlaybackInformation {
         let bitRate: Int?
         let size: Int64?
         let tracks: [Track]
+        fileprivate let unindexedLiveTracks: [Track]
 
         enum CodingKeys: String, CodingKey {
             case container = "Container", bitRate = "Bitrate", size = "Size", tracks = "MediaStreams"
+            case isInfiniteStream = "IsInfiniteStream", liveStreamID = "LiveStreamId"
         }
 
         init(from decoder: Decoder) throws {
@@ -294,21 +300,42 @@ struct PlaybackInformation {
             container = PlaybackInformation.nonempty(try? fields.decode(String.self, forKey: .container))
             bitRate = (try? fields.decode(Int.self, forKey: .bitRate)).flatMap { $0 > 0 ? $0 : nil }
             size = (try? fields.decode(Int64.self, forKey: .size)).flatMap { $0 > 0 ? $0 : nil }
-            tracks = (try? fields.decode(MediaStreams.self, forKey: .tracks))?.tracks ?? []
+            let isOpenTuner = (try? fields.decode(Bool.self, forKey: .isInfiniteStream)) == true
+                && PlaybackInformation.nonempty(try? fields.decode(String.self, forKey: .liveStreamID)) != nil
+            let streams = (try? fields.superDecoder(forKey: .tracks)).flatMap {
+                try? MediaStreams(from: $0, includesUnindexedLiveTracks: isOpenTuner)
+            }
+            tracks = streams?.tracks ?? []
+            unindexedLiveTracks = streams?.unindexedLiveTracks ?? []
         }
     }
 
     struct MediaStreams: Decodable, Hashable, Sendable {
         let tracks: [Track]
+        fileprivate let unindexedLiveTracks: [Track]
 
         init(from decoder: Decoder) throws {
-            let entries = (try? decoder.singleValueContainer().decode([TrackEntry].self)) ?? []
-            tracks = entries.compactMap(\.track)
+            try self.init(from: decoder, includesUnindexedLiveTracks: false)
         }
 
-        private struct TrackEntry: Decodable {
-            let track: Track?
-            init(from decoder: Decoder) throws { track = try? Track(from: decoder) }
+        fileprivate init(from decoder: Decoder, includesUnindexedLiveTracks: Bool) throws {
+            guard var entries = try? decoder.unkeyedContainer() else {
+                tracks = []
+                unindexedLiveTracks = []
+                return
+            }
+            var tracks: [Track] = []
+            var unindexedLiveTracks: [Track] = []
+            while !entries.isAtEnd {
+                // Stock Jellyfin uses -1 for source descriptions without a selectable stream index.
+                let displayID = includesUnindexedLiveTracks ? -1 - entries.currentIndex : nil
+                let entry = try entries.superDecoder()
+                guard let track = try? Track(from: entry, unindexedLiveDisplayID: displayID) else { continue }
+                if track.id >= 0 { tracks.append(track) }
+                else if track.codec != nil { unindexedLiveTracks.append(track) }
+            }
+            self.tracks = tracks
+            self.unindexedLiveTracks = unindexedLiveTracks
         }
     }
 
@@ -359,20 +386,27 @@ struct PlaybackInformation {
         }
 
         init(from decoder: Decoder) throws {
+            try self.init(from: decoder, unindexedLiveDisplayID: nil)
+        }
+
+        fileprivate init(from decoder: Decoder, unindexedLiveDisplayID: Int?) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             let type = try fields.decode(String.self, forKey: .type)
             guard let kind = Kind(rawValue: type.lowercased()) else {
                 throw DecodingError.dataCorruptedError(forKey: .type, in: fields, debugDescription: "Unknown stream type")
             }
             let index = try fields.decode(Int.self, forKey: .index)
-            guard index >= 0 else {
+            let id: Int
+            if index >= 0 { id = index }
+            else if index == -1, kind != .subtitle, let unindexedLiveDisplayID { id = unindexedLiveDisplayID }
+            else {
                 throw DecodingError.dataCorruptedError(forKey: .index, in: fields, debugDescription: "Invalid stream index")
             }
             func name(_ key: CodingKeys) -> String? {
                 PlaybackInformation.nonempty(try? fields.decode(String.self, forKey: key))
             }
             self.init(
-                id: index, kind: kind, codec: name(.codec).map(PlaybackInformation.codecTitle),
+                id: id, kind: kind, codec: name(.codec).map(PlaybackInformation.codecTitle),
                 width: try? fields.decode(Int.self, forKey: .width), height: try? fields.decode(Int.self, forKey: .height),
                 frameRate: (try? fields.decode(Double.self, forKey: .frameRate)) ?? (try? fields.decode(Double.self, forKey: .averageFrameRate)),
                 channels: try? fields.decode(Int.self, forKey: .channels)

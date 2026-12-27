@@ -249,6 +249,8 @@ For the iPhone Timeline buttons, run `run-live-player-dvr-fixture.py jellyfin` a
 
 `run-live-jellyfin-live-rewind.py SIMULATOR_ID --result-bundle PATH` runs the native player against a disposable stock Jellyfin tuner. It checks that replay starts unavailable, appears once the real HLS playlist retains a minute, and allows rewind and resumption on the same session.
 
+Add `--appletv --playback-info` to verify Live TV Playback Info with the Siri Remote. The signed case opens and scrolls the exact live tuner's source and requested HLS diagnostics, returns to the same source with Back, and checks Record, Timeline and the moving Guide. Stock Jellyfin reports one tuner opening, one Stop and one release.
+
 Run `MoonfinNativeTests/LiveHLSRecoveryTests` with the same fixture to exercise 503 segment failures, retained DVR delay after retuning, and tuner release when the retry budget runs out or the viewer closes playback. The player waits for a live stream to advance, tries to resume inside the existing window, then retunes with fresh provider sessions as needed.
 
 ## Episodes during playback

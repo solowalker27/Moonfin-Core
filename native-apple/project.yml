@@ -172,6 +172,7 @@ targets:
       - Tests/DualSubtitleTests.swift
       - Tests/LiveTVChannelPickerTests.swift
       - Tests/LiveTVPlayerGuideTests.swift
+      - Tests/PlaybackInformationTests.swift
       - Tests/JellyfinTVNextUpFixtureTests.swift
       - Tests/NativeEpisodeAudioMeter.swift
       - Tests/JellyfinTVTopShelfTests.swift

@@ -18,7 +18,7 @@ struct PlaybackInformationView: View {
                             id: "fileSize")
                     }
 
-                    if let video = information.video {
+                    if let video = information.sourceVideo {
                         Section("Video") {
                             row("Codec", video.codec, id: "videoCodec")
                             row("Profile", video.profile, id: "videoProfile")
@@ -29,9 +29,9 @@ struct PlaybackInformationView: View {
                         }
                     }
 
-                    if !information.audio.isEmpty {
+                    if !information.sourceAudio.isEmpty {
                         Section("Audio") {
-                            ForEach(information.audio) { track in
+                            ForEach(information.sourceAudio) { track in
                                 trackRow(track)
                             }
                         }
@@ -131,6 +131,9 @@ struct PlaybackInformationView: View {
                 .accessibilityLabel(Text(title))
                 .accessibilityValue(Text(verbatim: value))
                 .accessibilityIdentifier("playback.information.\(id)")
+                #if os(tvOS)
+                .focusable(isJellyfin && session.request.isLive)
+                #endif
         }
     }
 
@@ -147,6 +150,9 @@ struct PlaybackInformationView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        #if os(tvOS)
+        .focusable(isJellyfin && session.request.isLive)
+        #endif
     }
 
     private func bitrate(_ value: Int?) -> String? {

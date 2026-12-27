@@ -929,7 +929,17 @@ struct NativePlayerView: View {
             Button("OK", role: .cancel) { channelError = nil }
         } message: { Text(channelError ?? "") }
         .sheet(isPresented: $showsPlaybackInformation, onDismiss: restorePlaybackKeyboardFocus) {
+            #if os(tvOS)
+            if usesTVNativePlaybackInformation && session.request.isLive {
+                PlaybackInformationView(session: session)
+                    .frame(idealWidth: 980, idealHeight: 780)
+                    .presentationSizing(.fitted)
+            } else {
+                PlaybackInformationView(session: session)
+            }
+            #else
             PlaybackInformationView(session: session)
+            #endif
         }
         .sheet(isPresented: $showsAudiobookControls) {
             AudiobookTransportView(session: session, changeSpeed: changeAudiobookSpeed) { showsAudiobookControls = false }
@@ -1304,7 +1314,7 @@ struct NativePlayerView: View {
                                       onOpenExternalSubtitles: canOpenTVExternalSubtitles ? openTVExternalSubtitles : nil,
                                       onOpenQueue: tvPlaylistQueueAction,
                                       onOpenPlaybackInformation: usesTVNativePlaybackInformation
-                                        ? { showsPlaybackInformation = true } : nil,
+                                        ? openTVNativePlaybackInformation : nil,
                                       onOpenStreamingQuality: usesTVNativeStreamingQuality && !session.isChangingStreamingQuality
                                         ? { showsTVStreamingQuality = true } : nil,
                                       liveChannels: liveChannels,
@@ -1325,7 +1335,12 @@ struct NativePlayerView: View {
 
     private var usesTVNativePlaybackInformation: Bool {
         #if os(tvOS)
-        offersTVJellyfinPlaybackActions && session.playbackInformation != nil
+        guard session.playbackInformation != nil else { return false }
+        if offersTVJellyfinPlaybackActions { return true }
+        guard let liveChannels = tvLiveChannels, liveChannels.session.kind == .jellyfin,
+              session.request.matchesServerSession(liveChannels.session), !hasCompatibilityPlayback,
+              !session.isLoading, !session.isFinished, session.prompt == nil, channelSwitch == nil else { return false }
+        return authorizesLiveChannelSelection()
         #else
         false
         #endif
@@ -1340,6 +1355,11 @@ struct NativePlayerView: View {
     }
 
     #if os(tvOS)
+    private func openTVNativePlaybackInformation() {
+        guard usesTVNativePlaybackInformation else { return }
+        showsPlaybackInformation = true
+    }
+
     private var usesTVCinemaControls: Bool {
         guard session.request.serverKind == .jellyfin, !synchronized, !session.isFinished, session.prompt == nil else { return false }
         let duration = session.navigationDuration ?? session.request.runtimeTicks.map { Double($0) / 10_000_000 }
