@@ -84,6 +84,19 @@ On Apple TV, run the same fixture with `jellyfin --apple-tv accept-stop`. Export
 
 Use fresh fixtures for each control case. Pass `--apple-tv reject-stop` and `TEST_RUNNER_MOONFIN_TV_CINEMA_CASE=rejected` for `testAppleTVCinemaKeepsThePrerollWhenStopIsRefused`. Use `--apple-tv accept-stop` and `TEST_RUNNER_MOONFIN_TV_CINEMA_CASE=close` for `testAppleTVCinemaSecondBackClosesAfterDismissingSkip`. For `testAppleTVCinemaWithoutSkipUsesOrdinaryRemotePlayback`, use `TEST_RUNNER_MOONFIN_TV_CINEMA_CASE=disabled` and seed with `TEST_RUNNER_MOONFIN_TV_CINEMA_SKIP_DISABLED=1`.
 
+The same signed acceptance test can use stock Jellyfin 12.4 with the [official Local Intros 5.0.0.0 archive](https://repo.jellyfin.org/files/plugin/local-intros/local-intros_5.0.0.0.zip) and a locally built Jellyfin 12 EDL plugin.
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-cinema.py \
+  --edl-plugin /path/to/Jellyfin.Plugin.Edl.dll \
+  --local-intros /path/to/local-intros_5.0.0.0.zip \
+  --simulator SIMULATOR_ID --derived-data /private/tmp/MoonfinStockCinemaDerived \
+  --result-bundle /private/tmp/MoonfinStockCinema.xcresult \
+  --receipt /private/tmp/MoonfinStockCinema.json
+```
+
+The runner provisions one disposable stock server with synthetic local video and an ordinary viewer. It checks both authenticated intro routes, the exact selected edition’s EDL, and the default edition’s 404. The relay forwards playback to stock Jellyfin and holds the preroll Stop until the signed remote test releases it. The receipt records the accepted Stop, fresh Direct Play session, six-second source start, and exact feature edition. Omit the simulator and Xcode options to run only the server-side probes.
+
 ## Live Plex playback
 
 Use a disposable, unclaimed Plex Media Server with a local Movies library named `Moonfin Plex Fixtures`. Put a generated H.264/AAC MP4 three minutes long in that library, titled `Moonfin Plex Fixture`. The test uses a loopback URL and reads the server without an account token. A fresh server may need to download its official codecs before it can produce HLS.

@@ -773,9 +773,10 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
               address.host == "127.0.0.1", address.port != nil else {
             throw XCTSkip("Seed only the authenticated, disposable Apple TV Cinema Mode fixture.")
         }
-        let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: "viewer", password: "",
+        let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: "viewer",
+                                                  password: environment["MOONFIN_TV_CINEMA_PASSWORD"] ?? "",
                                                   deviceID: "fixture-cinema-tv")
-        XCTAssertEqual(viewer.userID, "viewer")
+        XCTAssertEqual(viewer.userName.lowercased(), "viewer")
         try seedAccount(viewer)
 
         let defaults = UserDefaults.standard
