@@ -79,15 +79,25 @@ struct PlaybackNavigationView: View {
             List {
                 if let duration = session.navigationDuration {
                     Section {
-                        if !presentsFullPreview { previewRow(slots, images: images) }
-                        HStack {
-                            Text(Duration.seconds(position), format: .time(pattern: .hourMinuteSecond))
-                                .accessibilityIdentifier("playback.timeline.elapsed")
-                                .monospacedDigit()
-                            Spacer()
-                            Text(Duration.seconds(duration), format: .time(pattern: .hourMinuteSecond))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
+                        if !presentsFullPreview { previewRow(slots, images: images, duration: duration) }
+                        VStack(spacing: 8) {
+                            #if os(tvOS)
+                            if compactPreviewLayout(for: slots) != nil {
+                                ProgressView(value: position, total: duration)
+                                    .progressViewStyle(.linear)
+                                    .accessibilityHidden(true)
+                            }
+                            #endif
+                            HStack {
+                                Text(Duration.seconds(position), format: .time(pattern: .hourMinuteSecond))
+                                    .accessibilityIdentifier("playback.timeline.elapsed")
+                                    .monospacedDigit()
+                                Spacer()
+                                Text(Duration.seconds(duration), format: .time(pattern: .hourMinuteSecond))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                                    .accessibilityIdentifier("playback.timeline.duration")
+                            }
                         }
                         #if os(iOS)
                         Slider(value: $position, in: 0...duration) { Text("Playback Position") }
@@ -254,30 +264,44 @@ struct PlaybackNavigationView: View {
     }
 
     @ViewBuilder
-    private func previewRow(_ slots: [PreviewSlot], images: [ImageKey: CGImage]) -> some View {
+    private func previewRow(_ slots: [PreviewSlot], images: [ImageKey: CGImage], duration: Double) -> some View {
         #if os(tvOS)
         if let layout = compactPreviewLayout(for: slots) {
             let size = layout.size
+            let spacing: CGFloat = 12
             let filmstrip = slots.count > 1
-            HStack(spacing: 12) {
-                ForEach(slots) { slot in
-                    Color.clear
-                        .frame(width: size.width, height: size.height)
-                        .overlay {
-                            if slot.frame != nil {
-                                previewImage(for: slot, images: images, maximumHeight: size.height)
+            let groupWidth = size.width * CGFloat(slots.count) + spacing * CGFloat(slots.count - 1)
+            let followsPosition = storyboardLayout.storyboard.followsPosition
+
+            GeometryReader { geometry in
+                let trackWidth = geometry.size.width
+                let halfGroup = min(trackWidth, groupWidth) / 2
+                let fraction = CGFloat(min(1, max(0, position / duration)))
+                let thumbX = trackWidth * fraction
+                let center = followsPosition ? min(trackWidth - halfGroup, max(halfGroup, thumbX)) : trackWidth / 2
+
+                HStack(spacing: spacing) {
+                    ForEach(slots) { slot in
+                        Color.clear
+                            .frame(width: size.width, height: size.height)
+                            .overlay {
+                                if slot.frame != nil {
+                                    previewImage(for: slot, images: images, maximumHeight: size.height)
+                                }
                             }
-                        }
-                        .clipShape(.rect(cornerRadius: filmstrip ? 8 : 0))
-                        .overlay {
-                            if filmstrip && slot.id == 0 {
-                                RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 3)
-                                    .accessibilityHidden(true)
+                            .clipShape(.rect(cornerRadius: filmstrip ? 8 : 0))
+                            .overlay {
+                                if filmstrip && slot.id == 0 {
+                                    RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 3)
+                                        .accessibilityHidden(true)
+                                }
                             }
-                        }
+                    }
                 }
+                .frame(width: groupWidth, height: size.height)
+                .position(x: center, y: size.height / 2)
             }
-            .frame(maxWidth: .infinity)
+            .frame(height: size.height)
             .padding(layout.spacing)
         } else {
             singlePreview(in: slots, images: images)

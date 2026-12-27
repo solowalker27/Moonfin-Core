@@ -1180,6 +1180,8 @@ private struct TVTrickPlaySettings: View {
                 percentageSetting("Distance From Seekbar", selection: $layout.storyboard.distancePercent,
                                   range: VideoTimelineStoryboardPreferences.distanceRange,
                                   identifier: "settings.playback.trickPlay.distance")
+                Toggle("Follow Scrub Position", isOn: $layout.storyboard.followsPosition)
+                    .accessibilityIdentifier("settings.playback.trickPlay.followsPosition")
             }
             if selection.showsPreview {
                 Toggle("Pause While Scrubbing", isOn: $layout.pauseWhileScrubbing)

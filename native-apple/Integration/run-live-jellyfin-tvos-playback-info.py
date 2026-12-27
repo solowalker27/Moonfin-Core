@@ -237,7 +237,7 @@ def assert_stock_previews(administrator, viewer, user_id, item, selected, altern
         assert all(abs(height / width - 272 / 640) < 0.02 for width, height in sizes), sizes
         print(json.dumps({"stockFullScreenTileSizes": sizes}), flush=True)
     if split_sheets:
-        assert previous_sheet == center_sheet != next_sheet
+        assert previous_sheet == center_sheet != next_sheet, (previous_sheet, center_sheet, next_sheet)
         print(json.dumps({"stockFilmstripSheets": [previous_sheet, center_sheet, next_sheet]}), flush=True)
     print(json.dumps({"stockPreviewPixels": {"selected35": initial, "selected25": earlier,
                                            "selected45": later, "alternate25": other}}), flush=True)
@@ -247,6 +247,12 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
                    preview_edl=PREVIEW_EDL):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
+    # A scan may start as soon as the library is added, so install the sprite layout first.
+    configuration = administrator.request("/System/Configuration")
+    configuration["MinResumeDurationSeconds"] = 0
+    if filmstrip or fullscreen:
+        configuration["TrickplayOptions"].update({"Interval": 10_000, "TileWidth": 2, "TileHeight": 2})
+    administrator.request("/System/Configuration", "POST", configuration)
     if seek_preview:
         library_query = urlencode({"name": "Playback Diagnostics", "collectionType": "movies", "refreshLibrary": "false"})
         administrator.request("/Library/VirtualFolders?" + library_query, "POST", {"LibraryOptions": {
@@ -256,11 +262,6 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
         }})
     else:
         administrator.add_library("Playback Diagnostics", "movies", "/media")
-    configuration = administrator.request("/System/Configuration")
-    configuration["MinResumeDurationSeconds"] = 0
-    if filmstrip or fullscreen:
-        configuration["TrickplayOptions"].update({"Interval": 10_000, "TileWidth": 2, "TileHeight": 2})
-    administrator.request("/System/Configuration", "POST", configuration)
     password = secrets.token_urlsafe(18)
     administrator.request("/Users/New", "POST", {"Name": VIEWER, "Password": password})
     viewer = DVR["Jellyfin"](address)
@@ -345,6 +346,9 @@ def main():
     scenario.add_argument("--preview-distance", choices=("single", "filmstrip"),
                           help="Measure the vertical placement of an Apple TV compact preview.")
     parser.add_argument("--preview-size-percent", type=int, choices=(30, 80), default=80)
+    scenario.add_argument("--preview-follow", choices=("single", "filmstrip"),
+                          help="Verify whether the Apple TV compact preview follows the staged source position.")
+    parser.add_argument("--preview-follow-position", choices=("on", "off"), default="on")
     parser.add_argument("--preview-distance-percent", type=int, choices=(0, 80), default=80)
     scenario.add_argument("--seek-preview-disabled", action="store_true",
                           help="Verify staging and seeking with Disabled Trick Play, then re-enable Single Thumbnail.")
@@ -356,7 +360,7 @@ def main():
     arguments = parser.parse_args()
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
-    compact_mode = arguments.preview_size or arguments.preview_distance
+    compact_mode = arguments.preview_size or arguments.preview_distance or arguments.preview_follow
     seek_preview = any((arguments.seek_preview, arguments.seek_filmstrip, arguments.seek_fullscreen, compact_mode,
                         arguments.seek_preview_disabled, arguments.scrub_pause, arguments.iphone_inline_preview))
     filmstrip = arguments.seek_filmstrip or compact_mode == "filmstrip"
@@ -423,6 +427,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_SEEK_FILMSTRIP": "1" if filmstrip else "",
                     "TEST_RUNNER_MOONFIN_TV_PREVIEW_SIZE": str(arguments.preview_size_percent) if arguments.preview_size else "",
                     "TEST_RUNNER_MOONFIN_TV_PREVIEW_DISTANCE": str(arguments.preview_distance_percent) if arguments.preview_distance else "",
+                    "TEST_RUNNER_MOONFIN_TV_PREVIEW_FOLLOW": arguments.preview_follow_position if arguments.preview_follow else "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_FULLSCREEN": "1" if arguments.seek_fullscreen else "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW_DISABLED": "1" if arguments.seek_preview_disabled else "",
                     "TEST_RUNNER_MOONFIN_TV_SCRUB_PAUSE": arguments.scrub_pause or "",

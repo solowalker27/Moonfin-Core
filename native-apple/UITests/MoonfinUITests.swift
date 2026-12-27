@@ -9656,6 +9656,9 @@ final class MoonfinUITests: XCTestCase {
         let filmstripEnabled = fixture["MOONFIN_TV_SEEK_FILMSTRIP"] == "1"
         let previewSize = fixture["MOONFIN_TV_PREVIEW_SIZE"].flatMap(Int.init)
         let previewDistance = fixture["MOONFIN_TV_PREVIEW_DISTANCE"].flatMap(Int.init)
+        let previewFollows = fixture["MOONFIN_TV_PREVIEW_FOLLOW"].flatMap { raw in
+            ["on", "off"].contains(raw) ? raw == "on" : nil
+        }
         let fullScreenEnabled = fixture["MOONFIN_TV_SEEK_FULLSCREEN"] == "1"
         let previewsDisabled = fixture["MOONFIN_TV_SEEK_PREVIEW_DISABLED"] == "1"
         let scrubPause = fixture["MOONFIN_TV_SCRUB_PAUSE"].flatMap { $0.isEmpty ? nil : $0 }
@@ -9757,7 +9760,33 @@ final class MoonfinUITests: XCTestCase {
             closeTrickPlaySettings(setting, returningFrom: initial)
         }
 
-        if let percentage = previewSize ?? previewDistance {
+        if let previewFollows {
+            let setting = openTrickPlaySettings()
+            let follow = app.switches["settings.playback.trickPlay.followsPosition"].firstMatch
+            XCTAssertTrue(follow.waitForExistence(timeout: 8),
+                          "Jellyfin Apple TV must offer Follow Scrub Position for compact Trick Play.")
+            XCTAssertEqual(follow.label, "Follow Scrub Position")
+            XCTAssertEqual(follow.value as? String, "1")
+            if !previewFollows {
+                select(follow, directions: Array(repeating: .down, count: 7))
+                XCTAssertEqual(follow.value as? String, "0")
+            }
+            if filmstripEnabled {
+                let full = app.buttons["settings.playback.trickPlay.full"].firstMatch
+                select(full, directions: Array(repeating: previewFollows ? .down : .up, count: 5))
+                XCTAssertTrue(full.isSelected)
+                XCTAssertFalse(follow.exists, "Full Screen should hide compact placement.")
+                let disabled = app.buttons["settings.playback.trickPlay.disabled"].firstMatch
+                select(disabled, directions: [.up, .up, .up])
+                XCTAssertTrue(disabled.isSelected)
+                XCTAssertFalse(follow.exists, "Disabled should hide compact placement.")
+                let strip = app.buttons["settings.playback.trickPlay.strip"].firstMatch
+                select(strip, directions: [.down, .down])
+                XCTAssertTrue(strip.isSelected)
+            }
+            XCTAssertEqual(follow.value as? String, previewFollows ? "1" : "0")
+            closeTrickPlaySettings(setting, returningFrom: follow)
+        } else if let percentage = previewSize ?? previewDistance {
             let setting = openTrickPlaySettings()
             let distanceRow = element("settings.playback.trickPlay.distance", in: app)
             if previewDistance == 80, !filmstripEnabled {
@@ -9846,6 +9875,7 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(opened.contains { $0.event == "edl" && $0.source == source && $0.status == 200 })
         let speed = app.cells["Playback Speed"].firstMatch
         let elapsed = element("playback.timeline.elapsed", in: app)
+        let total = element("playback.timeline.duration", in: app)
         let preview = app.images["playback.timeline.preview"].firstMatch
         let previousPreview = app.images["playback.timeline.preview.previous"].firstMatch
         let nextPreview = app.images["playback.timeline.preview.next"].firstMatch
@@ -9895,7 +9925,7 @@ final class MoonfinUITests: XCTestCase {
                     let bounds = frame.frame
                     let navigationBar = app.navigationBars["Playback Timeline"].firstMatch
                     // Forward can scroll a large preview partly under the native glass header.
-                    let visibleTop = (previewSize != nil || previewDistance != nil) && navigationBar.exists
+                    let visibleTop = (previewSize != nil || previewDistance != nil || previewFollows != nil) && navigationBar.exists
                         ? max(bounds.minY, navigationBar.frame.maxY + 32) : bounds.minY
                     if visibleTop < bounds.maxY {
                         RGB = try screenshotColor(in: app, at: CGPoint(x: bounds.midX, y: (visibleTop + bounds.maxY) / 2))
@@ -9908,6 +9938,40 @@ final class MoonfinUITests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(160))
             }
             XCTFail("The authorized Trickplay sprite did not render color channel \(channel): \(RGB). \(app.debugDescription)")
+        }
+        func assertFollowPlacement(_ channel: Int, clampedEdge: XCUIRemote.Button? = nil) throws {
+            guard let previewFollows else { return }
+            XCTAssertTrue(total.exists, app.debugDescription)
+            let minX = elapsed.frame.minX
+            let maxX = total.frame.maxX
+            let trackWidth = maxX - minX
+            XCTAssertGreaterThan(trackWidth, 350)
+            let tile = preview.frame
+            let half = filmstripEnabled ? tile.width * 1.5 + 12 : tile.width / 2
+            let duration = total.label.split(separator: ":").compactMap { Int(String($0)) }
+                .reduce(0) { $0 * 60 + $1 }
+            XCTAssertEqual(duration, 64)
+            let thumbX = minX + trackWidth * CGFloat(elapsedSeconds()) / CGFloat(max(1, duration))
+            let expectedX = previewFollows ? min(maxX - half, max(minX + half, thumbX)) : (minX + maxX) / 2
+            XCTAssertEqual(tile.midX, expectedX, accuracy: trackWidth / CGFloat(max(1, duration)) + 3)
+            XCTAssertGreaterThanOrEqual(tile.midX - half, minX - 3)
+            XCTAssertLessThanOrEqual(tile.midX + half, maxX + 3)
+            if previewFollows, let clampedEdge {
+                XCTAssertEqual(clampedEdge == .left ? tile.midX - half : tile.midX + half,
+                               clampedEdge == .left ? minX : maxX, accuracy: 3)
+            }
+            let navigationBar = app.navigationBars["Playback Timeline"].firstMatch
+            let visibleTop = navigationBar.exists ? max(tile.minY, navigationBar.frame.maxY + 32) : tile.minY
+            XCTAssertLessThan(visibleTop, tile.maxY)
+            for x in [tile.minX + 10, tile.maxX - 10] {
+                let color = try screenshotColor(in: app, at: CGPoint(x: x, y: (tile.maxY + visibleTop) / 2)).map(Int.init)
+                let other = color.enumerated().filter { $0.offset != channel }.map(\.element).max() ?? 0
+                XCTAssertGreaterThan(color[channel], other + 45, "Expected the actual edition’s picture at the measured edge.")
+            }
+            let capture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            capture.name = "Jellyfin \(filmstripEnabled ? "Filmstrip" : "Single") follow \(previewFollows) at \(elapsedSeconds()) seconds"
+            capture.lifetime = .keepAlways
+            add(capture)
         }
         func assertTimelinePreview(channel: Int) async throws {
             if previewsDisabled {
@@ -10093,6 +10157,7 @@ final class MoonfinUITests: XCTestCase {
         let beginning = elapsedSeconds()
         XCTAssertLessThanOrEqual(abs(beginning - Int(sourceSeconds)), 1)
         try await assertTimelinePreview(channel: 2)
+        try assertFollowPlacement(2)
         if let previewDistance {
             try assertCompactDistance(previewDistance, of: preview, channel: 2)
             if filmstripEnabled {
@@ -10150,6 +10215,14 @@ final class MoonfinUITests: XCTestCase {
         select(later, directions: Array(repeating: .down, count: 8))
         XCTAssertEqual(elapsedSeconds(), beginning + 10)
         try await assertTimelinePreview(channel: 0)
+        try assertFollowPlacement(0)
+        if previewFollows != nil {
+            select(later, directions: Array(repeating: .down, count: 8))
+            select(later, directions: Array(repeating: .down, count: 8))
+            XCTAssertEqual(elapsedSeconds(), 64)
+            try await assertTimelinePreview(channel: 0)
+            try assertFollowPlacement(0, clampedEdge: .right)
+        }
         if fullScreenEnabled {
             let image = XCUIScreen.main.screenshot()
             let pixels = try XCTUnwrap(image.image.cgImage)
@@ -10173,14 +10246,23 @@ final class MoonfinUITests: XCTestCase {
         select(earlier, directions: Array(repeating: .down, count: 8))
         XCTAssertEqual(elapsedSeconds(), beginning - 10)
         try await assertTimelinePreview(channel: 1)
+        try assertFollowPlacement(1)
         if filmstripEnabled {
             try await assertPreviewColor(channel: 0, in: previousPreview)
             try await assertPreviewColor(channel: 2, in: nextPreview)
+        }
+        if filmstripEnabled || previewFollows != nil {
             select(earlier, directions: Array(repeating: .down, count: 8))
             select(earlier, directions: Array(repeating: .down, count: 8))
             XCTAssertEqual(elapsedSeconds(), beginning - 30)
+            if previewFollows != nil {
+                select(earlier, directions: Array(repeating: .down, count: 8))
+                XCTAssertEqual(elapsedSeconds(), 0)
+            }
+            try await assertTimelinePreview(channel: 0)
+            try assertFollowPlacement(0, clampedEdge: .left)
             XCTAssertTrue(previousPreview.waitForNonExistence(timeout: 8), app.debugDescription)
-            XCTAssertTrue(nextPreview.waitForExistence(timeout: 8), app.debugDescription)
+            if filmstripEnabled { XCTAssertTrue(nextPreview.waitForExistence(timeout: 8), app.debugDescription) }
         }
         dismissTimeline()
         if fullScreenEnabled { try await assertPlaybackBackdrop(channel: 2) }
