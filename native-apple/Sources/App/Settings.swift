@@ -15,6 +15,7 @@ struct MoonfinSettingsView: View {
     @AppStorage(PlaybackMarkerCountdownStyle.storageKey) private var markerCountdownStyle = PlaybackMarkerCountdownStyle.defaultValue
     #if os(tvOS)
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var videoPlaybackTimeData = Data()
+    @AppStorage(PlaybackMarkerAutoHide.storageKey) private var markerAutoHide = PlaybackMarkerAutoHide.defaultValue
     @AppStorage(JellyfinTVTopShelfMode.storageKey) private var topShelfMode = JellyfinTVTopShelfMode.latestMedia
     #endif
     @AppStorage(JellyfinSavedSubtitleSearchLanguages.storageKey) private var savedSubtitleSearchLanguages = ""
@@ -90,6 +91,17 @@ struct MoonfinSettingsView: View {
         return accounts.active?.kind == .jellyfin && PlaybackMarkerPreferences(raw: mediaSegmentActions)[.credits] == .prompt
     }
 
+    private var promptsForSegment: Bool {
+        let preferences = PlaybackMarkerPreferences(raw: mediaSegmentActions)
+        return preferences[.intro] == .prompt || preferences[.credits] == .prompt
+    }
+
+    #if os(tvOS)
+    private var offersTVSkipAutoHide: Bool {
+        accounts.active?.kind == .jellyfin && !demo && promptsForSegment
+    }
+    #endif
+
     private var searchScope: SettingsSearchIndex.Scope {
         let active = accounts.active
         var verified = Set<SettingsSearchIndex.Scope.Feature>()
@@ -111,6 +123,7 @@ struct MoonfinSettingsView: View {
         let platform = SettingsSearchIndex.Scope.Platform.mobile
         #else
         let platform = SettingsSearchIndex.Scope.Platform.tv
+        if offersTVSkipAutoHide { verified.insert(.skipAutoHide) }
         #endif
         if offersCreditsNextUp { verified.insert(.replaceCreditsWithNextUp) }
         return .init(profileRevision: accounts.activeProfileRevision, kind: active?.kind, demo: demo,
@@ -439,6 +452,12 @@ struct MoonfinSettingsView: View {
             #endif
         case .downloads: return AnyView(downloadPreferences)
         case .skipSegments: return AnyView(skipSegmentSettings)
+        case .skipAutoHide:
+            #if os(tvOS)
+            return AnyView(TVMarkerAutoHideSettings(selection: $markerAutoHide))
+            #else
+            return AnyView(EmptyView())
+            #endif
         case .subtitles: return AnyView(CaptionSettingsView())
         case .subtitleDownloadLanguages:
             if let account = accounts.active {
@@ -1162,8 +1181,6 @@ struct MoonfinSettingsView: View {
     @ViewBuilder private var skipSegmentSettings: some View {
         Form {
             PlaybackMarkerPreferencePickers(kinds: [.intro, .credits], identifierPrefix: "playback.marker-settings")
-            let preferences = PlaybackMarkerPreferences(raw: mediaSegmentActions)
-            let promptsForSegment = preferences[.intro] == .prompt || preferences[.credits] == .prompt
             #if os(iOS)
             let offersCountdown = isPhone && promptsForSegment
             #else
@@ -1184,6 +1201,23 @@ struct MoonfinSettingsView: View {
                 .accessibilityValue(Text(markerCountdownStyle.title))
                 .accessibilityIdentifier("playback.marker-settings.countdown")
             }
+            #if os(tvOS)
+            if offersTVSkipAutoHide {
+                NavigationLink {
+                    TVMarkerAutoHideSettings(selection: $markerAutoHide)
+                } label: {
+                    HStack {
+                        Text("Auto Hide Skip Button")
+                        Spacer()
+                        Text(markerAutoHide.title).foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityLabel("Auto Hide Skip Button")
+                .accessibilityValue(Text(markerAutoHide.title))
+                .accessibilityHint("Automatically dismiss the skip intro and outro button after a few seconds.")
+                .accessibilityIdentifier("playback.marker-settings.autoHide")
+            }
+            #endif
         }
         .navigationTitle("Skip Segments")
     }
@@ -1224,6 +1258,34 @@ private struct MarkerCountdownSettings: View {
 }
 
 #if os(tvOS)
+private struct TVMarkerAutoHideSettings: View {
+    @Binding var selection: PlaybackMarkerAutoHide
+    @FocusState private var focusedChoice: PlaybackMarkerAutoHide?
+
+    var body: some View {
+        Form {
+            ForEach(PlaybackMarkerAutoHide.allCases) { choice in
+                Button {
+                    selection = choice
+                } label: {
+                    HStack {
+                        Text(choice.title)
+                        Spacer()
+                        if choice == selection {
+                            Image(systemName: "checkmark").accessibilityHidden(true)
+                        }
+                    }
+                }
+                .accessibilityAddTraits(choice == selection ? .isSelected : [])
+                .accessibilityIdentifier("playback.marker-settings.autoHide.\(choice.rawValue)")
+                .focused($focusedChoice, equals: choice)
+            }
+        }
+        .defaultFocus($focusedChoice, selection)
+        .navigationTitle("Auto Hide Skip Button")
+    }
+}
+
 private struct TVTrickPlaySettings: View {
     @Binding var layout: VideoPlaybackTimeLayout
     @FocusState private var focusedMode: VideoTimelineStoryboardMode?

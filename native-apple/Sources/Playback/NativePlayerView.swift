@@ -59,6 +59,7 @@ struct NativePlayerView: View {
     @State private var dismissedIPhoneMarker: PlaybackServer.Segment?
     #elseif os(tvOS)
     @State private var isTVExternalSubtitlesFocused = false
+    @AppStorage(PlaybackMarkerAutoHide.storageKey) private var tvMarkerAutoHide = PlaybackMarkerAutoHide.defaultValue
     @State private var dismissedTVMarker: PlaybackServer.Segment?
     @State private var handledTVMarkerRemote = false
     @FocusState private var tvMarkerFocused: Bool
@@ -737,7 +738,13 @@ struct NativePlayerView: View {
                     else { close() }
                 })
             } else if tvJellyfinMarker != nil {
-                if let marker = visibleTVMarker { tvMarkerOffer(marker) }
+                if let marker = visibleTVMarker {
+                    let item = session.player.currentItem
+                    tvMarkerOffer(marker)
+                        .task(id: TVMarkerOfferIdentity(marker: marker, item: item.map(ObjectIdentifier.init))) {
+                            await autoHideTVMarker(marker, for: item)
+                        }
+                }
             } else {
                 playbackMarkerOverlay
             }
@@ -2064,6 +2071,22 @@ struct NativePlayerView: View {
     private func dismissTVMarker(_ marker: PlaybackServer.Segment) {
         dismissedTVMarker = marker
         handledTVMarkerRemote = true
+    }
+
+    private struct TVMarkerOfferIdentity: Hashable {
+        let marker: PlaybackServer.Segment
+        let item: ObjectIdentifier?
+    }
+
+    private func autoHideTVMarker(_ marker: PlaybackServer.Segment, for item: AVPlayerItem?) async {
+        guard let item, let duration = tvMarkerAutoHide.duration else { return }
+        do {
+            try await Task.sleep(for: duration, clock: .continuous)
+        } catch {
+            return
+        }
+        guard !Task.isCancelled, session.player.currentItem === item, visibleTVMarker == marker else { return }
+        dismissTVMarker(marker)
     }
 
     @ViewBuilder private func tvMarkerOffer(_ marker: PlaybackServer.Segment) -> some View {

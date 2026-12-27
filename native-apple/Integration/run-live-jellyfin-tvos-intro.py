@@ -33,14 +33,16 @@ NEXT_TITLE = "Evening Watch"
 MARKER_START = 40_000_000
 MEDIA_END = 650_000_000
 COUNTDOWN_CUT = (18, 26)
+REPLACEMENT_CUT = (14, 17)
+REPLACEMENT_INTRO_END = 16
 
 
-def edl_rows(edl_start, countdown_edit):
+def edl_rows(edl_start, extra_cut):
     opening = f"0 {edl_start} 0"
-    return [opening, f"{COUNTDOWN_CUT[0]} {COUNTDOWN_CUT[1]} 0"] if countdown_edit else [opening]
+    return [opening, f"{extra_cut[0]} {extra_cut[1]} 0"] if extra_cut else [opening]
 
 
-def media(folder, credits, terminal, has_next, countdown_edit=False):
+def media(folder, credits, terminal, has_next, extra_cut=None, adjacent_markers=False):
     show = folder / "shows" / SERIES
     season = show / "Season 01"
     (season / "edl").mkdir(parents=True)
@@ -49,7 +51,7 @@ def media(folder, credits, terminal, has_next, countdown_edit=False):
     stem.with_suffix(".nfo").write_text(
         f"<episodedetails><title>{TITLE}</title><season>1</season><episode>1</episode></episodedetails>\n")
     edl_start = 56 if terminal else 6
-    (season / "edl" / f"{stem.name}.edl").write_text("\n".join(edl_rows(edl_start, countdown_edit)) + "\n")
+    (season / "edl" / f"{stem.name}.edl").write_text("\n".join(edl_rows(edl_start, extra_cut)) + "\n")
     chapters = folder / "chapters.txt"
     marker_title = "Credits" if credits else "Intro"
     marker_end = 65000 if terminal else 36000
@@ -59,6 +61,14 @@ START=36000
 END=65000
 title=Main Episode
 """
+    if adjacent_markers:
+        marker_end = REPLACEMENT_INTRO_END * 1000
+        tail = f"""[CHAPTER]
+TIMEBASE=1/1000
+START={marker_end}
+END=36000
+title=Credits
+""" + tail
     chapters.write_text(f""";FFMETADATA1
 [CHAPTER]
 TIMEBASE=1/1000
@@ -86,7 +96,7 @@ title={marker_title}
             "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(next_stem.with_suffix(".mp4")))
 
 
-def prepare(address, credits, terminal, has_next, holds_stop, countdown_edit=False):
+def prepare(address, credits, terminal, has_next, holds_stop, extra_cut=None, adjacent_markers=False):
     bootstrap = JELLYFIN(address)
     for _ in range(40):
         try:
@@ -129,7 +139,7 @@ def prepare(address, credits, terminal, has_next, holds_stop, countdown_edit=Fal
     source = episode["MediaSources"][0]["Id"]
     edl_start = 56 if terminal else 6
     actual_edl = viewer.request(f"/Plugins/Edl/ByItem/{episode_id}?" + urlencode({"mediaSourceId": source}))
-    if actual_edl.decode().splitlines() != edl_rows(edl_start, countdown_edit):
+    if actual_edl.decode().splitlines() != edl_rows(edl_start, extra_cut):
         raise RuntimeError("The real EDL plugin did not publish the authored cuts on the exact episode.")
     task = next((entry for entry in admin.request("/ScheduledTasks") if entry["Name"] == "Media Segment Scan"), None)
     if not task:
@@ -137,16 +147,21 @@ def prepare(address, credits, terminal, has_next, holds_stop, countdown_edit=Fal
     admin.request(f"/ScheduledTasks/Running/{task['Id']}", "POST")
     marker_type = "Outro" if credits else "Intro"
     marker_end = MEDIA_END if terminal else 360_000_000
+    if adjacent_markers:
+        marker_end = REPLACEMENT_INTRO_END * 10_000_000
     for _ in range(45):
         segments = viewer.request(f"/MediaSegments/{episode_id}")["Items"]
         marker = next((segment for segment in segments if segment["Type"] == marker_type), None)
-        if marker:
+        following = next((segment for segment in segments if segment["Type"] == "Outro"), None)
+        if marker and (not adjacent_markers or following):
             break
         time.sleep(1)
     else:
         raise RuntimeError(f"The Chapter Segments Provider did not publish {marker_type}: {episode['Chapters']}")
     if (marker["StartTicks"], marker["EndTicks"]) != (MARKER_START, marker_end):
         raise RuntimeError(f"The official provider did not preserve the {marker_type} chapter's original range.")
+    if adjacent_markers and (following["StartTicks"], following["EndTicks"]) != (marker_end, 360_000_000):
+        raise RuntimeError("The official provider did not publish the exact adjacent Credits range.")
     successor = episodes.get(NEXT_TITLE)
     return {
         "version": version, "series": episode["SeriesId"], "season": episode["SeasonId"], "episode": episode_id,
@@ -269,7 +284,9 @@ def server(options):
         holds_stop = terminal or options.case in ("early-next", "early-refuse", "early-iphone-countdown",
                                                    "early-style-default", "early-style-timer", "early-style-none", "early-style-off")
         countdown_edit = options.case in ("countdown-edit", "early-style-default", "skip-phone-edit")
-        media(library, credits, terminal, has_next, countdown_edit=countdown_edit)
+        adjacent_markers = options.case in ("autohide-replacement", "autohide-canceled")
+        extra_cut = REPLACEMENT_CUT if adjacent_markers else COUNTDOWN_CUT if countdown_edit else None
+        media(library, credits, terminal, has_next, extra_cut=extra_cut, adjacent_markers=adjacent_markers)
         container = RUN("docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
                         "--label", "org.moonfin.fixture=stock-tvos-intro",
                         "--mount", f"type=bind,source={config},target=/config",
@@ -279,9 +296,12 @@ def server(options):
             stock_port = int(RUN("docker", "port", container, "8096/tcp", capture=True).strip().rsplit(":", 1)[-1])
             stock_address = f"http://127.0.0.1:{stock_port}"
             stock, password, admin, viewer_id = prepare(stock_address, credits, terminal, has_next, holds_stop,
-                                                       countdown_edit=countdown_edit)
+                                                       extra_cut=extra_cut, adjacent_markers=adjacent_markers)
             if countdown_edit:
                 stock["countdownCutStart"], stock["countdownCutEnd"] = (seconds * 10_000_000 for seconds in COUNTDOWN_CUT)
+            if adjacent_markers:
+                stock["replacementCutEnd"] = REPLACEMENT_CUT[1] * 10_000_000
+                stock["replacementMarkerEnd"] = 360_000_000
             watched_viewers = None
             if tracks_watched_state:
                 configuration = admin.request("/System/Configuration")
@@ -342,12 +362,15 @@ def main():
                                              "early-style-default", "early-style-timer", "early-style-progress",
                                              "early-style-none", "early-style-off", "early-style-disabled",
                                              "skip-phone-settings", "skip-phone-default", "skip-phone-progress",
-                                             "skip-phone-none", "skip-phone-edit"), default="activate")
+                                             "skip-phone-none", "skip-phone-edit",
+                                             "autohide-default", "credits-autohide-five", "autohide-settings",
+                                             "autohide-replacement", "autohide-canceled", "credits-autohide-select",
+                                             "early-autohide-next-up", "autohide-search"), default="activate")
     parser.add_argument("--receipt", type=Path, required=True)
     options = parser.parse_args()
     if options.simulator and (options.result_bundle is None or (options.derived_data is None and options.xctestrun is None)):
         parser.error("--simulator requires --result-bundle and --derived-data or --xctestrun")
-    if options.platform == "iphone" and (options.case.startswith("early-style-")
+    if options.platform == "iphone" and (options.case.startswith(("early-style-", "early-autohide-"))
                                         or not (options.case == "activate" or options.case.startswith(("early-", "watched-", "skip-phone-")))):
         parser.error("The iPhone workflow supports the stock Intro, Credits watched, early Next Up, and Skip countdown cases.")
     test = {
@@ -380,6 +403,14 @@ def main():
         "early-style-none": "testStockJellyfinNextUpStyleNoneLeavesAutoplayTimingOnAppleTV",
         "early-style-off": "testStockJellyfinNextUpTimeoutOffKeepsTheManualCardOnAppleTV",
         "early-style-disabled": "testStockJellyfinNextUpDisabledLeavesTheCreditsOfferOnAppleTV",
+        "autohide-default": "testStockJellyfinSkipAutoHideOffKeepsThePausedIntroOnAppleTV",
+        "credits-autohide-five": "testStockJellyfinCreditsAutoHideAtFiveSecondsOnAppleTV",
+        "autohide-settings": "testStockJellyfinSkipAutoHideSavesTenSecondsInAppleTVSettings",
+        "autohide-search": "testStockJellyfinSkipAutoHideSearchOpensTheAppleTVPicker",
+        "autohide-replacement": "testStockJellyfinSkipAutoHideFollowsTheReplacementOfferOnAppleTV",
+        "autohide-canceled": "testStockJellyfinCanceledAutoHideCannotDismissTheNextOfferOnAppleTV",
+        "credits-autohide-select": "testStockJellyfinSelectsTheExactCreditsBeforeAutoHideOnAppleTV",
+        "early-autohide-next-up": "testStockJellyfinEarlyNextUpOutlivesTheSkipAutoHideChoiceOnAppleTV",
     }.get(options.case)
     if options.platform == "appletv" and test is None:
         parser.error("This case uses the iPhone workflow.")

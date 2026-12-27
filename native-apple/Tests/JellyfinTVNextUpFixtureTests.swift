@@ -833,6 +833,9 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
                                                   password: password, deviceID: "fixture-stock-intro-tv")
         try seedAccount(viewer)
         let defaults = UserDefaults.standard
+        if environment["MOONFIN_TV_INTRO_CASE"]?.contains("autohide") == true {
+            defaults.removeObject(forKey: "playback.mediaSegmentAutoHide")
+        }
         var cinema = CinemaModePreferences(data: defaults.data(forKey: CinemaModePreferences.storageKey) ?? Data())
         cinema.set(CinemaModeOptions(enabled: false), for: viewer.accountID)
         defaults.set(cinema.data, forKey: CinemaModePreferences.storageKey)

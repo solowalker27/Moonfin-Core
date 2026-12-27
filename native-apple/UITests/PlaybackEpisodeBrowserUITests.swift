@@ -5251,6 +5251,8 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let watchedThreshold: Int64?
         let countdownCutStart: Int64?
         let countdownCutEnd: Int64?
+        let replacementCutEnd: Int64?
+        let replacementMarkerEnd: Int64?
     }
 
     private struct CreditsWatchedState: Decodable, Equatable {
@@ -5480,6 +5482,218 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try await exitStockIntro(stock, session: session, at: address, in: app, before: selectsSkip ? nil : stock.introEnd)
     }
 
+    func testStockJellyfinSkipAutoHideOffKeepsThePausedIntroOnAppleTV() async throws {
+        let (address, stock) = try await stockIntro(scenario: "autohide-default")
+        let app = launchStockIntro()
+        defer { app.terminate() }
+        try await verifyStockSkipAutoHide(stock, at: address, in: app, seconds: nil)
+    }
+
+    func testStockJellyfinCreditsAutoHideAtFiveSecondsOnAppleTV() async throws {
+        let (address, stock) = try await stockIntro(scenario: "credits-autohide-five")
+        let app = launchStockIntro(preferences: ["-playback.mediaSegmentAutoHide", "s5"])
+        defer { app.terminate() }
+        try await verifyStockSkipAutoHide(stock, at: address, in: app, seconds: 5)
+    }
+
+    func testStockJellyfinSkipAutoHideSavesTenSecondsInAppleTVSettings() async throws {
+        let (address, stock) = try await stockIntro(scenario: "autohide-settings")
+        let app = launchStockIntro()
+        defer { app.terminate() }
+        func openSetting() -> XCUIElement {
+            openStockPlaybackSetting("Skip Segments", result: "skip-segments", in: app)
+            let setting = element("playback.marker-settings.autoHide", in: app)
+            XCTAssertTrue(setting.waitForExistence(timeout: 8), "Skip Segments should show Auto Hide Skip Button.")
+            return setting
+        }
+        let setting = openSetting()
+        XCTAssertEqual(setting.value as? String, "Off")
+        for (mode, label) in [("s5", "5s"), ("off", "Off"), ("s10", "10s")] {
+            selectCaptionControl(setting, in: app)
+            let choice = element("playback.marker-settings.autoHide." + mode, in: app)
+            XCTAssertTrue(choice.waitForExistence(timeout: 6), app.debugDescription)
+            for move in [XCUIRemote.Button.up, .up, .down, .down, .down]
+            where !hasRemoteFocus(choice, in: app) { remote.press(move) }
+            XCTAssertTrue(hasRemoteFocus(choice, in: app), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(choice.isSelected, app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(setting.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(setting.value as? String, label)
+        }
+        app.terminate()
+        app.launch()
+        XCTAssertEqual(openSetting().value as? String, "10s")
+        app.terminate()
+        app.launch()
+        try await verifyStockSkipAutoHide(stock, at: address, in: app, seconds: 10)
+    }
+
+    func testStockJellyfinSkipAutoHideSearchOpensTheAppleTVPicker() async throws {
+        _ = try await stockIntro(scenario: "autohide-search")
+        let app = launchStockIntro()
+        defer { app.terminate() }
+        openStockPlaybackSetting("Auto Hide Skip Button", result: "skip-auto-hide", in: app)
+        let current = element("playback.marker-settings.autoHide.off", in: app)
+        XCTAssertTrue(current.waitForExistence(timeout: 6), "Search should open the saved Auto Hide Skip Button choices.")
+        XCTAssertTrue(current.isSelected)
+        let fiveSeconds = element("playback.marker-settings.autoHide.s5", in: app)
+        let tenSeconds = element("playback.marker-settings.autoHide.s10", in: app)
+        XCTAssertTrue(fiveSeconds.exists)
+        XCTAssertTrue(tenSeconds.exists)
+    }
+
+    func testStockJellyfinSkipAutoHideFollowsTheReplacementOfferOnAppleTV() async throws {
+        try await verifyStockReplacementAutoHide(scenario: "autohide-replacement", cancelsIntro: false)
+    }
+
+    func testStockJellyfinCanceledAutoHideCannotDismissTheNextOfferOnAppleTV() async throws {
+        try await verifyStockReplacementAutoHide(scenario: "autohide-canceled", cancelsIntro: true)
+    }
+
+    func testStockJellyfinSelectsTheExactCreditsBeforeAutoHideOnAppleTV() async throws {
+        try await verifyStockMarkerSelect(scenario: "credits-autohide-select",
+                                          preferences: ["-playback.mediaSegmentAutoHide", "s10"])
+    }
+
+    func testStockJellyfinEarlyNextUpOutlivesTheSkipAutoHideChoiceOnAppleTV() async throws {
+        let (address, stock) = try await stockIntro(scenario: "early-autohide-next-up")
+        let app = launchStockIntro(preferences: ["-playback.mediaSegmentAutoHide", "s5",
+                                                 "-replace_skip_outro_with_next_up", "YES"])
+        defer { app.terminate() }
+        let session = try await openStockIntro(stock, at: address, in: app)
+        let next = expectStockEarlyNextUp(stock, in: app)
+        remote.press(.playPause)
+        let pause = try await stockAutoHidePaused(at: address, session: session)
+        try await Task.sleep(for: .milliseconds(6200))
+        XCTAssertTrue(hasRemoteFocus(next, in: app), app.debugDescription)
+        XCTAssertFalse(stockMarkerOffer(stock, in: app).exists)
+        let unchanged = try await introReceipt(at: address)
+        assertStockAutoHideMadeNoPlaybackChange(unchanged, after: pause, stock: stock, session: session)
+        remote.press(.menu)
+        XCTAssertTrue(next.waitForNonExistence(timeout: 4), app.debugDescription)
+        XCTAssertFalse(stockMarkerOffer(stock, in: app).exists)
+        try await exitStockIntro(stock, session: session, at: address, in: app, before: stock.introEnd)
+    }
+
+    private func verifyStockSkipAutoHide(_ stock: StockIntro, at address: URL, in app: XCUIApplication,
+                                        seconds: Int?) async throws {
+        let session = try await openStockIntro(stock, at: address, in: app)
+        let offer = stockMarkerOffer(stock, in: app)
+        XCTAssertTrue(offer.wait(for: \.hasFocus, toEqual: true, timeout: 6), app.debugDescription)
+        let shown = ContinuousClock.now
+        remote.press(.playPause)
+        let pause = try await stockAutoHidePaused(at: address, session: session)
+        if let seconds {
+            try await waitForStockAutoHide(offer, since: shown, seconds: seconds)
+        } else {
+            try await Task.sleep(for: .milliseconds(11200))
+            XCTAssertTrue(offer.exists && offer.hasFocus, "Off keeps the same paused offer beyond both timeout choices.")
+            remote.press(.menu)
+            XCTAssertTrue(offer.waitForNonExistence(timeout: 4), app.debugDescription)
+        }
+        XCTAssertTrue(element("playback-screen", in: app).exists, app.debugDescription)
+        let unchanged = try await introReceipt(at: address)
+        assertStockAutoHideMadeNoPlaybackChange(unchanged, after: pause, stock: stock, session: session)
+        try await verifyStockRemoteAfterAutoHide(stock, session: session, at: address, in: app, after: unchanged)
+        XCTAssertFalse(offer.exists, "The same marker must stay dismissed while its source range is active.")
+        try await exitStockIntro(stock, session: session, at: address, in: app, before: stock.introEnd)
+    }
+
+    private func verifyStockReplacementAutoHide(scenario: String, cancelsIntro: Bool) async throws {
+        let (address, stock) = try await stockIntro(scenario: scenario)
+        let cutEnd = try XCTUnwrap(stock.replacementCutEnd)
+        let creditsEnd = try XCTUnwrap(stock.replacementMarkerEnd)
+        let app = launchStockIntro(preferences: ["-playback.mediaSegmentAutoHide", "s10"])
+        defer { app.terminate() }
+        let session = try await openStockIntro(stock, at: address, in: app)
+        let intro = stockMarkerOffer(stock, in: app)
+        XCTAssertTrue(intro.wait(for: \.hasFocus, toEqual: true, timeout: 5), app.debugDescription)
+        let introShown = ContinuousClock.now
+        if cancelsIntro {
+            remote.press(.menu)
+            XCTAssertTrue(intro.waitForNonExistence(timeout: 4), app.debugDescription)
+            XCTAssertTrue(element("playback-screen", in: app).exists, app.debugDescription)
+        }
+        let credits = app.buttons["playback.marker.outro"].firstMatch
+        XCTAssertTrue(credits.wait(for: \.hasFocus, toEqual: true, timeout: 10), app.debugDescription)
+        let creditsShown = ContinuousClock.now
+        XCTAssertLessThan(introShown.duration(to: creditsShown), .seconds(10), "The new offer should replace a pending Intro timer.")
+        XCTAssertFalse(intro.exists)
+        remote.press(.playPause)
+        let pause = try await stockAutoHidePaused(at: address, session: session)
+        XCTAssertTrue(pause.transport.contains {
+            $0.kind == "progress" && $0.session == session && $0.source == stock.source && $0.ticks == cutEnd
+        }, "The real EDL cut should move the original from Intro into Credits.")
+        try await Task.sleep(until: introShown + .seconds(11), clock: .continuous)
+        XCTAssertTrue(credits.exists && credits.hasFocus, "The old Intro timer must leave the replacement Credits visible.")
+        try await waitForStockAutoHide(credits, since: creditsShown, seconds: 10)
+        let unchanged = try await introReceipt(at: address)
+        assertStockAutoHideMadeNoPlaybackChange(unchanged, after: pause, stock: stock, session: session)
+        try await verifyStockRemoteAfterAutoHide(stock, session: session, at: address, in: app, after: unchanged)
+        XCTAssertFalse(credits.exists)
+        try await exitStockIntro(stock, session: session, at: address, in: app, before: creditsEnd)
+    }
+
+    private func stockAutoHidePaused(at address: URL, session: String) async throws -> IntroReceipt {
+        let paused = try await introReceipt(at: address, timeout: .seconds(6)) {
+            $0.transport.contains { $0.kind == "progress" && $0.session == session && $0.paused == true }
+        }
+        XCTAssertTrue(paused.transport.contains { $0.kind == "progress" && $0.session == session && $0.paused == true })
+        return paused
+    }
+
+    private func waitForStockAutoHide(_ offer: XCUIElement, since shown: ContinuousClock.Instant, seconds: Int) async throws {
+        let earliest = shown + .seconds(seconds - 3)
+        try await Task.sleep(until: earliest, clock: .continuous)
+        XCTAssertTrue(offer.exists, "The \(seconds)-second option must keep the paused offer until its own deadline.")
+        let latest = shown + .seconds(seconds + 2)
+        while offer.exists, ContinuousClock.now < latest { try await Task.sleep(for: .milliseconds(125)) }
+        let elapsed = shown.duration(to: .now)
+        XCTAssertFalse(offer.exists, "The paused offer should auto-hide without further input.")
+        XCTAssertGreaterThanOrEqual(elapsed, .seconds(seconds - 3))
+        XCTAssertLessThan(elapsed, .seconds(seconds + 3))
+        let timing = XCTAttachment(string: "Configured \(seconds)s; elapsed after the offer was observed: \(elapsed)")
+        timing.name = "Stock Skip Auto-Hide timing"
+        timing.lifetime = .keepAlways
+        add(timing)
+    }
+
+    private func assertStockAutoHideMadeNoPlaybackChange(_ receipt: IntroReceipt, after pause: IntroReceipt,
+                                                          stock: StockIntro, session: String) {
+        XCTAssertEqual(receipt.transport.filter { $0.kind == "start" }.map(\.session), [session])
+        XCTAssertEqual(receipt.transport.filter { $0.kind == "negotiate" }.count, 1)
+        XCTAssertFalse(receipt.transport.contains { $0.kind == "watched" || $0.kind.hasPrefix("stop") })
+        let position = pause.transport.last { $0.kind == "progress" && $0.paused == true }?.ticks
+        XCTAssertNotNil(position)
+        XCTAssertTrue(receipt.transport.dropFirst(pause.transport.count).allSatisfy { event in
+            event.kind != "progress" || (event.session == session && event.source == stock.source
+                && event.paused == true && event.ticks == position)
+        }, "Hiding an offer while paused must leave the original source and session at the same position.")
+    }
+
+    private func verifyStockRemoteAfterAutoHide(_ stock: StockIntro, session: String, at address: URL, in app: XCUIApplication,
+                                               after hidden: IntroReceipt) async throws {
+        remote.press(.playPause)
+        let resumed = try await introReceipt(at: address, timeout: .seconds(6)) { receipt in
+            receipt.transport.dropFirst(hidden.transport.count).contains {
+                $0.kind == "progress" && $0.session == session && $0.source == stock.source && $0.paused == false
+            }
+        }
+        XCTAssertTrue(resumed.transport.dropFirst(hidden.transport.count).contains {
+            $0.kind == "progress" && $0.session == session && $0.source == stock.source && $0.paused == false
+        }, app.debugDescription)
+        remote.press(.playPause)
+        let paused = try await introReceipt(at: address, timeout: .seconds(6)) { receipt in
+            receipt.transport.dropFirst(resumed.transport.count).contains {
+                $0.kind == "progress" && $0.session == session && $0.source == stock.source && $0.paused == true
+            }
+        }
+        XCTAssertTrue(paused.transport.dropFirst(resumed.transport.count).contains {
+            $0.kind == "progress" && $0.session == session && $0.source == stock.source && $0.paused == true
+        }, app.debugDescription)
+    }
+
     // Nouveau gives an offered Intro the Select action while the original episode plays.
     func testStockJellyfinIntroSelectSeeksToItsOriginalEndOnAppleTV() async throws {
         try await verifyStockMarkerSelect(scenario: "activate")
@@ -5489,9 +5703,9 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try await verifyStockMarkerSelect(scenario: "credits-activate")
     }
 
-    private func verifyStockMarkerSelect(scenario: String) async throws {
+    private func verifyStockMarkerSelect(scenario: String, preferences: [String] = []) async throws {
         let (address, stock) = try await stockIntro(scenario: scenario)
-        let app = launchStockIntro()
+        let app = launchStockIntro(preferences: preferences)
         defer { app.terminate() }
         let session = try await openStockIntro(stock, at: address, in: app)
         let skip = stockMarkerOffer(stock, in: app)

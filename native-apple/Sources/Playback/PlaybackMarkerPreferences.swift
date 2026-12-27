@@ -162,3 +162,30 @@ struct PlaybackMarkerCountdown {
         showsInlineTimer || showsRingNumber ? timerText : remainingFraction.formatted(.percent.precision(.fractionLength(0)))
     }
 }
+
+#if os(tvOS)
+enum PlaybackMarkerAutoHide: String, CaseIterable, Identifiable {
+    case fiveSeconds = "s5"
+    case tenSeconds = "s10"
+    case off
+
+    static let storageKey = "playback.mediaSegmentAutoHide"
+    static let defaultValue = Self.off
+    var id: String { rawValue }
+
+    private var seconds: Int? {
+        switch self {
+        case .fiveSeconds: 5
+        case .tenSeconds: 10
+        case .off: nil
+        }
+    }
+
+    var duration: Duration? { seconds.map { .seconds($0) } }
+
+    var title: LocalizedStringResource {
+        guard let seconds else { return LocalizedStringResource("Off") }
+        return LocalizedStringResource("\(seconds.formatted())s")
+    }
+}
+#endif
