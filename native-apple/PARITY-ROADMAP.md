@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Follow Scrub Position | Checking pinned horizontal preview tracking and the native Timeline controls | Verify viewer-specific centered or time-tracking compact preview, real exact-source frames and unchanged Back and Jump. |
 | Jellyfin iPhone inline Timeline seek previews | Checking pinned Trick Play during scrubbing and the existing native SwiftUI timeline | Verify real selected-edition frames during touch scrubbing, source clock, release and Back, with correct ownership. |
-| Jellyfin Apple TV Cinema Mode | Checking pinned pre-roll and native Siri Remote transport | Verify ordinary preroll entry and skip, original feature EDL position, exact session transitions and Back. |
+| Jellyfin Apple TV Cinema Mode stock acceptance | Signed authenticated preroll and feature controls passed | Verify the proven remote flow with stock Jellyfin and an authorized local pre-roll, including an exact accepted Stop and feature EDL. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Cinema Skip, `35adb4194`. Four signed authenticated playback workflows verified remote Back, Right and Play/Pause on the pre-roll, exact accepted or refused Stop, selected feature EDL and restored native controls, and closing or disabling Skip. Dedicated resources were retired.
 
 - Jellyfin iPhone manual Episodes Audio, `c5be84235`. Ten signed checks verified saved and live audio, ambiguity, pure Cancel, refused Stop, actual stock Japanese at 875 Hz on the exact nine-second Direct Play successor, and caption and Next Up regressions. Dedicated resources were retired.
 
