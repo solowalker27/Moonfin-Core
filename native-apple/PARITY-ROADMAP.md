@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV live playback recovery | Verify the native retry path with stock HLS | Exercise a scoped live-stream interruption, one deliberate Retry, original channel and time-shift behavior, and exact tuner cleanup. |
+| Jellyfin Apple TV channel-specific live failure | Identify the exact failed channel in the native alert | Verify original and retuned channel identity, Retry and Close, and no incorrect nearby-channel name. |
 | Jellyfin iPhone live Playback Info channel and programme | Reuse the scoped native Jellyfin live context | Verify exact tuned channel, current programme, stale/refused lookup, and Back on the original tuner. |
 | Jellyfin Apple TV primary Subtitle Delay | Expose the pinned timing action through the native External Subtitles tab | Verify exact text cue timing, reset, same-source Back and stable native remote transport. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV live recovery and Retry, `073972f5f`. Ten signed checks across five stock runs verified transient recovery on the same behind-live session, one deliberate Retry on the original channel after sustained failure, exact Stop and release, and ordinary rewind and Go Live. No production change was needed. Dedicated resources were retired.
 
 - Jellyfin iPhone live Guide to Saved Recordings, `f0f528fb6`. Three signed stock cases verified exact live Stop and release before opening the recording list, actual saved playback and Back to the originating channel. Refusal kept live playback, and closing during a held Stop released the tuner once. Signed Apple TV build passed. Dedicated resources were retired.
 
