@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise signed Apple TV playback diagnostics and iPhone Trick Play on stock Jellyfin with real EDL."""
+"""Exercise signed Apple TV and iPhone playback on stock Jellyfin with real EDL."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -28,9 +28,11 @@ SELECTED_CUT = "Verified Cut"
 OTHER_CUT = "Unplayed Cut"
 EDL = "0 4 0\n"
 PRIMARY_DELAY_EDL = "0 8 0\n"
+IPHONE_PGS_EDL = "0 16 0\n27 37 0\n"
 TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinPlaybackInformationKeepsThePausedSource"
 PLAYER_SHEET_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinRemotePlayPauseReturnsFromPlayerSheet"
 PREPLAY_PGS_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinDetailsStartsExactExternalPGSWithNativeAudioAndOff"
+IPHONE_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSelectsExternalPGSOnTheDirectPlaySource"
 QUALITY_TEST = "MoonfinNativeTVUITests/StreamingQualityUITests/testStockJellyfinQualityResolvesOnlyThePlayingEdition"
 PREVIEW_TEST = "MoonfinNativeTVUITests/MoonfinUITests/testAppleTVStockJellyfinTimelinePreviewsEarlierWithoutSeeking"
 IPHONE_PREVIEW_TEST = ("MoonfinNativeUITests/NativeMediaTrackUITests/"
@@ -236,12 +238,13 @@ def write_primary_delay_cues(folder, stem):
     bitmap["write_bitmap"](folder / f"{stem}.spa.sup", display_times=(8.2,))
 
 
-def write_external_pgs_fixture(folder, selected_stem, other_file):
+def write_external_pgs_fixture(folder, selected_stem, other_file, iphone_pgs):
     bitmap = runpy.run_path(str(NATIVE / "Integration/run-silo-bitmap-subtitle-fixture.py"))["write_bitmap"]
     first = folder / "first.sup"
     second = folder / "second.sup"
-    bitmap(first, display_times=(15.5,), clear_time=24)
-    bitmap(second, display_times=(24.2,), clear_time=92, color=(145, 34, 54))
+    boundary = 36 if iphone_pgs else 24
+    bitmap(first, display_times=(15.5,), clear_time=boundary)
+    bitmap(second, display_times=(boundary + 0.2,), clear_time=92, color=(145, 34, 54))
     (folder / f"{selected_stem}.spa.sup").write_bytes(first.read_bytes() + second.read_bytes())
     first.unlink()
     second.unlink()
@@ -263,7 +266,7 @@ def write_external_pgs_fixture(folder, selected_stem, other_file):
 
 def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_pause=False, fullscreen=False,
                   preview_edl=PREVIEW_EDL, phone_motion=False, phone_filmstrip=False, player_sheet=False,
-                  primary_delay=False, external_pgs=False, preplay_pgs=False):
+                  primary_delay=False, external_pgs=False, preplay_pgs=False, iphone_pgs=False):
     for name in (TITLE, DECOY):
         folder = media / f"{name} (2025)"
         folder.mkdir(parents=True)
@@ -293,12 +296,16 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
         if name == TITLE:
             sidecar = folder / "edl"
             sidecar.mkdir()
-            edl = PRIMARY_DELAY_EDL if primary_delay or external_pgs else preview_edl if seek_preview else EDL
+            edl = preview_edl if seek_preview else EDL
+            if iphone_pgs:
+                edl = IPHONE_PGS_EDL
+            elif primary_delay or external_pgs:
+                edl = PRIMARY_DELAY_EDL
             (sidecar / f"{stem}.edl").write_text(edl)
             if primary_delay:
                 write_primary_delay_cues(folder, stem)
             elif external_pgs:
-                write_external_pgs_fixture(folder, stem, other_file)
+                write_external_pgs_fixture(folder, stem, other_file, iphone_pgs)
             else:
                 (folder / f"{stem}.en.srt").write_text("1\n00:00:05,000 --> 00:00:12,000\nKnown source\n")
 
@@ -373,7 +380,7 @@ def assert_stock_previews(administrator, viewer, user_id, item, selected, altern
 
 def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstrip=False, fullscreen=False,
                    preview_edl=PREVIEW_EDL, phone_filmstrip=False, second_viewer=False, player_sheet=False,
-                   primary_delay=False, expected_external_pgs=None, preplay_pgs=False):
+                   primary_delay=False, expected_external_pgs=None, preplay_pgs=False, iphone_pgs=False):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     # A scan may start as soon as the library is added, so install the sprite layout first.
@@ -447,8 +454,8 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
                 if track.get("Codec", "").lower() not in codecs:
                     raise RuntimeError(f"Expected real {role} stream in the selected cut: {list(by_language)!r}")
                 delay_tracks[role] = track["Index"]
-                if preplay_pgs and role == "bitmap":
-                    delay_tracks["bitmapName"] = track.get("DisplayTitle") or track["Title"]
+                if (preplay_pgs and role == "bitmap") or (iphone_pgs and role in {"bitmap", "secondary"}):
+                    delay_tracks[role + "Name"] = track.get("DisplayTitle") or track["Title"]
         if preplay_pgs:
             japanese, = (track for track in selected["MediaStreams"]
                          if track["Type"] == "Audio" and track.get("Language") == "jpn")
@@ -467,7 +474,11 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
             if viewer.request(route) != expected_external_pgs:
                 raise RuntimeError("The ordinary viewer did not get the exact selected stock SUP bytes.")
     export = viewer.request(f"/Plugins/Edl/ByItem/{item_id}?" + urlencode({"mediaSourceId": source_id}))
-    expected_edl = PRIMARY_DELAY_EDL if primary_delay or expected_external_pgs is not None else preview_edl if seek_preview else EDL
+    expected_edl = preview_edl if seek_preview else EDL
+    if iphone_pgs:
+        expected_edl = IPHONE_PGS_EDL
+    elif primary_delay or expected_external_pgs is not None:
+        expected_edl = PRIMARY_DELAY_EDL
     assert export.decode().splitlines() == expected_edl.splitlines()
     if seek_preview:
         alternate, = [entry["Id"] for entry in sources if OTHER_CUT in entry["Name"]]
@@ -509,6 +520,8 @@ def main():
     scenario.add_argument("--tv-player-sheet", choices=("subtitles-paused", "subtitles-moving", "subtitles-delay-paused",
                                                           "subtitles-pgs-paused", "timeline-paused", "timeline-moving"),
                           help="Verify the first Siri Remote Play/Pause after returning from a player sheet.")
+    scenario.add_argument("--iphone-external-pgs", action="store_true",
+                          help="Verify in-player PGS and independent text from the selected iPhone VOD edition.")
     scenario.add_argument("--tv-preplay-pgs", action="store_true",
                           help="Verify a selected edition's native pre-play PGS, independent audio and Off.")
     scenario.add_argument("--quality-stop", choices=("held", "refused"),
@@ -556,8 +569,9 @@ def main():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
     primary_delay = arguments.tv_player_sheet == "subtitles-delay-paused"
     preplay_pgs = arguments.tv_preplay_pgs
-    external_pgs = arguments.tv_player_sheet == "subtitles-pgs-paused" or preplay_pgs
-    player_sheet = bool(arguments.tv_player_sheet) or preplay_pgs
+    iphone_pgs = arguments.iphone_external_pgs
+    external_pgs = arguments.tv_player_sheet == "subtitles-pgs-paused" or preplay_pgs or iphone_pgs
+    player_sheet = bool(arguments.tv_player_sheet) or preplay_pgs or iphone_pgs
     iphone_size = arguments.iphone_preview_size
     iphone_placement = arguments.iphone_preview_placement
     iphone_compact = iphone_size or iphone_placement
@@ -586,7 +600,7 @@ def main():
         arrange_media(root / "media", arguments.mode, arguments.quality_stop, seek_preview,
                       bool(arguments.scrub_pause or iphone_scrub), fullscreen, preview_edl,
                       phone_motion=bool(iphone_scrub), phone_filmstrip=phone_filmstrip, player_sheet=player_sheet,
-                      primary_delay=primary_delay, external_pgs=external_pgs, preplay_pgs=preplay_pgs)
+                      primary_delay=primary_delay, external_pgs=external_pgs, preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs)
         expected_external_pgs = None
         if external_pgs:
             selected, = (root / "media").glob(f"**/*{SELECTED_CUT}.spa.sup")
@@ -607,7 +621,7 @@ def main():
                 address, arguments.mode, arguments.quality_stop, seek_preview, filmstrip,
                 fullscreen, preview_edl, phone_filmstrip, second_viewer=bool(iphone_compact),
                 player_sheet=player_sheet, primary_delay=primary_delay,
-                expected_external_pgs=expected_external_pgs, preplay_pgs=preplay_pgs)
+                expected_external_pgs=expected_external_pgs, preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs)
             if arguments.preview_size:
                 print(json.dumps({"compactPreviewFixture": {"viewer": viewer, "mode": arguments.preview_size,
                                                             "percent": arguments.preview_size_percent}}), flush=True)
@@ -646,6 +660,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET": arguments.tv_player_sheet or "",
                     "TEST_RUNNER_MOONFIN_TV_PRIMARY_DELAY_TRACKS": json.dumps(delay_tracks),
+                    "TEST_RUNNER_MOONFIN_IPHONE_EXTERNAL_PGS": json.dumps(delay_tracks) if iphone_pgs else "",
                     "TEST_RUNNER_MOONFIN_TV_EXTERNAL_PGS_TRACKS": json.dumps(delay_tracks) if external_pgs else "",
                     "TEST_RUNNER_MOONFIN_TV_PREPLAY_PGS": "1" if preplay_pgs else "",
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET_EXPECT_FIRST_PRESS_LOSS": "1" if arguments.expect_tv_player_sheet_first_press_loss else "",
@@ -667,7 +682,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW_DISABLED": "1" if arguments.seek_preview_disabled else "",
                     "TEST_RUNNER_MOONFIN_TV_SCRUB_PAUSE": arguments.scrub_pause or "",
                 })
-                scheme = "MoonfinNative" if iphone_inline else "MoonfinNativeTV"
+                scheme = "MoonfinNative" if iphone_inline or iphone_pgs else "MoonfinNativeTV"
                 if arguments.iphone_scrub_pause == "lifecycle":
                     env.update({
                         "TEST_RUNNER_MOONFIN_LIVE_JELLYFIN_URL": env["TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL"],
@@ -681,6 +696,8 @@ def main():
                     tests = [IPHONE_SIZE_TEST]
                 elif iphone_inline:
                     tests = [IPHONE_PREVIEW_TEST]
+                elif iphone_pgs:
+                    tests = [IPHONE_PGS_TEST]
                 elif arguments.tv_player_sheet:
                     tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], PLAYER_SHEET_TEST]
                 elif preplay_pgs:

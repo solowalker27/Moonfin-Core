@@ -65,6 +65,8 @@ Use `--iphone-preview-size single` and `--iphone-preview-size filmstrip` to meas
 
 Use `--iphone-preview-placement single` and `--iphone-preview-placement filmstrip` to verify the iPhone compact Distance From Seekbar and Follow Scrub Position settings on stock Jellyfin. Each run measures a following preview at the leading edge and centered previews at a saved distance and the farthest position. It checks real selected-edition pixels, unchanged tile dimensions, native playback controls, separate viewer defaults, and both original-time EDL cut boundaries. Use `--iphone-preview-placement trailing` for a larger following Single Thumbnail at the trailing edge.
 
+Use `--iphone-external-pgs` with the same runner to verify external bitmap subtitles in the iPhone player. An ordinary viewer opens the exact MP4 edition, selects its authorized PGS sidecar, and sees yellow while paused. Playback crosses an original-source EDL cut to green. Turning primary subtitles Off clears the bitmap and leaves the independent text subtitle visible. The relay checks the exact edition and subtitle requests, one Direct Play session, and one accepted Stop after native Close.
+
 The standard test scheme skips the live suites unless the environment is configured. The runner passes the generated credentials to a separate test launch and prints the XCTest result bundle path.
 
 ## Simulator background services

@@ -112,6 +112,9 @@ struct PlaybackServer {
     let baseURL: URL
     var transport: JellyfinEdlService.Transport = PlaybackHTTP.data(for:)
     var plexTransport: PlexStreamClient.Transport = MediaServer.sendRequest
+    #if os(iOS)
+    var allowsExternalJellyfinPGS = false
+    #endif
 
     private var plex: PlexStreamClient? {
         guard request.serverKind == .plex, let deviceID = request.deviceID else { return nil }
@@ -314,12 +317,18 @@ struct PlaybackServer {
         var externalSubtitles: [PlaybackSubtitleTrack] = []
         if urlAndMethod.1 == "DirectPlay", !request.isAudio {
             externalSubtitles = source.mediaStreams?.tracks ?? []
-            #if os(tvOS)
-            if isJellyfinVideo, !googleCast, !request.userID.isEmpty, !request.accessToken.isEmpty {
+            #if os(iOS)
+            let offersExternalPGS = allowsExternalJellyfinPGS && !request.authorization.isEmpty
+                && Self.nativeVideoContainers.contains(source.information.container?.lowercased() ?? "")
+            #elseif os(tvOS)
+            let offersExternalPGS = true
+            #else
+            let offersExternalPGS = false
+            #endif
+            if offersExternalPGS, isJellyfinVideo, !googleCast, !request.userID.isEmpty, !request.accessToken.isEmpty {
                 let sidecars = source.mediaStreams?.externalPGS.filter(\.isExternalPGSSidecar) ?? []
                 externalSubtitles.append(contentsOf: sidecars)
             }
-            #endif
         }
         return Stream(
             url: finalURL,
@@ -809,6 +818,8 @@ struct PlaybackServer {
         return profile
     }
 
+    private static let nativeVideoContainers = ["mp4", "m4v", "mov"]
+
     private static let deviceProfile: [String: Any] = [
         "Name": "Moonfin Native",
         "MaxStreamingBitrate": 120_000_000,
@@ -816,7 +827,7 @@ struct PlaybackServer {
         "MusicStreamingTranscodingBitrate": 384_000,
         "DirectPlayProfiles": [
             [
-                "Container": "mp4,m4v,mov",
+                "Container": nativeVideoContainers.joined(separator: ","),
                 "Type": "Video",
                 "VideoCodec": "h264,hevc",
                 "AudioCodec": "aac,mp3,ac3,eac3,alac"

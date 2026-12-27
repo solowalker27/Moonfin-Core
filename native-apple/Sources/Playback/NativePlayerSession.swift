@@ -589,7 +589,12 @@ final class NativePlayerSession {
                     externalSubtitles: request.offlineSubtitles
                 )
             } else if let baseURL = request.serverURL {
+                #if os(iOS)
+                var client = serverFactory(request, baseURL)
+                client.allowsExternalJellyfinPGS = UIDevice.current.userInterfaceIdiom == .phone && !startsPaused
+                #else
                 let client = serverFactory(request, baseURL)
+                #endif
                 resolvingServer = client
                 server = client
                 if !transcode, activeSourceID == nil, qualityOverride == nil,
@@ -1232,7 +1237,12 @@ final class NativePlayerSession {
         guard let playerItem = player.currentItem else { return }
 
         if case .explicit = mode {
-            rememberEpisodeSubtitle(track.episodeIdentity.map(PlaybackEpisodeTrackSelection.Subtitle.track))
+            #if os(iOS)
+            let identity = track.isExternalPGSSidecar ? nil : track.episodeIdentity
+            #else
+            let identity = track.episodeIdentity
+            #endif
+            rememberEpisodeSubtitle(identity.map(PlaybackEpisodeTrackSelection.Subtitle.track))
         }
         let plexEpisodeIdentity: PlaybackEpisodeTrackIdentity?
         switch mode {
@@ -1251,14 +1261,10 @@ final class NativePlayerSession {
                    track.savedFormat != .pgs || request.serverKind == .jellyfin {
                     content = try await loadSavedExternalSubtitle(track, from: file)
                 } else if track.savedFormat == .pgs {
-                    #if os(tvOS)
                     guard let client = jellyfinExternalPGSClient(for: track) else {
                         throw PlaybackFailure("The selected subtitle is unavailable.")
                     }
                     content = .bitmap(try await client.loadPGS(trackID: track.id))
-                    #else
-                    throw PlaybackFailure("The selected subtitle is unavailable.")
-                    #endif
                 } else {
                     content = .text(try await loadExternalSubtitle(track, verifiedPlexSidecar: isCarriedPlexSRT || keepsNativeSubtitlesOff))
                 }
@@ -1446,6 +1452,10 @@ final class NativePlayerSession {
             let sourceTracks = stream.externalSubtitles.filter { $0.id == id }
             let currentTracks = externalSubtitleTracks.filter { $0.id == id }
             guard selectedExternalSubtitle == id, sourceTracks.count == 1, sourceTracks == currentTracks else { return nil }
+            #if os(iOS)
+            // The iPhone in-player bitmap choice applies only to the current playback.
+            guard !sourceTracks[0].isExternalPGSSidecar else { return nil }
+            #endif
             choice = .track(id)
         case .embedded(let id):
             #if os(iOS)
@@ -1532,7 +1542,6 @@ final class NativePlayerSession {
         externalSubtitleTracks = []
     }
 
-    #if os(tvOS)
     private func jellyfinExternalPGSClient(for track: PlaybackSubtitleTrack) -> PlaybackSubtitleClient? {
         guard request.serverKind == .jellyfin, request.localURL == nil, !request.isAudio, !request.isLive,
               !request.userID.isEmpty, !request.accessToken.isEmpty, !request.authorization.isEmpty,
@@ -1542,7 +1551,6 @@ final class NativePlayerSession {
         return PlaybackSubtitleClient(baseURL: baseURL, authorization: request.authorization,
                                       itemID: request.itemID, mediaSourceID: sourceID)
     }
-    #endif
 
     private func loadExternalSubtitle(_ track: PlaybackSubtitleTrack, verifiedPlexSidecar: Bool = false) async throws -> PlaybackSubtitleCues {
         if let localFile = track.localFile, request.localURL != nil {

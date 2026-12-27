@@ -112,46 +112,7 @@ final class PlaybackInformationUITests: XCTestCase {
                                "-resumePlayback", "NO", "-applyEDL", "NO", "-maximumBitrate", "0"]
         app.launch()
         defer { app.terminate() }
-        for (field, value) in [(app.textFields["login.address"], address.absoluteString),
-                               (app.textFields["login.username"], username),
-                               (app.secureTextFields["login.password"], password)] {
-            for _ in 0..<4 where !field.isHittable { app.swipeUp() }
-            XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
-            field.tap()
-            field.typeText(value)
-        }
-        let signIn = app.buttons["login.signIn"]
-        for _ in 0..<4 where !signIn.isHittable { app.swipeUp() }
-        signIn.tap()
-        let passwordSheet = app.sheets["Save Password?"]
-        let postponePassword = passwordSheet.buttons["Not Now"]
-        if postponePassword.waitForExistence(timeout: 4) {
-            postponePassword.tap()
-            if !passwordSheet.waitForNonExistence(timeout: 2), postponePassword.isHittable {
-                postponePassword.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            }
-            XCTAssertTrue(passwordSheet.waitForNonExistence(timeout: 5))
-        }
-        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
-        let librariesTab = app.tabBars.buttons["Libraries"].firstMatch
-        XCTAssertTrue(librariesTab.waitForExistence(timeout: 8))
-        let window = app.windows.firstMatch
-        let libraries = app.navigationBars["Libraries"]
-        for _ in 0..<4 {
-            if libraries.exists { break }
-            let frame = librariesTab.frame
-            window.coordinate(withNormalizedOffset: .zero).withOffset(
-                CGVector(dx: frame.midX - window.frame.minX, dy: frame.midY - window.frame.minY)
-            ).tap()
-            if libraries.waitForExistence(timeout: 2) { break }
-        }
-        XCTAssertTrue(libraries.exists, app.debugDescription)
-        let archive = app.buttons["catalog.library." + library]
-        XCTAssertTrue(archive.waitForExistence(timeout: 10), app.debugDescription)
-        archive.tap()
-        let title = app.buttons["catalog.item." + item].firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
-        title.tap()
+        openStockTitle(in: app, address: address, username: username, password: password, library: library, item: item)
         openPlayback(in: app)
 
         let start = try await waitForReport { $0.event == "start" && $0.status == 204 }
@@ -203,6 +164,295 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(events.filter { ["start", "progress", "stop"].contains($0.event) }.allSatisfy(isCurrent))
         XCTAssertTrue(events.contains { $0.event == "stream" && $0.item == item && $0.authorized && [200, 206].contains($0.status) })
         XCTAssertGreaterThan(try XCTUnwrap(stopped.position), try XCTUnwrap(start.position))
+    }
+
+    private struct SubtitleReport: Decodable {
+        let event: String
+        let item: String
+        let source: String?
+        let session: String?
+        let ticks: Int64?
+        let paused: Bool?
+        let method: String?
+        let status: Int
+        let authorized: Bool
+        let subtitleIndex: Int?
+    }
+
+    // Translates external_pgs_subtitles_test.dart using the real PGS colors and selected playing edition.
+    @MainActor
+    func testStockJellyfinIPhoneSelectsExternalPGSOnTheDirectPlaySource() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let supplied = fixture["MOONFIN_IPHONE_EXTERNAL_PGS"], !supplied.isEmpty,
+              let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let item = fixture["MOONFIN_TV_PLAYBACK_INFO_ITEM"], let source = fixture["MOONFIN_TV_PLAYBACK_INFO_SOURCE"],
+              let edition = fixture["MOONFIN_TV_PLAYBACK_INFO_CUT"], !edition.isEmpty else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone external PGS fixture.")
+        }
+        continueAfterFailure = false
+        struct StockTracks: Decodable {
+            let bitmap: Int
+            let bitmapName: String
+            let secondary: Int
+            let secondaryName: String
+        }
+        let tracks = try JSONDecoder().decode(StockTracks.self, from: Data(supplied.utf8))
+
+        struct Receipt: Decodable { let events: [SubtitleReport] }
+        func reports() async throws -> [SubtitleReport] {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data).events
+        }
+        func waitForReport(after count: Int = 0, file: StaticString = #filePath, line: UInt = #line,
+                           matching predicate: (SubtitleReport) -> Bool) async throws -> SubtitleReport {
+            let deadline = ContinuousClock.now + .seconds(15)
+            var events = try await reports()
+            while !events.dropFirst(count).contains(where: predicate), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                events = try await reports()
+            }
+            return try XCTUnwrap(events.dropFirst(count).first(where: predicate),
+                                 "Stock Jellyfin did not receive the expected report.", file: file, line: line)
+        }
+
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        openStockTab("Search", in: app)
+        let title = "Playback Diagnostics Fixture"
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 6), app.debugDescription)
+        search.tap()
+        search.typeText(title)
+        let result = app.buttons["catalog.item.\(item)"].firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 10), app.debugDescription)
+        result.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", title)).firstMatch.waitForExistence(timeout: 8),
+                      "The exact applicable title should open from Search.")
+        let version = app.buttons["detail.version"].firstMatch
+        for _ in 0..<4 where !version.isHittable { app.swipeUp() }
+        XCTAssertTrue(version.isHittable, app.debugDescription)
+        version.tap()
+        let cut = app.buttons[edition].firstMatch
+        XCTAssertTrue(cut.waitForExistence(timeout: 8), app.debugDescription)
+        cut.tap()
+        let selectedCut = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label ENDSWITH[c] %@ OR value CONTAINS[c] %@", edition, edition),
+            object: version)
+        XCTAssertEqual(XCTWaiter.wait(for: [selectedCut], timeout: 6), .completed)
+        let play = app.buttons["detail.play"].firstMatch
+        for _ in 0..<6 where !play.isHittable { app.swipeDown() }
+        openPlayback(in: app)
+
+        let nativePause = nativeTransport(in: app, paused: false).firstMatch
+        let nativePlay = nativeTransport(in: app, paused: true).firstMatch
+        PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+        XCTAssertTrue(nativePlay.isHittable, app.debugDescription)
+        let start = try await waitForReport { $0.event == "start" }
+        let session = try XCTUnwrap(start.session)
+        func isCurrent(_ report: SubtitleReport) -> Bool {
+            report.item == item && report.source == source && report.session == session && report.authorized
+        }
+        XCTAssertTrue(isCurrent(start))
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.status, 204)
+        XCTAssertEqual(Double(try XCTUnwrap(start.ticks)) / 10_000_000, 16, accuracy: 0.7)
+        let firstPause = try await waitForReport { $0.event == "progress" && $0.paused == true && isCurrent($0) }
+        let firstTicks = try XCTUnwrap(firstPause.ticks)
+        XCTAssertGreaterThanOrEqual(firstTicks, 155_000_000)
+        XCTAssertLessThan(firstTicks, 270_000_000)
+
+        let menu = app.buttons["playback.externalSubtitles"].firstMatch
+        func openCaptions() {
+            if !menu.exists || !menu.isHittable { tapPicture(in: app) }
+            XCTAssertTrue(menu.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertTrue(menu.isHittable, app.debugDescription)
+            menu.tap()
+        }
+
+        openCaptions()
+        // Native iPhone Menu exposes the server's display names for inline Picker rows.
+        let bitmap = app.buttons[tracks.bitmapName].firstMatch
+        let offersBitmap = bitmap.waitForExistence(timeout: 6)
+        attach(app.screenshot(), named: "Native caption choices on the exact MP4 edition")
+        XCTAssertTrue(offersBitmap, "The playing MP4 edition should offer its exact advertised external PGS.")
+        bitmap.tap()
+        try await assertExternalPGSPixels(.yellow, in: app)
+
+        openCaptions()
+        let secondaryMenu = app.buttons["playback.secondarySubtitle"].firstMatch
+        XCTAssertTrue(secondaryMenu.waitForExistence(timeout: 6), app.debugDescription)
+        secondaryMenu.tap()
+        let text = app.buttons[tracks.secondaryName].firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 6), app.debugDescription)
+        text.tap()
+        let secondary = app.staticTexts["playback.secondarySubtitleText"]
+        XCTAssertTrue(secondary.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertEqual(secondary.label, "Independent secondary cue")
+        try await assertExternalPGSPixels(.yellow, in: app)
+        let pausedReports = try await reports()
+        XCTAssertEqual(pausedReports.filter { $0.event == "progress" }.last?.ticks, firstTicks)
+        XCTAssertEqual(pausedReports.filter { $0.event == "progress" }.last?.paused, true)
+
+        PlaybackChromeUITests.tapNativeTransport(nativePlay, until: nativePause, in: app)
+        _ = try await waitForReport(after: pausedReports.count) {
+            $0.event == "progress" && $0.paused == false && isCurrent($0)
+        }
+        try await assertExternalPGSPixels(.green, in: app, timeout: .seconds(18))
+        let movingAfterCut = try await waitForReport(after: pausedReports.count) {
+            $0.event == "progress" && $0.paused == false && ($0.ticks ?? 0) >= 370_000_000 && isCurrent($0)
+        }
+        XCTAssertEqual(movingAfterCut.method, "DirectPlay")
+        XCTAssertEqual(secondary.label, "Independent secondary cue")
+
+        PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+        XCTAssertTrue(nativePlay.isHittable, app.debugDescription)
+        let secondPause = try await waitForReport(after: pausedReports.count) {
+            $0.event == "progress" && $0.paused == true && isCurrent($0)
+        }
+        let secondTicks = try XCTUnwrap(secondPause.ticks)
+        XCTAssertGreaterThanOrEqual(secondTicks, 370_000_000)
+        openCaptions()
+        let off = app.buttons["Off"].firstMatch
+        XCTAssertTrue(off.waitForExistence(timeout: 6), app.debugDescription)
+        off.tap()
+        try await assertExternalPGSPixels(nil, in: app)
+        XCTAssertEqual(secondary.label, "Independent secondary cue")
+        let beforeClose = try await reports()
+        XCTAssertEqual(beforeClose.last { $0.event == "progress" }?.ticks, secondTicks)
+        XCTAssertFalse(beforeClose.contains { $0.event == "stop" })
+
+        await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true)
+        let stopped = try await waitForReport { $0.event == "stop" && $0.status == 204 && isCurrent($0) }
+        XCTAssertEqual(stopped.ticks, secondTicks)
+        let events = try await reports()
+        XCTAssertEqual(events.filter { $0.event == "negotiate" }.count, 1)
+        XCTAssertEqual(events.filter { $0.event == "edl" }.count, 1)
+        XCTAssertEqual(events.filter { $0.event == "start" }.map(\.session), [session])
+        XCTAssertEqual(events.filter { $0.event == "stop" }.map(\.session), [session])
+        XCTAssertTrue(events.filter { ["start", "progress", "stop"].contains($0.event) }.allSatisfy(isCurrent))
+        XCTAssertFalse(events.contains { $0.event == "hls" || $0.event == "encoderRelease" })
+        XCTAssertTrue(events.contains { $0.event == "stream" && [200, 206].contains($0.status) })
+        let reads = events.filter { $0.event == "subtitle" }
+        XCTAssertEqual(reads.compactMap(\.subtitleIndex).sorted(), [tracks.bitmap, tracks.secondary].sorted())
+        XCTAssertTrue(reads.allSatisfy { $0.item == item && $0.source == source && $0.authorized && $0.status == 200 })
+        func normalized(_ value: String) -> String { value.replacingOccurrences(of: "-", with: "").lowercased() }
+        XCTAssertTrue(events.allSatisfy {
+            $0.authorized && normalized($0.item) == normalized(item)
+                && ($0.source.map(normalized) ?? normalized(source)) == normalized(source)
+        })
+    }
+
+    private enum IPhoneBitmapCueColor: String {
+        case yellow, green
+    }
+
+    @MainActor
+    private func assertExternalPGSPixels(_ expected: IPhoneBitmapCueColor?, in app: XCUIApplication,
+                                         timeout: Duration = .seconds(6)) async throws {
+        let deadline = ContinuousClock.now + timeout
+        let bitmap = app.images["playback.subtitleBitmap"].firstMatch
+        repeat {
+            let screenshot = app.screenshot()
+            let image = try XCTUnwrap(screenshot.image.cgImage)
+            let width = 160, height = 320
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+                guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return true
+            }
+            XCTAssertTrue(drawn)
+            var yellow = 0, green = 0, magenta = 0
+            for y in 100..<220 {
+                for x in 25..<135 {
+                    let index = (y * width + x) * 4
+                    let r = pixels[index], g = pixels[index + 1], b = pixels[index + 2]
+                    if r > 185 && g > 145 && b < 95 { yellow += 1 }
+                    if g > 165 && r < 105 && b < 115 { green += 1 }
+                    if r > 160 && b > 160 && g < 100 { magenta += 1 }
+                }
+            }
+            let matches: Bool
+            switch expected {
+            case .yellow: matches = bitmap.exists && yellow > 15 && green < 8 && magenta < 8
+            case .green: matches = bitmap.exists && green > 15 && yellow < 8 && magenta < 8
+            case nil: matches = !bitmap.exists && yellow < 8 && green < 8 && magenta < 8
+            }
+            if matches {
+                attach(screenshot, named: "Selected-edition PGS \(expected?.rawValue ?? "Off")")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        } while ContinuousClock.now < deadline
+        attach(app.screenshot(), named: "iPhone PGS color mismatch")
+        XCTFail("Expected the real selected-edition PGS picture to show \(expected?.rawValue ?? "no caption pixels").")
+    }
+
+    @MainActor
+    private func openStockTitle(in app: XCUIApplication, address: URL, username: String, password: String,
+                                library: String, item: String) {
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        openStockTab("Libraries", in: app)
+        let archive = app.buttons["catalog.library." + library]
+        XCTAssertTrue(archive.waitForExistence(timeout: 10), app.debugDescription)
+        archive.tap()
+        let title = app.buttons["catalog.item." + item].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
+        title.tap()
+    }
+
+    @MainActor
+    private func signInToStockJellyfin(in app: XCUIApplication, address: URL, username: String, password: String) {
+        for (field, value) in [(app.textFields["login.address"], address.absoluteString),
+                               (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            for _ in 0..<4 where !field.isHittable { app.swipeUp() }
+            XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
+            field.tap()
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        for _ in 0..<4 where !signIn.isHittable { app.swipeUp() }
+        signIn.tap()
+        let passwordSheet = app.sheets["Save Password?"]
+        let postponePassword = passwordSheet.buttons["Not Now"]
+        if postponePassword.waitForExistence(timeout: 4) {
+            postponePassword.tap()
+            if !passwordSheet.waitForNonExistence(timeout: 2), postponePassword.isHittable {
+                postponePassword.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(passwordSheet.waitForNonExistence(timeout: 5))
+        }
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+    }
+
+    @MainActor
+    private func openStockTab(_ name: String, in app: XCUIApplication) {
+        let tab = app.tabBars.buttons[name].firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        let window = app.windows.firstMatch
+        let destination = app.navigationBars[name]
+        for _ in 0..<4 {
+            if destination.exists { break }
+            let frame = tab.frame
+            window.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: frame.midX - window.frame.minX, dy: frame.midY - window.frame.minY)
+            ).tap()
+            if destination.waitForExistence(timeout: 2) { break }
+        }
+        XCTAssertTrue(destination.exists, app.debugDescription)
     }
 
     @MainActor
@@ -321,13 +571,17 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
-    private func closeNativePlayer(in app: XCUIApplication, returningTo title: String) async {
+    private func closeNativePlayer(in app: XCUIApplication, returningTo title: String,
+                                   checksClosePixels: Bool = false) async {
         let close = app.buttons["Close Button"].firstMatch
         if !close.exists {
             tapPicture(in: app)
             XCTAssertTrue(close.waitForExistence(timeout: 5), app.debugDescription)
         }
         XCTAssertTrue(close.isHittable, app.debugDescription)
+        if checksClosePixels {
+            XCTAssertTrue(app.showsPlaybackControl(in: close.frame), "The native Close control should be visible.")
+        }
         close.tap()
         let detailTitle = app.staticTexts.matching(NSPredicate(format: "label == %@", title)).firstMatch
         let visibleDetails = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
