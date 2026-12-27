@@ -15,7 +15,8 @@ import secrets
 import subprocess
 import tempfile
 from threading import Event, Lock, Thread
-from urllib.parse import parse_qs, urlencode, urlsplit
+from time import monotonic
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 import xml.etree.ElementTree as ET
 
 
@@ -28,6 +29,12 @@ TEST = "MoonfinNativeTests/LiveHLSRewindTests/testStockJellyfinGrowsASeekWindowO
 TV_SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVJellyfinLiveRewindAccount"
 TV_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
            "testSiriRemoteRewindsTheRetainedStockJellyfinChannelAndReturnsToLive")
+TV_RECOVERY_TESTS = {
+    "transient": ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
+                  "testSiriRemoteKeepsTheStockLiveDelayAfterATransientInterruption"),
+    "retry": ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
+              "testSiriRemoteRetriesOnlyTheInterruptedStockJellyfinChannel"),
+}
 TV_INFO_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
                 "testSiriRemoteOpensStockJellyfinLivePlaybackInformationWithoutRetuning")
 TV_INFO_RETUNE_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
@@ -136,6 +143,118 @@ class RewindRelay(LIBRARY["LibraryRelay"]):
             })
 
     do_DELETE = LIBRARY["LibraryRelay"].exchange
+
+
+class RecoveryRelay(RewindRelay):
+    def authorized(self, query):
+        token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+        return (token is not None and token[1] in self.server.tokens) or query.get("api_key") in self.server.tokens
+
+    def live_media_path(self, path):
+        parts = path.lower().split("/")
+        return (len(parts) >= 4 and parts[1] == "videos"
+                and parts[2].replace("-", "") == self.server.channel_id.lower().replace("-", "")
+                and parts[-1].endswith((".m3u8", ".ts", ".m4s", ".mp4")))
+
+    def media_scope(self, path, query):
+        scope = (query.get("playsessionid"), query.get("mediasourceid"), query.get("livestreamid"))
+        if all(scope):
+            return scope
+        learned = self.server.live_media.get(path)
+        if learned and all(value is None or value == expected for value, expected in zip(scope, learned)):
+            return learned
+        return None
+
+    def trace_recovery(self, phase, status, scope=None):
+        session, source, tuner = scope or (None, None, None)
+        self.server.receipt["recovery"].append({
+            "phase": phase, "status": status, "session": session, "source": source, "tuner": tuner,
+            "item": self.server.channel_id, "seconds": round(monotonic() - self.server.recovery_clock, 3),
+        })
+
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        if path not in {"/fixture/interrupt-live", "/fixture/restore-live"}:
+            return self.exchange()
+        server = self.server
+        if self.headers.get("X-Moonfin-Fixture-Key") != server.fixture_key:
+            return self.reply(404)
+        with server.lock:
+            if path == "/fixture/interrupt-live":
+                original = next((event for event in server.receipt["events"] if event["phase"] == "start"
+                                 and event["item"] == server.channel_id and event["authorized"]
+                                 and 200 <= event["status"] < 300), None)
+                if original is None or server.live_interruption is not None:
+                    return self.reply(409)
+                scope = (original["session"], original["source"], original["tuner"])
+                if not all(scope) or scope not in server.live_media.values():
+                    return self.reply(409)
+                server.live_interruption = scope
+                self.trace_recovery("interrupt", 204, scope)
+            else:
+                if server.live_interruption is None:
+                    return self.reply(409)
+                self.trace_recovery("restore", 204, server.live_interruption)
+                server.live_interruption = None
+        return self.reply(204)
+
+    def catalog_rejection(self, path, query):
+        if self.command not in {"GET", "HEAD"} or not self.live_media_path(path) or not self.authorized(query):
+            return None
+        server = self.server
+        with server.lock:
+            scope = self.media_scope(path, query)
+            if scope is None or scope != server.live_interruption:
+                return None
+            if server.live_recovery == "transient":
+                if self.command != "GET" or not path.endswith(".m3u8") or server.refused_playlist:
+                    return None
+                server.refused_playlist = True
+            status = 503 if server.live_recovery == "transient" else 410
+            if not any(event["phase"] == "mediaFailure" for event in server.receipt["recovery"]):
+                self.trace_recovery("mediaFailure", status, scope)
+            return status
+
+    def request_rejection(self, path, query, body):
+        server = self.server
+        if (server.live_recovery != "retry" or self.command != "POST" or not body or not self.authorized(query)
+                or path.lower() != f"/items/{server.channel_id.lower()}/playbackinfo"
+                or json.loads(body).get("UserId") != server.viewer_id):
+            return None
+        with server.lock:
+            if server.live_interruption is not None:
+                self.trace_recovery("refusedRecovery", 503)
+                return 503
+        return None
+
+    def reply(self, status, body=b"", content_type="application/json", headers=None):
+        route = urlsplit(self.path)
+        query = {key.lower(): values[0] for key, values in parse_qs(route.query).items()}
+        server = self.server
+        if (status == 200 and self.command == "POST" and self.authorized(query)
+                and route.path.lower() == f"/items/{server.channel_id.lower()}/playbackinfo"):
+            result = json.loads(body)
+            sources = result.get("MediaSources", [])
+            if len(sources) == 1:
+                scope = (result.get("PlaySessionId"), sources[0].get("Id"), sources[0].get("LiveStreamId"))
+                with server.lock:
+                    self.trace_recovery("negotiate", status, scope)
+        if status == 200 and self.live_media_path(route.path) and route.path.endswith(".m3u8") and self.authorized(query):
+            with server.lock:
+                scope = self.media_scope(route.path, query)
+                if scope is not None:
+                    server.live_media[route.path] = scope
+                    for line in body.decode().splitlines():
+                        if not line or line.startswith("#"):
+                            continue
+                        child = urlsplit(urljoin(route.path, line))
+                        if child.netloc == "" and self.live_media_path(child.path):
+                            server.live_media[child.path] = scope
+                    restored = [event for event in server.receipt["recovery"] if event["phase"] == "restore"]
+                    if (restored and server.live_interruption is None
+                            and not any(event["phase"] == "mediaRestored" for event in server.receipt["recovery"])):
+                        self.trace_recovery("mediaRestored", status, scope)
+        return super().reply(status, body, content_type, headers)
 
 
 class QualityRelay(RewindRelay):
@@ -321,10 +440,12 @@ def main():
     scenario.add_argument("--live-quality", choices=("accepted", "refused", "stop-refused", "stop-held-close",
                                                      "stop-held-refused-close"),
                           help="Verify Apple TV live quality with a stock manifest and controlled request outcomes.")
+    scenario.add_argument("--live-recovery", choices=("transient", "retry"),
+                          help="Verify Apple TV playback through a scoped stock Jellyfin live interruption.")
     options = parser.parse_args()
     info_context = options.playback_info or options.live_info_retune
-    if (info_context or options.live_quality) and not options.appletv:
-        parser.error("Apple TV playback information and quality scenarios require --appletv.")
+    if (info_context or options.live_quality or options.live_recovery) and not options.appletv:
+        parser.error("Apple TV playback information, quality and recovery scenarios require --appletv.")
     result = options.result_bundle.resolve()
     if result.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
@@ -371,8 +492,10 @@ def main():
                 "Type": "m3u", "Url": "/media/tuner.m3u", "FriendlyName": "Synthetic tuner", "TunerCount": 1,
             })
         viewer, user, password, _ = FIXTURE["authorize_viewer"](administrator, address, can_manage=options.playback_info)
-        if options.live_info_retune and viewer.request("/Users/Me")["Policy"].get("EnableLiveTvManagement"):
-            raise RuntimeError("The retune viewer must have ordinary playback access without recording management.")
+        if options.live_info_retune or options.live_recovery:
+            policy = viewer.request("/Users/Me")["Policy"]
+            if policy.get("IsAdministrator") or policy.get("EnableLiveTvManagement"):
+                raise RuntimeError("The fixture requires an ordinary playback viewer without recording management.")
         query = urlencode({"UserId": user})
         channel = FIXTURE["wait_for"](
             lambda: next((row for row in viewer.request("/LiveTv/Channels?" + query)["Items"]
@@ -424,11 +547,14 @@ def main():
             tests = [TV_SEED, TV_INFO_SOURCE_TEST, TV_INFO_RETUNE_TEST if options.live_info_retune else TV_INFO_TEST]
         elif options.live_quality:
             tests = [TV_SEED, TV_QUALITY_TEST]
+        elif options.live_recovery:
+            tests = [TV_SEED, TV_RECOVERY_TESTS[options.live_recovery]]
         else:
             tests = [TV_SEED, TV_TEST] if options.appletv else [TEST]
         relay = None
         if options.appletv:
-            handler = LiveInfoContextRelay if options.live_info_retune else QualityRelay if options.live_quality else RewindRelay
+            handler = (LiveInfoContextRelay if options.live_info_retune else QualityRelay if options.live_quality
+                       else RecoveryRelay if options.live_recovery else RewindRelay)
             relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
             relay.upstream = urlsplit(address)
             relay.fixture_key = secrets.token_urlsafe(24)
@@ -436,10 +562,18 @@ def main():
             relay.released = Event()
             relay.tokens = {login["AccessToken"]}
             relay.viewer_id = user
-            relay.playback_info = info_context or options.live_quality is not None
+            relay.playback_info = info_context or options.live_quality is not None or options.live_recovery is not None
             relay.receipt = {"windowSeconds": 0, "sawShortWindow": False, "events": []}
             if relay.playback_info:
                 relay.receipt.update(sources=[], requests=[], recordingWrites=0, contextReads=[])
+            if options.live_recovery:
+                relay.channel_id = channel["Id"]
+                relay.live_recovery = options.live_recovery
+                relay.recovery_clock = monotonic()
+                relay.live_interruption = None
+                relay.live_media = {}
+                relay.refused_playlist = False
+                relay.receipt["recovery"] = []
             if options.live_info_retune:
                 relay.refuse_context = False
                 relay.hold_context = False
@@ -465,6 +599,7 @@ def main():
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_CHANNEL": f"{channel['ChannelNumber']} {channel['Name']}" if info_context else "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_RETUNE": json.dumps(retune_context) if retune_context else "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_QUALITY": options.live_quality or "",
+            "TEST_RUNNER_MOONFIN_STOCK_LIVE_RECOVERY": options.live_recovery or "",
         })
         try:
             subprocess.run([
@@ -482,7 +617,7 @@ def main():
                     codec != "copy" for codec in rendered_video_codecs(root / "config")):
                 raise RuntimeError("Stock Jellyfin did not render the changed quality with a video encoder.")
             if relay and (not options.live_quality or options.live_quality.startswith("stop-")):
-                expected_tunes = 3 if options.live_info_retune else 1
+                expected_tunes = 3 if options.live_info_retune else 2 if options.live_recovery == "retry" else 1
                 if docker("logs", tuner).splitlines().count("Opened tuner channel") != expected_tunes:
                     raise RuntimeError(f"Expected exactly {expected_tunes} stock tuner opens.")
         finally:
@@ -492,7 +627,8 @@ def main():
                         relay.receipt["renderedVideoCodecs"] = rendered_video_codecs(root / "config")
                     print(json.dumps(relay.receipt, sort_keys=True), flush=True)
                 print(json.dumps({"tunerOpens": docker("logs", tuner).splitlines().count("Opened tuner channel")}), flush=True)
-    feature = "live Playback Info" if info_context else "live Quality" if options.live_quality else "rewind"
+    feature = ("live Playback Info" if info_context else "live Quality" if options.live_quality
+               else "live recovery" if options.live_recovery else "rewind")
     print(f"Stock Jellyfin {feature} test result: {result}")
 
 

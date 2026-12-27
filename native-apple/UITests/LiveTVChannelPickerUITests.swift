@@ -5293,8 +5293,27 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         })
     }
 
+    private enum StockLiveTransportScenario: String {
+        case rewind, transient, retry
+    }
+
     func testSiriRemoteRewindsTheRetainedStockJellyfinChannelAndReturnsToLive() async throws {
+        try await verifyStockLiveTransport(.rewind)
+    }
+
+    func testSiriRemoteKeepsTheStockLiveDelayAfterATransientInterruption() async throws {
+        try await verifyStockLiveTransport(.transient)
+    }
+
+    func testSiriRemoteRetriesOnlyTheInterruptedStockJellyfinChannel() async throws {
+        try await verifyStockLiveTransport(.retry)
+    }
+
+    private func verifyStockLiveTransport(_ scenario: StockLiveTransportScenario) async throws {
         let fixture = ProcessInfo.processInfo.environment
+        guard scenario == .rewind || fixture["MOONFIN_STOCK_LIVE_RECOVERY"] == scenario.rawValue else {
+            throw XCTSkip("Run with the matching stock Jellyfin Apple TV recovery scenario.")
+        }
         guard let url = fixture["MOONFIN_STOCK_LIVE_REWIND_URL"].flatMap(URL.init(string:)),
               url.host == "127.0.0.1", let item = fixture["MOONFIN_STOCK_LIVE_REWIND_ITEM"],
               let key = fixture["MOONFIN_STOCK_LIVE_REWIND_KEY"], !key.isEmpty else {
@@ -5313,10 +5332,28 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             let canSeek: Bool?
             let authorized: Bool
         }
+        struct RecoveryEvent: Decodable {
+            let phase: String
+            let status: Int
+            let item: String
+            let session: String?
+            let source: String?
+            let tuner: String?
+            let seconds: Double
+        }
         struct Receipt: Decodable {
             let windowSeconds: Double
             let sawShortWindow: Bool
             let events: [Report]
+            let recovery: [RecoveryEvent]?
+            let recordingWrites: Int?
+        }
+        func control(_ action: String) async throws {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204, "The exact stock fixture must accept \(action).")
         }
         func receipt() async throws -> Receipt {
             var request = URLRequest(url: url.appending(path: "fixture/state"))
@@ -5370,6 +5407,75 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(start.canSeek, false)
         XCTAssertTrue(start.authorized)
 
+        func finishRecoveryPlayback(expectedStops: [String], expectedTuners: [String]) async throws -> Receipt {
+            remote.press(.menu)
+            XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+            let ended = try await until { $0.events.filter { $0.phase == "close" }.count >= expectedTuners.count }
+            XCTAssertEqual(ended.events.filter { $0.phase == "start" }.map(\.session), expectedStops)
+            XCTAssertEqual(ended.events.filter { $0.phase == "stop" }.map(\.session), expectedStops)
+            XCTAssertEqual(ended.events.filter { $0.phase == "close" }.map(\.tuner), expectedTuners)
+            XCTAssertTrue(ended.events.allSatisfy { $0.authorized && (200..<300).contains($0.status)
+                && ($0.item == nil || $0.item == item) })
+            XCTAssertEqual(ended.recordingWrites, 0)
+            return ended
+        }
+
+        if scenario == .retry {
+            _ = try await until { $0.events.contains { $0.phase == "progress" && $0.session == session
+                && $0.paused == false && ($0.ticks ?? 0) > 20_000_000 } }
+            try await control("interrupt-live")
+            _ = try await until(timeout: .seconds(35)) { $0.recovery?.contains { $0.phase == "mediaFailure" } == true }
+            let alert = app.alerts["Playback Unavailable"].firstMatch
+            XCTAssertTrue(alert.waitForExistence(timeout: 95), "The exhausted live stream should show a native Retry prompt.")
+            let failed = try await until { $0.events.contains { $0.phase == "close" && $0.tuner == tuner } }
+            let fault = try XCTUnwrap(failed.recovery?.first { $0.phase == "mediaFailure" })
+            XCTAssertEqual(fault.item, item)
+            XCTAssertEqual(fault.session, session)
+            XCTAssertEqual(fault.source, source)
+            XCTAssertEqual(fault.tuner, tuner)
+            XCTAssertEqual(fault.status, 410)
+            let refused = try XCTUnwrap(failed.recovery).filter { $0.phase == "refusedRecovery" }
+            XCTAssertTrue((2...3).contains(refused.count), "Only the bounded same-channel recovery requests may fail.")
+            XCTAssertTrue(refused.allSatisfy { $0.item == item && $0.status == 503 })
+            for (previous, later) in zip(refused, refused.dropFirst()) {
+                XCTAssertGreaterThanOrEqual(later.seconds - previous.seconds, 9.5, "Recovery must allow time between attempts.")
+            }
+            XCTAssertEqual(failed.events.filter { $0.phase == "start" }.map(\.session), [session])
+            XCTAssertEqual(failed.events.filter { $0.phase == "stop" }.map(\.session), [session])
+            XCTAssertEqual(failed.events.filter { $0.phase == "close" }.map(\.tuner), [tuner])
+            let retry = alert.buttons["Retry"].firstMatch
+            XCTAssertTrue(retry.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(alert.buttons["Close Player"].exists)
+            let captured = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            captured.name = "One explicit Retry after the stock live channel stops responding"
+            captured.lifetime = .keepAlways
+            add(captured)
+            for move in [XCUIRemote.Button.up, .left, .down, .right, .up] where !hasFocus(retry) { remote.press(move) }
+            XCTAssertTrue(hasFocus(retry), app.debugDescription)
+            try await control("restore-live")
+            let beforeRetry = try await receipt()
+            XCTAssertEqual(beforeRetry.recovery?.filter { $0.phase == "negotiate" }.map(\.session), [session])
+            remote.press(.select)
+            XCTAssertTrue(alert.waitForNonExistence(timeout: 8), app.debugDescription)
+            let retried = try await until(timeout: .seconds(35)) { receipt in
+                receipt.events.dropFirst(beforeRetry.events.count).contains {
+                    $0.phase == "progress" && $0.session != session && $0.paused == false && ($0.ticks ?? 0) > 10_000_000
+                }
+            }
+            let replacement = try XCTUnwrap(retried.events.last { $0.phase == "start" && $0.session != session })
+            let replacementSession = try XCTUnwrap(replacement.session)
+            let replacementTuner = try XCTUnwrap(replacement.tuner)
+            XCTAssertEqual(replacement.item, item)
+            XCTAssertEqual(replacement.status, 204)
+            XCTAssertEqual(retried.recovery?.filter { $0.phase == "negotiate" }.map(\.session), [session, replacementSession])
+            let restored = try XCTUnwrap(retried.recovery?.first { $0.phase == "mediaRestored" })
+            XCTAssertEqual(restored.session, replacementSession)
+            XCTAssertEqual(restored.source, replacement.source)
+            XCTAssertEqual(restored.tuner, replacementTuner)
+            _ = try await finishRecoveryPlayback(expectedStops: [session, replacementSession], expectedTuners: [tuner, replacementTuner])
+            return
+        }
+
         _ = try await until(timeout: .seconds(105)) {
             $0.windowSeconds >= 62 && $0.events.contains { $0.canSeek == true }
         }
@@ -5417,6 +5523,47 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         rewindCapture.name = "Retained stock Jellyfin channel behind live"
         rewindCapture.lifetime = .keepAlways
         add(rewindCapture)
+
+        if scenario == .transient {
+            func measuredDelay() throws -> Int {
+                let clock = try XCTUnwrap(status.label.split(whereSeparator: { !$0.isNumber && $0 != ":" })
+                    .first { $0.contains(":") })
+                return clock.split(separator: ":").compactMap { Int($0) }.reduce(0) { $0 * 60 + $1 }
+            }
+            let originalDelay = try measuredDelay()
+            XCTAssertGreaterThan(originalDelay, 20)
+            let rewoundTicks = try XCTUnwrap(rewound.events.last { $0.phase == "progress" && $0.paused == true }?.ticks)
+            try await control("interrupt-live")
+            remote.press(.playPause)
+            let interrupted = try await until(timeout: .seconds(24)) { $0.recovery?.contains { $0.phase == "mediaFailure" } == true }
+            let fault = try XCTUnwrap(interrupted.recovery?.first { $0.phase == "mediaFailure" })
+            XCTAssertEqual(fault.item, item)
+            XCTAssertEqual(fault.session, session)
+            XCTAssertEqual(fault.source, source)
+            XCTAssertEqual(fault.tuner, tuner)
+            XCTAssertEqual(fault.status, 503)
+            try await control("restore-live")
+            let restored = try await until { $0.recovery?.contains { $0.phase == "mediaRestored" && $0.session == session } == true }
+            let moving = try await until { receipt in
+                receipt.events.dropFirst(restored.events.count).contains {
+                    $0.phase == "progress" && $0.session == session && $0.paused == false && ($0.ticks ?? 0) > rewoundTicks + 10_000_000
+                }
+            }
+            XCTAssertFalse(moving.events.contains { $0.phase == "stop" || $0.phase == "close" })
+            XCTAssertEqual(moving.recovery?.filter { $0.phase == "negotiate" }.map(\.session), [session])
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: behind, object: status)], timeout: 8), .completed)
+            XCTAssertEqual(try measuredDelay(), originalDelay, accuracy: 12)
+            XCTAssertFalse(app.alerts["Playback Unavailable"].exists)
+            let capture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            capture.name = "The original stock tuner continues behind live after one playlist interruption"
+            capture.lifetime = .keepAlways
+            add(capture)
+            remote.press(.menu)
+            XCTAssertTrue(status.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(close.exists, "One Back must dismiss only the live Timeline.")
+            _ = try await finishRecoveryPlayback(expectedStops: [session], expectedTuners: [tuner])
+            return
+        }
 
         choose(forward)
         let previous = try XCTUnwrap(rewound.events.last { $0.paused == true }?.ticks)
