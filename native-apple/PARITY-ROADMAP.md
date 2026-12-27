@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Home episode entry | Verify the pinned Continue Watching and Next Up actions through native Home | Check Play or Details on the exact episode, edited resume, and focus after Back. |
 | Jellyfin iPhone native controls after Playback Info | Investigate the existing touch Close visibility failure | Verify Done, actual native control visibility, one-tap reveal and Close on the same stock VOD source. |
-| Jellyfin Apple TV external PGS captions | Verify the stock bitmap sidecar on the exact selected edition | Verify actual bitmap rendering, explicit Off, original EDL clock, and retained Direct Play where stock supports it. |
+| Jellyfin Apple TV pre-play PGS selection | Audit the pinned exact-edition subtitle chooser for external bitmap | Verify selecting an eligible stock sidecar before Play, original Direct Play and EDL, pure Cancel and Off. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV external PGS captions, `e9f13110d`. Signed stock verified the exact selected sidecar with yellow and green bitmap cues on the original paused and moving EDL clock. One Direct Play session retained independent French text, and Off cleared the bitmap. Text timing and the signed iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV channel-specific live failure, `e0979e60c`. Signed stock verified the exact failure text on the original and retuned channel, native Retry focus, moving Guide and per-lease release. The ordinary live regression passed and all 67 translations were verified in the signed bundle. Dedicated resources were retired.
 
