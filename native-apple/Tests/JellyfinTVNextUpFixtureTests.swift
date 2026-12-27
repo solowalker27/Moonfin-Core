@@ -5,6 +5,30 @@ import XCTest
 @testable import MoonfinNative
 
 final class JellyfinTVNextUpFixtureTests: XCTestCase {
+    func testCreditsNextUpSearchRequiresAppleTVJellyfinAndBothPlaybackSettings() {
+        let revision = UUID()
+        let verified: Set<SettingsSearchIndex.Scope.Feature> = [.nextUp, .replaceCreditsWithNextUp]
+        func offers(_ scope: SettingsSearchIndex.Scope) -> Bool {
+            SettingsSearchIndex.results(matching: "Replace Skip Credits", scope: scope, locale: Locale(identifier: "en_US"))
+                .contains { $0.route == .replaceCreditsWithNextUp }
+        }
+        let television = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .tv, verified: verified)
+        XCTAssertTrue(offers(television))
+        for feature in verified {
+            var scope = television
+            scope.verified.remove(feature)
+            XCTAssertFalse(offers(scope))
+        }
+        let unavailableProviders: [ServerKind?] = [.plex, .emby, nil]
+        for kind in unavailableProviders {
+            var scope = television
+            scope.kind = kind
+            XCTAssertFalse(offers(scope))
+        }
+        let mobile = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .mobile, verified: verified)
+        XCTAssertFalse(offers(mobile))
+    }
+
     private func primarySeriesTestSession(user: String = "viewer", host: String = "first.fixture.invalid") throws -> ServerSession {
         let address = try XCTUnwrap(URL(string: "https://\(host)"))
         return .init(baseURL: address, serverName: "Fixture", kind: .jellyfin, userID: user,

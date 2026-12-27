@@ -12,6 +12,8 @@ struct MoonfinSettingsView: View {
     @AppStorage(NativeHomeRowsStyle.storageKey) private var homeRowsStyle = NativeHomeRowsStyle.classic
     #if os(tvOS)
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var videoPlaybackTimeData = Data()
+    @AppStorage(PlaybackNextUpDisplay.replaceCreditsStorageKey) private var replacesCreditsWithNextUp = false
+    @AppStorage(PlaybackMarkerPreferences.storageKey) private var mediaSegmentActions = PlaybackMarkerPreferences.defaultValue
     @AppStorage(JellyfinTVTopShelfMode.storageKey) private var topShelfMode = JellyfinTVTopShelfMode.latestMedia
     #endif
     @AppStorage(JellyfinSavedSubtitleSearchLanguages.storageKey) private var savedSubtitleSearchLanguages = ""
@@ -80,6 +82,12 @@ struct MoonfinSettingsView: View {
         return access
     }
 
+    #if os(tvOS)
+    private var offersCreditsNextUp: Bool {
+        accounts.active?.kind == .jellyfin && PlaybackMarkerPreferences(raw: mediaSegmentActions)[.credits] == .prompt
+    }
+    #endif
+
     private var searchScope: SettingsSearchIndex.Scope {
         let active = accounts.active
         var verified = Set<SettingsSearchIndex.Scope.Feature>()
@@ -101,6 +109,7 @@ struct MoonfinSettingsView: View {
         let platform = SettingsSearchIndex.Scope.Platform.mobile
         #else
         let platform = SettingsSearchIndex.Scope.Platform.tv
+        if offersCreditsNextUp { verified.insert(.replaceCreditsWithNextUp) }
         #endif
         return .init(profileRevision: accounts.activeProfileRevision, kind: active?.kind, demo: demo,
                      kidsMode: kidsModePolicy.enabled || accounts.kidsMode.isEnabled, platform: platform,
@@ -394,7 +403,7 @@ struct MoonfinSettingsView: View {
             #else
             return AnyView(EmptyView())
             #endif
-        case .playback, .musicPlaybackTime, .cinemaMode, .edl, .nextUpTimeout, .nextAirDate:
+        case .playback, .musicPlaybackTime, .cinemaMode, .edl, .nextUpTimeout, .replaceCreditsWithNextUp, .nextAirDate:
             return AnyView(focusedSettings("Playback", anchor: anchor) { playbackSettings })
         case .skipBack:
             #if os(tvOS)
@@ -910,6 +919,14 @@ struct MoonfinSettingsView: View {
                 .accessibilityValue(Text(nextUpTimeout.wrappedValue.title))
                 .accessibilityIdentifier("settings.playback.nextUpTimeout")
                 .id("next-up-timeout")
+                #if os(tvOS)
+                if offersCreditsNextUp {
+                    Toggle("Replace Skip Credits with Next Up", isOn: $replacesCreditsWithNextUp)
+                        .accessibilityHint("Offers the next episode when the current episode reaches its credits.")
+                        .accessibilityIdentifier("settings.playback.replaceCreditsWithNextUp")
+                        .id("replace-credits-with-next-up")
+                }
+                #endif
             }
             if let account = accounts.active {
                 NavigationLink {

@@ -26,6 +26,7 @@ struct QueuePlayerView: View {
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var calendarPreferenceData = Data()
     @State private var queue: PlaybackQueue
     #if os(tvOS)
+    @AppStorage(PlaybackNextUpDisplay.replaceCreditsStorageKey) private var replacesCreditsWithNextUp = false
     @FocusState private var nextUpPlayFocused: Bool
     #endif
     @State private var episodeSeriesStartup: (playbackID: UUID, subtitle: JellyfinSeriesPrimarySubtitleChoices.Startup?,
@@ -200,7 +201,8 @@ struct QueuePlayerView: View {
         }, onNextUpPreview: { preview in
             guard queue.playbackID == playbackID, authorizesAutomation() else { return }
             nextUpPreview = preview.window == .outside ? nil : (playbackID, preview)
-        }, isPresentingNextUp: displayedNextUp != nil || displayedUpcomingEpisode != nil, onPosition: { ticks in
+        }, isPresentingNextUp: displayedNextUp != nil || displayedUpcomingEpisode != nil,
+           allowsCreditsNextUp: allowsCreditsNextUp, dismissedNextUpPreview: dismissedPreview, onPosition: { ticks in
             guard request.cinemaPreroll == nil, authorizesAutomation() else { return }
             #if os(tvOS)
             guard !request.isLive || queue.playbackID == playbackID else { return }
@@ -580,6 +582,20 @@ struct QueuePlayerView: View {
         !queue.current.isAudio && !bypassesVideoPrompt && automation.timeout != .off
     }
 
+    private var allowsCreditsNextUp: Bool {
+        #if os(tvOS)
+        let current = queue.current
+        guard replacesCreditsWithNextUp, current.isEpisode, !bypassesVideoPrompt,
+              !isClosing, stillWatching.pending == nil, !showsQueue, !showsEpisodes,
+              authorizesAutomation(), queue.nextUpPreview != nil, queue.startsNextUpCountdownInPreview(),
+              let next = queue.upcoming.first, next.isEpisode, next.itemID != current.itemID else { return false }
+        return current.deviceID == next.deviceID && current.accessToken == next.accessToken
+            && current.authorization == next.authorization
+        #else
+        false
+        #endif
+    }
+
     private var displayedNextUp: PlaybackQueue.NextUp? {
         guard authorizesAutomation(), stillWatching.pending == nil, !bypassesVideoPrompt,
               !showsQueue, !showsEpisodes else { return nil }
@@ -818,6 +834,7 @@ struct QueuePlayerView: View {
                 #endif
         }
         #if os(tvOS)
+        .onPlayPauseCommand(perform: nextUpPreview?.presentation.togglePlayback)
         .focusSection()
         .defaultFocus($nextUpPlayFocused, true)
         .task(id: prompt) {

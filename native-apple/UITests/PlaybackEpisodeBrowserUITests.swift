@@ -4750,6 +4750,173 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertTrue(opened.transport.contains { $0.kind == "media" && $0.item == successor && $0.source == successorSource })
     }
 
+    func testStockJellyfinEarlyNextUpWaitsForAcceptedStopOnAppleTV() async throws {
+        try await verifyStockEarlyNextUp(refusesStop: false)
+    }
+
+    func testStockJellyfinEarlyNextUpWaitsForRefusedStopOnAppleTV() async throws {
+        try await verifyStockEarlyNextUp(refusesStop: true)
+    }
+
+    private func verifyStockEarlyNextUp(refusesStop: Bool) async throws {
+        let (address, stock) = try await stockIntro(scenario: refusesStop ? "early-refuse" : "early-next")
+        let successor = try XCTUnwrap(stock.next)
+        let source = try XCTUnwrap(stock.nextSource)
+        let app = launchStockIntro(preferences: ["-replace_skip_outro_with_next_up", "YES"])
+        defer { app.terminate() }
+        let session = try await openStockIntro(stock, at: address, in: app)
+        let next = expectStockEarlyNextUp(stock, in: app)
+        remote.press(.playPause)
+        let paused = try await introReceipt(at: address, timeout: .seconds(6)) {
+            $0.transport.contains { $0.kind == "progress" && $0.session == session && $0.paused == true }
+        }
+        let pause = try XCTUnwrap(paused.transport.last {
+            $0.kind == "progress" && $0.session == session && $0.paused == true
+        })
+        let position = try XCTUnwrap(pause.ticks)
+        XCTAssertEqual(pause.source, stock.source)
+        XCTAssertGreaterThanOrEqual(position, stock.edlStart)
+        XCTAssertLessThan(position, stock.introEnd)
+        XCTAssertFalse(paused.transport.contains { $0.kind.hasPrefix("stop") || $0.item == successor })
+        XCTAssertTrue(hasRemoteFocus(next, in: app), app.debugDescription)
+        remote.press(.select)
+        let waiting = try await introReceipt(at: address) {
+            $0.transport.contains { $0.kind == "stop-request" }
+        }
+        let pending = waiting.transport.filter { $0.kind == "stop-request" }
+        XCTAssertEqual(pending.map(\.item), [stock.episode])
+        XCTAssertEqual(pending.map(\.session), [session])
+        XCTAssertEqual(pending.map(\.source), [stock.source])
+        XCTAssertEqual(pending.first?.ticks, stock.runtime, "Deliberate Next Up records the original as finished.")
+        try await Task.sleep(for: .milliseconds(350))
+        let held = try await introReceipt(at: address)
+        XCTAssertFalse(held.transport.contains { $0.kind == "stop" || $0.item == successor })
+
+        var release = URLRequest(url: address.appending(path: "fixture/release-marker-stop"))
+        release.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: release)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        if refusesStop {
+            XCTAssertTrue(app.alerts["Playback Unavailable"].waitForExistence(timeout: 8), app.debugDescription)
+            let refused = try await introReceipt(at: address) {
+                $0.transport.contains { $0.kind == "stop" && $0.session == session }
+            }
+            XCTAssertEqual(refused.transport.first { $0.kind == "stop" }?.status, 401)
+            XCTAssertFalse(refused.transport.contains { $0.item == successor })
+            return
+        }
+        let opened = try await introReceipt(at: address) {
+            $0.transport.contains { $0.kind == "start" && $0.item == successor }
+        }
+        let transitions = opened.transport.filter { ["stop", "negotiate", "start"].contains($0.kind) }
+        XCTAssertEqual(transitions.map(\.kind), ["negotiate", "start", "stop", "negotiate", "start"])
+        XCTAssertEqual(transitions.map(\.item), [stock.episode, stock.episode, stock.episode, successor, successor])
+        XCTAssertEqual(transitions.first { $0.kind == "stop" }?.status, 204)
+        let started = try XCTUnwrap(transitions.last)
+        XCTAssertEqual(started.source, source)
+        XCTAssertEqual(started.ticks, 0)
+        XCTAssertNotEqual(started.session, session)
+        XCTAssertEqual(started.method, "DirectPlay")
+        XCTAssertTrue(opened.transport.contains { $0.kind == "media" && $0.item == successor && $0.source == source })
+    }
+
+    func testStockJellyfinEarlyNextUpBackKeepsTheOriginalSourceOnAppleTV() async throws {
+        let (address, stock) = try await stockIntro(scenario: "early-back")
+        let successor = try XCTUnwrap(stock.next)
+        let app = launchStockIntro(preferences: ["-replace_skip_outro_with_next_up", "YES"])
+        defer { app.terminate() }
+        let session = try await openStockIntro(stock, at: address, in: app)
+        let next = expectStockEarlyNextUp(stock, in: app)
+        remote.press(.menu)
+        XCTAssertTrue(next.wait(for: \.exists, toEqual: false, timeout: 4), app.debugDescription)
+        XCTAssertFalse(stockMarkerOffer(stock, in: app).exists)
+        let dismissed = try await introReceipt(at: address)
+        XCTAssertFalse(dismissed.transport.contains { $0.kind.hasPrefix("stop") || $0.item == successor })
+        remote.press(.playPause)
+        let paused = try await introReceipt(at: address, timeout: .seconds(6)) {
+            $0.transport.dropFirst(dismissed.transport.count).contains {
+                $0.kind == "progress" && $0.session == session && $0.paused == true
+            }
+        }
+        let pause = try XCTUnwrap(paused.transport.dropFirst(dismissed.transport.count).last {
+            $0.kind == "progress" && $0.session == session && $0.paused == true
+        })
+        XCTAssertEqual(pause.source, stock.source)
+        let timeAtPause = try XCTUnwrap(pause.ticks)
+        XCTAssertGreaterThanOrEqual(timeAtPause, stock.edlStart)
+        XCTAssertLessThan(timeAtPause, stock.edlStart + 150_000_000)
+        remote.press(.playPause)
+        let resumed = try await introReceipt(at: address, timeout: .seconds(6)) {
+            $0.transport.dropFirst(paused.transport.count).contains {
+                $0.kind == "progress" && $0.session == session && $0.source == stock.source && $0.paused == false
+            }
+        }
+        XCTAssertTrue(resumed.transport.dropFirst(paused.transport.count).contains {
+            $0.kind == "progress" && $0.session == session && $0.paused == false
+                && ($0.ticks ?? stock.introEnd) < stock.introEnd
+        }, app.debugDescription)
+        XCTAssertFalse(next.exists)
+        XCTAssertFalse(stockMarkerOffer(stock, in: app).exists)
+        try await exitStockIntro(stock, session: session, at: address, in: app, before: stock.introEnd)
+    }
+
+    func testStockJellyfinCreditsRemainWhenEarlyNextUpHasNoSuccessorOnAppleTV() async throws {
+        let (address, stock) = try await stockIntro(scenario: "early-no-next")
+        XCTAssertNil(stock.next)
+        let app = launchStockIntro(preferences: ["-replace_skip_outro_with_next_up", "YES"])
+        defer { app.terminate() }
+        let session = try await openStockIntro(stock, at: address, in: app)
+        XCTAssertTrue(stockMarkerOffer(stock, in: app).waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(element("playback.next-up.play", in: app).exists)
+        try await exitStockIntro(stock, session: session, at: address, in: app, before: stock.introEnd)
+    }
+
+    func testStockJellyfinEarlyNextUpPersistsThroughAppleTVSettings() async throws {
+        let (address, stock) = try await stockIntro(scenario: "early-settings")
+        let app = launchStockIntro()
+        defer { app.terminate() }
+        openStockEarlyNextUpSettings(in: app)
+        let toggle = element("settings.playback.replaceCreditsWithNextUp", in: app)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(toggle.value as? String, "0")
+        selectCaptionControl(toggle, in: app)
+        XCTAssertEqual(toggle.value as? String, "1")
+        app.terminate()
+        app.launch()
+        _ = try await openStockIntro(stock, at: address, in: app)
+        _ = expectStockEarlyNextUp(stock, in: app)
+        app.terminate()
+        app.launch()
+        openStockEarlyNextUpSettings(in: app)
+        XCTAssertEqual(toggle.value as? String, "1")
+        selectCaptionControl(toggle, in: app)
+        XCTAssertEqual(toggle.value as? String, "0")
+    }
+
+    private func openStockEarlyNextUpSettings(in app: XCUIApplication) {
+        let home = element("Home", in: app)
+        let settings = element("Settings", in: app)
+        for _ in 0..<5 where !home.hasFocus { remote.press(.up) }
+        XCTAssertTrue(home.hasFocus, app.debugDescription)
+        focus(settings, in: app, direction: .right)
+        if !app.navigationBars["Settings"].exists { remote.press(.select) }
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.down)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        search.typeText("Replace Skip Credits")
+        selectCaptionControl(element("settings.search.result.replace-credits-with-next-up", in: app), in: app)
+    }
+
+    private func expectStockEarlyNextUp(_ stock: StockIntro, in app: XCUIApplication) -> XCUIElement {
+        let next = element("playback.next-up.play", in: app)
+        XCTAssertTrue(next.waitForExistence(timeout: 5), "Next Up should replace this early Outro offer.")
+        XCTAssertTrue(next.wait(for: \.hasFocus, toEqual: true, timeout: 4) || hasRemoteFocus(next, in: app), app.debugDescription)
+        XCTAssertTrue(next.label.contains("Evening Watch"), next.label)
+        XCTAssertFalse(stockMarkerOffer(stock, in: app).exists)
+        return next
+    }
+
     private func stockIntro(scenario: String) async throws -> (URL, StockIntro) {
         let address = try fixture("MOONFIN_TV_INTRO_URL")
         if let configured = ProcessInfo.processInfo.environment["MOONFIN_TV_INTRO_CASE"], configured != scenario {
@@ -4759,20 +4926,20 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         let stock = try JSONDecoder().decode(StockIntro.self, from: data)
         XCTAssertTrue(stock.version.hasPrefix("12.4"))
-        XCTAssertEqual(stock.markerType, scenario.hasPrefix("credits-") ? "Outro" : "Intro")
+        XCTAssertEqual(stock.markerType, (scenario.hasPrefix("credits-") || scenario.hasPrefix("early-")) ? "Outro" : "Intro")
         XCTAssertLessThan(stock.introStart, stock.edlStart)
         XCTAssertLessThan(stock.edlStart, stock.introEnd)
         return (address, stock)
     }
 
-    private func launchStockIntro() -> XCUIApplication {
+    private func launchStockIntro(preferences: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
                                "-resumePlayback", "YES", "-applyEDL", "YES",
                                "-siloMediaSegmentActions", "intro:askToSkip,outro:askToSkip",
                                "-autoplayNextEpisode", "NO", "-playback.nextUpDisplay", "extended",
-                               "-playback.nextUpTimeout", "0"]
+                               "-playback.nextUpTimeout", "0"] + preferences
         app.launch()
         return app
     }

@@ -41,12 +41,16 @@ struct PlaybackNextUpTimeout: RawRepresentable, Hashable, Identifiable {
 
 enum PlaybackNextUpWindow {
     case outside
+    case credits
     case extended
     case minimal
 }
 
 enum PlaybackNextUpDisplay: String, CaseIterable, Identifiable {
     static let storageKey = "playback.nextUpDisplay"
+    #if os(tvOS)
+    static let replaceCreditsStorageKey = "replace_skip_outro_with_next_up"
+    #endif
 
     case extended
     case minimal
@@ -65,7 +69,7 @@ enum PlaybackNextUpDisplay: String, CaseIterable, Identifiable {
     func includes(_ window: PlaybackNextUpWindow) -> Bool {
         switch self {
         case .extended: window != .outside
-        case .minimal: window == .minimal
+        case .minimal: window == .minimal || window == .credits
         case .disabled: false
         }
     }
@@ -94,6 +98,7 @@ struct PlaybackNextUpPreview {
 
     let window: PlaybackNextUpWindow
     let finish: @MainActor (PlaybackNextUpDisplay) -> Bool
+    var togglePlayback: (() -> Void)? = nil
     var plexDirectFile: PlexDirectEpisodeFile? = nil
     var plexSplitChild: PlexSplitNextUpChild? = nil
 }

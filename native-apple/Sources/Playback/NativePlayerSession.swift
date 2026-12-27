@@ -3607,11 +3607,27 @@ final class NativePlayerSession {
     }
 
     func finishFromNextUp(display: PlaybackNextUpDisplay) -> Bool {
+        finishFromNextUp(display: display, duringCredits: false)
+    }
+
+    #if os(tvOS)
+    var creditsNextUpPlayerItem: AVPlayerItem? {
+        guard request.supportsTimedNextUpPreview, request.isEpisode, !isLoading, !isFinished, prompt == nil else { return nil }
+        return player.currentItem
+    }
+
+    func finishFromCreditsNextUp(display: PlaybackNextUpDisplay, item: AVPlayerItem) -> Bool {
+        guard creditsNextUpPlayerItem === item else { return false }
+        return finishFromNextUp(display: display, duringCredits: true)
+    }
+    #endif
+
+    private func finishFromNextUp(display: PlaybackNextUpDisplay, duringCredits: Bool) -> Bool {
         let previewTimeline = nextUpTimeline
         guard observesNextUp else { return false }
         if isFinished { return true }
         guard !seeking, !isLoading, prompt == nil,
-              display.includes(previewTimeline.nextUpWindow(at: currentMediaTime)),
+              display.includes(duringCredits ? .credits : previewTimeline.nextUpWindow(at: currentMediaTime)),
               let duration = previewTimeline.duration else { return false }
         #if MOONFIN_AETHER_COMPATIBILITY
         compatibilityPlayback?.engine.pause()

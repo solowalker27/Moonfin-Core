@@ -55,6 +55,7 @@ struct NativePlayerView: View {
     @State private var showsTVExternalSubtitles = false
     @State private var dismissedTVMarker: PlaybackServer.Segment?
     @State private var handledTVMarkerRemote = false
+    @State private var earlyCreditsPlayerItem: AVPlayerItem?
     @FocusState private var tvMarkerFocused: Bool
     @State private var liveChannelFavorite = LiveTVChannelFavoriteCoordinator()
     private var tvSecondarySubtitlePreferences = TVSecondarySubtitlePreferences()
@@ -65,6 +66,8 @@ struct NativePlayerView: View {
     let onFinish: (PlaybackFinishReport?) -> Void
     let onNextUpPreview: ((PlaybackNextUpPreview) -> Void)?
     let isPresentingNextUp: Bool
+    private let allowsCreditsNextUp: Bool
+    private let dismissedNextUpPreview: Bool
     let onReplay: (() -> Void)?
     let onClose: (() -> Void)?
     let onDismissPlaybackPrompt: (() -> Bool)?
@@ -229,6 +232,8 @@ struct NativePlayerView: View {
         onFinish: @escaping (PlaybackFinishReport?) -> Void = { _ in },
         onNextUpPreview: ((PlaybackNextUpPreview) -> Void)? = nil,
         isPresentingNextUp: Bool = false,
+        allowsCreditsNextUp: Bool = false,
+        dismissedNextUpPreview: Bool = false,
         onPosition: ((Int64) -> Void)? = nil,
         onReplay: (() -> Void)? = nil,
         onActivity: (() -> Void)? = nil,
@@ -268,6 +273,8 @@ struct NativePlayerView: View {
         self.onFinish = onFinish
         self.onNextUpPreview = onNextUpPreview
         self.isPresentingNextUp = isPresentingNextUp
+        self.allowsCreditsNextUp = allowsCreditsNextUp
+        self.dismissedNextUpPreview = dismissedNextUpPreview
         self.onReplay = onReplay
         self.onClose = onClose
         self.onDismissPlaybackPrompt = onDismissPlaybackPrompt
@@ -348,13 +355,24 @@ struct NativePlayerView: View {
             .onChange(of: session.offersPrimarySubtitleDelay) { _, available in
                 if !available { showsPrimarySubtitleDelay = false }
             }
-            .onChange(of: PlaybackNextUpPreview.Position(window: session.nextUpWindow,
+            .onChange(of: PlaybackNextUpPreview.Position(window: nextUpWindow,
                                                          plexSplitChild: session.verifiedPlexNextUpSplitChild)) { _, position in
                 guard !synchronized else { return }
                 // Completion takes over the same timed offer without hiding its preview first.
                 let plexFile = session.verifiedPlexNextUpFile
                 if position.window == .outside, session.isFinished,
                    session.request.supportsTimedNextUpPreview || plexFile != nil || position.plexSplitChild != nil { return }
+                #if os(tvOS)
+                if position.window == .credits, let item = creditsNextUpPlayerItem {
+                    earlyCreditsPlayerItem = item
+                    onNextUpPreview?(PlaybackNextUpPreview(window: .credits, finish: { display in
+                        session.finishFromCreditsNextUp(display: display, item: item)
+                    }, togglePlayback: {
+                        if session.creditsNextUpPlayerItem === item { session.togglePlayback() }
+                    }))
+                    return
+                }
+                #endif
                 onNextUpPreview?(PlaybackNextUpPreview(window: position.window, finish: { display in
                     if let child = position.plexSplitChild, child != session.verifiedPlexNextUpSplitChild { return false }
                     return session.finishFromNextUp(display: display)
@@ -830,6 +848,17 @@ struct NativePlayerView: View {
         }
         .onChange(of: session.marker) { _, marker in
             if marker != dismissedTVMarker { dismissedTVMarker = nil }
+        }
+        .onChange(of: dismissedNextUpPreview) { _, dismissed in
+            guard dismissed, earlyCreditsPlayerItem != nil else { return }
+            earlyCreditsPlayerItem = nil
+            handledTVMarkerRemote = true
+            if tvJellyfinMarker?.type.caseInsensitiveCompare("Outro") == .orderedSame {
+                dismissedTVMarker = tvJellyfinMarker
+            }
+        }
+        .onChange(of: session.creditsNextUpPlayerItem.map(ObjectIdentifier.init)) { _, itemID in
+            if earlyCreditsPlayerItem.map(ObjectIdentifier.init) != itemID { earlyCreditsPlayerItem = nil }
         }
         .sheet(isPresented: $showsTVStreamingQuality, onDismiss: { tvStreamingQualityError = nil }) {
             tvStreamingQualityPicker
@@ -1841,7 +1870,24 @@ struct NativePlayerView: View {
     }
 
 
+    private var nextUpWindow: PlaybackNextUpWindow {
+        #if os(tvOS)
+        if creditsNextUpPlayerItem != nil { return .credits }
+        #endif
+        return session.nextUpWindow
+    }
+
     #if os(tvOS)
+    private var creditsNextUpPlayerItem: AVPlayerItem? {
+        guard allowsCreditsNextUp, !dismissedNextUpPreview, !synchronized,
+              let item = session.creditsNextUpPlayerItem else { return nil }
+        if earlyCreditsPlayerItem === item { return item }
+        guard let marker = tvJellyfinMarker, marker != dismissedTVMarker,
+              marker.type.caseInsensitiveCompare("Outro") == .orderedSame,
+              marker.range.contains(session.navigationPosition) else { return nil }
+        return item
+    }
+
     private var tvJellyfinMarker: PlaybackServer.Segment? {
         guard isStandaloneJellyfinVideo, let marker = session.marker,
               ["intro", "outro"].contains(marker.type.lowercased()) else { return nil }
@@ -1849,7 +1895,8 @@ struct NativePlayerView: View {
     }
 
     private var visibleTVMarker: PlaybackServer.Segment? {
-        guard ordinaryTVMarkerTransportAvailable, let marker = tvJellyfinMarker, marker != dismissedTVMarker else { return nil }
+        guard ordinaryTVMarkerTransportAvailable, creditsNextUpPlayerItem == nil,
+              let marker = tvJellyfinMarker, marker != dismissedTVMarker else { return nil }
         return marker
     }
 

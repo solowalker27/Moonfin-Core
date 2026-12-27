@@ -6,7 +6,7 @@ enum SettingsSearchIndex {
         case administration, family, calendar
         case appearance, personalRating, appTheme, themeStore, homeRows, mediaBar, mediaBarSources, detailStyle, screensaver, topShelf
         case downloads, playback, videoTimeline, musicPlaybackTime, cinemaMode, skipBack, skipSegments, subtitles, edl, nextUpTimeout, nextAirDate, watchParties, syncPlay, about
-        case secondarySubtitles, subtitleDownloadLanguages
+        case secondarySubtitles, subtitleDownloadLanguages, replaceCreditsWithNextUp
 
         var symbol: String {
             switch self {
@@ -30,7 +30,7 @@ enum SettingsSearchIndex {
             case .skipSegments, .edl: "forward.end"
             case .videoTimeline: "slider.horizontal.3"
             case .musicPlaybackTime: "music.note"
-            case .playback, .cinemaMode, .nextUpTimeout, .nextAirDate: "play.circle"
+            case .playback, .cinemaMode, .nextUpTimeout, .replaceCreditsWithNextUp, .nextAirDate: "play.circle"
             case .watchParties, .syncPlay: "person.2.wave.2"
             case .about: "info.circle"
             }
@@ -41,7 +41,7 @@ enum SettingsSearchIndex {
         enum Platform { case mobile, tv }
         enum Feature: Hashable {
             case administration, serverMessages, certificate, moonbaseAddress, calendar, screensaver
-            case watchParties, syncPlay, nextUp, nextAirDate
+            case watchParties, syncPlay, nextUp, nextAirDate, replaceCreditsWithNextUp
         }
 
         let profileRevision: UUID
@@ -72,6 +72,9 @@ enum SettingsSearchIndex {
             case .videoTimeline, .musicPlaybackTime: return platform == .mobile && (demo || kind != nil)
             case .cinemaMode: return demo || CinemaModePlan.supports(kind)
             case .nextUpTimeout: return verified.contains(.nextUp)
+            case .replaceCreditsWithNextUp:
+                return platform == .tv && kind == .jellyfin && !demo && verified.contains(.nextUp)
+                    && verified.contains(.replaceCreditsWithNextUp)
             case .nextAirDate: return verified.contains(.nextUp) && verified.contains(.nextAirDate)
             case .watchParties: return verified.contains(.watchParties)
             case .syncPlay: return verified.contains(.syncPlay)
@@ -169,6 +172,8 @@ enum SettingsSearchIndex {
         .init("autoplay", "Autoplay Next Episode", .playback, ["Playback"], keywords: "automation continue next up", anchor: "autoplay"),
         .init("next-up-display", "Next Up Display", .playback, ["Playback"], keywords: "preview minimal extended card", anchor: "next-up-display"),
         .init("next-up-timeout", "Next Up Timeout", .nextUpTimeout, ["Playback"], keywords: "countdown timer seconds", anchor: "next-up-timeout"),
+        .init("replace-credits-with-next-up", "Replace Skip Credits with Next Up", .replaceCreditsWithNextUp, ["Playback"],
+              keywords: "outro ending automation episode", anchor: "replace-credits-with-next-up"),
         .init("next-air-date", "Next Air Date at End", .nextAirDate, ["Playback"], keywords: "upcoming episode schedule reminders", anchor: "next-air-date"),
         .init("still-watching", "Still Watching Prompt", .playback, ["Playback"], keywords: "autoplay pause inactivity", anchor: "still-watching"),
         .init("edl", "Apply Jellyfin Edit Decision Lists", .edl, ["Playback"], keywords: "edl cuts commercial edits", anchor: "edl"),
