@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV current-program Cancel Recording | Checking the pinned authorization and confirmation when the live airing already has a timer | Verify one deliberate cancellation for the exact current timer, no write on Back, and continued playback on the same tuner. |
 | Jellyfin iPhone inline Timeline Filmstrip | Checking pinned neighboring Trick Play frames and the existing native preview renderer | Verify real exact-edition frames, retained source time during the drag, and one EDL-adjusted seek on release. |
-| Jellyfin Apple TV Skip Intro | Checking pinned marker navigation and native Siri Remote reachability | Verify a deliberate skip to the exact source time, existing EDL mapping and continued playback on the same session. |
+| Jellyfin Apple TV Skip Credits | Checking pinned credit marker and Next Up priority on the native remote | Verify deliberate exact source timing, ordinary transport afterward, and one safe handoff when Next Up is selected. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Skip Intro, `5edc6fa16`. Signed stock Jellyfin verified the real Intro and EDL source clock, Back only hiding the marker, exact deliberate seek to second 36, native Speed selection and Pause and Play, and signed Cinema Skip regression. Dedicated resources were retired.
 
 - Jellyfin iPhone inline Pause While Scrubbing, `4c7d99d4e`. Six signed stock cases verified real source hold and release at EDL second 31, Off, initially paused, Disabled, thumbnail failure, and stale scope and terminal playback. Twenty-four signed navigation cases and a signed tvOS build passed. Dedicated resources were retired.
 
