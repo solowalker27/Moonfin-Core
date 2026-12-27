@@ -195,6 +195,41 @@ private actor ShelfArtworkGate {
 
 @MainActor
 final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
+    func testSeedStockJellyfinHomeAyaViewer() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let value = environment["MOONFIN_TV_HOME_AYA_URL"], let address = URL(string: value),
+              address.host == "127.0.0.1", let username = environment["MOONFIN_TV_HOME_AYA_USERNAME"],
+              let password = environment["MOONFIN_TV_HOME_AYA_PASSWORD"],
+              let encoded = environment["MOONFIN_TV_HOME_AYA_STOCK"] else {
+            throw XCTSkip("Seed only the disposable stock Jellyfin Aya fixture.")
+        }
+        struct Stock: Decodable {
+            let library: String
+            let viewer: String
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(encoded.utf8))
+        let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: username,
+                                                  password: password, deviceID: "moonfin-stock-home-aya-tv")
+        XCTAssertEqual(viewer.userID, stock.viewer)
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(true, forKey: "resumePlayback")
+        var bar = NativeMediaBarPreferences(data: Data())
+        bar.set(.aya, for: viewer.accountID)
+        bar.setRotation(.init(autoAdvance: true, interval: .fiveSeconds), for: viewer.accountID)
+        bar.setSourceSettings(.init(source: .recentlyReleased, content: .movies, libraryIDs: [stock.library]),
+                              for: viewer.accountID)
+        defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
+        var details = NativeDetailStylePreferences(data: Data())
+        details.set(.nouveau, for: viewer.accountID)
+        defaults.set(details.data, forKey: NativeDetailStylePreferences.storageKey)
+        let accounts = Accounts(demo: false, defaults: defaults)
+        try accounts.add(viewer)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, viewer)
+    }
+
     func testSeedSignedHomeBannerViewer() throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_HOME_BANNER_FIXTURE"],
               let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {

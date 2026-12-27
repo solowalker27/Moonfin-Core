@@ -1363,6 +1363,17 @@ Settings → Apple TV Home Screen → Top Shelf offers device-wide Latest Media 
 
 The host `org.moonfin.native.tv` and embedded extension `org.moonfin.native.tv.topshelf` use `group.org.moonfin.native.tv`. The simulator can verify the embedded runtime entitlements and real extension execution. On a physical Apple TV, both App IDs need provisioning that includes the same registered App Group under the signing team. [Apple’s App Groups documentation](https://developer.apple.com/documentation/xcode/configuring-app-groups)
 
+## Jellyfin Aya Media Bar on Apple TV
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-home-aya.py SIMULATOR_ID \
+  --derived-data /private/tmp/MoonfinStockAyaDerived \
+  --result-bundle /private/tmp/MoonfinStockAya.xcresult \
+  --receipt /private/tmp/MoonfinStockAya.json
+```
+
+The signed workflow uses an ordinary stock Jellyfin viewer, a selected library with two movies and their real local backdrops, and a newer title in a separate library. It tests deliberate lateral artwork changes, backward non-wrap and forward wrap, the existing rotation pause while focus is held, and the selected title’s Details and Back. Siri Remote Play/Pause resumes the exact selected movie from its real bookmark and reports one playback session. The receipt identifies the authorized library and backdrop requests and the exact stock playback lifecycle.
+
 ## Apple TV channel carousel
 
 Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and set `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_URL` to its printed address. With `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_SEED=1`, run `MoonfinNativeTVTests/LiveTVChannelPickerTests` and `MoonfinNativeTVUITests/LiveTVChannelPickerUITests` on the same signed Apple TV simulator with parallel testing disabled. The Siri Remote test uses the current and upcoming programs and authenticated logo artwork, opens the full channel list, and checks that browsing, Back, and selecting the current channel leave the tuner alone. Selecting a different channel must close the old tuner before opening the new one.

@@ -170,7 +170,7 @@ struct NativeHomeMediaBar: View {
         }
         #if os(tvOS)
         .buttonStyle(.card)
-        .onMoveCommand(perform: mode == .banner && titles.count > 1 ? moveBannerArtwork : nil)
+        .onMoveCommand(perform: (mode == .banner || mode == .aya) && titles.count > 1 ? moveArtwork : nil)
         #else
         .buttonStyle(.plain)
         .simultaneousGesture(sidewaysSwipe, including: titles.count > 1 ? .all : .none)
@@ -259,7 +259,7 @@ struct NativeHomeMediaBar: View {
     }
 
     #if os(tvOS)
-    private func moveBannerArtwork(_ direction: MoveCommandDirection) {
+    private func moveArtwork(_ direction: MoveCommandDirection) {
         switch direction {
         case .left: move(layoutDirection == .rightToLeft ? .next : .previous)
         case .right: move(layoutDirection == .rightToLeft ? .previous : .next)

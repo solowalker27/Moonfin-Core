@@ -1359,6 +1359,171 @@ final class NativeMediaBarUITests: XCTestCase {
 #elseif os(tvOS)
 final class NativeMediaBarUITests: XCTestCase {
     @MainActor
+    // The Flutter Aya panel routes its focused artwork through the shared horizontal key handler.
+    func testStockJellyfinAyaRemoteMovesTheFocusedArtworkAndOpensTheSelectedTitle() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_TV_HOME_AYA_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = environment["MOONFIN_TV_HOME_AYA_KEY"], !key.isEmpty,
+              let fixture = environment["MOONFIN_TV_HOME_AYA_STOCK"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Aya fixture.")
+        }
+        struct Movie: Decodable {
+            let id: String
+            let title: String
+            let source: String
+            let backdrop: String
+            let synopsis: String
+        }
+        struct Stock: Decodable {
+            let library: String
+            let outside: String
+            let bookmark: Int64
+            let movies: [Movie]
+        }
+        struct Receipt: Decodable {
+            struct Transport: Decodable {
+                let event: String
+                let item: String
+                let authorized: Bool
+                let status: Int
+                let source: String?
+                let session: String?
+                let position: Int64?
+            }
+            struct Read: Decodable {
+                let item: String
+                let status: Int
+                let authorized: Bool
+                let tag: String?
+            }
+            let transport: [Transport]
+            let featured: [Read]
+            let artwork: [Read]
+            let details: [Read]
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func until(_ condition: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var state = try await receipt()
+            while !condition(state), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                state = try await receipt()
+            }
+            XCTAssertTrue(condition(state), "Stock Jellyfin did not receive the expected authorized action.")
+            return state
+        }
+
+        continueAfterFailure = false
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        XCTAssertEqual(stock.movies.count, 2)
+        let first = stock.movies[0]
+        let second = stock.movies[1]
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let artwork = app.buttons["catalog.featured"].firstMatch
+        let position = app.staticTexts["home.mediaBar.position"].firstMatch
+
+        func expectArtwork(_ movie: Movie, position index: Int, timeout: TimeInterval = 5) {
+            XCTAssertTrue(artwork.wait(for: \.label, toEqual: movie.title, timeout: timeout),
+                          "Aya should show the title for the deliberate remote selection.")
+            XCTAssertTrue(artwork.hasFocus, app.debugDescription)
+            XCTAssertEqual(position.label, "\(index) of 2")
+            XCTAssertFalse(app.buttons["detail.play"].exists)
+        }
+        func expectBackdrop(_ movie: Movie, green: Bool) async throws {
+            _ = try await until { state in
+                state.artwork.contains { $0.item == movie.id && $0.tag == movie.backdrop && $0.status == 200 && $0.authorized }
+            }
+            let frame = artwork.frame
+            let point = CGPoint(x: frame.minX + frame.width * 0.74, y: frame.minY + frame.height * 0.65)
+            func matches(_ pixel: [UInt8]) -> Bool {
+                green ? Int(pixel[1]) - Int(pixel[2]) > 30 : Int(pixel[2]) - Int(pixel[1]) > 35
+            }
+            var pixel = try screenshotColor(in: app, at: point)
+            for _ in 0..<12 where !matches(pixel) {
+                try await Task.sleep(for: .milliseconds(150))
+                pixel = try screenshotColor(in: app, at: point)
+            }
+            XCTAssertTrue(matches(pixel), "Aya should visibly render the stock backdrop for \(movie.title), sampled \(pixel).")
+        }
+
+        XCTAssertTrue(artwork.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<3 where !artwork.hasFocus { remote.press(.down) }
+        expectArtwork(first, position: 1)
+        // This is the beginning of the artwork rail. Backward navigation leaves this first title selected.
+        remote.press(.left)
+        expectArtwork(first, position: 1)
+        // The pinned artwork handler advances this focus target immediately, even with the timer suspended.
+        remote.press(.right)
+        expectArtwork(second, position: 2, timeout: 3)
+        try await expectBackdrop(second, green: false)
+        let focusedAt = ContinuousClock.now
+        try await Task.sleep(until: focusedAt + .milliseconds(5600), clock: .continuous)
+        expectArtwork(second, position: 2)
+        let held = try await receipt()
+        XCTAssertTrue(held.transport.isEmpty)
+
+        remote.press(.right)
+        expectArtwork(first, position: 1, timeout: 3)
+        try await expectBackdrop(first, green: true)
+        remote.press(.right)
+        expectArtwork(second, position: 2)
+        remote.press(.left)
+        expectArtwork(first, position: 1)
+        remote.press(.right)
+        expectArtwork(second, position: 2)
+
+        remote.press(.select)
+        let detail = app.staticTexts[second.synopsis].firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 10), app.debugDescription)
+        let details = try await until { $0.details.contains { $0.item == second.id && $0.status == 200 && $0.authorized } }
+        XCTAssertTrue(details.transport.isEmpty, "Select should open Details without starting playback.")
+        remote.press(.menu)
+        XCTAssertTrue(detail.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(artwork.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        expectArtwork(second, position: 2)
+        remote.press(.down)
+        XCTAssertFalse(artwork.hasFocus, app.debugDescription)
+        remote.press(.up)
+        XCTAssertTrue(artwork.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        expectArtwork(second, position: 2)
+
+        remote.press(.playPause)
+        XCTAssertTrue(app.playerCloseControl.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await until { state in
+            state.transport.contains { $0.event == "start" && $0.item == second.id && $0.source == second.source }
+                && state.transport.contains { $0.event == "stream" && $0.item == second.id && (200..<300).contains($0.status) }
+        }
+        let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+        let playSession = try XCTUnwrap(start.session)
+        XCTAssertFalse(playSession.isEmpty)
+        XCTAssertEqual(start.position, stock.bookmark)
+        for _ in 0..<3 where app.playerCloseControl.exists { remote.press(.menu) }
+        XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8), app.debugDescription)
+        let stopped = try await until { $0.transport.contains { $0.event == "stop" && $0.session == playSession } }
+        let lifecycle = stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }
+        XCTAssertEqual(lifecycle.map(\.event), ["negotiate", "start", "stop"])
+        XCTAssertEqual(lifecycle.map(\.item), [second.id, second.id, second.id])
+        XCTAssertEqual(lifecycle.filter { $0.event != "negotiate" }.map(\.source), [second.source, second.source])
+        XCTAssertEqual(lifecycle.filter { $0.event != "negotiate" }.map(\.session), [playSession, playSession])
+        XCTAssertTrue(stopped.transport.allSatisfy { $0.item == second.id && $0.authorized && (200..<300).contains($0.status) })
+        XCTAssertTrue(stopped.featured.contains { $0.item == stock.library && $0.authorized && $0.status == 200 })
+        XCTAssertFalse(stopped.details.contains { $0.item == stock.outside })
+        XCTAssertTrue(detail.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(artwork.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        expectArtwork(second, position: 2)
+    }
+
+    @MainActor
     // The Flutter Banner handles the D-pad on the focused artwork without activating a title.
     func testJellyfinHomeBannerKeepsArtworkFocusWhileBrowsingTitles() throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_TV_HOME_BANNER_FIXTURE"] != nil else {

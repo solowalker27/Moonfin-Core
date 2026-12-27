@@ -4,7 +4,7 @@ import Vision
 #endif
 import XCTest
 
-private func screenshotColor(in app: XCUIApplication, at point: CGPoint) throws -> [UInt8] {
+func screenshotColor(in app: XCUIApplication, at point: CGPoint) throws -> [UInt8] {
     let data = app.screenshot().pngRepresentation
     let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
     let bitmap = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
