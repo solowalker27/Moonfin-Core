@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the authorized stock Jellyfin PGS handoff through Apple TV Episodes."""
+"""Verify the authorized stock Jellyfin PGS handoff through Apple TV Episodes or Next Up."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -26,10 +26,20 @@ LIBRARY = "PGS Handoff Library"
 VIEWER = "PGS Handoff Viewer"
 IMAGE = "ghcr.io/jellyfin/jellyfin:12.4"
 SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVStockJellyfinPreplaySubtitleViewer"
-TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinEpisodesCarryTheExactExternalPGSAfterAcceptedStop"
+TESTS = {
+    "episodes": "testStockJellyfinEpisodesCarryTheExactExternalPGSAfterAcceptedStop",
+    "next-up": "testStockJellyfinNextUpCarriesTheExactExternalPGSAfterAcceptedStop",
+    "autoplay": "testStockJellyfinTimedNextUpCarriesTheExactExternalPGSAfterAcceptedStop",
+}
 
 
-def authored_media(root, mode):
+def episode_edl(ordinal, route):
+    if ordinal == 1 and route != "episodes":
+        return "0 6 0\n27 101 0\n"
+    return "0 6 0\n" if ordinal == 1 else "0 9 0\n"
+
+
+def authored_media(root, mode, route):
     show = root / "media" / SERIES
     season = show / "Season 01"
     (season / "edl").mkdir(parents=True)
@@ -52,7 +62,7 @@ def authored_media(root, mode):
             reordered.replace(file)
         stem.with_suffix(".nfo").write_text(
             f"<episodedetails><title>{name}</title><season>1</season><episode>{ordinal}</episode></episodedetails>\n")
-        (season / "edl" / f"{stem.name}.edl").write_text(f"0 {cut} 0\n")
+        (season / "edl" / f"{stem.name}.edl").write_text(episode_edl(ordinal, route))
         suffix = ".spa.sup" if ordinal == 1 else ".spa.sdh.sup"
         color = (210, 146, 17) if ordinal == 1 else (145, 34, 54)
         BITMAP(Path(str(stem) + suffix), display_times=(cut - 0.1,), clear_time=93, color=color)
@@ -68,7 +78,7 @@ def authored_media(root, mode):
             BITMAP(Path(str(alternate) + ".spa.sup"), display_times=(3,), color=(170, 220, 220))
 
 
-def prepare(address, root, mode):
+def prepare(address, root, mode, route):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     version = admin.request("/System/Info/Public")["Version"]
@@ -140,8 +150,9 @@ def prepare(address, root, mode):
         japanese, = [row for row in streams if row["Type"] == "Audio" and row.get("Language") == "jpn"]
         start = 6 if ordinal == 1 else 9
         edl = f"/Plugins/Edl/ByItem/{episode['Id']}?" + urlencode({"mediaSourceId": source["Id"]})
-        assert viewer.request(edl).decode().strip() == f"0 {start} 0"
-        stock[key] = {"id": episode["Id"], "source": source["Id"], "start": start, "bitmap": selected["Index"],
+        assert viewer.request(edl).decode().strip() == episode_edl(ordinal, route).strip()
+        stock[key] = {"id": episode["Id"], "source": source["Id"], "start": start, "runtime": detail["RunTimeTicks"],
+                      "bitmap": selected["Index"],
                       "audio": japanese["Index"], "title": detail["Name"], "bitmapTitle": selected.get("Title") or selected["DisplayTitle"]}
     assert stock["first"]["bitmap"] != stock["second"]["bitmap"] and stock["first"]["audio"] != stock["second"]["audio"]
     if mode == "accepted":
@@ -164,8 +175,11 @@ class EpisodePGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
                     or report.get("PlaySessionId") != active["session"]):
                 return None
             server.intercepted_stop = True
-            server.receipt["events"].append(dict(active, event="stopPending"))
-        if server.mode != "refused" and server.released.wait(timeout=30):
+            server.receipt["events"].append(dict(active, event="stopPending", ticks=report.get("PositionTicks")))
+        if server.mode == "refused":
+            if server.route != "episodes":
+                server.released.wait(timeout=30)
+        elif server.released.wait(timeout=30):
             return None
         self.observe_response(path, query, body, 409)
         return 409
@@ -175,13 +189,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
     parser.add_argument("--mode", choices=("accepted", "refused", "off", "ambiguous"), required=True)
+    parser.add_argument("--route", choices=TESTS, default="episodes")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-stock-pgs-episodes-") as temporary:
         root = Path(temporary)
-        authored_media(root, args.mode)
+        authored_media(root, args.mode, args.route)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -193,14 +208,15 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(address, root, args.mode)
-            print(json.dumps({"stock": stock, "mode": args.mode}), flush=True)
+            stock, password = prepare(address, root, args.mode, args.route)
+            print(json.dumps({"stock": stock, "mode": args.mode, "route": args.route}), flush=True)
             with ThreadingHTTPServer(("127.0.0.1", 0), EpisodePGSRelay) as relay:
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.stock = stock
                 relay.viewer_id = stock["viewer"]
                 relay.mode = args.mode
+                relay.route = args.route
                 relay.quality_stop = None
                 relay.recognizes_subtitle_reads = True
                 relay.intercepted_stop = False
@@ -226,7 +242,8 @@ def main():
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNativeTV",
                         "-destination", f"id={args.device}", "-jobs", "3", "-parallel-testing-enabled", "NO",
                         "-derivedDataPath", str(args.derived_data), "-resultBundlePath", str(args.result_bundle),
-                        "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + SEED, "-only-testing:" + TEST,
+                        "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + SEED,
+                        "-only-testing:MoonfinNativeTVUITests/PlaybackInformationUITests/" + TESTS[args.route],
                     ], env=environment, check=True)
                     summary = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle),

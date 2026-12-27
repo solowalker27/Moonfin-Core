@@ -1078,6 +1078,25 @@ final class PlaybackInformationUITests: XCTestCase {
     @MainActor
     // Translates the reference's warm explicit subtitle carry without losing its forced/full distinction.
     func testStockJellyfinEpisodesCarryTheExactExternalPGSAfterAcceptedStop() async throws {
+        try await verifyStockJellyfinEpisodePGSHandoff(.episodes)
+    }
+
+    @MainActor
+    func testStockJellyfinNextUpCarriesTheExactExternalPGSAfterAcceptedStop() async throws {
+        try await verifyStockJellyfinEpisodePGSHandoff(.nextUp)
+    }
+
+    @MainActor
+    func testStockJellyfinTimedNextUpCarriesTheExactExternalPGSAfterAcceptedStop() async throws {
+        try await verifyStockJellyfinEpisodePGSHandoff(.autoplay)
+    }
+
+    private enum StockPGSEpisodeRoute {
+        case episodes, nextUp, autoplay
+    }
+
+    @MainActor
+    private func verifyStockJellyfinEpisodePGSHandoff(_ route: StockPGSEpisodeRoute) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_URL"].flatMap(URL.init(string:)),
               address.host == "127.0.0.1", let key = environment["MOONFIN_TV_PGS_EPISODES_KEY"],
@@ -1089,6 +1108,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let id: String
             let source: String
             let start: Double
+            let runtime: Int64
             let bitmap: Int
             let audio: Int
         }
@@ -1124,7 +1144,11 @@ final class PlaybackInformationUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         let remote = XCUIRemote.shared
-        app.launchArguments = ["-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        let autoplay = route == .autoplay
+        app.launchArguments = ["-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0",
+                               "-autoplayNextEpisode", autoplay ? "YES" : "NO", "-playback.nextUpDisplay", "extended",
+                               "-playback.nextUpTimeout", autoplay ? "9000" : "0",
+                               "-playback.mediaSegmentCountdown", "both", "-replace_skip_outro_with_next_up", "NO"]
         app.launch()
         defer { app.terminate() }
         func element(_ identifier: String) -> XCUIElement {
@@ -1227,21 +1251,50 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(primary.waitForNonExistence(timeout: 8))
         try await assertSubtitleBitmap(mode == "off" ? nil : .yellow, in: app)
 
-        selectTransport("Episodes")
-        let current = element("playback.episodes.item.\(stock.first.id)")
-        XCTAssertTrue(current.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(current.hasFocus || app.cells.containing(.button, identifier: current.identifier)
-            .allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
-        select(element("playback.episodes.item.\(stock.second.id)"), down)
+        var countdownEnds: ContinuousClock.Instant?
+        if route == .episodes {
+            selectTransport("Episodes")
+            let current = element("playback.episodes.item.\(stock.first.id)")
+            XCTAssertTrue(current.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(current.hasFocus || app.cells.containing(.button, identifier: current.identifier)
+                .allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+            select(element("playback.episodes.item.\(stock.second.id)"), down)
+        } else {
+            remote.press(.playPause)
+            let next = app.buttons["playback.next-up.play"].firstMatch
+            XCTAssertTrue(next.waitForExistence(timeout: 32), app.debugDescription)
+            XCTAssertTrue(next.label.contains("Second Signal"), next.label)
+            if autoplay {
+                let timer = app.staticTexts["playback.next-up.countdown"].firstMatch
+                XCTAssertTrue(timer.waitForExistence(timeout: 3), app.debugDescription)
+                let remaining = try XCTUnwrap(timer.label.split(separator: ":").last.flatMap { Int($0) })
+                XCTAssertTrue((4...9).contains(remaining), timer.label)
+                countdownEnds = .now + .seconds(remaining)
+            } else {
+                XCTAssertTrue(next.hasFocus, app.debugDescription)
+                remote.press(.select)
+            }
+        }
         let retiring = try await wait("The exact first source/session must ask Jellyfin to Stop before switching.") {
             $0.event == "stopPending" && $0.item == stock.first.id && $0.source == stock.first.source && $0.session == first.session
         }
         XCTAssertTrue(retiring.authorized)
+        if route != .episodes {
+            XCTAssertEqual(retiring.ticks, stock.first.runtime, "Next Up retires the exact completed original on its source clock.")
+        }
+        if let countdownEnds {
+            try await Task.sleep(until: countdownEnds + .milliseconds(500), clock: .continuous)
+        }
         try await Task.sleep(for: .milliseconds(400))
         let held = try await events()
         XCTAssertFalse(held.contains { $0.item == stock.second.id },
                        "No successor negotiation, EDL, media, or caption may happen before the old Stop is accepted.")
-        XCTAssertEqual(held.last(where: { $0.session == first.session && $0.event == "progress" })?.ticks, paused.ticks)
+        if route == .episodes {
+            XCTAssertEqual(held.last(where: { $0.session == first.session && $0.event == "progress" })?.ticks, paused.ticks)
+        } else {
+            XCTAssertFalse(held.contains { $0.event == "stop" }, "Only the viewer's exact original Stop may be pending.")
+            _ = try await events("release", method: "POST")
+        }
 
         if mode == "refused" {
             let refused = try await wait("Stock refusal must be surfaced.") {
@@ -1250,12 +1303,18 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual(refused.source, stock.first.source)
             let alert = app.alerts["Playback Unavailable"].firstMatch
             XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(alert.buttons[route == .episodes ? "OK" : "Close Player"].exists, app.debugDescription)
             remote.press(.select)
             XCTAssertTrue(alert.waitForNonExistence(timeout: 8))
-            XCTAssertTrue(close.exists)
-            try await assertSubtitleBitmap(.yellow, in: app)
+            if route == .episodes {
+                XCTAssertTrue(close.exists)
+                try await assertSubtitleBitmap(.yellow, in: app)
+            } else {
+                XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(app.buttons["detail.play"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            }
         } else {
-            _ = try await events("release", method: "POST")
+            if route == .episodes { _ = try await events("release", method: "POST") }
             _ = try await wait("The first Stop must be accepted.") {
                 $0.event == "stop" && $0.session == first.session && $0.status == 204
             }
@@ -1293,6 +1352,10 @@ final class PlaybackInformationUITests: XCTestCase {
         let final = try await events()
         XCTAssertEqual(final.filter { $0.event == "start" }.count, mode == "refused" ? 1 : 2)
         XCTAssertTrue(final.allSatisfy(\.authorized))
+        if mode == "refused" && route != .episodes {
+            XCTAssertFalse(final.contains { $0.item == stock.second.id || $0.source == stock.otherSource })
+            XCTAssertEqual(final.filter { $0.event == "stop" && $0.session == first.session }.map(\.status), [409])
+        }
     }
 
     @MainActor
