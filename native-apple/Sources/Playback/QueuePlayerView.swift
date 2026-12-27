@@ -28,8 +28,8 @@ struct QueuePlayerView: View {
     #if os(tvOS)
     @AppStorage(PlaybackNextUpDisplay.replaceCreditsStorageKey) private var replacesCreditsWithNextUp = false
     @FocusState private var nextUpPlayFocused: Bool
-    @State private var creditsWatchedPlaybackID: UUID?
     #endif
+    @State private var creditsWatchedPlaybackID: UUID?
     @State private var episodeSeriesStartup: (playbackID: UUID, subtitle: JellyfinSeriesPrimarySubtitleChoices.Startup?,
                                                audio: JellyfinSeriesAudioChoices.Startup?)?
     @State private var stillWatching = StillWatchingState()
@@ -596,9 +596,11 @@ struct QueuePlayerView: View {
     }
 
     private func markCreditsWatched(for request: PlaybackRequest, playbackID: UUID) {
-        #if os(tvOS)
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        #endif
         guard queue.playbackID == playbackID, creditsWatchedPlaybackID != playbackID, !isClosing,
-              authorizesAutomation(), kidsModePolicy.allows(.markWatched),
+              authorizesAutomation(), kidsModePolicy.allows(.markWatched), request.serverKind == .jellyfin,
               request.supportsTimedNextUpPreview, request.activeRecording == nil, !request.itemID.isEmpty,
               let catalog, let server = catalog.server, request.matchesServerSession(server.session) else { return }
         let itemID = request.itemID
@@ -610,7 +612,6 @@ struct QueuePlayerView: View {
                   !isClosing, authorizesAutomation() else { return }
             catalog.updateLocalProgress(itemID: itemID, ticks: 0, finished: true)
         }
-        #endif
     }
 
     private var allowsCreditsNextUp: Bool {

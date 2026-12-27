@@ -130,6 +130,8 @@ Use `--case watched-activate` to pause the original below Jellyfin’s watched t
 
 Use `--case watched-auto` with **Skip Automatically** to verify the same marked-played behavior when playback enters Credits. `--case watched-auto-refuse` holds the watched request through the automatic seek, then checks the original’s Stop after stock Jellyfin refuses the request. `--case watched-auto-off` verifies that **Do Nothing** leaves the original source clock inside Credits and sends no watched request. `--case watched-auto-stale` delays the original episode’s actual marker response until the viewer switches episodes to check that the earlier marker has no effect on either title.
 
+On iPhone, add `--platform iphone` to run the same stock media fixture. The `watched-activate` and `watched-auto` cases verify that skipping Credits marks the selected episode for the active viewer after a seek to original second 36, below Jellyfin’s 95% watched threshold. `watched-refuse` and `watched-auto-refuse` hold the watched request while the original playback seeks and then verify stock Jellyfin’s 401. Back, Off, delayed markers after an episode switch, and the Intro case verify that their actions do not mark an episode watched.
+
 ## Live Plex playback
 
 Use a disposable, unclaimed Plex Media Server with a local Movies library named `Moonfin Plex Fixtures`. Put a generated H.264/AAC MP4 three minutes long in that library, titled `Moonfin Plex Fixture`. The test uses a loopback URL and reads the server without an account token. A fresh server may need to download its official codecs before it can produce HLS.

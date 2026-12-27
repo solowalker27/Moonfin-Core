@@ -346,7 +346,7 @@ final class NativePlayerSession {
     private let liveRecoveryTiming: LiveTVRecoveryTiming
     private let onPosition: ((Int64) -> Void)?
     private let onActivity: (() -> Void)?
-    private let onAutomaticCreditsSkip: (() -> Void)?
+    private let onCreditsSkipped: (() -> Void)?
     private let secondarySubtitleDefaults: UserDefaults?
 
     @ObservationIgnored private var generation = 0
@@ -526,7 +526,7 @@ final class NativePlayerSession {
         request: PlaybackRequest,
         onPosition: ((Int64) -> Void)? = nil,
         onActivity: (() -> Void)? = nil,
-        onAutomaticCreditsSkip: (() -> Void)? = nil,
+        onCreditsSkipped: (() -> Void)? = nil,
         startsPaused: Bool = false,
         observesNextUp: Bool = false,
         videoSpeedSelection: PlaybackVideoSpeedSelection? = nil,
@@ -541,7 +541,7 @@ final class NativePlayerSession {
             : (StreamingQuality.allCases.first { $0.bitrate == request.maxStreamingBitrate } ?? .automatic)
         self.onPosition = onPosition
         self.onActivity = onActivity
-        self.onAutomaticCreditsSkip = onAutomaticCreditsSkip
+        self.onCreditsSkipped = onCreditsSkipped
         self.secondarySubtitleDefaults = secondarySubtitleDefaults
         self.startsPaused = startsPaused
         self.observesNextUp = observesNextUp
@@ -663,9 +663,20 @@ final class NativePlayerSession {
         }
     }
 
-    func skipMarker() async {
-        guard let marker else { return }
+    func skipMarker(_ expected: PlaybackServer.Segment? = nil) async {
+        guard let marker, expected == nil || marker == expected else { return }
+        #if os(iOS)
+        if marker.range.contains(currentMediaTime) { reportCreditsSkip(marker) }
+        #endif
         await seekFromNavigation(to: marker.skipTarget)
+    }
+
+    private func reportCreditsSkip(_ segment: PlaybackServer.Segment) {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        #endif
+        guard request.serverKind == .jellyfin, segment.type.caseInsensitiveCompare("Outro") == .orderedSame else { return }
+        onCreditsSkipped?()
     }
 
     #if MOONFIN_AETHER_COMPATIBILITY
@@ -3384,11 +3395,7 @@ final class NativePlayerSession {
             guard let self, generation == attempt, !Task.isCancelled else { return }
             if let item, player.currentItem === item, !seeking, !isFinished, prompt == nil,
                segment.range.contains(currentMediaTime) {
-                #if os(tvOS)
-                if request.serverKind == .jellyfin, segment.type.caseInsensitiveCompare("Outro") == .orderedSame {
-                    onAutomaticCreditsSkip?()
-                }
-                #endif
+                reportCreditsSkip(segment)
                 await seekFromNavigation(to: segment.skipTarget, reportsActivity: false)
             }
             guard generation == attempt, !Task.isCancelled else { return }

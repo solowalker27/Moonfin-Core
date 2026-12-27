@@ -315,6 +315,7 @@ def main():
     parser.add_argument("--edl-plugin", type=Path, required=True)
     parser.add_argument("--chapter-segments", type=Path, required=True)
     parser.add_argument("--simulator")
+    parser.add_argument("--platform", choices=("appletv", "iphone"), default="appletv")
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--case", choices=("activate", "cancel", "credits-activate", "credits-cancel",
@@ -327,6 +328,8 @@ def main():
     options = parser.parse_args()
     if options.simulator and (options.result_bundle is None or options.derived_data is None):
         parser.error("--simulator requires --result-bundle and --derived-data")
+    if options.platform == "iphone" and not (options.case == "activate" or options.case.startswith("watched-")):
+        parser.error("The iPhone workflow supports the stock Intro and Credits watched cases.")
     test = {
         "activate": "testStockJellyfinIntroSelectSeeksToItsOriginalEndOnAppleTV",
         "cancel": "testStockJellyfinIntroBackHidesTheExactOfferWithoutSeekingOnAppleTV",
@@ -358,13 +361,27 @@ def main():
                 "TEST_RUNNER_MOONFIN_TV_INTRO_PASSWORD": password,
                 "TEST_RUNNER_MOONFIN_TV_INTRO_CASE": options.case,
             }
+            if options.platform == "iphone":
+                env = {
+                    **os.environ,
+                    "TEST_RUNNER_MOONFIN_IPHONE_CREDITS_URL": f"http://127.0.0.1:{relay.server_port}",
+                    "TEST_RUNNER_MOONFIN_IPHONE_CREDITS_PASSWORD": password,
+                    "TEST_RUNNER_MOONFIN_IPHONE_CREDITS_CASE": options.case,
+                }
+                scheme, simulator_platform = "MoonfinNative", "iOS Simulator"
+                tests = ["-only-testing:MoonfinNativeUITests/PlaybackEpisodeBrowserUITests/testStockJellyfinCreditsWatchedOnIPhone",
+                         "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO"]
+            else:
+                scheme, simulator_platform = "MoonfinNativeTV", "tvOS Simulator"
+                tests = [
+                    "-only-testing:MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVStockJellyfinIntroViewer",
+                    "-only-testing:MoonfinNativeTVUITests/PlaybackEpisodeBrowserUITests/" + test,
+                ]
             result = subprocess.run([
                 "xcodebuild", "test", "-project", str(SCRIPTS.parent / "MoonfinNative.xcodeproj"),
-                "-scheme", "MoonfinNativeTV", "-destination", f"platform=tvOS Simulator,id={options.simulator}",
+                "-scheme", scheme, "-destination", f"platform={simulator_platform},id={options.simulator}",
                 "-derivedDataPath", str(options.derived_data), "-resultBundlePath", str(options.result_bundle),
-                "-parallel-testing-enabled", "NO", "-jobs", "3",
-                "-only-testing:MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVStockJellyfinIntroViewer",
-                "-only-testing:MoonfinNativeTVUITests/PlaybackEpisodeBrowserUITests/" + test,
+                "-parallel-testing-enabled", "NO", "-jobs", "3", *tests,
             ], env=env).returncode
         options.receipt.write_text(json.dumps({"stock": relay.stock, **relay.receipt}, indent=2) + "\n")
         return result

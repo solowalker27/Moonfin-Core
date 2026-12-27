@@ -274,7 +274,7 @@ struct NativePlayerView: View {
         let secondarySubtitleDefaults: UserDefaults? = nil
         #endif
         _session = State(initialValue: NativePlayerSession(
-            request: request, onPosition: onPosition, onActivity: onActivity, onAutomaticCreditsSkip: onCreditsSkipped,
+            request: request, onPosition: onPosition, onActivity: onActivity, onCreditsSkipped: onCreditsSkipped,
             startsPaused: syncPlay != nil || watchParty != nil,
             observesNextUp: onNextUpPreview != nil && syncPlay == nil && watchParty == nil,
             episodeTrackSelection: episodeTrackSelection, secondarySubtitleDefaults: secondarySubtitleDefaults
@@ -1903,8 +1903,8 @@ struct NativePlayerView: View {
         switch action {
         case .togglePlayback: session.togglePlayback()
         case .skipSegment:
-            guard session.marker != nil, !isPresentingNextUp else { return .ignored }
-            Task { await session.skipMarker() }
+            guard let marker = session.marker, !isPresentingNextUp else { return .ignored }
+            Task { await session.skipMarker(marker) }
         case .seekBack, .seekForward:
             guard !session.request.isLive || session.liveTVTimeShift != nil else { return .ignored }
             let direction: PlaybackSkipDirection = action == .seekBack ? .backward : .forward
@@ -2088,7 +2088,7 @@ struct NativePlayerView: View {
             .padding(.bottom, 64)
         } else if let marker = session.marker, !synchronized, !isPresentingNextUp {
             Button(marker.title, systemImage: "forward.end") {
-                Task { await session.skipMarker() }
+                Task { await session.skipMarker(marker) }
             }
             .buttonStyle(.glass)
             .padding(.horizontal)

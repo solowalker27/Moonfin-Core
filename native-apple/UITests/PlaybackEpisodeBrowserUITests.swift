@@ -141,6 +141,284 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8))
     }
 
+    private struct StockCreditsFixture: Decodable {
+        let version: String
+        let series: String
+        let episode: String
+        let source: String
+        let introStart: Int64
+        let introEnd: Int64
+        let edlStart: Int64
+        let markerType: String
+        let runtime: Int64
+        let next: String?
+        let nextSource: String?
+        let watchedViewer: String?
+        let watchedThreshold: Int64?
+    }
+
+    private struct StockCreditsReadback: Decodable, Equatable {
+        let current: Bool
+        let successor: Bool
+        let otherViewerCurrent: Bool
+
+        static let unplayed = Self(current: false, successor: false, otherViewerCurrent: false)
+    }
+
+    private struct StockCreditsReceipt: Decodable {
+        struct Event: Decodable {
+            let kind: String
+            let item: String
+            let source: String
+            let session: String?
+            let ticks: Int64?
+            let paused: Bool?
+            let status: Int?
+            let method: String?
+            let viewer: String?
+            let verb: String?
+        }
+
+        let transport: [Event]
+    }
+
+    func testStockJellyfinCreditsWatchedOnIPhone() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let address = try fixture("MOONFIN_IPHONE_CREDITS_URL")
+        let scenario = try XCTUnwrap(environment["MOONFIN_IPHONE_CREDITS_CASE"])
+        let password = try XCTUnwrap(environment["MOONFIN_IPHONE_CREDITS_PASSWORD"])
+        let stock = try JSONDecoder().decode(StockCreditsFixture.self,
+            from: await stockCreditsResponse("intro-episode", at: address))
+        let intro = scenario == "activate"
+        let automatic = ["watched-auto", "watched-auto-refuse", "watched-auto-stale"].contains(scenario)
+        let disabled = scenario == "watched-auto-off"
+        let stale = scenario == "watched-auto-stale"
+        let backsOut = scenario == "watched-cancel"
+        let refuses = ["watched-refuse", "watched-auto-refuse"].contains(scenario)
+        let marks = !intro && !disabled && !stale && !backsOut
+        let expectsWatched = marks && !refuses
+        let seeks = !disabled && !stale && !backsOut
+        let threshold = stock.runtime * (stock.watchedThreshold ?? 95) / 100
+        XCTAssertTrue(stock.version.hasPrefix("12.4"))
+        XCTAssertEqual(stock.markerType, intro ? "Intro" : "Outro")
+        XCTAssertEqual(stock.introStart, 40_000_000)
+        XCTAssertEqual(stock.edlStart, 60_000_000)
+        XCTAssertEqual(stock.introEnd, 360_000_000)
+        XCTAssertLessThan(stock.introEnd, threshold)
+        if !intro {
+            XCTAssertEqual(stock.watchedThreshold, 95)
+            let initial = try await stockCreditsReadback(at: address)
+            XCTAssertEqual(initial, .unplayed)
+        }
+
+        let action = automatic ? "skip" : disabled ? "doNothing" : "askToSkip"
+        let app = signIn(at: address, provider: "Jellyfin", username: "viewer", password: password,
+                         playbackArguments: ["-applyEDL", "YES", "-maximumBitrate", "0",
+                                             "-siloMediaSegmentActions", "intro:askToSkip,outro:\(action)",
+                                             "-autoplayNextEpisode", "NO", "-playback.nextUpDisplay", "extended",
+                                             "-playback.nextUpTimeout", "0"])
+        defer { app.terminate() }
+        let passwordSheet = app.sheets["Save Password?"]
+        let decline = passwordSheet.buttons["Not Now"]
+        if passwordSheet.exists, decline.isHittable {
+            decline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(passwordSheet.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10), app.debugDescription)
+        let searchTab = app.tabBars.buttons["Search"].firstMatch
+        tap(searchTab.exists ? searchTab : app.buttons["Search"].firstMatch)
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText("Anchor House")
+        tap(app.buttons["catalog.item.\(stock.series)"].firstMatch)
+        let play = app.buttons["detail.play-container"].firstMatch
+        reveal(play, in: app)
+        tap(play)
+
+        let opened = try await stockCreditsReceipt(at: address) { events in
+            events.contains { $0.kind == "start" && $0.item == stock.episode }
+                && events.contains {
+                    $0.item == stock.episode && $0.kind == (stale ? "segments-held" : "segments")
+                }
+        }
+        let start = try XCTUnwrap(opened.first { $0.kind == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.item, stock.episode)
+        XCTAssertEqual(start.source, stock.source)
+        XCTAssertEqual(start.ticks, stock.edlStart)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.status, 204)
+        XCTAssertTrue(opened.contains { $0.kind == "edl" && $0.source == stock.source && $0.status == 200 })
+        XCTAssertTrue(opened.contains { $0.kind == "media" && $0.source == stock.source && $0.status == 206 })
+
+        let marker = app.buttons[intro ? "Skip Intro" : "Skip Credits"].firstMatch
+        let nextUp = app.buttons["playback.next-up.play"].firstMatch
+        let nativeTransport = app.buttons.matching(NSPredicate(format: "identifier == %@", "Play/Pause"))
+        let nativePause = nativeTransport.matching(NSPredicate(format: "label == %@", "Pause")).firstMatch
+        let nativePlay = nativeTransport.matching(NSPredicate(format: "label == %@", "Play")).firstMatch
+        func pauseOriginal() async throws -> StockCreditsReceipt.Event {
+            PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+            let paused = try await stockCreditsReceipt(at: address) {
+                $0.contains { $0.kind == "progress" && $0.session == session && $0.paused == true }
+            }
+            return try XCTUnwrap(paused.last { $0.kind == "progress" && $0.session == session && $0.paused == true })
+        }
+
+        if stale {
+            XCTAssertFalse(marker.exists)
+            XCTAssertFalse(opened.contains { $0.kind == "segments" || $0.kind == "watched" })
+            _ = try await pauseOriginal()
+            openEpisodesSheet(in: app)
+            let successor = try XCTUnwrap(stock.next)
+            let successorSource = try XCTUnwrap(stock.nextSource)
+            tap(app.buttons["playback.episodes.item.\(successor)"])
+            let switched = try await stockCreditsReceipt(at: address) {
+                $0.contains { $0.kind == "start" && $0.item == successor }
+            }
+            let oldStop = try XCTUnwrap(switched.first { $0.kind == "stop" && $0.session == session })
+            let newStart = try XCTUnwrap(switched.first { $0.kind == "start" && $0.item == successor })
+            XCTAssertEqual(oldStop.source, stock.source)
+            XCTAssertEqual(oldStop.status, 204)
+            XCTAssertLessThan(try XCTUnwrap(oldStop.ticks), stock.introEnd)
+            XCTAssertEqual(newStart.source, successorSource)
+            XCTAssertEqual(newStart.ticks, 0)
+            XCTAssertNotEqual(newStart.session, session)
+            XCTAssertFalse(switched.contains { $0.kind == "segments" && $0.item == stock.episode })
+
+            _ = try await stockCreditsResponse("release-auto-marker", at: address, method: "POST", status: 204)
+            let settled = try await stockCreditsReceipt(at: address) {
+                $0.contains { $0.kind == "segments" && $0.item == stock.episode && $0.status == 200 }
+                    && $0.contains { $0.kind == "progress" && $0.session == newStart.session && ($0.ticks ?? 0) > 0 }
+            }
+            let progress = try XCTUnwrap(settled.last { $0.kind == "progress" && $0.session == newStart.session })
+            XCTAssertEqual(progress.source, successorSource)
+            XCTAssertLessThan(try XCTUnwrap(progress.ticks), stock.introEnd)
+            XCTAssertFalse(settled.contains { $0.kind == "watched" || ($0.session == session && $0.ticks == stock.introEnd) })
+            tap(app.revealPlayerCloseControl())
+            _ = try await stockCreditsReceipt(at: address) { $0.contains { $0.kind == "stop" && $0.session == newStart.session } }
+            let readback = try await stockCreditsReadback(at: address)
+            XCTAssertEqual(readback, .unplayed)
+            return
+        }
+
+        let pausedAt: Int64
+        if automatic || disabled {
+            let progress = try await stockCreditsReceipt(at: address) { events in
+                let reachesTarget = events.contains {
+                    $0.kind == "progress" && $0.session == session && $0.source == stock.source && $0.paused == false
+                        && (automatic ? $0.ticks == stock.introEnd : ($0.ticks ?? 0) > stock.edlStart + 10_000_000)
+                }
+                return reachesTarget && (!marks || events.contains { $0.kind == (refuses ? "watched-request" : "watched") })
+            }
+            if automatic {
+                let seek = try XCTUnwrap(progress.first { $0.kind == "progress" && $0.session == session && $0.ticks == stock.introEnd })
+                XCTAssertEqual(seek.source, stock.source)
+                XCTAssertEqual(seek.item, stock.episode)
+                XCTAssertEqual(seek.status, 204)
+                XCTAssertEqual(seek.paused, false)
+            }
+            XCTAssertFalse(marker.exists)
+            let pause = try await pauseOriginal()
+            pausedAt = try XCTUnwrap(pause.ticks)
+        } else {
+            XCTAssertTrue(marker.waitForExistence(timeout: 8), app.debugDescription)
+            let paused = try await pauseOriginal()
+            XCTAssertEqual(paused.source, stock.source)
+            let observed = try XCTUnwrap(paused.ticks)
+            XCTAssertGreaterThanOrEqual(observed, stock.edlStart)
+            XCTAssertLessThan(observed, stock.introEnd)
+            let beforeSkip = try await stockCreditsReceipt(at: address)
+            XCTAssertFalse(beforeSkip.contains { $0.kind == "watched" || $0.kind == "watched-request" })
+            if seeks {
+                tap(marker)
+                XCTAssertTrue(marker.waitForNonExistence(timeout: 5), app.debugDescription)
+                let jumped = try await stockCreditsReceipt(at: address) {
+                    $0.contains { $0.kind == "progress" && $0.session == session && $0.ticks == stock.introEnd && $0.paused == true }
+                        && (!marks || $0.contains { $0.kind == (refuses ? "watched-request" : "watched") })
+                }
+                let landing = try XCTUnwrap(jumped.first {
+                    $0.kind == "progress" && $0.session == session && $0.ticks == stock.introEnd && $0.paused == true
+                })
+                XCTAssertEqual(landing.source, stock.source)
+                XCTAssertEqual(landing.item, stock.episode)
+                XCTAssertEqual(landing.status, 204)
+                pausedAt = stock.introEnd
+            } else {
+                pausedAt = observed
+            }
+        }
+
+        XCTAssertGreaterThanOrEqual(pausedAt, seeks ? stock.introEnd : stock.edlStart)
+        XCTAssertLessThan(pausedAt, seeks ? threshold : stock.introEnd)
+        XCTAssertTrue(nativePlay.exists)
+        XCTAssertFalse(nextUp.exists)
+        let beforeClose = try await stockCreditsReceipt(at: address)
+        XCTAssertFalse(beforeClose.contains { $0.kind == "stop" || $0.item == stock.next })
+        if !intro {
+            let readback = try await stockCreditsReadback(at: address)
+            XCTAssertEqual(readback, StockCreditsReadback(current: expectsWatched, successor: false, otherViewerCurrent: false))
+        }
+        if refuses {
+            let held = beforeClose.filter { $0.kind == "watched-request" }
+            XCTAssertEqual(held.map(\.item), [stock.episode])
+            XCTAssertEqual(held.first?.viewer, stock.watchedViewer)
+            XCTAssertFalse(beforeClose.contains { $0.kind == "watched" })
+            _ = try await stockCreditsResponse("release-credits-watched", at: address, method: "POST", status: 204)
+            let refused = try await stockCreditsReceipt(at: address) { $0.contains { $0.kind == "watched" } }
+            XCTAssertEqual(refused.first { $0.kind == "watched" }?.status, 401)
+        }
+
+        tap(app.revealPlayerCloseControl())
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        let finished = try await stockCreditsReceipt(at: address) { $0.contains { $0.kind == "stop" && $0.session == session } }
+        let stops = finished.filter { $0.kind == "stop" }
+        XCTAssertEqual(stops.count, 1)
+        let stop = try XCTUnwrap(stops.first)
+        XCTAssertEqual(stop.session, session)
+        XCTAssertEqual(stop.source, stock.source)
+        XCTAssertEqual(stop.status, 204)
+        XCTAssertEqual(stop.ticks, pausedAt)
+        XCTAssertEqual(finished.filter { $0.kind == "start" }.compactMap(\.session), [session])
+        XCTAssertFalse(finished.contains { $0.item == stock.next })
+        let mutations = finished.filter { $0.kind == "watched" }
+        XCTAssertEqual(mutations.map(\.item), marks ? [stock.episode] : [])
+        XCTAssertEqual(mutations.compactMap(\.viewer), marks ? [try XCTUnwrap(stock.watchedViewer)] : [])
+        XCTAssertEqual(mutations.compactMap(\.verb), marks ? ["POST"] : [])
+        if expectsWatched { XCTAssertTrue((200..<300).contains(try XCTUnwrap(mutations.first?.status))) }
+        if !intro {
+            let readback = try await stockCreditsReadback(at: address)
+            XCTAssertEqual(readback, StockCreditsReadback(current: expectsWatched, successor: false, otherViewerCurrent: false))
+        }
+    }
+
+    private func stockCreditsResponse(_ route: String, at address: URL, method: String = "GET",
+                                      status: Int = 200) async throws -> Data {
+        var request = URLRequest(url: address.appending(path: "fixture/" + route))
+        request.httpMethod = method
+        let (data, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, status)
+        return data
+    }
+
+    private func stockCreditsReadback(at address: URL) async throws -> StockCreditsReadback {
+        try JSONDecoder().decode(StockCreditsReadback.self, from: await stockCreditsResponse("credits-watched", at: address))
+    }
+
+    private func stockCreditsReceipt(at address: URL,
+                                     until condition: ([StockCreditsReceipt.Event]) -> Bool = { _ in true }) async throws
+        -> [StockCreditsReceipt.Event] {
+        let deadline = ContinuousClock.now + .seconds(12)
+        var events: [StockCreditsReceipt.Event]
+        repeat {
+            events = try JSONDecoder().decode(StockCreditsReceipt.self,
+                from: await stockCreditsResponse("intro-transport", at: address)).transport
+            if condition(events) { return events }
+            try await Task.sleep(for: .milliseconds(150))
+        } while ContinuousClock.now < deadline
+        XCTFail("The stock fixture did not observe the expected marker or watched state. Last events: \(events.map { "\($0.kind):\($0.ticks ?? 0)" })")
+        return events
+    }
+
     func testStockJellyfinPlaybackAutomationBelongsToEachSignedInProfile() throws {
         let env = ProcessInfo.processInfo.environment
         guard let rawAddress = env["MOONFIN_LIVE_JELLYFIN_URL"],
