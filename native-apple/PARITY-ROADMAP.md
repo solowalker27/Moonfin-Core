@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV standalone Continue Watching paging | Verify the pinned sparse Resume row with an independent cursor | Check hidden leading pages, exact later bookmarks, native Back and no unrelated Next Up requests. |
-| Jellyfin iPhone external PGS across manual Episodes | Carry a verified exact bitmap choice on an authorized successor | Verify reordered bitmap, native audio, source EDL, exact accepted Stop, Off and refusal. |
+| Jellyfin iPhone external PGS in Next Up | Apply the exact matching bitmap on the eligible successor | Verify deliberate and timed Next Up, original EDL, accepted or refused Stop, Off and ambiguity. |
 | Jellyfin Apple TV pre-play embedded PGS | Apply the selected bitmap from Details to the exact authorized rendition | Verify real stock bitmap, retained chosen audio, startup EDL, Off and no extra replan. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone manual Episodes external PGS, `092bcaebc`. Nine signed stock checks covered exact reordered bitmap and Japanese after an accepted original Stop, the original retained on refusal, and Off and ambiguity fetching no incorrect bitmap. Fresh Details preferences and Apple TV manual and Next Up remained intact. Dedicated resources were retired.
 
 - Jellyfin Apple TV standalone Next Up paging, `b87b2da6f`. Five signed stock cases verified a hidden leading prefix, exact 0/18/36 and manual 54 without unrelated Resume paging, cancellation while Details was open, exact Back focus, exhaustion and combined regressions. Dedicated resources were retired.
 
