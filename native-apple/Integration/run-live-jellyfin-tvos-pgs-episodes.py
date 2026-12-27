@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify stock Jellyfin PGS handoff through Episodes and Apple TV Next Up."""
+"""Verify stock Jellyfin PGS handoff through Episodes and Next Up."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -26,7 +26,11 @@ LIBRARY = "PGS Handoff Library"
 VIEWER = "PGS Handoff Viewer"
 IMAGE = "ghcr.io/jellyfin/jellyfin:12.4"
 SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVStockJellyfinPreplaySubtitleViewer"
-IPHONE_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneEpisodesCarriesExactExternalPGSAfterAcceptedStop"
+IPHONE_TESTS = {
+    "episodes": "testStockJellyfinIPhoneEpisodesCarriesExactExternalPGSAfterAcceptedStop",
+    "next-up": "testStockJellyfinIPhoneNextUpCarriesExactExternalPGSAfterAcceptedStop",
+    "autoplay": "testStockJellyfinIPhoneTimedNextUpCarriesExactExternalPGSAfterAcceptedStop",
+}
 TESTS = {
     "episodes": "testStockJellyfinEpisodesCarryTheExactExternalPGSAfterAcceptedStop",
     "next-up": "testStockJellyfinNextUpCarriesTheExactExternalPGSAfterAcceptedStop",
@@ -200,8 +204,6 @@ def main():
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     args = parser.parse_args()
-    if args.platform == "iphone" and args.route != "episodes":
-        parser.error("iPhone exercises the manual Episodes picker.")
     with TemporaryDirectory(prefix="moonfin-stock-pgs-episodes-") as temporary:
         root = Path(temporary)
         authored_media(root, args.mode, args.route)
@@ -255,7 +257,7 @@ def main():
                         "TEST_RUNNER_MOONFIN_IPHONE_PGS_EPISODES_MODE": args.mode,
                     })
                     scheme = "MoonfinNative"
-                    tests = [IPHONE_TEST]
+                    tests = ["MoonfinNativeUITests/PlaybackInformationUITests/" + IPHONE_TESTS[args.route]]
                 else:
                     scheme = "MoonfinNativeTV"
                     tests = [SEED, "MoonfinNativeTVUITests/PlaybackInformationUITests/" + TESTS[args.route]]

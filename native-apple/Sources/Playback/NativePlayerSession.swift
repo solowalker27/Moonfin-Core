@@ -2085,7 +2085,7 @@ final class NativePlayerSession {
         case .confirmedJellyfin:
             let audio = episodeTrackSelection.audio
             let subtitle = finishedReport?.jellyfinPrimarySubtitle
-                ?? activeJellyfinPrimarySubtitleForHandoff(forManualEpisodeSwitch: true)
+                ?? activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: true)
             guard await confirmJellyfinStopForQueueSelection() else { return .unconfirmedJellyfinStop }
             return .ordinary(PlaybackEpisodeTrackSelection(audio: audio, subtitle: subtitle))
         case .ordinary:
@@ -4009,17 +4009,19 @@ final class NativePlayerSession {
         #if MOONFIN_AETHER_COMPATIBILITY
         compatibilityPlayback?.engine.pause()
         #endif
-        finish(at: duration)
+        finish(at: duration, fromNextUpPreview: true)
         return true
     }
 
-    private func finish(at time: Double) {
+    private func finish(at time: Double, fromNextUpPreview: Bool = false) {
         if updateAudiobookSleep(position: time, playing: false, reachedEnd: true) || expiredAudiobookSleep != nil {
             audiobookSleepFinishedAt = time
             return
         }
         cancelAudiobookSleep()
-        finishedJellyfinPrimarySubtitle = observesNextUp ? activeJellyfinPrimarySubtitleForHandoff() : nil
+        let includesTerminalIPhonePGS = !fromNextUpPreview && request.supportsTimedNextUpPreview
+        finishedJellyfinPrimarySubtitle = observesNextUp
+            ? activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: includesTerminalIPhonePGS) : nil
         finishedPlexNextUpFile = verifiedPlexNextUpFile
         finishedPlexNextUpSplitChild = verifiedPlexNextUpSplitChild
         if finishedPlexNextUpFile != nil {
@@ -4053,7 +4055,7 @@ final class NativePlayerSession {
         marker = nil
     }
 
-    private func activeJellyfinPrimarySubtitleForHandoff(forManualEpisodeSwitch: Bool = false)
+    private func activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: Bool)
         -> PlaybackEpisodeTrackSelection.Subtitle? {
         guard startedReporting, permitsEpisodeTracks, request.serverKind == .jellyfin,
               remoteSubtitleTarget != nil, let stream, let item = player.currentItem,
@@ -4069,7 +4071,7 @@ final class NativePlayerSession {
                       supplied.episodeIdentity == identity else { return nil }
                 if supplied.isExternalPGSSidecar {
                     #if os(iOS)
-                    guard forManualEpisodeSwitch, UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+                    guard includingIPhoneExternalPGS, UIDevice.current.userInterfaceIdiom == .phone else { return nil }
                     #endif
                     guard stream.method == "DirectPlay", bitmapSubtitleCues != nil else { return nil }
                     return .jellyfinExternalPGS(identity)
