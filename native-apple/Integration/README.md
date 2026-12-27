@@ -61,6 +61,8 @@ Use `--iphone-inline-filmstrip on` and `--iphone-inline-filmstrip off` to select
 
 Use `--iphone-inline-fullscreen on` and `--iphone-inline-fullscreen off` to verify an authenticated wide preview under the iPhone playback controls. The signed test measures the fitted preview and its black matte from actual pixels, checks the active playback intent during the held drag, and verifies the original picture and EDL timeline position after release.
 
+Use `--iphone-preview-size single` and `--iphone-preview-size filmstrip` to measure the selected edition’s compact sprite at the default and a larger size. Each run measures the real thumbnail and verifies that Close and native Play are readable while held. It also checks a relaunch of the same ordinary Jellyfin viewer, the default for a second viewer, and release through the EDL to source second 31. Full Screen and disabled Trick Play hide the compact size control.
+
 The standard test scheme skips the live suites unless the environment is configured. The runner passes the generated credentials to a separate test launch and prints the XCTest result bundle path.
 
 ## Simulator background services

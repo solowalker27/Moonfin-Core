@@ -9,10 +9,41 @@ enum PlaybackSurfaceInteraction {
     case drag(Bool)
 }
 
+enum NativeVideoScrubPreview: Equatable {
+    case full(CGImage)
+    case compact(VideoTimelineCompactStoryboardFrame)
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case let (.full(lhs), .full(rhs)): lhs === rhs
+        case let (.compact(lhs), .compact(rhs)): lhs == rhs
+        default: false
+        }
+    }
+}
+
+private struct NativeVideoScrubPreviewCover: View {
+    let preview: NativeVideoScrubPreview
+    let overlayOrigin: CGPoint
+    let onVisible: () -> Void
+
+    var body: some View {
+        switch preview {
+        case .full(let image):
+            VideoTimelineFullStoryboardCover(image: image, onVisible: onVisible)
+        case .compact(let frame):
+            GeometryReader { _ in
+                frame.tiles(relativeTo: overlayOrigin, onVisible: onVisible)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+}
+
 struct NativePictureInPictureSurface: UIViewControllerRepresentable {
     let player: AVPlayer
     var videoFit = PlaybackVideoFit.fit
-    var scrubPreviewImage: CGImage?
+    var scrubPreview: NativeVideoScrubPreview?
     var onScrubPreviewVisible: (() -> Void)?
     var hidesPlaybackControls = false
     var allowsVideoDoubleTap = false
@@ -48,7 +79,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
         context.coordinator.allowsVideoDoubleTap = allowsVideoDoubleTap
         context.coordinator.onDisplayReadiness = onDisplayReadiness
         updateController(controller)
-        context.coordinator.updateScrubPreview(scrubPreviewImage, onVisible: onScrubPreviewVisible, in: controller)
+        context.coordinator.updateScrubPreview(scrubPreview, onVisible: onScrubPreviewVisible, in: controller)
     }
 
     static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: Coordinator) {
@@ -83,17 +114,18 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
         }
         private weak var pictureDoubleTap: UITapGestureRecognizer?
         private var tapStartedOnControl = false
-        private var scrubPreviewHost: UIHostingController<VideoTimelineFullStoryboardCover>?
+        private var scrubPreviewHost: UIHostingController<NativeVideoScrubPreviewCover>?
 
-        func updateScrubPreview(_ image: CGImage?, onVisible: (() -> Void)?, in controller: AVPlayerViewController) {
-            guard let image, let placement = controller.contentOverlayView else {
+        func updateScrubPreview(_ preview: NativeVideoScrubPreview?, onVisible: (() -> Void)?, in controller: AVPlayerViewController) {
+            guard let preview, let placement = controller.contentOverlayView else {
                 removeScrubPreview()
                 return
             }
 
-            let cover = VideoTimelineFullStoryboardCover(image: image, onVisible: onVisible ?? {})
+            let origin = placement.convert(CGPoint.zero, to: nil)
+            let cover = NativeVideoScrubPreviewCover(preview: preview, overlayOrigin: origin, onVisible: onVisible ?? {})
             if let host = scrubPreviewHost, host.view.superview === placement {
-                if host.rootView.image !== image { host.rootView = cover }
+                if host.rootView.preview != preview || host.rootView.overlayOrigin != origin { host.rootView = cover }
                 return
             }
 

@@ -44,6 +44,7 @@ struct NativePlayerView: View {
     @State private var transportStatus = AVPlayer.TimeControlStatus.paused
     @State private var isTransportDragging = false
     @State private var fullStoryboardFrame: VideoTimelineFullStoryboardFrame?
+    @State private var compactStoryboardFrame: VideoTimelineCompactStoryboardFrame?
     @State private var hasTappedVideoSurface = false
     @State private var usesPausedDescriptionTransport = false
     @State private var nativeVideoReady = false
@@ -703,7 +704,8 @@ struct NativePlayerView: View {
         }
         #if os(iOS)
         .overlayPreferenceValue(NativePlayerActionBounds.self) { actionBounds in
-            let storyboard = videoTimelineStoryboard
+            let jellyfinStoryboard = iPhoneJellyfinTimelineStoryboard
+            let storyboard = jellyfinStoryboard ?? plexTimelineStoryboard
             VideoPlaybackTimelineOverlay(accountID: session.request.accountID, isVisible: showsVideoTimeline,
                                          presentsDefaultTimeline: controlsLock.ownsTransport || showsDownloadedCompatibilityTimeline,
                                          actionBounds: actionBounds, sample: videoTimelineSample,
@@ -711,6 +713,7 @@ struct NativePlayerView: View {
                                          storyboard: storyboard,
                                          scrubActions: usesPictureInPictureSurface && !hasCompatibilityPlayback ? storyboard?.scrubActions : nil,
                                          fullStoryboard: $fullStoryboardFrame,
+                                         compactStoryboard: jellyfinStoryboard == nil ? nil : $compactStoryboardFrame,
                                          onInteraction: playerSurfaceInteracted)
         }
         #endif
@@ -1262,10 +1265,14 @@ struct NativePlayerView: View {
     @ViewBuilder private var nativePlaybackSurface: some View {
         #if os(iOS)
         if usesPictureInPictureSurface {
-            let preview = fullTimelinePreview
+            let fullPreview = fullTimelinePreview
+            let compactPreview = compactTimelinePreview
             NativePictureInPictureSurface(player: session.player, videoFit: videoFitMode,
-                                          scrubPreviewImage: preview?.image,
-                                          onScrubPreviewVisible: { preview?.notifyVisible(ifCurrent: fullTimelinePreview) },
+                                          scrubPreview: fullPreview.map { .full($0.image) } ?? compactPreview.map { .compact($0) },
+                                          onScrubPreviewVisible: {
+                                              fullPreview?.notifyVisible(ifCurrent: fullTimelinePreview)
+                                              compactPreview?.notifyVisible(ifCurrent: compactTimelinePreview)
+                                          },
                                           hidesPlaybackControls: controlsLock.ownsTransport
                                             || usesPausedDescriptionTransport || pausedDescription != nil,
                                           allowsVideoDoubleTap: allowsVideoDoubleTap,
@@ -1674,6 +1681,14 @@ struct NativePlayerView: View {
         guard usesPictureInPictureSurface, let frame = fullStoryboardFrame, showsVideoTimeline,
               VideoPlaybackTimePreferences(data: videoTimelineData).layout(for: session.request.accountID).storyboard.mode == .full,
               frame.canPresent(on: videoTimelineStoryboard?.scope, whileDragging: isTransportDragging) else { return nil }
+        return frame
+    }
+
+    private var compactTimelinePreview: VideoTimelineCompactStoryboardFrame? {
+        guard let frame = compactStoryboardFrame, showsVideoTimeline,
+              VideoPlaybackTimePreferences(data: videoTimelineData)
+                .layout(for: session.request.accountID).storyboard.mode.showsCompactOptions,
+              frame.canPresent(on: iPhoneJellyfinTimelineStoryboard?.scope, whileDragging: isTransportDragging) else { return nil }
         return frame
     }
 

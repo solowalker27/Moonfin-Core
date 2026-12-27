@@ -61,6 +61,59 @@ struct VideoTimelineFullStoryboardFrame {
     }
 }
 
+struct VideoTimelineCompactStoryboardFrame: Equatable {
+    let request: VideoTimelineStoryboardRequest
+    let image: CGImage
+    let center: CGRect
+    let track: CGRect
+    let source: VideoTimelineStoryboardSource?
+    let slots: [VideoTimelineStoryboardStripSlot]
+    let isFilmstrip: Bool
+    let scrubID: UUID?
+    var onVisible: (() -> Void)? = nil
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.request == rhs.request && lhs.image === rhs.image && lhs.center == rhs.center
+            && lhs.track == rhs.track && lhs.source?.scope == rhs.source?.scope
+            && lhs.isFilmstrip == rhs.isFilmstrip && lhs.scrubID == rhs.scrubID
+            && lhs.slots.elementsEqual(rhs.slots) {
+                $0.index == $1.index && $0.frame == $1.frame && $0.position == $1.position
+            }
+    }
+
+    func canPresent(on scope: UUID?, whileDragging: Bool) -> Bool {
+        whileDragging && request.scope == scope
+    }
+
+    func notifyVisible(ifCurrent current: Self?) {
+        guard let scrubID, scrubID == current?.scrubID, request.scope == current?.request.scope else { return }
+        onVisible?()
+    }
+
+    @MainActor @ViewBuilder
+    func tiles(relativeTo origin: CGPoint = .zero, onVisible: @escaping () -> Void) -> some View {
+        if let source, !slots.isEmpty {
+            VideoTimelineStoryboardStrip(request: request, slots: slots, source: source)
+                .frame(width: track.width + 2 * VideoTimelineStoryboardGeometry.stripOverflow, height: center.height)
+                .clipped()
+                .position(x: track.midX - origin.x, y: track.minY + center.midY - origin.y)
+        }
+        Image(image, scale: 1, label: Text("Seek Preview"))
+            .resizable()
+            .scaledToFit()
+            .frame(width: center.width, height: center.height)
+            .clipShape(.rect(cornerRadius: 8))
+            .overlay {
+                if isFilmstrip {
+                    RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2)
+                }
+            }
+            .accessibilityIdentifier("playback.videoTimeline.storyboard")
+            .position(x: track.minX + center.midX - origin.x, y: track.minY + center.midY - origin.y)
+            .onAppear(perform: onVisible)
+    }
+}
+
 struct VideoTimelineScrubActions {
     let begin: () -> UUID?
     let previewReady: (UUID) -> Void
@@ -79,6 +132,7 @@ struct VideoPlaybackTimelineOverlay: View {
     var storyboard: VideoTimelineStoryboardSource? = nil
     var scrubActions: VideoTimelineScrubActions? = nil
     var fullStoryboard: Binding<VideoTimelineFullStoryboardFrame?>? = nil
+    var compactStoryboard: Binding<VideoTimelineCompactStoryboardFrame?>? = nil
     let onInteraction: (PlaybackSurfaceInteraction) -> Void
 
     var body: some View {
@@ -96,7 +150,7 @@ struct VideoPlaybackTimelineOverlay: View {
                 VideoPlaybackTimelineView(layout: layout, sample: sample, seek: seek,
                                           storyboard: previewsEnabled ? storyboard : nil,
                                           scrubActions: previewsEnabled && layout.pauseWhileScrubbing ? scrubActions : nil,
-                                          fullStoryboard: fullStoryboard,
+                                          fullStoryboard: fullStoryboard, compactStoryboard: compactStoryboard,
                                           previewAreaHeight: geometry.size.height - topInset - bottomReserve,
                                           onInteraction: onInteraction)
                     .frame(width: max(1, min(width, 460)))
@@ -130,6 +184,7 @@ private struct VideoPlaybackTimelineView: View {
     let storyboard: VideoTimelineStoryboardSource?
     let scrubActions: VideoTimelineScrubActions?
     let fullStoryboard: Binding<VideoTimelineFullStoryboardFrame?>?
+    let compactStoryboard: Binding<VideoTimelineCompactStoryboardFrame?>?
     let previewAreaHeight: CGFloat
     let onInteraction: (PlaybackSurfaceInteraction) -> Void
 
@@ -148,7 +203,7 @@ private struct VideoPlaybackTimelineView: View {
                             clearStoryboard()
                             return
                         }
-                        if fullScreen { storyboardFrame = nil }
+                        if fullScreen { clearCompactStoryboard() }
                         else if fullStoryboard?.wrappedValue != nil { fullStoryboard?.wrappedValue = nil }
                         do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
                         let image = await storyboard.thumbnail(request.position)
@@ -161,8 +216,10 @@ private struct VideoPlaybackTimelineView: View {
                                                                      { held.actions.previewReady(held.id) }
                                                                  })
                             }
+                        } else if let image {
+                            storyboardFrame = (request, image)
                         } else {
-                            storyboardFrame = image.map { (request, $0) }
+                            clearCompactStoryboard()
                         }
                     }
                     .onDisappear {
@@ -216,32 +273,31 @@ private struct VideoPlaybackTimelineView: View {
                     seekFraction: reversed ? 1 - fraction : fraction,
                     preferences: layout.storyboard
                 ) {
-                    if layout.storyboard.mode == .strip, storyboardFrame.request == request, let storyboard {
-                        let slots = VideoTimelineStoryboardGeometry.stripSlots(
-                            center: frame, trackWidth: trackWidth, position: request.position,
-                            duration: storyboard.sourceDuration ?? timeline.duration,
-                            skipInterval: Double(skips.forward.rawValue), reversed: reversed
-                        )
-                        VideoTimelineStoryboardStrip(request: request, slots: slots, source: storyboard)
-                            .frame(width: trackWidth + 2 * VideoTimelineStoryboardGeometry.stripOverflow, height: frame.height)
-                            .clipped()
-                            .position(x: Self.trackInset + trackWidth / 2, y: previewTop + frame.midY)
-                    }
-                    Image(storyboardFrame.image, scale: 1, label: Text("Seek Preview"))
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: frame.width, height: frame.height)
-                        .clipShape(.rect(cornerRadius: 8))
-                        .overlay {
-                            if layout.storyboard.mode == .strip {
-                                RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2)
+                    let isFilmstrip = layout.storyboard.mode == .strip
+                    let slots = isFilmstrip && storyboardFrame.request == request ? VideoTimelineStoryboardGeometry.stripSlots(
+                        center: frame, trackWidth: trackWidth, position: request.position,
+                        duration: storyboard?.sourceDuration ?? timeline.duration,
+                        skipInterval: Double(skips.forward.rawValue), reversed: reversed
+                    ) : []
+                    let origin = compactStoryboard == nil ? .zero : geometry.frame(in: .global).origin
+                    let scrub = activeScrub
+                    let preview = VideoTimelineCompactStoryboardFrame(
+                        request: request, image: storyboardFrame.image, center: frame,
+                        track: CGRect(x: origin.x + Self.trackInset, y: origin.y + previewTop, width: trackWidth, height: frame.height),
+                        source: storyboard, slots: slots, isFilmstrip: isFilmstrip, scrubID: scrub?.id,
+                        onVisible: scrub.map { held in { held.actions.previewReady(held.id) } }
+                    )
+                    if let compactStoryboard {
+                        Color.clear
+                            .onChange(of: preview, initial: true) { _, frame in compactStoryboard.wrappedValue = frame }
+                            .onDisappear {
+                                if compactStoryboard.wrappedValue == preview { compactStoryboard.wrappedValue = nil }
                             }
-                        }
-                        .accessibilityIdentifier("playback.videoTimeline.storyboard")
-                        .position(x: Self.trackInset + frame.midX, y: previewTop + frame.midY)
-                        .onAppear {
+                    } else {
+                        preview.tiles {
                             if isEditing, let activeScrub { activeScrub.actions.previewReady(activeScrub.id) }
                         }
+                    }
                 }
             }
             .allowsHitTesting(false)
@@ -289,8 +345,13 @@ private struct VideoPlaybackTimelineView: View {
     }
 
     private func clearStoryboard() {
-        storyboardFrame = nil
+        clearCompactStoryboard()
         if fullStoryboard?.wrappedValue != nil { fullStoryboard?.wrappedValue = nil }
+    }
+
+    private func clearCompactStoryboard() {
+        storyboardFrame = nil
+        if compactStoryboard?.wrappedValue != nil { compactStoryboard?.wrappedValue = nil }
     }
 
     private func cancelScrub() {
@@ -420,6 +481,9 @@ struct VideoPlaybackTimeSettingsView: View {
                 .pickerStyle(.menu)
                 .accessibilityValue(Text(mode.wrappedValue.title))
                 .accessibilityIdentifier("settings.videoTimeline.storyboard.layout")
+                if mode.wrappedValue.showsCompactOptions {
+                    storyboardSize
+                }
                 Toggle("Pause While Scrubbing", isOn: selection(\.pauseWhileScrubbing))
                     .accessibilityIdentifier("settings.videoTimeline.pauseWhileScrubbing")
             }
@@ -471,11 +535,15 @@ struct VideoPlaybackTimeSettingsView: View {
         }
     }
 
+    private var storyboardSize: some View {
+        storyboardPercentage(LocalizedStringResource("Preview Size"), value: selection(\.storyboard.sizePercent),
+                             range: VideoTimelineStoryboardPreferences.sizeRange,
+                             identifier: "settings.videoTimeline.storyboard.size")
+    }
+
     private var compactStoryboardControls: some View {
         Group {
-            storyboardPercentage(LocalizedStringResource("Preview Size"), value: selection(\.storyboard.sizePercent),
-                                 range: VideoTimelineStoryboardPreferences.sizeRange,
-                                 identifier: "settings.videoTimeline.storyboard.size")
+            storyboardSize
             storyboardPercentage(LocalizedStringResource("Distance From Seekbar"), value: selection(\.storyboard.distancePercent),
                                  range: VideoTimelineStoryboardPreferences.distanceRange,
                                  identifier: "settings.videoTimeline.storyboard.distance")

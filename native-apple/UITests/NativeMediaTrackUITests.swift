@@ -2338,6 +2338,283 @@ final class NativeMediaTrackUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinIPhoneCompactPreviewSizePersistsForItsViewer() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let mode = fixture["MOONFIN_IPHONE_PREVIEW_SIZE"], ["single", "filmstrip"].contains(mode),
+              let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"],
+              let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let otherViewer = fixture["MOONFIN_IPHONE_PREVIEW_SIZE_USER"],
+              let otherPassword = fixture["MOONFIN_IPHONE_PREVIEW_SIZE_PASSWORD"],
+              let item = fixture["MOONFIN_TV_PLAYBACK_INFO_ITEM"],
+              let source = fixture["MOONFIN_TV_PLAYBACK_INFO_SOURCE"],
+              let edition = fixture["MOONFIN_TV_PLAYBACK_INFO_CUT"] else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone Preview Size fixture.")
+        }
+        continueAfterFailure = false
+
+        struct Event: Decodable {
+            let event: String
+            let item: String
+            let source: String?
+            let session: String?
+            let ticks: Int64?
+            let method: String?
+            let status: Int
+            let sheet: String?
+            let authorized: Bool
+        }
+        struct Receipt: Decodable { let events: [Event] }
+
+        func exchange(_ route: String, method: String = "GET", expectedStatus: Int = 200) async throws -> Data {
+            var request = URLRequest(url: address.appending(path: "fixture/" + route))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, expectedStatus)
+            return data
+        }
+
+        func events() async throws -> [Event] {
+            try JSONDecoder().decode(Receipt.self, from: await exchange("state")).events
+        }
+
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "lastUsed",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "YES",
+                               "-applyEDL", "YES", "-maximumBitrate", "0", "-playback.skipForwardSeconds", "15"]
+        app.launch()
+        defer { app.terminate() }
+
+        let size = app.sliders["settings.videoTimeline.storyboard.size"]
+        let enabled = app.switches["settings.videoTimeline.enabled"]
+        let trickPlay = app.switches["settings.videoTimeline.storyboard.enabled"]
+        let layout = app.buttons["settings.videoTimeline.storyboard.layout"]
+        let layoutName = mode == "filmstrip" ? "Filmstrip" : "Single Thumbnail"
+        func signIn(_ name: String, password: String) {
+            for (field, value) in [(app.textFields["login.address"], address.absoluteString),
+                                   (app.textFields["login.username"], name),
+                                   (app.secureTextFields["login.password"], password)] {
+                tap(field, in: app)
+                let existing = field.value as? String
+                if existing != value { field.typeText(value) }
+            }
+            tap(app.buttons["login.signIn"], in: app)
+            XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
+            let sheet = app.sheets["Save Password?"]
+            let postpone = sheet.buttons["Not Now"]
+            if postpone.waitForExistence(timeout: 3) {
+                postpone.tap()
+                if !sheet.waitForNonExistence(timeout: 2), postpone.isHittable {
+                    postpone.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                }
+                XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+            }
+        }
+
+        func openTimeline() {
+            tap(destination("Settings", in: app), in: app)
+            if app.navigationBars["Video Timeline"].exists { return }
+            let search = app.searchFields.firstMatch
+            tap(search, in: app)
+            search.typeText("video timeline")
+            tap(app.buttons["settings.search.result.video-timeline"], in: app)
+            XCTAssertTrue(enabled.waitForExistence(timeout: 6))
+            if enabled.value as? String != "1" {
+                tap(enabled.switches.firstMatch.exists ? enabled.switches.firstMatch : enabled, in: app)
+            }
+        }
+
+        func shownPercentage() -> Int? {
+            (size.value as? String).flatMap { Int($0.filter(\.isNumber)) }
+        }
+
+        func seconds(_ element: XCUIElement, label: Bool = false) -> Int? {
+            let value = label ? element.label : element.value as? String
+            let parts = value?.split(separator: ":").compactMap { Int($0) } ?? []
+            return parts.count >= 2 ? parts.reduce(0) { $0 * 60 + $1 } : nil
+        }
+
+        func measurePreview(percent: Int, startRange: ClosedRange<Double>) async throws -> Int {
+            tap(destination("Search", in: app), in: app)
+            let search = app.searchFields.firstMatch
+            if !app.buttons["catalog.item.\(item)"].firstMatch.exists {
+                tap(search, in: app)
+                if search.value as? String != "Playback Diagnostics Fixture" {
+                    search.typeText("Playback Diagnostics Fixture")
+                }
+            }
+            tap(app.buttons["catalog.item.\(item)"].firstMatch, in: app)
+            let version = app.buttons["detail.version"].firstMatch
+            if (version.value as? String)?.contains(edition) != true {
+                choose(edition, from: version, in: app)
+            }
+            XCTAssertTrue(awaitSelection(on: version, containing: edition))
+            let play = app.buttons["detail.play"].firstMatch
+            for _ in 0..<6 where !play.isHittable { app.swipeDown() }
+            let before = try await events()
+            tap(play, in: app)
+            let slider = app.sliders["playback.videoTimeline.slider"]
+            if !slider.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.6)).tap() }
+            XCTAssertTrue(slider.waitForExistence(timeout: 10), app.debugDescription)
+            let native = app.buttons.matching(NSPredicate(format: "identifier == %@", "Play/Pause"))
+            let nativePause = native.matching(NSPredicate(format: "label == %@", "Pause")).firstMatch
+            let nativePlay = native.matching(NSPredicate(format: "label == %@", "Play")).firstMatch
+            PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+            let initial = try XCTUnwrap(seconds(slider))
+            let duration = try XCTUnwrap(seconds(app.staticTexts["playback.videoTimeline.belowRight"], label: true))
+            XCTAssertEqual(duration, 64)
+            let initialTraffic = try await events()
+            let start = try XCTUnwrap(initialTraffic.dropFirst(before.count).first {
+                $0.event == "start" && $0.item == item
+            })
+            XCTAssertEqual(start.source, source)
+            XCTAssertEqual(start.method, "DirectPlay")
+            XCTAssertTrue(start.authorized)
+            let session = try XCTUnwrap(start.session)
+            XCTAssertFalse(session.isEmpty)
+            XCTAssertTrue(startRange.contains(Double(try XCTUnwrap(start.ticks)) / 10_000_000))
+            XCTAssertTrue(initialTraffic.dropFirst(before.count).contains {
+                $0.event == "edl" && $0.source == source && $0.status == 200 && $0.authorized
+            })
+            let track = slider.frame
+            let viewport = app.frame
+            let closeControl = app.buttons["playback-close"]
+            XCTAssertTrue(closeControl.isHittable)
+            XCTAssertTrue(nativePlay.isHittable)
+            let closeFrame = closeControl.frame
+            let transportFrame = nativePlay.frame
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let thumb = origin.withOffset(CGVector(dx: track.minX + Double(initial) / Double(duration) * track.width, dy: track.midY))
+            let target = origin.withOffset(CGVector(dx: track.minX + 0.395 * track.width, dy: track.midY))
+            _ = try await exchange("inline-scrub/arm", method: "POST", expectedStatus: 202)
+            thumb.press(forDuration: 0.1, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 6)
+            let png = try await exchange("inline-scrub/1")
+            let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+            attachment.name = "Jellyfin iPhone \(layoutName) at \(percent)%"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            let image = try XCTUnwrap(UIImage(data: png)?.cgImage)
+
+            func pixels(in rect: CGRect) throws -> (data: [UInt8], width: Int, height: Int) {
+                let scale = Double(image.width) / viewport.width
+                let cropped = try XCTUnwrap(image.cropping(to: CGRect(
+                    x: rect.minX * scale, y: rect.minY * scale, width: rect.width * scale, height: rect.height * scale
+                ).integral))
+                let width = Int(rect.width)
+                let height = Int(rect.height)
+                var data = [UInt8](repeating: 0, count: width * height * 4)
+                try data.withUnsafeMutableBytes { buffer in
+                    let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: width, height: height,
+                        bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+                    context.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
+                }
+                return (data, width, height)
+            }
+
+            let preview = try pixels(in: CGRect(x: 0, y: track.maxY, width: viewport.width, height: 150))
+            var longestGreenRow = 0
+            var greenRows = 0
+            for row in 0..<preview.height {
+                var run = 0
+                var longestRun = 0
+                var greenPixels = 0
+                for column in 0..<preview.width {
+                    let index = (row * preview.width + column) * 4
+                    let green = preview.data[index] < 65 && preview.data[index + 1] > 150 && preview.data[index + 2] < 65
+                    if green { greenPixels += 1 }
+                    run = green ? run + 1 : 0
+                    longestRun = max(run, longestRun)
+                }
+                if greenPixels > 15 { greenRows += 1 }
+                longestGreenRow = max(longestGreenRow, longestRun)
+            }
+            let expectedWidth = track.width * (0.5 + Double(percent - 10) / 90 * 1.5) / 2
+            print("Jellyfin iPhone \(layoutName) \(percent)%: \(longestGreenRow) × \(greenRows) pt, track \(track.width) pt")
+            XCTAssertEqual(Double(longestGreenRow), expectedWidth, accuracy: 12)
+            XCTAssertEqual(Double(greenRows), expectedWidth * 9 / 16, accuracy: 14)
+            for (frame, name, minimum) in [(closeFrame, "Close", 15), (transportFrame, "Play", 120)] {
+                XCTAssertFalse(frame.isEmpty)
+                let glyph = try pixels(in: frame.insetBy(dx: frame.width * 0.2, dy: frame.height * 0.2))
+                let whitePixels = stride(from: 0, to: glyph.data.count, by: 4).filter {
+                    min(glyph.data[$0], min(glyph.data[$0 + 1], glyph.data[$0 + 2])) > 215
+                }.count
+                print("Jellyfin iPhone \(layoutName) \(percent)% \(name) glyph: \(whitePixels) white pixels")
+                XCTAssertGreaterThan(whitePixels, minimum, "\(name) must stay readable over the compact storyboard.")
+            }
+
+            let landed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard slider.exists, let time = seconds(slider) else { return false }
+                return (30...32).contains(time)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 6), .completed)
+            XCTAssertTrue(nativePlay.exists)
+            XCTAssertFalse(app.images["playback.videoTimeline.storyboard"].exists)
+            app.revealPlayerCloseControl().coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(play.waitForExistence(timeout: 6))
+            XCTAssertTrue(awaitSelection(on: version, containing: edition))
+
+            let deadline = ContinuousClock.now + .seconds(8)
+            var traffic = Array(try await events().dropFirst(before.count))
+            while !traffic.contains(where: { $0.event == "stop" && $0.session == session }), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(120))
+                traffic = Array(try await events().dropFirst(before.count))
+            }
+            let stops = traffic.filter { $0.event == "stop" && $0.item == item }
+            XCTAssertEqual(stops.count, 1)
+            let stop = try XCTUnwrap(stops.first)
+            XCTAssertEqual(stop.session, session)
+            XCTAssertTrue(stop.authorized)
+            XCTAssertEqual(stop.status, 204)
+            XCTAssertEqual(stop.source, source)
+            XCTAssertEqual(Double(try XCTUnwrap(stop.ticks)) / 10_000_000, 31, accuracy: 0.7)
+            let previews = traffic.filter { $0.event == "preview" }
+            XCTAssertFalse(previews.isEmpty)
+            XCTAssertTrue(previews.allSatisfy { $0.item == item && $0.source == source && $0.status == 200 && $0.authorized })
+            XCTAssertEqual(Set(previews.compactMap(\.sheet)), mode == "filmstrip" ? ["0.jpg", "1.jpg"] : ["0.jpg"])
+            return longestGreenRow
+        }
+
+        signIn(username, password: password)
+        openTimeline()
+        XCTAssertTrue(size.waitForExistence(timeout: 4), "Jellyfin iPhone compact layouts need Preview Size.")
+        XCTAssertEqual(shownPercentage(), 30)
+        choose("Full Screen", from: layout, in: app)
+        XCTAssertTrue(size.waitForNonExistence(timeout: 4))
+        tap(trickPlay.switches.firstMatch.exists ? trickPlay.switches.firstMatch : trickPlay, in: app)
+        XCTAssertFalse(size.exists)
+        tap(trickPlay.switches.firstMatch.exists ? trickPlay.switches.firstMatch : trickPlay, in: app)
+        if mode == "filmstrip" { choose(layoutName, from: layout, in: app) }
+        XCTAssertEqual(shownPercentage(), 30)
+        let small = try await measurePreview(percent: 30, startRange: 49...51)
+
+        openTimeline()
+        for _ in 0..<3 where !size.isHittable { app.swipeUp() }
+        size.adjust(toNormalizedSliderPosition: 0.5)
+        let configured = try XCTUnwrap(shownPercentage())
+        XCTAssertTrue((50...60).contains(configured) && configured.isMultiple(of: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
+        openTimeline()
+        XCTAssertEqual(shownPercentage(), configured, "Relaunch the same viewer and retain the size.")
+        XCTAssertEqual(layout.value as? String, layoutName)
+        let large = try await measurePreview(percent: configured, startRange: 30...51)
+        XCTAssertGreaterThan(large, small + 45)
+
+        openTimeline()
+        tap(app.navigationBars["Video Timeline"].buttons.firstMatch, in: app)
+        tap(app.buttons["Switch or Add Account"].firstMatch, in: app)
+        signIn(otherViewer, password: otherPassword)
+        openTimeline()
+        if mode == "filmstrip" { choose(layoutName, from: layout, in: app) }
+        XCTAssertEqual(shownPercentage(), 30, "A second ordinary Jellyfin viewer gets the pinned default.")
+    }
+
+    @MainActor
     func testStockPlexTimelineShowsTheExactPartPreviewAndSeeksAcrossTheTitle() async throws {
         try await verifyStockPlexTimelinePreview(mode: .single)
     }

@@ -23,6 +23,7 @@ DVR = LIBRARY["DVR"]
 TITLE = "Playback Diagnostics Fixture"
 DECOY = "Unplayed Diagnostics Fixture"
 VIEWER = "Playback Diagnostics Viewer"
+SECOND_VIEWER = "Playback Diagnostics Second Viewer"
 SELECTED_CUT = "Verified Cut"
 OTHER_CUT = "Unplayed Cut"
 EDL = "0 4 0\n"
@@ -31,6 +32,8 @@ QUALITY_TEST = "MoonfinNativeTVUITests/StreamingQualityUITests/testStockJellyfin
 PREVIEW_TEST = "MoonfinNativeTVUITests/MoonfinUITests/testAppleTVStockJellyfinTimelinePreviewsEarlierWithoutSeeking"
 IPHONE_PREVIEW_TEST = ("MoonfinNativeUITests/NativeMediaTrackUITests/"
                        "testStockJellyfinIPhoneTimelinePreviewsTheSelectedEditionBeforeSeeking")
+IPHONE_SIZE_TEST = ("MoonfinNativeUITests/NativeMediaTrackUITests/"
+                    "testStockJellyfinIPhoneCompactPreviewSizePersistsForItsViewer")
 PREVIEW_EDL = "0 12 0\n"
 IPHONE_PREVIEW_EDL = PREVIEW_EDL + "24 31 0\n"
 IPHONE_SCRUB_EDL = PREVIEW_EDL + "19 31 0\n"
@@ -49,7 +52,13 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
             if self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
                 return self.reply(404)
             action = route.rsplit("/", 1)[-1]
-            if self.command == "POST" and action == "arm" and self.server.capture_thread is None:
+            if self.command == "POST" and action == "arm":
+                previous = self.server.capture_thread
+                if previous is not None:
+                    if not self.server.inline_size or previous.is_alive():
+                        return self.reply(409)
+                    for index in range(4):
+                        (self.server.inline_scrub_capture / f"held-{index}.png").unlink(missing_ok=True)
                 def capture_held_source():
                     sleep(1.65)
                     for index in range(4):
@@ -292,7 +301,7 @@ def assert_stock_previews(administrator, viewer, user_id, item, selected, altern
 
 
 def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstrip=False, fullscreen=False,
-                   preview_edl=PREVIEW_EDL, phone_filmstrip=False):
+                   preview_edl=PREVIEW_EDL, phone_filmstrip=False, second_viewer=False):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     # A scan may start as soon as the library is added, so install the sprite layout first.
@@ -362,7 +371,15 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
                    if library["Name"] == "Playback Diagnostics")
     version = administrator.request("/System/Info/Public")["Version"]
     print(f"Stock Jellyfin {version} verified authorized {source['Container']}/{video['Codec']} and plugin EDL.", flush=True)
-    return password, user["Id"], library, item_id, source_id, cut
+    second_password = ""
+    if second_viewer:
+        second_password = secrets.token_urlsafe(18)
+        administrator.request("/Users/New", "POST", {"Name": SECOND_VIEWER, "Password": second_password})
+        second = DVR["Jellyfin"](address).request("/Users/AuthenticateByName", "POST", {
+            "Username": SECOND_VIEWER, "Pw": second_password,
+        })["User"]
+        assert second["Id"] != user["Id"] and not second["Policy"]["IsAdministrator"]
+    return password, user["Id"], library, item_id, source_id, cut, second_password
 
 
 def video_processing(config):
@@ -389,6 +406,8 @@ def main():
                           help="Verify the wide iPhone preview cover under native playback controls.")
     scenario.add_argument("--iphone-inline-filmstrip", choices=("on", "off"),
                           help="Verify neighboring authenticated iPhone preview tiles and Pause While Scrubbing.")
+    scenario.add_argument("--iphone-preview-size", choices=("single", "filmstrip"),
+                          help="Measure two real iPhone compact preview sizes and verify viewer persistence.")
     scenario.add_argument("--seek-preview", action="store_true",
                           help="Exercise staged backward Trickplay and source-time commit for the selected edition.")
     scenario.add_argument("--seek-filmstrip", action="store_true",
@@ -414,9 +433,11 @@ def main():
     arguments = parser.parse_args()
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
-    iphone_scrub = arguments.iphone_scrub_pause or arguments.iphone_inline_filmstrip or arguments.iphone_inline_fullscreen
+    iphone_size = arguments.iphone_preview_size
+    iphone_scrub = (arguments.iphone_scrub_pause or arguments.iphone_inline_filmstrip
+                    or arguments.iphone_inline_fullscreen or ("on" if iphone_size else ""))
     iphone_inline = arguments.iphone_inline_preview or bool(iphone_scrub)
-    phone_filmstrip = bool(arguments.iphone_inline_filmstrip)
+    phone_filmstrip = bool(arguments.iphone_inline_filmstrip or iphone_size)
     phone_fullscreen = bool(arguments.iphone_inline_fullscreen)
     fullscreen = arguments.seek_fullscreen or phone_fullscreen
     compact_mode = arguments.preview_size or arguments.preview_distance or arguments.preview_follow
@@ -450,9 +471,9 @@ def main():
         try:
             port = subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             address = "http://" + port
-            password, viewer, library, item, source, cut = arrange_viewer(
+            password, viewer, library, item, source, cut, second_password = arrange_viewer(
                 address, arguments.mode, arguments.quality_stop, seek_preview, filmstrip,
-                fullscreen, preview_edl, phone_filmstrip)
+                fullscreen, preview_edl, phone_filmstrip, second_viewer=bool(iphone_size))
             if arguments.preview_size:
                 print(json.dumps({"compactPreviewFixture": {"viewer": viewer, "mode": arguments.preview_size,
                                                             "percent": arguments.preview_size_percent}}), flush=True)
@@ -468,6 +489,7 @@ def main():
                 relay.intercepted_stop = False
                 relay.inline_capture = root / "iphone-held-preview.png" if arguments.iphone_inline_preview else None
                 relay.inline_scrub = iphone_scrub
+                relay.inline_size = iphone_size
                 relay.inline_scrub_capture = root
                 relay.inline_device = arguments.device
                 relay.capture_thread = None
@@ -488,6 +510,9 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_CUT": cut,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
                     "TEST_RUNNER_MOONFIN_TV_QUALITY_STOP": arguments.quality_stop or "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_PREVIEW_SIZE": iphone_size or "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_PREVIEW_SIZE_USER": SECOND_VIEWER if iphone_size else "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_PREVIEW_SIZE_PASSWORD": second_password,
                     "TEST_RUNNER_MOONFIN_IPHONE_INLINE_PREVIEW": "1" if iphone_inline else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_SCRUB_PAUSE": iphone_scrub or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_INLINE_FILMSTRIP": "1" if phone_filmstrip else "",
@@ -509,6 +534,8 @@ def main():
                         "TEST_RUNNER_MOONFIN_LIVE_JELLYFIN_PASSWORD": password,
                     })
                     tests = [IPHONE_SCRUB_LIFECYCLE_TEST]
+                elif iphone_size:
+                    tests = [IPHONE_SIZE_TEST]
                 elif iphone_inline:
                     tests = [IPHONE_PREVIEW_TEST]
                 else:
