@@ -1359,7 +1359,7 @@ final class NativeMediaBarUITests: XCTestCase {
 #elseif os(tvOS)
 final class NativeMediaBarUITests: XCTestCase {
     @MainActor
-    func testStockJellyfinHiddenCombinedHomePagesKeepTheirRawOffsets() async throws {
+    func testStockJellyfinHiddenHomePagesKeepTheirRawOffsets() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_TV_HIDDEN_PAGING_URL"].flatMap(URL.init(string:)),
               address.host == "127.0.0.1", let key = environment["MOONFIN_TV_HIDDEN_PAGING_KEY"],
@@ -1369,6 +1369,8 @@ final class NativeMediaBarUITests: XCTestCase {
         struct Stock: Decodable {
             struct Item: Decodable { let id: String }
             let exhaust: Bool
+            let standalone: Bool
+            let holdsFirstPage: Bool
             let visibleResume: [Item]
             let visibleNextUp: [Item]
             let details: [String: String]
@@ -1391,6 +1393,7 @@ final class NativeMediaBarUITests: XCTestCase {
             let details: [Detail]
             let otherPaging: [OtherRequest]
             let transport: [OtherRequest]
+            let held: Bool
         }
         func receipt() async throws -> Receipt {
             var request = URLRequest(url: address.appending(path: "fixture/state"))
@@ -1399,8 +1402,18 @@ final class NativeMediaBarUITests: XCTestCase {
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
             return try JSONDecoder().decode(Receipt.self, from: data)
         }
-        func assertRawOffsets(_ read: Receipt, nextUp: [Int] = [0, 18, 36]) {
-            XCTAssertEqual(read.pages.filter { $0.source == "resume" }.map(\.offset), [0, 18, 36])
+        func received(_ condition: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(14)
+            var read = try await receipt()
+            while !condition(read), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                read = try await receipt()
+            }
+            XCTAssertTrue(condition(read), "The fully hidden leading pages must still advance their raw Home cursors.")
+            return read
+        }
+        func assertRawOffsets(_ read: Receipt, resume: [Int], nextUp: [Int]) {
+            XCTAssertEqual(read.pages.filter { $0.source == "resume" }.map(\.offset), resume)
             XCTAssertEqual(read.pages.filter { $0.source == "nextUp" }.map(\.offset), nextUp)
             XCTAssertTrue(read.pages.allSatisfy { $0.authorized && $0.limit == 18 && $0.status == 200 })
             XCTAssertTrue(read.otherPaging.isEmpty && read.transport.isEmpty)
@@ -1413,35 +1426,69 @@ final class NativeMediaBarUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         let home = app.tabBars.buttons["Home"].firstMatch
-        let heading = app.staticTexts["catalog.shelf.heading.builtin:resume"].firstMatch
+        let resumeHeading = app.staticTexts["catalog.shelf.heading.builtin:resume"].firstMatch
+        let heading = stock.standalone ? app.staticTexts["catalog.shelf.heading.builtin:next"].firstMatch : resumeHeading
         let latest = app.staticTexts["catalog.shelf.heading.builtin:latest"].firstMatch
         let more = app.buttons["home.activity.loadMore"].firstMatch
         XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
-        XCTAssertTrue(latest.waitForExistence(timeout: 12), app.debugDescription)
-        let fillDeadline = ContinuousClock.now + .seconds(14)
-        var initial = try await receipt()
-        while initial.pages.count < 6, ContinuousClock.now < fillDeadline {
-            try await Task.sleep(for: .milliseconds(150))
-            initial = try await receipt()
+        let firstUnfilteredRow = stock.standalone ? resumeHeading : latest
+        XCTAssertTrue(firstUnfilteredRow.waitForExistence(timeout: 12), app.debugDescription)
+        if stock.holdsFirstPage {
+            let held = try await received { $0.held }
+            assertRawOffsets(held, resume: [0], nextUp: [0])
+            let saved = try XCTUnwrap(stock.visibleResume.first)
+            let savedCard = app.buttons["catalog.item.\(saved.id)"].firstMatch
+            let savedDetails = app.staticTexts[try XCTUnwrap(stock.details[saved.id])].firstMatch
+            XCTAssertTrue(savedCard.waitForExistence(timeout: 8), app.debugDescription)
+            let savedIdentifiers = stock.visibleResume.map { "catalog.item." + $0.id }
+            let savedRow = app.buttons.matching(NSPredicate(format: "identifier IN %@", savedIdentifiers))
+            func focusedSavedCard() -> XCUIElement? {
+                let lower = resumeHeading.frame.maxY
+                let upper = heading.exists ? heading.frame.minY : .infinity
+                return savedRow.allElementsBoundByIndex.first {
+                    $0.exists && $0.hasFocus && $0.frame.midY > lower && $0.frame.midY < upper
+                }
+            }
+            for _ in 0..<4 where !home.hasFocus && focusedSavedCard() == nil { remote.press(.up) }
+            for _ in 0..<4 where focusedSavedCard() == nil { remote.press(.down) }
+            XCTAssertNotNil(focusedSavedCard(), app.debugDescription)
+            for _ in 0..<6 where !savedCard.exists || !savedCard.hasFocus { remote.press(.left) }
+            XCTAssertTrue(savedCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(savedDetails.waitForExistence(timeout: 8), app.debugDescription)
+            var release = URLRequest(url: address.appending(path: "fixture/release"))
+            release.httpMethod = "POST"
+            release.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (_, response) = try await URLSession.shared.data(for: release)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            let released = try await received { read in
+                read.pages.contains { $0.source == "nextUp" && $0.offset == 18 }
+            }
+            assertRawOffsets(released, resume: [0], nextUp: [0, 18])
+            XCTAssertTrue(savedDetails.exists)
+            remote.press(.menu)
+            XCTAssertTrue(savedDetails.waitForNonExistence(timeout: 8), app.debugDescription)
         }
-        XCTAssertGreaterThanOrEqual(initial.pages.count, 6, "The fully hidden leading pages must still advance both raw cursors.")
-        assertRawOffsets(initial)
+        let resumeOffsets = stock.standalone ? [0] : [0, 18, 36]
+        let nextOffsets = stock.holdsFirstPage ? [0, 18, 18, 36] : [0, 18, 36]
+        let initial = try await received { $0.pages.count >= resumeOffsets.count + nextOffsets.count }
+        assertRawOffsets(initial, resume: resumeOffsets, nextUp: nextOffsets)
         if stock.exhaust {
             XCTAssertTrue(heading.waitForNonExistence(timeout: 8), app.debugDescription)
             XCTAssertFalse(more.exists)
             for _ in 0..<3 where !home.hasFocus { remote.press(.up) }
             remote.press(.down)
-            XCTAssertTrue(latest.exists, app.debugDescription)
-            assertRawOffsets(try await receipt())
+            XCTAssertTrue(firstUnfilteredRow.exists, app.debugDescription)
+            assertRawOffsets(try await receipt(), resume: resumeOffsets, nextUp: nextOffsets)
             return
         }
 
         XCTAssertTrue(heading.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(more.waitForExistence(timeout: 8), "Later stock items should remain available through native Load More.")
-        let items = stock.visibleResume + stock.visibleNextUp
+        let items = stock.standalone ? stock.visibleNextUp : stock.visibleResume + stock.visibleNextUp
         let identifiers = Set(items.map { "catalog.item." + $0.id })
-        let first = try XCTUnwrap(stock.visibleResume.first)
-        let target = try XCTUnwrap(stock.visibleNextUp.first)
+        let first = try XCTUnwrap(items.first)
+        let target = try XCTUnwrap(stock.visibleNextUp.dropFirst(stock.standalone ? 1 : 0).first)
         let firstCard = app.buttons["catalog.item.\(first.id)"].firstMatch
         let targetCard = app.buttons["catalog.item.\(target.id)"].firstMatch
         let details = app.staticTexts[try XCTUnwrap(stock.details[target.id])].firstMatch
@@ -1449,7 +1496,7 @@ final class NativeMediaBarUITests: XCTestCase {
         let rowCards = app.buttons.matching(NSPredicate(format: "identifier IN %@", Array(identifiers)))
         func focusedRowCard() -> XCUIElement? {
             let lower = heading.frame.maxY
-            let upper = latest.frame.minY
+            let upper = stock.standalone || !latest.exists ? CGFloat.infinity : latest.frame.minY
             return rowCards.allElementsBoundByIndex.first {
                 $0.hasFocus && $0.frame.midY > lower && $0.frame.midY < upper
             }
@@ -1462,7 +1509,7 @@ final class NativeMediaBarUITests: XCTestCase {
         }
         XCTAssertTrue(targetCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
         let lower = heading.frame.maxY
-        let upper = latest.frame.minY
+        let upper = stock.standalone ? targetCard.frame.maxY : latest.frame.minY
         let displayed = app.buttons.allElementsBoundByIndex.filter {
             $0.identifier.hasPrefix("catalog.item.") && $0.frame.midY > lower && $0.frame.midY < upper
         }.map(\.identifier)
@@ -1478,23 +1525,26 @@ final class NativeMediaBarUITests: XCTestCase {
         XCTAssertTrue(targetCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
         remote.press(.left)
         XCTAssertFalse(targetCard.hasFocus, "The neighboring paged card should remain reachable.")
+        if stock.standalone { XCTAssertTrue(firstCard.hasFocus, app.debugDescription) }
         remote.press(.right)
         XCTAssertTrue(targetCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
         let returned = try await receipt()
-        assertRawOffsets(returned)
+        assertRawOffsets(returned, resume: resumeOffsets, nextUp: nextOffsets)
         XCTAssertTrue(returned.details.contains { $0.item == target.id && $0.authorized && $0.status == 200 })
         XCTAssertTrue(returned.details.filter { identifiers.contains("catalog.item." + $0.item) }.allSatisfy { $0.item == target.id })
 
+        if stock.standalone {
+            for _ in 0..<4 {
+                let focused = try XCTUnwrap(focusedRowCard(), app.debugDescription)
+                if focused.frame.maxX >= more.frame.midX { break }
+                remote.press(.right)
+            }
+        }
         for _ in 0..<3 where !more.hasFocus { remote.press(.up) }
         XCTAssertTrue(more.hasFocus, app.debugDescription)
         remote.press(.select)
-        let manualDeadline = ContinuousClock.now + .seconds(10)
-        var manual = try await receipt()
-        while manual.pages.count < 7, ContinuousClock.now < manualDeadline {
-            try await Task.sleep(for: .milliseconds(150))
-            manual = try await receipt()
-        }
-        assertRawOffsets(manual, nextUp: [0, 18, 36, 54])
+        let manual = try await received { $0.pages.count >= resumeOffsets.count + nextOffsets.count + 1 }
+        assertRawOffsets(manual, resume: resumeOffsets, nextUp: nextOffsets + [54])
         XCTAssertTrue(more.waitForNonExistence(timeout: 8), app.debugDescription)
     }
 

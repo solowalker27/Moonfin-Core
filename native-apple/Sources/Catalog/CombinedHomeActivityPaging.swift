@@ -3,14 +3,28 @@ import Foundation
 struct CombinedHomeActivityPaging {
     private static let pageSize = 18
 
+    enum Row: Equatable, Sendable {
+        case combined, standaloneNextUp
+
+        var shelfID: String {
+            switch self {
+            case .combined: HomeLayout.resume
+            case .standaloneNextUp: HomeLayout.nextUp
+            }
+        }
+    }
+
     struct Scope: Equatable, Sendable {
         let session: ServerSession
+        let row: Row
         let homeRevision: Int
         let nextUpCutoff: Date?
         let nextUpWindowRevision: Int
 
-        init(session: ServerSession, homeRevision: Int, nextUpCutoff: Date? = nil, nextUpWindowRevision: Int = 0) {
+        init(session: ServerSession, homeRevision: Int, nextUpCutoff: Date? = nil, nextUpWindowRevision: Int = 0,
+             row: Row = .combined) {
             self.session = session
+            self.row = row
             self.homeRevision = homeRevision
             self.nextUpCutoff = nextUpCutoff
             self.nextUpWindowRevision = nextUpWindowRevision
@@ -66,9 +80,17 @@ struct CombinedHomeActivityPaging {
     init(scope: Scope, resume: MediaPage?, nextUp: MediaPage?) {
         self.scope = scope
         let continuing = resume?.items ?? []
-        items = CombinedHomeActivity.titles(resume: continuing, nextUp: nextUp?.items ?? [])
+        let upcoming = nextUp?.items ?? []
         resumeIDs = Set(continuing.map(\.id))
-        cursors = [.resume: Cursor(firstPage: resume), .nextUp: Cursor(firstPage: nextUp)]
+        cursors = [.nextUp: Cursor(firstPage: nextUp)]
+        switch scope.row {
+        case .combined:
+            items = CombinedHomeActivity.titles(resume: continuing, nextUp: upcoming)
+            cursors[.resume] = Cursor(firstPage: resume)
+        case .standaloneNextUp:
+            items = []
+            appendStandaloneNextUp(upcoming)
+        }
     }
 
     var canLoadMore: Bool { cursors.values.contains { $0.nextOffset != nil } }
@@ -92,9 +114,20 @@ struct CombinedHomeActivityPaging {
         for (source, offset) in request.offsets {
             if let page = received[source] { cursors[source]?.consume(page, offset: offset) }
         }
-        let continuing = received[.resume]?.items ?? []
-        resumeIDs.formUnion(continuing.map(\.id))
-        items = CombinedHomeActivity.titles(resume: continuing, nextUp: received[.nextUp]?.items ?? [], appendingTo: items)
+        let upcoming = received[.nextUp]?.items ?? []
+        switch scope.row {
+        case .combined:
+            let continuing = received[.resume]?.items ?? []
+            resumeIDs.formUnion(continuing.map(\.id))
+            items = CombinedHomeActivity.titles(resume: continuing, nextUp: upcoming, appendingTo: items)
+        case .standaloneNextUp:
+            appendStandaloneNextUp(upcoming)
+        }
+    }
+
+    private mutating func appendStandaloneNextUp(_ page: [MediaItem]) {
+        var seen = Set(items.map(\.id))
+        items.append(contentsOf: page.filter { seen.insert($0.id).inserted })
     }
 
     static func load(_ request: Request) async -> [Source: MediaPage] {

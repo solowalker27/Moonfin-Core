@@ -360,12 +360,24 @@ struct HomeView: View {
     }
 
     private var activityPagingScope: CombinedHomeActivityPaging.Scope? {
-        guard mergesActivity, layout.isEnabled(row: HomeLayout.resume, accountID: accountID),
-              federatedActivitySources.isEmpty, catalog.homeRevision > 0,
+        guard federatedActivitySources.isEmpty, catalog.homeRevision > 0,
               let session = catalog.server?.session, session == accounts.active, !session.token.isEmpty,
               CombinedHomeActivityPaging.supports(session.kind) else { return nil }
+        let row: CombinedHomeActivityPaging.Row
+        if mergesActivity {
+            row = .combined
+        } else {
+            #if os(tvOS)
+            guard session.kind == .jellyfin, !kidsModePolicy.enabled else { return nil }
+            row = .standaloneNextUp
+            #else
+            return nil
+            #endif
+        }
+        guard layout.isEnabled(row: row.shelfID, accountID: accountID) else { return nil }
         return .init(session: session, homeRevision: catalog.homeRevision,
-                     nextUpCutoff: catalog.homeNextUpCutoff, nextUpWindowRevision: catalog.homeNextUpWindowRevision)
+                     nextUpCutoff: catalog.homeNextUpCutoff, nextUpWindowRevision: catalog.homeNextUpWindowRevision,
+                     row: row)
     }
 
     private var currentActivityPaging: CombinedHomeActivityPaging? {
@@ -373,11 +385,19 @@ struct HomeView: View {
         return activityPaging
     }
 
+    private var standaloneNextUpItems: [MediaItem]? {
+        guard let paging = currentActivityPaging, paging.scope.row == .standaloneNextUp,
+              let jellyfinNextUpVisibility else { return nil }
+        return paging.items.filter {
+            !paging.resumeIDs.contains($0.id) && jellyfinNextUpVisibility.showsInNextUp($0, accountID: accountID)
+        }
+    }
+
     private var canPageFilteredActivity: Bool {
         #if os(tvOS)
         guard let paging = currentActivityPaging, paging.scope.session.kind == .jellyfin,
               paging.canLoadMore, !paging.items.isEmpty else { return false }
-        return combinedLocalItems.isEmpty
+        return standaloneNextUpItems?.isEmpty ?? combinedLocalItems.isEmpty
         #else
         return false
         #endif
@@ -436,7 +456,7 @@ struct HomeView: View {
     }
 
     private var combinedLocalItems: [MediaItem] {
-        if let paging = currentActivityPaging {
+        if let paging = currentActivityPaging, paging.scope.row == .combined {
             return visibility.continueWatching(paging.items, accountID: accountID)
         }
         return CombinedHomeActivity.titles(resume: localResumeItems, nextUp: nextUpForCombinedShelf)
@@ -870,6 +890,15 @@ struct HomeView: View {
             let titles = kidsModePolicy.visibleItems(visible)
             if !titles.isEmpty {
                 shelves[shelf.id] = CatalogModel.Shelf(title: shelf.title, items: titles, wide: shelf.wide, stableID: shelf.id)
+            }
+        }
+        if let nextUp = standaloneNextUpItems {
+            if nextUp.isEmpty && !canPageFilteredActivity {
+                shelves[HomeLayout.nextUp] = nil
+            } else {
+                shelves[HomeLayout.nextUp] = CatalogModel.Shelf(
+                    title: String(localized: "Next Up"), items: nextUp, wide: true, stableID: HomeLayout.nextUp
+                )
             }
         }
         if let listening = listeningSnapshot {
@@ -1663,7 +1692,7 @@ struct HomeView: View {
             )
         }
 
-        let paging = row == HomeLayout.resume ? currentActivityPaging : nil
+        let paging = currentActivityPaging.flatMap { $0.scope.row.shelfID == row ? $0 : nil }
         let isActivity = row == HomeLayout.resume || row == HomeLayout.nextUp
         let playsOnSelect = isActivity && playsActivityOnSelect
         #if os(iOS)

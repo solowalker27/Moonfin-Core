@@ -12,7 +12,7 @@ import runpy
 import secrets
 import subprocess
 from tempfile import TemporaryDirectory
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 import time
 from urllib.parse import urlencode, urlsplit
 
@@ -22,7 +22,7 @@ HIDE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-tvos-home-hide
 DVR = HIDE["DVR"]
 ACTIVITY = HIDE["ACTIVITY"]
 HOST = "MoonfinNativeTVTests/JellyfinTVHomeMediaBarFixtureTests/testSeedStockJellyfinHiddenHomePagingViewer"
-UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinHiddenCombinedHomePagesKeepTheirRawOffsets"
+UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinHiddenHomePagesKeepTheirRawOffsets"
 USERNAME = "Hidden Home Paging Viewer"
 PAGE_SIZE = 18
 COUNT = 40
@@ -42,7 +42,9 @@ def make_media(root, next_up_count):
         folder.mkdir(parents=True)
         stem = folder / folder.name
         os.link(clip, stem.with_suffix(".mp4"))
-        stem.with_suffix(".nfo").write_text(f"<movie><title>{movie}</title><year>2025</year></movie>\n")
+        stem.with_suffix(".nfo").write_text(
+            f"<movie><title>{movie}</title><year>2025</year><plot>{movie} stock paging synopsis.</plot></movie>\n"
+        )
     for index in range(next_up_count):
         series = f"Paging Next Up Series {index:02}"
         show = root / "media" / "shows" / f"{series} (2025)"
@@ -71,7 +73,7 @@ def actual_pages(viewer, viewer_id, endpoint, count):
     return found
 
 
-def prepare(address, exhaust, next_up_count):
+def prepare(address, exhaust, next_up_count, standalone, hold_first):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     version = admin.request("/System/Info/Public")["Version"]
@@ -84,10 +86,13 @@ def prepare(address, exhaust, next_up_count):
     admin.add_library("Paging Movies", "movies", "/media/movies")
     admin.add_library("Paging Shows", "tvshows", "/media/shows")
     admin.request("/Library/Refresh", "POST")
+    titles = {f"Paging Resume Movie {index:02}" for index in range(COUNT)}
+    for prefix in ("Prior Episode", "Paging Next Up Episode"):
+        titles.update(f"{prefix} {index:02}" for index in range(next_up_count))
     for _ in range(55):
         request = f"/Users/{viewer_id}/Items?Recursive=true&IncludeItemTypes=Movie,Episode"
         items = {entry["Name"]: entry["Id"] for entry in viewer.request(request)["Items"]}
-        if len(items) >= COUNT + next_up_count * 2:
+        if titles.issubset(items):
             break
         time.sleep(1)
     else:
@@ -106,20 +111,34 @@ def prepare(address, exhaust, next_up_count):
     next_up = actual_pages(viewer, viewer_id, "nextUp", next_up_count)
     assert all(item["series"] for item in next_up) and all(not item["series"] for item in resume)
     hidden_count = COUNT if exhaust else 2 * PAGE_SIZE
-    hidden = [f"item:{item['id']}" for item in resume[:hidden_count]]
+    hidden = [] if standalone else [f"item:{item['id']}" for item in resume[:hidden_count]]
     for item in next_up[:hidden_count]:
         hidden.extend((f"series:{item['series']}", f"nextUp:series:{item['series']}"))
     stock = {"version": version, "viewer": viewer_id, "exhaust": exhaust, "hidden": hidden,
-             "visibleResume": resume[hidden_count:hidden_count + PAGE_SIZE],
+             "standalone": standalone, "holdsFirstPage": hold_first,
+             "visibleResume": resume[:PAGE_SIZE] if standalone else resume[hidden_count:hidden_count + PAGE_SIZE],
              "visibleNextUp": next_up[hidden_count:hidden_count + PAGE_SIZE],
              "rawResume": resume, "rawNextUp": next_up, "details": {}}
     for item in stock["visibleNextUp"]:
         data = viewer.request(f"/Users/{viewer_id}/Items/{item['id']}")
         stock["details"][item["id"]] = data["Overview"]
+    if hold_first:
+        item = stock["visibleResume"][0]
+        stock["details"][item["id"]] = viewer.request(f"/Users/{viewer_id}/Items/{item['id']}")["Overview"]
     return stock, password
 
 
 class PagingRelay(ACTIVITY["ActivityRelay"]):
+    def request_rejection(self, path, query, body):
+        if not self.server.hold_first or path != "/Shows/NextUp" or query.get("startindex") != "18":
+            return None
+        token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+        with self.server.lock:
+            if self.server.receipt["held"] or not token or token[1] not in self.server.tokens:
+                return None
+            self.server.receipt["held"] = True
+        return None if self.server.released.wait(25) else 504
+
     def observe_response(self, path, query, body, status):
         super().observe_response(path, query, body, status)
         kind = {"/UserItems/Resume": "resume", "/Shows/NextUp": "nextUp"}.get(path)
@@ -142,10 +161,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Exact dedicated Apple TV simulator ID.")
     parser.add_argument("--case", choices=("later-visible", "exhausted"), required=True)
+    parser.add_argument("--layout", choices=("combined", "standalone"), default="combined")
+    parser.add_argument("--hold-first", action="store_true", help="Hold the first standalone Next Up continuation until Details opens.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
+    if args.hold_first and (args.layout != "standalone" or args.case != "later-visible"):
+        parser.error("--hold-first requires the later-visible standalone case.")
     with TemporaryDirectory(prefix="moonfin-stock-tv-hidden-paging-") as temporary:
         root = Path(temporary)
         for name in ("media", "config", "cache"):
@@ -163,14 +186,16 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(address, exhaust, next_up_count)
+            stock, password = prepare(address, exhaust, next_up_count, args.layout == "standalone", args.hold_first)
             with ThreadingHTTPServer(("127.0.0.1", 0), PagingRelay) as relay:
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.viewer_id = stock["viewer"]
                 relay.tokens = set()
                 relay.lock = Lock()
-                relay.receipt = {"transport": [], "details": [], "edl": [], "pages": [], "otherPaging": []}
+                relay.hold_first = args.hold_first
+                relay.released = Event()
+                relay.receipt = {"transport": [], "details": [], "edl": [], "pages": [], "otherPaging": [], "held": False}
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 environment = dict(os.environ, **{

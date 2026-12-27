@@ -206,6 +206,7 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         struct Stock: Decodable {
             let viewer: String
             let hidden: Set<String>
+            let standalone: Bool
         }
         let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
         let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: username,
@@ -220,7 +221,7 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
         var layout = HomeLayout()
         layout.setEnabled(false, row: HomeLayout.pinnedLibraries, accountID: viewer.accountID)
-        layout.setMergesContinueWatchingAndNextUp(true, accountID: viewer.accountID)
+        layout.setMergesContinueWatchingAndNextUp(!stock.standalone, accountID: viewer.accountID)
         defaults.set(layout.data, forKey: HomeLayout.storageKey)
         defaults.set(try JSONEncoder().encode([viewer.accountID: stock.hidden]), forKey: "hiddenHomeTitles")
         let accounts = Accounts(demo: false, defaults: defaults)
