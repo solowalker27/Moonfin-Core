@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV fullscreen Record Series | Checking the pinned series action for the exact current live airing | Verify authorized ordinary confirmation, exact stock series timer scope, and continued playback and tuner ownership. |
+| Jellyfin Apple TV fullscreen Cancel Series Recording | Checking the pinned distinction between one episode and the series rule | Verify explicit choice, exact series scope, unrelated rule and timer isolation, and continued native live playback. |
 | Jellyfin iPhone Full Screen Trick Play | Checking the pinned aspect-fit preview and existing native cover | Verify an exact held edition frame behind usable controls, release and Back restoring the original video and clock. |
 | Jellyfin Apple TV early Next Up during Credits | Checking the pinned opt-in replacement preference | Verify authorized early card timing, exact written source position and accepted or refused old Stop, while the default retains Skip Credits. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV fullscreen Record Series, `9cb3bf004`. Four signed stock checks verified New Episodes Only from a current new episode and a current rerun, correct stock scheduling, unrelated recorder isolation, pure cancellation of the form and the original tuner. Dedicated resources were retired.
 
 - Jellyfin Apple TV Skip Credits, `1d61497c8`. Signed stock Jellyfin verified deliberate nonterminal Credits seek, Back, native transport, terminal marker behavior and Next Up priority, and a real refused Stop leaving the successor unopened. Intro and composed stock Cinema passed. Dedicated resources were retired.
 
