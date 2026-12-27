@@ -195,6 +195,57 @@ private actor ShelfArtworkGate {
 
 @MainActor
 final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
+    func testSeedStockJellyfinHomeNextUpHideViewers() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_TV_NEXT_UP_HIDE_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let fixture = environment["MOONFIN_TV_NEXT_UP_HIDE_STOCK"] else {
+            throw XCTSkip("Seed only the two ordinary stock Jellyfin Next Up Hide viewers.")
+        }
+        struct Stock: Decodable {
+            let viewer: String
+            let otherViewer: String
+            let combined: Bool
+            let legacyHiddenSeries: String
+        }
+        func signIn(_ role: String) async throws -> ServerSession {
+            let prefix = "MOONFIN_TV_NEXT_UP_HIDE_\(role)"
+            let username = try XCTUnwrap(environment[prefix + "USERNAME"])
+            let password = try XCTUnwrap(environment[prefix + "PASSWORD"])
+            return try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: username,
+                                                password: password, deviceID: "moonfin-stock-next-up-hide-tv")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        let active = try await signIn("")
+        let other = try await signIn("OTHER_")
+        XCTAssertEqual(active.userID, stock.viewer)
+        XCTAssertEqual(other.userID, stock.otherViewer)
+        XCTAssertNotEqual(active.accountID, other.accountID)
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(false, forKey: "mergeOpenServerLibraries")
+        var bar = NativeMediaBarPreferences(data: Data())
+        var layout = HomeLayout()
+        for viewer in [active, other] {
+            bar.set(.off, for: viewer.accountID)
+            layout.setEnabled(false, row: HomeLayout.pinnedLibraries, accountID: viewer.accountID)
+            layout.setMergesContinueWatchingAndNextUp(stock.combined, accountID: viewer.accountID)
+        }
+        defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
+        defaults.set(layout.data, forKey: HomeLayout.storageKey)
+        let legacy = [active.accountID: Set(["series:\(stock.legacyHiddenSeries)"])]
+        defaults.set(try JSONEncoder().encode(legacy), forKey: "hiddenHomeTitles")
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let fixtureViewers = Set([active.userName, other.userName])
+        for saved in accounts.saved where saved.baseURL.host == "127.0.0.1" && fixtureViewers.contains(saved.userName) {
+            accounts.remove(saved)
+        }
+        try accounts.add(other)
+        try accounts.add(active)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, active)
+    }
+
     func testSeedStockJellyfinHomeHideViewer() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_TV_HOME_HIDE_URL"].flatMap(URL.init(string:)),

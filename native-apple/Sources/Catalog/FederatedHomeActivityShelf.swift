@@ -11,6 +11,7 @@ struct FederatedHomeActivityShelf: View {
     var playFromMenu: ((FederatedSearch.Hit) -> Void)? = nil
     var hide: ((MediaItem) -> Void)? = nil
     var canHideFromContinueWatching: (MediaItem) -> Bool = { _ in true }
+    var hideFromNextUp: ((MediaItem) -> Void)? = nil
     var rowStyle = NativeHomeRowsStyle.classic
     var imageType: NativeHomeRowImageType? = nil
     var isListeningShelf = false
@@ -48,6 +49,10 @@ struct FederatedHomeActivityShelf: View {
                             Button("Hide from Continue Listening", systemImage: "eye.slash") { hideListeningHit(hit) }
                         } else if isLocal, let hide, canHideFromContinueWatching(hit.item) {
                             Button("Hide from Continue Watching", systemImage: "eye.slash") { hide(hit.item) }
+                        }
+                        if isLocal, let hideFromNextUp, HomeVisibility.canHideFromNextUp(hit.item) {
+                            Button("Hide from Next Up", systemImage: "eye.slash") { hideFromNextUp(hit.item) }
+                                .accessibilityIdentifier("home.activity.hide-next-up")
                         }
                     }
                     Text(hit.session.serverName)

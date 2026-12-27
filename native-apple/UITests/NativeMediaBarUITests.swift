@@ -1359,6 +1359,173 @@ final class NativeMediaBarUITests: XCTestCase {
 #elseif os(tvOS)
 final class NativeMediaBarUITests: XCTestCase {
     @MainActor
+    func testStockJellyfinHomeNextUpHideSuppressesOnlyTheSelectedSeries() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_TV_NEXT_UP_HIDE_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let key = environment["MOONFIN_TV_NEXT_UP_HIDE_KEY"],
+              let fixture = environment["MOONFIN_TV_NEXT_UP_HIDE_STOCK"],
+              let otherUsername = environment["MOONFIN_TV_NEXT_UP_HIDE_OTHER_USERNAME"] else {
+            throw XCTSkip("Run with the ordinary stock Jellyfin Next Up Hide fixture.")
+        }
+        struct Stock: Decodable {
+            struct Item: Decodable {
+                let id: String
+                let title: String
+            }
+            let combined: Bool
+            let items: [String: Item]
+        }
+        struct Receipt: Decodable {
+            struct Write: Decodable {
+                let method: String
+                let item: String
+                let route: String
+                let status: Int
+                let authorized: Bool
+            }
+            struct Transport: Decodable {}
+            let writes: [Write]
+            let transport: [Transport]
+            let liveWrites: [Transport]
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        let target = try XCTUnwrap(stock.items["fresh"])
+        let sameSeries = try XCTUnwrap(stock.items["nextSibling"])
+        let legacy = try XCTUnwrap(stock.items["target"])
+        let neighbor = try XCTUnwrap(stock.items[stock.combined ? "survivor" : "nextSurvivor"])
+        let otherNextUp = try XCTUnwrap(stock.items["nextSurvivor"])
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let targetCard = app.buttons[target.title].firstMatch
+        let neighborCard = app.buttons[neighbor.title].firstMatch
+        let sameSeriesCard = app.buttons[sameSeries.title].firstMatch
+        let otherNextUpCard = app.buttons[otherNextUp.title].firstMatch
+        let watchedRow = "catalog.shelf.heading.builtin:resume"
+        let targetRow = stock.combined ? watchedRow : "catalog.shelf.heading.builtin:next"
+        let actionLabel = "Hide from Next Up"
+        let hideRow = app.cells.containing(.other, identifier: actionLabel).firstMatch
+
+        func isOnRow(_ item: Stock.Item, _ row: String) -> Bool {
+            let heading = app.staticTexts[row].firstMatch
+            guard heading.exists else { return false }
+            let lower = heading.frame.maxY
+            let headings = app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@", "catalog.shelf.heading."))
+            let upper = headings.allElementsBoundByIndex.map { $0.frame.minY }.filter { $0 > lower }.min() ?? .greatestFiniteMagnitude
+            return app.buttons.matching(identifier: "catalog.item.\(item.id)").allElementsBoundByIndex.contains {
+                $0.frame.midY > lower && $0.frame.midY < upper
+            }
+        }
+        func assertBothRowsHidden() {
+            XCTAssertTrue(app.staticTexts[watchedRow].exists && app.staticTexts[targetRow].exists, app.debugDescription)
+            XCTAssertFalse(isOnRow(target, targetRow), "The selected series must be absent from Next Up.")
+            XCTAssertFalse(isOnRow(sameSeries, watchedRow), "The saved sibling must also leave Continue Watching.")
+            XCTAssertFalse(isOnRow(legacy, watchedRow), "The pre-existing Resume-only preference must survive.")
+            XCTAssertTrue(isOnRow(neighbor, targetRow), "The unrelated neighboring episode must remain available.")
+        }
+        func focusHide() {
+            remote.press(.select, forDuration: 1)
+            XCTAssertTrue(hideRow.waitForExistence(timeout: 5),
+                          "The Jellyfin episode needs the native contextual Hide from Next Up action. \(app.debugDescription)")
+            for _ in 0..<3 where !hideRow.hasFocus { remote.press(.down) }
+            XCTAssertTrue(hideRow.hasFocus, app.debugDescription)
+        }
+        func formControlFocused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            if control.hasFocus { return true }
+            let row = app.cells[control.label].firstMatch
+            return row.exists && (row.hasFocus || row.descendants(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+
+        XCTAssertTrue(targetCard.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(sameSeriesCard.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(isOnRow(target, targetRow) && isOnRow(sameSeries, watchedRow), app.debugDescription)
+        XCTAssertFalse(isOnRow(legacy, watchedRow))
+        let rowCards = stock.combined ? [targetCard, neighborCard, sameSeriesCard, otherNextUpCard] : [targetCard, neighborCard]
+        func focusedCard() -> XCUIElement? { rowCards.first { $0.exists && $0.hasFocus } }
+        for _ in 0..<4 where focusedCard() == nil {
+            remote.press(.down)
+        }
+        for _ in 0..<4 where targetCard.exists && !targetCard.hasFocus {
+            let focused = try XCTUnwrap(focusedCard())
+            remote.press(targetCard.frame.minX > focused.frame.minX ? .right : .left)
+        }
+        XCTAssertTrue(targetCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        focusHide()
+        remote.press(.menu)
+        XCTAssertTrue(hideRow.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(targetCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(isOnRow(target, targetRow) && isOnRow(sameSeries, watchedRow))
+        let canceled = try await receipt()
+        XCTAssertTrue(canceled.writes.isEmpty && canceled.transport.isEmpty && canceled.liveWrites.isEmpty)
+
+        focusHide()
+        remote.press(.select)
+        let hideDeadline = ContinuousClock.now + .seconds(8)
+        while isOnRow(target, targetRow), ContinuousClock.now < hideDeadline {
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        assertBothRowsHidden()
+        XCTAssertTrue(neighborCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        if stock.combined {
+            let resetDeadline = ContinuousClock.now + .seconds(10)
+            var reset = try await receipt()
+            while reset.writes.isEmpty, ContinuousClock.now < resetDeadline {
+                try await Task.sleep(for: .milliseconds(150))
+                reset = try await receipt()
+            }
+            XCTAssertEqual(reset.writes.count, 1)
+        }
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(neighborCard.waitForExistence(timeout: 12), app.debugDescription)
+        assertBothRowsHidden()
+
+        let home = app.descendants(matching: .any)["Home"].firstMatch
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        let switchProfile = app.buttons["Switch or Add Account"].firstMatch
+        let otherProfile = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", otherUsername)).firstMatch
+        for _ in 0..<6 where !home.hasFocus && !settings.hasFocus { remote.press(.up) }
+        for _ in 0..<5 where !settings.hasFocus { remote.press(.right) }
+        XCTAssertTrue(settings.hasFocus, app.debugDescription)
+        if !switchProfile.waitForExistence(timeout: 2) { remote.press(.select) }
+        for _ in 0..<12 where !formControlFocused(switchProfile) { remote.press(.down) }
+        XCTAssertTrue(formControlFocused(switchProfile), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(otherProfile.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<5 where !formControlFocused(otherProfile) { remote.press(.down) }
+        XCTAssertTrue(formControlFocused(otherProfile), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(targetCard.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(sameSeriesCard.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(isOnRow(target, targetRow) && isOnRow(sameSeries, watchedRow), app.debugDescription)
+
+        let finished = try await receipt()
+        if stock.combined {
+            XCTAssertEqual(finished.writes.count, 1)
+            let write = try XCTUnwrap(finished.writes.first)
+            XCTAssertEqual(write.method, "DELETE")
+            XCTAssertEqual(write.route, "UserPlayedItems")
+            XCTAssertEqual(write.item, target.id)
+            XCTAssertTrue(write.authorized && (200..<300).contains(write.status))
+        } else {
+            XCTAssertTrue(finished.writes.isEmpty, "Hiding an episode that is already unstarted needs only local series suppression.")
+        }
+        XCTAssertTrue(finished.transport.isEmpty && finished.liveWrites.isEmpty)
+    }
+
+    @MainActor
     func testStockJellyfinHomeHideResetsOnlyTheSelectedEpisode() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_TV_HOME_HIDE_URL"].flatMap(URL.init(string:)),

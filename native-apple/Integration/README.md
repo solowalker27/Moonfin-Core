@@ -1456,6 +1456,17 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-home
 
 The disposable stock Jellyfin 12.4 server has separate ordinary active, other, and probe viewers. To match Moonfin’s Jellyfin behavior, Hide removes the series from the active viewer’s native Home and uses the ordinary mark-unplayed endpoint to clear the selected episode’s server bookmark. The test backs out of the context menu before explicitly choosing Hide, then verifies one authorized request, exact neighboring focus and normal Back, Resume from the surviving episode’s original bookmark, and Play on an unstarted Next Up title. The readback checks the hidden episode, its same-series sibling, an unrelated watched episode, and the other viewer’s bookmarks.
 
+## Jellyfin Hide from Next Up on Apple TV
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-next-up-hide.py SIMULATOR_ID \
+  --case separate --derived-data /private/tmp/MoonfinNextUpHideDerived \
+  --result-bundle /private/tmp/MoonfinNextUpHideSeparate.xcresult \
+  --receipt /private/tmp/MoonfinNextUpHideSeparate.json
+```
+
+Repeat with `--case combined` and fresh result and receipt paths. The stock Jellyfin 12.4 fixture has two ordinary profiles on one server. A selected episode appears in Next Up while another episode in its series has a bookmark in Continue Watching. The signed test backs out of the context menu, selects Hide from Next Up, checks the surviving focus, and relaunches to verify both rows and older Resume-only preferences. The second profile still sees the original series. Hiding an unstarted item changes local visibility. The combined-row case gives the selected episode a bookmark and verifies one authorized reset of that episode plus separate readback of its sibling and the other viewer’s data.
+
 ## Apple TV channel carousel
 
 Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and set `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_URL` to its printed address. With `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_SEED=1`, run `MoonfinNativeTVTests/LiveTVChannelPickerTests` and `MoonfinNativeTVUITests/LiveTVChannelPickerUITests` on the same signed Apple TV simulator with parallel testing disabled. The Siri Remote test uses the current and upcoming programs and authenticated logo artwork, opens the full channel list, and checks that browsing, Back, and selecting the current channel leave the tuner alone. Selecting a different channel must close the old tuner before opening the new one.

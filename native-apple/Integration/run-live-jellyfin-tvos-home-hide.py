@@ -89,7 +89,7 @@ def prepare(address):
     if not version.startswith("12.4"):
         raise RuntimeError(f"Expected stock Jellyfin 12.4, got {version}.")
     viewer, viewer_id, password = ordinary_viewer(admin, address, VIEWER)
-    other, other_id, _ = ordinary_viewer(admin, address, "Other Home Hide Viewer")
+    other, other_id, other_password = ordinary_viewer(admin, address, "Other Home Hide Viewer")
     probe, probe_id, _ = ordinary_viewer(admin, address, "Home Hide Probe Viewer")
     assert len({viewer_id, other_id, probe_id}) == 3
     config = admin.request("/System/Configuration")
@@ -129,14 +129,14 @@ def prepare(address):
     assert items["fresh"]["id"] in {entry["Id"] for entry in next_up}
     stock = {"version": version, "viewer": viewer_id, "otherViewer": other_id, "items": items,
              "probe": {"before": before_probe, "after": after_probe}, "survivorTicks": BOOKMARKS["survivor"]}
-    return stock, viewer, other, password
+    return stock, viewer, other, password, other_password
 
 
 @contextmanager
-def fixture(root):
+def fixture(root, make_fixture_media=make_media):
     for name in ("media", "config", "cache"):
         (root / name).mkdir()
-    make_media(root)
+    make_fixture_media(root)
     container = subprocess.check_output([
         "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
         "--label", "org.moonfin.fixture=stock-tv-home-hide",
@@ -185,7 +185,7 @@ def main():
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-stock-tv-home-hide-") as temporary, fixture(Path(temporary)) as data:
-        address, (stock, viewer, other, password) = data
+        address, (stock, viewer, other, password, _) = data
         before = snapshot(stock, viewer, other)
         with ThreadingHTTPServer(("127.0.0.1", 0), HideRelay) as relay:
             relay.upstream = urlsplit(address)

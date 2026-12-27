@@ -205,6 +205,18 @@ struct HomeView: View {
 
     private var accountID: String { catalog.server?.session.accountID ?? "demo" }
     private var visibility: HomeVisibility { catalog.isDemo ? demoVisibility : HomeVisibility(data: hiddenTitles) }
+
+    private var jellyfinNextUpVisibility: HomeVisibility? {
+        #if os(tvOS)
+        catalog.server?.session.kind == .jellyfin ? visibility : nil
+        #else
+        nil
+        #endif
+    }
+
+    private var allowsJellyfinNextUpDismissal: Bool {
+        jellyfinNextUpVisibility != nil && allowsActivityAction
+    }
     private var layout: HomeLayout { HomeLayout(data: layoutData) }
     private var mediaBarMode: NativeMediaBarMode { NativeMediaBarPreferences(data: mediaBarData).mode(for: accountID) }
     private var mediaBarHeight: CGFloat? { mediaBarMode.cardHeight(relativeTo: heroHeight) }
@@ -405,6 +417,7 @@ struct HomeView: View {
         guard let sources = federatedActivityLoad(for: HomeLayout.nextUp)?.sources,
               let federatedNextUp, federatedNextUp.sources == sources else { return [] }
         return federatedNextUp.snapshot.visible(to: sources, visibility: mergesActivity ? visibility : nil,
+                                               nextUpVisibility: jellyfinNextUpVisibility,
                                                excluding: Set(continuing.map(\.id)))
     }
 
@@ -797,8 +810,15 @@ struct HomeView: View {
         var shelves: [String: CatalogModel.Shelf] = [:]
         for shelf in catalog.shelves {
             if hasSharedLatest && (shelf.id == HomeLayout.latest || HomeLayout.isLatestInLibrary(shelf.id)) { continue }
-            let titles = kidsModePolicy.visibleItems(shelf.id == HomeLayout.resume
-                ? visibility.continueWatching(shelf.items, accountID: accountID) : shelf.items)
+            let visible: [MediaItem]
+            if shelf.id == HomeLayout.resume {
+                visible = visibility.continueWatching(shelf.items, accountID: accountID)
+            } else if shelf.id == HomeLayout.nextUp, let jellyfinNextUpVisibility {
+                visible = shelf.items.filter { jellyfinNextUpVisibility.showsInNextUp($0, accountID: accountID) }
+            } else {
+                visible = shelf.items
+            }
+            let titles = kidsModePolicy.visibleItems(visible)
             if !titles.isEmpty {
                 shelves[shelf.id] = CatalogModel.Shelf(title: shelf.title, items: titles, wide: shelf.wide, stableID: shelf.id)
             }
@@ -964,6 +984,7 @@ struct HomeView: View {
                                     openDetails: playsActivityOnSelect ? openFederatedActivityDetails : nil,
                                     playFromMenu: offersFederatedActivityPlaybackMenu ? playFederatedActivityFromMenu : nil,
                                     hide: isResume ? hideVideoActivity : nil, canHideFromContinueWatching: canHideFromContinueWatching,
+                                    hideFromNextUp: allowsJellyfinNextUpDismissal ? hideNextUpActivity : nil,
                                     rowStyle: rowStyle, imageType: rowImageType(row), returnFocus: federatedActivityReturnFocus
                                 )
                             } else if let shelf = latest[row] {
@@ -1514,21 +1535,38 @@ struct HomeView: View {
         if let viewer = catalog.server?.session, viewer.kind == .jellyfin {
             guard viewer == accounts.active, !kidsModePolicy.enabled, canHideFromContinueWatching(item),
                   visibility.showsInContinueWatching(item, accountID: viewer.accountID) else { return }
-            let progress = catalog.resolved(item).userData
-            let profileRevision = accounts.activeProfileRevision
             hide(item)
-            guard (progress?.positionTicks ?? 0) > 0, progress?.played != true else { return }
-            // Jellyfin clears the selected resume point through its ordinary mark-unplayed action.
-            Task {
-                guard accounts.active == viewer, accounts.activeProfileRevision == profileRevision,
-                      catalog.server?.session == viewer else { return }
-                try? await catalog.updatePlayed(for: item, enabled: false)
-            }
+            resetJellyfinBookmark(for: item, viewer: viewer)
             return
         }
         #endif
         hide(item)
     }
+
+    private func hideNextUpActivity(_ item: MediaItem) {
+        #if os(tvOS)
+        guard allowsJellyfinNextUpDismissal, let viewer = catalog.server?.session,
+              HomeVisibility.canHideFromNextUp(item), visibility.showsInNextUp(item, accountID: viewer.accountID) else { return }
+        var updated = visibility
+        updated.hideFromNextUp(item, accountID: viewer.accountID)
+        saveVisibility(updated)
+        resetJellyfinBookmark(for: item, viewer: viewer)
+        #endif
+    }
+
+    #if os(tvOS)
+    private func resetJellyfinBookmark(for item: MediaItem, viewer: ServerSession) {
+        let progress = catalog.resolved(item).userData
+        guard (progress?.positionTicks ?? 0) > 0, progress?.played != true else { return }
+        let profileRevision = accounts.activeProfileRevision
+        // Jellyfin clears the selected resume point through its ordinary mark-unplayed action.
+        Task {
+            guard accounts.active == viewer, accounts.activeProfileRevision == profileRevision,
+                  catalog.server?.session == viewer else { return }
+            try? await catalog.updatePlayed(for: item, enabled: false)
+        }
+    }
+    #endif
 
     private func loadFederatedActivity(_ request: FederatedActivityLoad?, row: String) async {
         guard !Task.isCancelled, request == federatedActivityLoad(for: row) else { return }
@@ -1573,6 +1611,7 @@ struct HomeView: View {
             playFromMenu: offersAlternatePlayback ? playActivityItem : nil,
             hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hideVideoActivity : nil,
             canHideFromContinueWatching: canHideFromContinueWatching,
+            hideFromNextUp: isActivity && allowsJellyfinNextUpDismissal ? hideNextUpActivity : nil,
             seeAll: customRows.first { $0.id == row }.map(customRowAction),
             rowStyle: rowStyle, imageType: rowImageType(row),
             loadMore: paging?.canLoadMore == true ? loadMoreActivity : nil,

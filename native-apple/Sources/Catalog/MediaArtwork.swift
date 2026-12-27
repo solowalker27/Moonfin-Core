@@ -121,6 +121,7 @@ struct MediaShelf: View {
     var restoresRemotePlaybackFocus = true
     var hideFromContinueWatching: ((MediaItem) -> Void)? = nil
     var canHideFromContinueWatching: (MediaItem) -> Bool = { _ in true }
+    var hideFromNextUp: ((MediaItem) -> Void)? = nil
     var seeAll: (() -> Void)? = nil
     var rowStyle = NativeHomeRowsStyle.classic
     var imageType: NativeHomeRowImageType? = nil
@@ -183,6 +184,10 @@ struct MediaShelf: View {
                             Button(hideActionTitle, systemImage: "eye.slash") {
                                 hideFromContinueWatching(item)
                             }
+                        }
+                        if let hideFromNextUp, HomeVisibility.canHideFromNextUp(item) {
+                            Button("Hide from Next Up", systemImage: "eye.slash") { hideFromNextUp(item) }
+                                .accessibilityIdentifier("home.activity.hide-next-up")
                         }
                     }
             }

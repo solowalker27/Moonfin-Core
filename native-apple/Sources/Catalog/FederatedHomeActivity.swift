@@ -9,10 +9,12 @@ struct FederatedHomeActivity: Sendable {
         let failedServerCount: Int
 
         func visible(to sources: [ServerSession], visibility: HomeVisibility? = nil,
+                     nextUpVisibility: HomeVisibility? = nil,
                      excluding alreadyShown: Set<FederatedSearch.Hit.ID> = []) -> [FederatedSearch.Hit] {
             Array(hits.lazy.filter { hit in
                 sources.contains(hit.session) && !alreadyShown.contains(hit.id)
                     && visibility?.showsInContinueWatching(hit.item, accountID: hit.session.accountID) != false
+                    && (hit.session.kind != .jellyfin || nextUpVisibility?.showsInNextUp(hit.item, accountID: hit.session.accountID) != false)
             }.prefix(FederatedHomeActivity.shelfLimit))
         }
     }
