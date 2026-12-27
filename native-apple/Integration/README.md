@@ -1407,6 +1407,18 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-home
 
 The signed workflow uses an ordinary stock Jellyfin viewer, a selected library with two movies and their real local backdrops, and a newer title in a separate library. It tests deliberate lateral artwork changes, backward non-wrap and forward wrap, the existing rotation pause while focus is held, and the selected title’s Details and Back. Siri Remote Play/Pause resumes the exact selected movie from its real bookmark and reports one playback session. The receipt identifies the authorized library and backdrop requests and the exact stock playback lifecycle.
 
+## Jellyfin Home episode actions on Apple TV
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-home-activity.py SIMULATOR_ID \
+  --case resume --plugin-build /private/tmp/JellyfinEdlBuild \
+  --derived-data /private/tmp/MoonfinStockActivityDerived \
+  --result-bundle /private/tmp/MoonfinStockActivityResume.xcresult \
+  --receipt /private/tmp/MoonfinStockActivityResume.json
+```
+
+Repeat with `--case next-up` and `--case play-on-select` and fresh result and receipt paths. Each run signs in as an ordinary viewer in disposable stock Jellyfin 12.4 and verifies the authored EDL for the indexed episode. Select opens Details in the default mode. Hold Select to reach Resume in Continue Watching or Play in Next Up. The Play preference opens Details with autoplay on Select and puts Go to Details in the context menu. The signed test checks the exact EDL source clock, one start and Stop on the same authorized session, and the return through Episode Details to the focused Home card.
+
 ## Apple TV channel carousel
 
 Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and set `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_URL` to its printed address. With `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_SEED=1`, run `MoonfinNativeTVTests/LiveTVChannelPickerTests` and `MoonfinNativeTVUITests/LiveTVChannelPickerUITests` on the same signed Apple TV simulator with parallel testing disabled. The Siri Remote test uses the current and upcoming programs and authenticated logo artwork, opens the full channel list, and checks that browsing, Back, and selecting the current channel leave the tuner alone. Selecting a different channel must close the old tuner before opening the new one.

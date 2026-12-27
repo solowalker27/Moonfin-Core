@@ -75,6 +75,7 @@ struct MediaDetailView: View {
         case playlistRow(index: Int, mediaID: String, entryID: String?)
     }
     @FocusState private var tvPlaybackActionFocus: TVPlaybackAction?
+    @State private var tvHomeActivityPlaybackPresented = false
     @State private var lastTVContainerPlaybackAction: TVPlaybackAction? = .primary
     @State private var collectionOffersResume = false
     @State private var showsCollectionPlaylist = false
@@ -227,7 +228,13 @@ struct MediaDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #elseif os(tvOS)
         .task(id: tvPlaybackIsPresented) {
-            guard opensJellyfinTVTitleLink || restoresTVContainerPlaybackFocus else { return }
+            let isJellyfinHomeActivity = homePlaybackIntent?.isHomeActivity == true
+                && catalog.server?.session.kind == .jellyfin
+            if isJellyfinHomeActivity, tvPlaybackIsPresented {
+                tvHomeActivityPlaybackPresented = true
+            }
+            let restoresHomeActivityFocus = isJellyfinHomeActivity && !tvPlaybackIsPresented && tvHomeActivityPlaybackPresented
+            guard opensJellyfinTVTitleLink || restoresTVContainerPlaybackFocus || restoresHomeActivityFocus else { return }
             tvPlaybackActionFocus = nil
             guard !tvPlaybackIsPresented else { return }
             await Task.yield()
@@ -240,6 +247,7 @@ struct MediaDetailView: View {
             } else {
                 tvPlaybackActionFocus = restoresTVContainerPlaybackFocus ? restoredTVPlaybackAction : .primary
             }
+            if restoresHomeActivityFocus { tvHomeActivityPlaybackPresented = false }
             if containerPlaybackKind == .collection {
                 let offersResume = await catalog.jellyfinCollectionOffersResume(current, policy: kidsModePolicy)
                 if !Task.isCancelled { collectionOffersResume = offersResume }

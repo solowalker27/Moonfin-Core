@@ -1359,6 +1359,134 @@ final class NativeMediaBarUITests: XCTestCase {
 #elseif os(tvOS)
 final class NativeMediaBarUITests: XCTestCase {
     @MainActor
+    func testStockJellyfinHomeActivityUsesTheExactEpisodeAndSourceClock() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_TV_HOME_ACTIVITY_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let key = environment["MOONFIN_TV_HOME_ACTIVITY_KEY"],
+              let fixture = environment["MOONFIN_TV_HOME_ACTIVITY_EPISODE"],
+              let scenario = environment["MOONFIN_TV_HOME_ACTIVITY_CASE"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Home activity fixture.")
+        }
+        struct Episode: Decodable {
+            let id: String
+            let source: String
+            let synopsis: String
+            let startTicks: Int64
+            let action: String
+        }
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let authorized: Bool
+                let status: Int
+                let position: Int64?
+                let source: String?
+                let session: String?
+            }
+            let transport: [Event]
+            let edl: [Event]
+            let details: [Event]
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(_ condition: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var read = try await receipt()
+            while !condition(read), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                read = try await receipt()
+            }
+            XCTAssertTrue(condition(read), "Stock Jellyfin should receive the exact authorized episode action.")
+            return read
+        }
+
+        continueAfterFailure = false
+        let episode = try JSONDecoder().decode(Episode.self, from: Data(fixture.utf8))
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let card = app.buttons["catalog.item.\(episode.id)"].firstMatch
+        let synopsis = app.staticTexts[episode.synopsis].firstMatch
+        let player = app.playerCloseControl
+        let playsOnSelect = scenario == "play-on-select"
+        let menuLabel = playsOnSelect ? "Go to Details" : episode.action
+
+        for _ in 0..<6 where !card.exists || !card.hasFocus { remote.press(.down) }
+        XCTAssertTrue(card.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let focused = try await receipt()
+        XCTAssertTrue(focused.transport.isEmpty, "Browsing to the Home episode must not start playback.")
+
+        func openContextAction() -> XCUIElement {
+            remote.press(.select, forDuration: 1)
+            let identifier = playsOnSelect ? "home.activity.open-details" : "home.activity.play"
+            let action = app.descendants(matching: .any).matching(
+                NSPredicate(format: "identifier == %@ OR label == %@", identifier, menuLabel)
+            ).firstMatch
+            XCTAssertTrue(action.waitForExistence(timeout: 5),
+                          "The focused Home episode needs the native contextual \(menuLabel) action. \(app.debugDescription)")
+            let menuRow = app.cells.containing(.other, identifier: menuLabel).firstMatch
+            XCTAssertTrue(menuRow.wait(for: \.hasFocus, toEqual: true, timeout: 5), app.debugDescription)
+            return action
+        }
+
+        if playsOnSelect {
+            _ = openContextAction()
+        }
+        remote.press(.select)
+        XCTAssertTrue(synopsis.waitForExistence(timeout: 10), app.debugDescription)
+        let details = try await received { $0.details.contains { $0.item == episode.id && $0.authorized && $0.status == 200 } }
+        XCTAssertTrue(details.transport.isEmpty, "The explicit Details action must leave the episode stopped.")
+        XCTAssertFalse(player.exists)
+        remote.press(.menu)
+        XCTAssertTrue(synopsis.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(card.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+
+        if !playsOnSelect {
+            let offered = openContextAction()
+            XCTAssertEqual(offered.label, episode.action)
+            remote.press(.menu)
+            XCTAssertTrue(offered.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(card.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+            let canceled = try await receipt()
+            XCTAssertTrue(canceled.transport.isEmpty, "Backing out of the contextual action must leave playback stopped.")
+            _ = openContextAction()
+        }
+        remote.press(.select)
+        XCTAssertTrue(player.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await received { state in
+            state.transport.contains { $0.event == "start" }
+                && state.transport.contains { $0.event == "stream" && (200..<300).contains($0.status) }
+                && state.transport.contains { $0.event == "progress" && ($0.position ?? 0) > episode.startTicks + 5_000_000 }
+                && state.edl.contains { $0.item == episode.id && $0.source == episode.source && $0.authorized && $0.status == 200 }
+        }
+        let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertFalse(session.isEmpty)
+        XCTAssertEqual(start.position, episode.startTicks)
+
+        remote.press(.menu)
+        XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(synopsis.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["detail.play"].wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(synopsis.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(card.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let stopped = try await received { $0.transport.contains { $0.event == "stop" && $0.session == session } }
+        let lifecycle = stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }
+        XCTAssertEqual(lifecycle.map(\.event), ["negotiate", "start", "stop"])
+        XCTAssertTrue(stopped.transport.allSatisfy { $0.item == episode.id && $0.authorized && (200..<300).contains($0.status) })
+        XCTAssertEqual(lifecycle.filter { $0.event != "negotiate" }.map(\.source), [episode.source, episode.source])
+        XCTAssertEqual(lifecycle.filter { $0.event != "negotiate" }.map(\.session), [session, session])
+    }
+
+    @MainActor
     // The Flutter Aya panel routes its focused artwork through the shared horizontal key handler.
     func testStockJellyfinAyaRemoteMovesTheFocusedArtworkAndOpensTheSelectedTitle() async throws {
         let environment = ProcessInfo.processInfo.environment

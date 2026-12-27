@@ -61,6 +61,10 @@ enum NativeMediaBarActivation {
 
         nonisolated func hash(into hasher: inout Hasher) { hasher.combine(identity) }
 
+        #if os(tvOS)
+        var isHomeActivity: Bool { source == .activity }
+        #endif
+
         func eligible(policy: KidsModePolicy) -> Bool {
             authorizes() && NativeMediaBarActivation.allowsPlayback(item, source: source, policy: policy)
         }

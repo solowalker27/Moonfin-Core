@@ -1533,19 +1533,19 @@ struct HomeView: View {
         let paging = row == HomeLayout.resume ? currentActivityPaging : nil
         let isActivity = row == HomeLayout.resume || row == HomeLayout.nextUp
         let playsOnSelect = isActivity && playsActivityOnSelect
-        let menuPlayback: ((MediaItem) -> Void)?
         #if os(iOS)
-        let offersAlternatePlayback = UIDevice.current.userInterfaceIdiom == .phone
-            && isActivity && !playsOnSelect && allowsActivityAction && catalogPlayFromHome != nil
-            && catalog.server?.session.kind == .jellyfin
-        menuPlayback = offersAlternatePlayback ? playActivityItem : nil
+        let supportsActivityPlaybackMenu = UIDevice.current.userInterfaceIdiom == .phone
+        #elseif os(tvOS)
+        let supportsActivityPlaybackMenu = true
         #else
-        menuPlayback = nil
+        let supportsActivityPlaybackMenu = false
         #endif
+        let offersAlternatePlayback = supportsActivityPlaybackMenu && isActivity && !playsOnSelect
+            && allowsActivityAction && catalogPlayFromHome != nil && catalog.server?.session.kind == .jellyfin
         return MediaShelf(
             catalog: catalog, shelf: shelf, open: playsOnSelect ? playActivityItem : open,
             openDetails: playsOnSelect ? openActivityDetails : nil,
-            playFromMenu: menuPlayback,
+            playFromMenu: offersAlternatePlayback ? playActivityItem : nil,
             hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hide : nil,
             canHideFromContinueWatching: canHideFromContinueWatching,
             seeAll: customRows.first { $0.id == row }.map(customRowAction),
