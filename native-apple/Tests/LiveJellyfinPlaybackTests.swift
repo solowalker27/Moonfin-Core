@@ -40,8 +40,13 @@ final class LiveJellyfinPlaybackTests: XCTestCase {
         }
 
         let live = try await startPlaying()
+        let sourceEnd = try XCTUnwrap(live.sourceDuration)
+        let tiles = await live.filmstrip([-15, 0, 15, 30, sourceEnd, sourceEnd + 15])
+        XCTAssertEqual(Set(tiles.keys), [0, 15, 30, sourceEnd], "Filmstrip leaves its out-of-range neighbors empty.")
         let (stale, staleID) = try await beginAvailablePreview(live)
         profileRevision += 1
+        let staleTiles = await live.filmstrip([15, 30, 45])
+        XCTAssertTrue(staleTiles.isEmpty, "A stale profile must not expose even cached movie tiles.")
         stale.previewReady(staleID)
         let original = playback.navigationPosition
         try await waitForPlayback(playback) { $0 > original + 0.3 && playback.player.timeControlStatus == .playing }

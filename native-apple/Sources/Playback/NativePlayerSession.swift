@@ -401,7 +401,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var plexTimelineScrub: PlexTimelineScrub?
     @ObservationIgnored private var jellyfinTimelineScrub: JellyfinTimelineScrub?
     @ObservationIgnored private var jellyfinTimelineScope: UUID?
-    @ObservationIgnored private var jellyfinTimelineSheet: (key: PlaybackPreviewImage, image: CGImage)?
+    @ObservationIgnored private var jellyfinTimelineSheets: [(key: PlaybackPreviewImage, image: CGImage)] = []
     #endif
 
     private var hasTemporaryNavigationPause: Bool {
@@ -1636,20 +1636,21 @@ final class NativePlayerSession {
         return VideoTimelineStoryboardSource(
             scope: scope, sourceDuration: duration,
             thumbnail: { [weak self] position in
-                guard let self, !Task.isCancelled, jellyfinTimelineScope == scope, isCurrentProfile(),
-                      let preview = navigation.preview(at: position) else { return nil }
-                let sheet: CGImage
-                if let cached = jellyfinTimelineSheet, cached.key == preview.image {
-                    sheet = cached.image
-                } else {
-                    guard let request = client.previewRequest(preview.image),
-                          let loaded = await PlaybackNavigationImages.remote(request),
-                          !Task.isCancelled, jellyfinTimelineScope == scope, isCurrentProfile() else { return nil }
-                    jellyfinTimelineSheet = (preview.image, loaded)
-                    sheet = loaded
+                await self?.jellyfinTimelinePreview(at: position, scope: scope, client: client,
+                                                    isCurrentProfile: isCurrentProfile)
+            }, filmstrip: { [weak self] positions in
+                let limit = VideoTimelineStoryboardGeometry.maxStripNeighborsPerSide * 2
+                guard let self, positions.count <= limit else { return [:] }
+                var frames: [Double: CGImage] = [:]
+                for position in Set(positions.filter(\.isFinite)).sorted() {
+                    if let image = await jellyfinTimelinePreview(at: position, scope: scope, client: client,
+                                                                  isCurrentProfile: isCurrentProfile) {
+                        frames[position] = image
+                    }
                 }
-                return PlaybackNavigationImages.crop(sheet, to: preview.sourceRect)
-            }, filmstrip: { _ in [:] },
+                guard !Task.isCancelled, jellyfinTimelineScope == scope, isCurrentProfile() else { return [:] }
+                return frames
+            },
             scrubActions: VideoTimelineScrubActions(begin: { [weak self] in
                 guard isCurrentProfile() else { return nil }
                 return self?.beginJellyfinTimelineScrub(scope: scope)
@@ -1664,8 +1665,30 @@ final class NativePlayerSession {
                 finishJellyfinTimelineScrub(id, isCurrentProfile: isCurrentProfile())
             }, cancel: { [weak self] id in
                 self?.finishJellyfinTimelineScrub(id, isCurrentProfile: isCurrentProfile())
-            }), compactThumbnailOnly: true
+            }), compactPreviewsOnly: true
         )
+    }
+
+    private func jellyfinTimelinePreview(at position: Double, scope: UUID, client: PlaybackNavigationClient,
+                                         isCurrentProfile: () -> Bool) async -> CGImage? {
+        guard !Task.isCancelled, jellyfinTimelineScope == scope, isCurrentProfile(),
+              let duration = navigationDuration, (0...duration).contains(position),
+              let preview = navigation.preview(at: position) else { return nil }
+        let sheet: CGImage
+        if let index = jellyfinTimelineSheets.firstIndex(where: { $0.key == preview.image }) {
+            let cached = jellyfinTimelineSheets.remove(at: index)
+            jellyfinTimelineSheets.append(cached)
+            sheet = cached.image
+        } else {
+            guard let request = client.previewRequest(preview.image),
+                  let loaded = await PlaybackNavigationImages.remote(request),
+                  !Task.isCancelled, jellyfinTimelineScope == scope, isCurrentProfile() else { return nil }
+            // Keep the center sheet and the nearest distinct sheets without growing across a long drag.
+            jellyfinTimelineSheets.append((preview.image, loaded))
+            if jellyfinTimelineSheets.count > 3 { jellyfinTimelineSheets.removeFirst() }
+            sheet = loaded
+        }
+        return PlaybackNavigationImages.crop(sheet, to: preview.sourceRect)
     }
 
     private func beginJellyfinTimelineScrub(scope: UUID) -> UUID? {
@@ -1890,7 +1913,7 @@ final class NativePlayerSession {
         plexTimelineScrub = nil
         jellyfinTimelineScrub = nil
         jellyfinTimelineScope = nil
-        jellyfinTimelineSheet = nil
+        jellyfinTimelineSheets.removeAll()
         #endif
         navigation = PlaybackNavigationMetadata()
         currentAudioChapter = nil
@@ -3291,7 +3314,7 @@ final class NativePlayerSession {
         #if os(iOS)
         jellyfinTimelineScrub = nil
         jellyfinTimelineScope = nil
-        jellyfinTimelineSheet = nil
+        jellyfinTimelineSheets.removeAll()
         #endif
         navigationTask?.cancel()
         let includeMarkers = allowsMarkers && request.serverKind == .emby

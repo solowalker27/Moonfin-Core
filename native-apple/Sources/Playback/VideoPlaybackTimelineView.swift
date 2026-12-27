@@ -45,7 +45,7 @@ struct VideoTimelineStoryboardSource {
     let thumbnail: (Double) async -> CGImage?
     let filmstrip: ([Double]) async -> [Double: CGImage]
     var scrubActions: VideoTimelineScrubActions? = nil
-    var compactThumbnailOnly = false
+    var compactPreviewsOnly = false
 }
 
 struct VideoTimelineFullStoryboardFrame {
@@ -78,7 +78,7 @@ struct VideoPlaybackTimelineOverlay: View {
 
     private var layout: VideoPlaybackTimeLayout {
         var layout = VideoPlaybackTimePreferences(data: data).layout(for: accountID)
-        if storyboard?.compactThumbnailOnly == true, layout.storyboard.mode.showsPreview {
+        if storyboard?.compactPreviewsOnly == true, layout.storyboard.mode == .full {
             layout.storyboard.mode = .single
         }
         return layout
@@ -406,10 +406,20 @@ struct VideoPlaybackTimeSettingsView: View {
         let mode = selection(\.storyboard.mode)
         let enabled = Binding(get: { mode.wrappedValue.showsPreview },
                               set: { mode.wrappedValue = $0 ? .single : .disabled })
+        let compactMode = Binding(get: { mode.wrappedValue == .strip ? VideoTimelineStoryboardMode.strip : .single },
+                                  set: { mode.wrappedValue = $0 })
         return Group {
             Toggle("Trick Play", isOn: enabled)
                 .accessibilityIdentifier("settings.videoTimeline.storyboard.enabled")
             if enabled.wrappedValue {
+                Picker("Layout", selection: compactMode) {
+                    ForEach([VideoTimelineStoryboardMode.single, .strip]) { choice in
+                        Text(choice.title).tag(choice)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityValue(Text(compactMode.wrappedValue.title))
+                .accessibilityIdentifier("settings.videoTimeline.storyboard.layout")
                 Toggle("Pause While Scrubbing", isOn: selection(\.pauseWhileScrubbing))
                     .accessibilityIdentifier("settings.videoTimeline.pauseWhileScrubbing")
             }

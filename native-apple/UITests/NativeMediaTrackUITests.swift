@@ -1974,6 +1974,7 @@ final class NativeMediaTrackUITests: XCTestCase {
             throw XCTSkip("Run the disposable stock Jellyfin iPhone inline preview fixture.")
         }
         let scrub = fixture["MOONFIN_IPHONE_SCRUB_PAUSE"].flatMap { $0.isEmpty ? nil : $0 }
+        let filmstrip = fixture["MOONFIN_IPHONE_INLINE_FILMSTRIP"] == "1"
         let beginsPaused = scrub == nil || scrub == "paused"
         let expectsPreview = scrub != "disabled" && scrub != "unavailable"
         continueAfterFailure = false
@@ -1986,6 +1987,7 @@ final class NativeMediaTrackUITests: XCTestCase {
             let paused: Bool?
             let method: String?
             let status: Int
+            let sheet: String?
             let authorized: Bool
         }
         struct Receipt: Decodable { let events: [Event] }
@@ -2011,6 +2013,7 @@ final class NativeMediaTrackUITests: XCTestCase {
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
                                "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "YES",
                                "-applyEDL", "YES", "-maximumBitrate", "0"]
+        if filmstrip { app.launchArguments += ["-playback.skipForwardSeconds", "15"] }
         app.launch()
         defer { app.terminate() }
         for (field, value) in [(app.textFields["login.address"], address.absoluteString),
@@ -2050,6 +2053,18 @@ final class NativeMediaTrackUITests: XCTestCase {
         let control = enabled.switches.firstMatch
         if enabled.value as? String != "1" { tap(control.exists ? control : enabled, in: app) }
 
+        let layoutPicker = app.buttons["settings.videoTimeline.storyboard.layout"]
+        let foundFilmstripSetting = layoutPicker.exists
+        if filmstrip, foundFilmstripSetting {
+            XCTAssertEqual(layoutPicker.value as? String, "Single Thumbnail")
+            tap(layoutPicker, in: app)
+            let strip = app.buttons["Filmstrip"].firstMatch
+            XCTAssertTrue(strip.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(app.buttons["Single Thumbnail"].firstMatch.exists)
+            XCTAssertFalse(app.buttons["Full Screen"].firstMatch.exists)
+            strip.tap()
+            XCTAssertEqual(layoutPicker.value as? String, "Filmstrip")
+        }
         let pauseSetting = app.switches["settings.videoTimeline.pauseWhileScrubbing"]
         let foundPauseSetting = pauseSetting.exists
         if scrub == "off" {
@@ -2097,14 +2112,14 @@ final class NativeMediaTrackUITests: XCTestCase {
         }
         let initial = try XCTUnwrap(seconds(slider.value as? String))
         let duration = try XCTUnwrap(seconds(app.staticTexts["playback.videoTimeline.belowRight"].label))
-        XCTAssertGreaterThanOrEqual(initial, 34)
+        XCTAssertGreaterThanOrEqual(initial, filmstrip ? 50 : 34)
         XCTAssertEqual(duration, 64)
         let before = try await events()
         let start = try XCTUnwrap(before.first { $0.event == "start" && $0.item == item })
         XCTAssertEqual(start.source, source)
         XCTAssertEqual(start.method, "DirectPlay")
         XCTAssertTrue(start.authorized)
-        XCTAssertEqual(Double(try XCTUnwrap(start.ticks)) / 10_000_000, 35, accuracy: 0.7)
+        XCTAssertEqual(Double(try XCTUnwrap(start.ticks)) / 10_000_000, filmstrip ? 50 : 35, accuracy: 0.7)
         XCTAssertTrue(before.contains { $0.event == "edl" && $0.source == source && $0.status == 200 && $0.authorized })
         XCTAssertFalse(before.contains { $0.event == "preview" })
 
@@ -2155,13 +2170,27 @@ final class NativeMediaTrackUITests: XCTestCase {
             if expectsPreview {
                 XCTAssertGreaterThan(green, 90, "The visible tile must come from the edited range of the selected edition.")
                 XCTAssertLessThan(green, 2_500, "The original picture should remain behind the compact preview until release.")
+                if filmstrip {
+                    let earlier = CGRect(x: 0, y: area.minY, width: area.width * 0.28, height: area.height)
+                    let later = CGRect(x: area.width * 0.60, y: area.minY, width: area.width * 0.40, height: area.height)
+                    let red = try countColor(in: image, region: earlier) { red, green, blue in
+                        red > 150 && green < 65 && blue < 65
+                    }
+                    let cyan = try countColor(in: image, region: later) { red, green, blue in
+                        red < 65 && green > 150 && blue > 150
+                    }
+                    print("Jellyfin iPhone Filmstrip tile color counts: \(red), \(green), \(cyan)")
+                    XCTAssertGreaterThan(red, 500, "Filmstrip should show the red tile one configured skip earlier.")
+                    XCTAssertGreaterThan(cyan, 500, "Filmstrip should show the cyan tile one configured skip later from the next sheet.")
+                }
             } else {
                 XCTAssertLessThan(green, 90, "An unavailable or disabled tile should leave only the original picture.")
             }
         }
         if let scrub {
             let pictureTop = (viewport.height - viewport.width * 9 / 16) / 2
-            let marker = CGRect(x: viewport.width * 0.15, y: pictureTop + viewport.width * 0.16,
+            let markerOffset = filmstrip ? 0.47 : 0.16
+            let marker = CGRect(x: viewport.width * 0.15, y: pictureTop + viewport.width * markerOffset,
                                 width: viewport.width * 0.05, height: viewport.width * 0.027)
             var whiteCounts: [Int] = []
             var previewImage: CGImage?
@@ -2181,6 +2210,9 @@ final class NativeMediaTrackUITests: XCTestCase {
             }
             try verifyPreview(XCTUnwrap(previewImage))
             XCTAssertTrue(foundPauseSetting, "The iPhone Video Timeline must expose Pause While Scrubbing before it is configured.")
+            if filmstrip {
+                XCTAssertTrue(foundFilmstripSetting, "The Jellyfin iPhone Timeline needs its own compact layout picker.")
+            }
         } else {
             try await verifyPreview(imageAt("inline-preview-capture", description: "Jellyfin exact edition while dragging on iPhone"))
         }
@@ -2234,6 +2266,15 @@ final class NativeMediaTrackUITests: XCTestCase {
             XCTAssertFalse(previews.isEmpty, "The iPhone inline seekbar must request the selected Jellyfin sprite while held.")
             let expectedStatus = scrub == "unavailable" ? 404 : 200
             XCTAssertTrue(previews.allSatisfy { $0.item == item && $0.source == source && $0.status == expectedStatus && $0.authorized })
+            if filmstrip {
+                XCTAssertEqual(Set(previews.compactMap(\.sheet)), ["0.jpg", "1.jpg"])
+                XCTAssertLessThanOrEqual(previews.count, 2, "Neighbors on the center sheet should reuse that sheet.")
+            }
+        }
+        if filmstrip {
+            tap(settings, in: app)
+            XCTAssertTrue(layoutPicker.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(layoutPicker.value as? String, "Filmstrip", "Closing playback must preserve this viewer’s layout.")
         }
     }
 

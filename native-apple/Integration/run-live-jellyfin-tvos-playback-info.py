@@ -162,7 +162,8 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
                 self.server.capture_thread.start()
 
 
-def write_movie(output, codec, size, high_bitrate=False, duration=48, color=None, preview_bands=False, motion_marker=False):
+def write_movie(output, codec, size, high_bitrate=False, duration=48, color=None, preview_bands=False,
+                motion_marker=False, phone_filmstrip=False):
     video = f"color=c={color}:s={size}:r=24:d={duration}" if color else f"testsrc2=size={size}:rate=24:duration={duration}"
     arguments = [
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2",
@@ -180,15 +181,19 @@ def write_movie(output, codec, size, high_bitrate=False, duration=48, color=None
     if preview_bands:
         filters = ["drawbox=c=lime:t=fill:enable='gte(t,20)*lt(t,30)'",
                    "drawbox=c=blue:t=fill:enable='gte(t,30)*lt(t,40)'"]
+        if phone_filmstrip:
+            filters.extend(["drawbox=c=cyan:t=fill:enable='gte(t,40)*lt(t,50)'",
+                            "drawbox=c=blue:t=fill:enable='gte(t,50)'"])
         if motion_marker:
-            box = "drawbox=x=90:y=90:w=72:h=72:t=fill"
+            marker_y = 285 if phone_filmstrip else 90
+            box = f"drawbox=x=90:y={marker_y}:w=72:h=72:t=fill"
             filters.extend([f"{box}:c=black", f"{box}:c=white:enable='not(mod(floor(t),2))'"])
         arguments += ["-vf", ",".join(filters)]
     subprocess.run([*arguments, str(output)], check=True)
 
 
 def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_pause=False, fullscreen=False,
-                  preview_edl=PREVIEW_EDL, phone_motion=False):
+                  preview_edl=PREVIEW_EDL, phone_motion=False, phone_filmstrip=False):
     for name in (TITLE, DECOY):
         folder = media / f"{name} (2025)"
         folder.mkdir(parents=True)
@@ -206,7 +211,8 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
         duration = 120 if motion_marker and not phone_motion else 64 if testing_preview else 70 if testing_quality and quality_stop == "refused" else 48
         size = "640x272" if testing_preview and fullscreen else "640x360"
         write_movie(folder / f"{stem}.{extension}", codec, size, high_bitrate=testing_quality, duration=duration,
-                    color="red" if testing_preview else None, preview_bands=testing_preview, motion_marker=motion_marker)
+                    color="red" if testing_preview else None, preview_bands=testing_preview, motion_marker=motion_marker,
+                    phone_filmstrip=phone_filmstrip)
         metadata = f"<movie><title>{name}</title><year>2025</year></movie>\n"
         for movie in folder.glob(f"*.{extension}"):
             movie.with_suffix(".nfo").write_text(metadata)
@@ -217,7 +223,8 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
             (folder / f"{stem}.en.srt").write_text("1\n00:00:05,000 --> 00:00:12,000\nKnown source\n")
 
 
-def assert_stock_previews(administrator, viewer, user_id, item, selected, alternate, split_sheets=False, fullscreen=False):
+def assert_stock_previews(administrator, viewer, user_id, item, selected, alternate,
+                          split_sheets=False, fullscreen=False, phone_filmstrip=False):
     tasks = administrator.request("/ScheduledTasks")
     extraction = next(task for task in tasks if "Trickplay" in task["Name"] and "Generate" in task["Name"])
     try:
@@ -260,7 +267,17 @@ def assert_stock_previews(administrator, viewer, user_id, item, selected, altern
     other, _ = tile(alternate, 25)
     assert initial[2] > max(initial[:2]) + 100, initial
     assert earlier[1] > max(earlier[0], earlier[2]) + 100, earlier
-    assert later[0] > max(later[1:]) + 100, later
+    if phone_filmstrip:
+        first, first_sheet = tile(selected, 15)
+        last, _ = tile(selected, 55)
+        assert first[0] > max(first[1:]) + 100, first
+        assert min(later[1:]) > later[0] + 100, later
+        assert last[2] > max(last[:2]) + 100, last
+        assert (first_sheet, previous_sheet, next_sheet) == (0, 0, 1)
+        print(json.dumps({"stockIPhoneFilmstrip": {"left15": first, "center25": earlier, "right45": later,
+                                                 "sheets": [first_sheet, previous_sheet, next_sheet]}}), flush=True)
+    else:
+        assert later[0] > max(later[1:]) + 100, later
     assert min(other[0], other[2]) > other[1] + 100, other
     if fullscreen:
         tiles = versions[normalized(selected)].values()
@@ -275,7 +292,7 @@ def assert_stock_previews(administrator, viewer, user_id, item, selected, altern
 
 
 def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstrip=False, fullscreen=False,
-                   preview_edl=PREVIEW_EDL):
+                   preview_edl=PREVIEW_EDL, phone_filmstrip=False):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     # A scan may start as soon as the library is added, so install the sprite layout first.
@@ -336,9 +353,9 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
     if seek_preview:
         alternate, = [entry["Id"] for entry in sources if OTHER_CUT in entry["Name"]]
         assert_stock_previews(administrator, viewer, user["Id"], item_id, source_id, alternate,
-                              split_sheets=filmstrip or fullscreen, fullscreen=fullscreen)
+                              split_sheets=filmstrip or fullscreen, fullscreen=fullscreen, phone_filmstrip=phone_filmstrip)
     bookmark = f"/UserItems/{item_id}/UserData"
-    bookmark_ticks = 350_000_000 if seek_preview else 20_000_000
+    bookmark_ticks = 500_000_000 if phone_filmstrip else 350_000_000 if seek_preview else 20_000_000
     viewer.request(bookmark, "POST", {"PlaybackPositionTicks": bookmark_ticks})
     assert viewer.request(bookmark)["PlaybackPositionTicks"] == bookmark_ticks
     library = next(library["Id"] for library in viewer.request(f"/Users/{user['Id']}/Views")["Items"]
@@ -368,6 +385,8 @@ def main():
                           help="Verify iPhone SwiftUI timeline previews from the selected edition before touch release.")
     scenario.add_argument("--iphone-scrub-pause", choices=("on", "off", "paused", "disabled", "unavailable", "lifecycle"),
                           help="Check the actual iPhone source frames during a held Timeline gesture.")
+    scenario.add_argument("--iphone-inline-filmstrip", choices=("on", "off"),
+                          help="Verify neighboring authenticated iPhone preview tiles and Pause While Scrubbing.")
     scenario.add_argument("--seek-preview", action="store_true",
                           help="Exercise staged backward Trickplay and source-time commit for the selected edition.")
     scenario.add_argument("--seek-filmstrip", action="store_true",
@@ -393,11 +412,13 @@ def main():
     arguments = parser.parse_args()
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
-    iphone_inline = arguments.iphone_inline_preview or arguments.iphone_scrub_pause
+    iphone_scrub = arguments.iphone_scrub_pause or arguments.iphone_inline_filmstrip
+    iphone_inline = arguments.iphone_inline_preview or bool(iphone_scrub)
+    phone_filmstrip = bool(arguments.iphone_inline_filmstrip)
     compact_mode = arguments.preview_size or arguments.preview_distance or arguments.preview_follow
     seek_preview = any((arguments.seek_preview, arguments.seek_filmstrip, arguments.seek_fullscreen, compact_mode,
                         arguments.seek_preview_disabled, arguments.scrub_pause, iphone_inline))
-    filmstrip = arguments.seek_filmstrip or compact_mode == "filmstrip"
+    filmstrip = arguments.seek_filmstrip or compact_mode == "filmstrip" or phone_filmstrip
     if (arguments.quality_stop or seek_preview) and arguments.mode != "direct":
         parser.error("This workflow starts with the exact eligible Direct Play edition.")
     if arguments.result_bundle.exists():
@@ -406,13 +427,13 @@ def main():
     with TemporaryDirectory(prefix="moonfin-tv-playback-info-") as temporary:
         root = Path(temporary)
         preview_edl = PREVIEW_EDL
-        if arguments.iphone_scrub_pause:
+        if iphone_scrub:
             preview_edl = IPHONE_SCRUB_EDL
         elif arguments.iphone_inline_preview:
             preview_edl = IPHONE_PREVIEW_EDL
         arrange_media(root / "media", arguments.mode, arguments.quality_stop, seek_preview,
-                      bool(arguments.scrub_pause or arguments.iphone_scrub_pause),
-                      arguments.seek_fullscreen, preview_edl, phone_motion=bool(arguments.iphone_scrub_pause))
+                      bool(arguments.scrub_pause or iphone_scrub), arguments.seek_fullscreen, preview_edl,
+                      phone_motion=bool(iphone_scrub), phone_filmstrip=phone_filmstrip)
         shutil.copytree(arguments.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -427,7 +448,7 @@ def main():
             address = "http://" + port
             password, viewer, library, item, source, cut = arrange_viewer(
                 address, arguments.mode, arguments.quality_stop, seek_preview, filmstrip,
-                arguments.seek_fullscreen, preview_edl)
+                arguments.seek_fullscreen, preview_edl, phone_filmstrip)
             if arguments.preview_size:
                 print(json.dumps({"compactPreviewFixture": {"viewer": viewer, "mode": arguments.preview_size,
                                                             "percent": arguments.preview_size_percent}}), flush=True)
@@ -442,7 +463,7 @@ def main():
                 relay.quality_stop = arguments.quality_stop
                 relay.intercepted_stop = False
                 relay.inline_capture = root / "iphone-held-preview.png" if arguments.iphone_inline_preview else None
-                relay.inline_scrub = arguments.iphone_scrub_pause
+                relay.inline_scrub = iphone_scrub
                 relay.inline_scrub_capture = root
                 relay.inline_device = arguments.device
                 relay.capture_thread = None
@@ -464,7 +485,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
                     "TEST_RUNNER_MOONFIN_TV_QUALITY_STOP": arguments.quality_stop or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_INLINE_PREVIEW": "1" if iphone_inline else "",
-                    "TEST_RUNNER_MOONFIN_IPHONE_SCRUB_PAUSE": arguments.iphone_scrub_pause or "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_SCRUB_PAUSE": iphone_scrub or "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_INLINE_FILMSTRIP": "1" if phone_filmstrip else "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW": "1" if seek_preview else "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_FILMSTRIP": "1" if filmstrip else "",
                     "TEST_RUNNER_MOONFIN_TV_PREVIEW_SIZE": str(arguments.preview_size_percent) if arguments.preview_size else "",
