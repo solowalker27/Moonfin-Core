@@ -3,13 +3,21 @@ import Foundation
 struct CombinedHomeActivityPaging {
     private static let pageSize = 18
 
-    enum Row: Equatable, Sendable {
-        case combined, standaloneNextUp
+    enum Row: Hashable, Sendable {
+        case combined, standaloneResume, standaloneNextUp
 
         var shelfID: String {
             switch self {
-            case .combined: HomeLayout.resume
+            case .combined, .standaloneResume: HomeLayout.resume
             case .standaloneNextUp: HomeLayout.nextUp
+            }
+        }
+
+        var standaloneSource: Source? {
+            switch self {
+            case .combined: nil
+            case .standaloneResume: .resume
+            case .standaloneNextUp: .nextUp
             }
         }
     }
@@ -80,16 +88,15 @@ struct CombinedHomeActivityPaging {
     init(scope: Scope, resume: MediaPage?, nextUp: MediaPage?) {
         self.scope = scope
         let continuing = resume?.items ?? []
-        let upcoming = nextUp?.items ?? []
         resumeIDs = Set(continuing.map(\.id))
-        cursors = [.nextUp: Cursor(firstPage: nextUp)]
-        switch scope.row {
-        case .combined:
-            items = CombinedHomeActivity.titles(resume: continuing, nextUp: upcoming)
-            cursors[.resume] = Cursor(firstPage: resume)
-        case .standaloneNextUp:
+        if let source = scope.row.standaloneSource {
+            let page = source == .resume ? resume : nextUp
+            cursors = [source: Cursor(firstPage: page)]
             items = []
-            appendStandaloneNextUp(upcoming)
+            appendStandaloneItems(page?.items ?? [])
+        } else {
+            cursors = [.resume: Cursor(firstPage: resume), .nextUp: Cursor(firstPage: nextUp)]
+            items = CombinedHomeActivity.titles(resume: continuing, nextUp: nextUp?.items ?? [])
         }
     }
 
@@ -114,18 +121,16 @@ struct CombinedHomeActivityPaging {
         for (source, offset) in request.offsets {
             if let page = received[source] { cursors[source]?.consume(page, offset: offset) }
         }
-        let upcoming = received[.nextUp]?.items ?? []
-        switch scope.row {
-        case .combined:
+        if let source = scope.row.standaloneSource {
+            appendStandaloneItems(received[source]?.items ?? [])
+        } else {
             let continuing = received[.resume]?.items ?? []
             resumeIDs.formUnion(continuing.map(\.id))
-            items = CombinedHomeActivity.titles(resume: continuing, nextUp: upcoming, appendingTo: items)
-        case .standaloneNextUp:
-            appendStandaloneNextUp(upcoming)
+            items = CombinedHomeActivity.titles(resume: continuing, nextUp: received[.nextUp]?.items ?? [], appendingTo: items)
         }
     }
 
-    private mutating func appendStandaloneNextUp(_ page: [MediaItem]) {
+    private mutating func appendStandaloneItems(_ page: [MediaItem]) {
         var seen = Set(items.map(\.id))
         items.append(contentsOf: page.filter { seen.insert($0.id).inserted })
     }

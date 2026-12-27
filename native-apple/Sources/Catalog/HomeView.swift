@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct HomeView: View {
+    private typealias ActivityRow = CombinedHomeActivityPaging.Row
+
     private struct RecommendationLoad: Hashable {
         let options: HomeRecommendationOptions
         let revision: Int
@@ -167,10 +169,10 @@ struct HomeView: View {
     #if os(iOS)
     @State private var refreshingHome = false
     #endif
-    @State private var activityPaging: CombinedHomeActivityPaging?
+    @State private var activityPaging: [ActivityRow: CombinedHomeActivityPaging] = [:]
     #if os(tvOS)
-    @State private var automaticHiddenActivityRequests = 0
-    @State private var jellyfinActivityPageTask: Task<Void, Never>?
+    @State private var automaticHiddenActivityRequests: [ActivityRow: Int] = [:]
+    @State private var jellyfinActivityPageTasks: [ActivityRow: Task<Void, Never>] = [:]
     #endif
     @State private var listeningResult: (ListeningLoad, HomeListeningPage)?
     @State private var sharedListeningResult: (ListeningLoad, FederatedHomeActivity.Snapshot)?
@@ -354,111 +356,149 @@ struct HomeView: View {
     }
 
     private func canHideFromContinueWatching(_ item: MediaItem) -> Bool {
-        !mergesActivity || currentActivityPaging?.resumeIDs.contains(item.id) == true
+        !mergesActivity || currentActivityPaging(for: .combined)?.resumeIDs.contains(item.id) == true
             || localResumeItems.contains { $0.id == item.id }
             || federatedResumeHits.contains { $0.session == catalog.server?.session && $0.item.id == item.id }
     }
 
-    private var activityPagingScope: CombinedHomeActivityPaging.Scope? {
+    private var activityPagingScopes: [ActivityRow: CombinedHomeActivityPaging.Scope] {
         guard federatedActivitySources.isEmpty, catalog.homeRevision > 0,
               let session = catalog.server?.session, session == accounts.active, !session.token.isEmpty,
-              CombinedHomeActivityPaging.supports(session.kind) else { return nil }
-        let row: CombinedHomeActivityPaging.Row
+              CombinedHomeActivityPaging.supports(session.kind) else { return [:] }
+        let rows: [ActivityRow]
         if mergesActivity {
-            row = .combined
+            rows = [.combined]
         } else {
             #if os(tvOS)
-            guard session.kind == .jellyfin, !kidsModePolicy.enabled else { return nil }
-            row = .standaloneNextUp
+            guard session.kind == .jellyfin, !kidsModePolicy.enabled else { return [:] }
+            rows = [.standaloneResume, .standaloneNextUp]
             #else
-            return nil
+            return [:]
             #endif
         }
-        guard layout.isEnabled(row: row.shelfID, accountID: accountID) else { return nil }
-        return .init(session: session, homeRevision: catalog.homeRevision,
-                     nextUpCutoff: catalog.homeNextUpCutoff, nextUpWindowRevision: catalog.homeNextUpWindowRevision,
-                     row: row)
+        return Dictionary(uniqueKeysWithValues: rows.filter {
+            layout.isEnabled(row: $0.shelfID, accountID: accountID)
+        }.map { row in
+            let includesNextUp = row != .standaloneResume
+            return (row, .init(session: session, homeRevision: catalog.homeRevision,
+                               nextUpCutoff: includesNextUp ? catalog.homeNextUpCutoff : nil,
+                               nextUpWindowRevision: includesNextUp ? catalog.homeNextUpWindowRevision : 0, row: row))
+        })
     }
 
-    private var currentActivityPaging: CombinedHomeActivityPaging? {
-        guard activityPaging?.scope == activityPagingScope else { return nil }
-        return activityPaging
+    private func currentActivityPaging(for row: ActivityRow) -> CombinedHomeActivityPaging? {
+        guard let paging = activityPaging[row], paging.scope == activityPagingScopes[row] else { return nil }
+        return paging
     }
 
-    private var standaloneNextUpItems: [MediaItem]? {
-        guard let paging = currentActivityPaging, paging.scope.row == .standaloneNextUp,
-              let jellyfinNextUpVisibility else { return nil }
-        return paging.items.filter {
-            !paging.resumeIDs.contains($0.id) && jellyfinNextUpVisibility.showsInNextUp($0, accountID: accountID)
+    private func visibleActivityItems(_ paging: CombinedHomeActivityPaging) -> [MediaItem] {
+        switch paging.scope.row {
+        case .combined, .standaloneResume:
+            return visibility.continueWatching(paging.items, accountID: accountID)
+        case .standaloneNextUp:
+            return paging.items.filter {
+                !paging.resumeIDs.contains($0.id) && visibility.showsInNextUp($0, accountID: accountID)
+            }
         }
     }
 
-    private var canPageFilteredActivity: Bool {
+    private func canPageFilteredActivity(_ paging: CombinedHomeActivityPaging, visible: [MediaItem]) -> Bool {
         #if os(tvOS)
-        guard let paging = currentActivityPaging, paging.scope.session.kind == .jellyfin,
-              paging.canLoadMore, !paging.items.isEmpty else { return false }
-        return standaloneNextUpItems?.isEmpty ?? combinedLocalItems.isEmpty
+        paging.scope.session.kind == .jellyfin && paging.canLoadMore && !paging.items.isEmpty && visible.isEmpty
         #else
-        return false
+        false
         #endif
     }
 
     #if os(tvOS)
-    private var shouldPageFilteredActivityAutomatically: Bool {
-        // Keep Load More available if a long hidden prefix consumes the automatic budget.
-        guard automaticHiddenActivityRequests < 3, atCatalogRoot, !catalog.loadingHome,
-              let paging = currentActivityPaging, paging.request == nil, !paging.hasFailure else { return false }
-        return canPageFilteredActivity
+    private var automaticallyPagedActivityRows: Set<ActivityRow> {
+        guard atCatalogRoot, !catalog.loadingHome else { return [] }
+        // A long hidden prefix leaves Load More available after the automatic budget is used.
+        return Set(activityPagingScopes.keys.filter { row in
+            guard automaticHiddenActivityRequests[row, default: 0] < 3,
+                  let paging = currentActivityPaging(for: row), paging.request == nil, !paging.hasFailure else { return false }
+            return canPageFilteredActivity(paging, visible: visibleActivityItems(paging))
+        })
     }
     #endif
 
-    private var activityPagingRequest: CombinedHomeActivityPaging.Request? {
+    private func activityPagingRequest(for row: ActivityRow) -> CombinedHomeActivityPaging.Request? {
         guard !catalog.loadingHome, atCatalogRoot else { return nil }
-        return currentActivityPaging?.request
+        return currentActivityPaging(for: row)?.request
     }
 
     private var observedActivityPagingRequest: CombinedHomeActivityPaging.Request? {
-        let request = activityPagingRequest
+        let request = activityPagingRequest(for: .combined)
         #if os(tvOS)
         if request?.scope.session.kind == .jellyfin { return nil }
         #endif
         return request
     }
 
-    private func loadMoreActivity() {
-        guard !catalog.loadingHome, atCatalogRoot, currentActivityPaging != nil else { return }
+    private func loadMoreActivity(_ row: ActivityRow) {
+        guard !catalog.loadingHome, atCatalogRoot, currentActivityPaging(for: row) != nil else { return }
         #if os(tvOS)
-        if let request = activityPaging?.start(), request.scope.session.kind == .jellyfin {
+        if let request = activityPaging[row]?.start(), request.scope.session.kind == .jellyfin {
             // Loading placeholders can be rebuilt while the raw cursor request is still in flight.
-            jellyfinActivityPageTask = Task { await loadActivityPage(request) }
+            jellyfinActivityPageTasks[row] = Task { await loadActivityPage(request) }
         }
         #else
-        _ = activityPaging?.start()
+        _ = activityPaging[row]?.start()
         #endif
+    }
+
+    private func cancelActivityPaging(_ row: ActivityRow) {
+        #if os(tvOS)
+        jellyfinActivityPageTasks.removeValue(forKey: row)?.cancel()
+        #endif
+        activityPaging[row]?.cancel()
     }
 
     private func cancelActivityPaging() {
+        for row in activityPaging.keys { cancelActivityPaging(row) }
+    }
+
+    private func updateActivityPaging(_ scopes: [ActivityRow: CombinedHomeActivityPaging.Scope]) {
+        for row in Set(activityPaging.keys).union(scopes.keys) where activityPaging[row]?.scope != scopes[row] {
+            cancelActivityPaging(row)
+            #if os(tvOS)
+            automaticHiddenActivityRequests[row] = nil
+            #endif
+            activityPaging[row] = scopes[row].map {
+                CombinedHomeActivityPaging(scope: $0, resume: catalog.homeResumePage, nextUp: catalog.homeNextUpPage)
+            }
+        }
+    }
+
+    private func observeActivityPaging<Content: View>(_ content: Content) -> some View {
+        content
+            .onChange(of: activityPagingScopes, initial: true) { _, scopes in
+                updateActivityPaging(scopes)
+            }
         #if os(tvOS)
-        jellyfinActivityPageTask?.cancel()
-        jellyfinActivityPageTask = nil
+            .onChange(of: automaticallyPagedActivityRows, initial: true) { _, rows in
+                for row in rows {
+                    automaticHiddenActivityRequests[row, default: 0] += 1
+                    loadMoreActivity(row)
+                }
+            }
         #endif
-        activityPaging?.cancel()
     }
 
     private func loadActivityPage(_ request: CombinedHomeActivityPaging.Request?) async {
-        guard !Task.isCancelled, let request, request == activityPagingRequest else { return }
+        guard !Task.isCancelled, let request else { return }
+        let row = request.scope.row
+        guard request == activityPagingRequest(for: row) else { return }
         let pages = await CombinedHomeActivityPaging.load(request)
-        guard !Task.isCancelled, request == activityPagingRequest else { return }
-        activityPaging?.finish(request, pages: pages, currentScope: activityPagingScope)
+        guard !Task.isCancelled, request == activityPagingRequest(for: row) else { return }
+        activityPaging[row]?.finish(request, pages: pages, currentScope: activityPagingScopes[row])
         #if os(tvOS)
-        if request.scope.session.kind == .jellyfin { jellyfinActivityPageTask = nil }
+        if request.scope.session.kind == .jellyfin { jellyfinActivityPageTasks[row] = nil }
         #endif
     }
 
     private var combinedLocalItems: [MediaItem] {
-        if let paging = currentActivityPaging, paging.scope.row == .combined {
-            return visibility.continueWatching(paging.items, accountID: accountID)
-        }
+        if let paging = currentActivityPaging(for: .combined) { return visibleActivityItems(paging) }
         return CombinedHomeActivity.titles(resume: localResumeItems, nextUp: nextUpForCombinedShelf)
     }
 
@@ -892,13 +932,15 @@ struct HomeView: View {
                 shelves[shelf.id] = CatalogModel.Shelf(title: shelf.title, items: titles, wide: shelf.wide, stableID: shelf.id)
             }
         }
-        if let nextUp = standaloneNextUpItems {
-            if nextUp.isEmpty && !canPageFilteredActivity {
-                shelves[HomeLayout.nextUp] = nil
+        for row: ActivityRow in [.standaloneResume, .standaloneNextUp] {
+            guard let paging = currentActivityPaging(for: row) else { continue }
+            let items = visibleActivityItems(paging)
+            let id = row.shelfID
+            if items.isEmpty && !canPageFilteredActivity(paging, visible: items) {
+                shelves[id] = nil
             } else {
-                shelves[HomeLayout.nextUp] = CatalogModel.Shelf(
-                    title: String(localized: "Next Up"), items: nextUp, wide: true, stableID: HomeLayout.nextUp
-                )
+                let title = row == .standaloneResume ? String(localized: "Continue Watching") : String(localized: "Next Up")
+                shelves[id] = CatalogModel.Shelf(title: title, items: items, wide: true, stableID: id)
             }
         }
         if let listening = listeningSnapshot {
@@ -940,7 +982,8 @@ struct HomeView: View {
         }
         if mergesActivity {
             let combined = combinedLocalItems
-            if combined.isEmpty && !canPageFilteredActivity {
+            let canPage = currentActivityPaging(for: .combined).map { canPageFilteredActivity($0, visible: combined) } ?? false
+            if combined.isEmpty && !canPage {
                 shelves[HomeLayout.resume] = nil
             } else {
                 shelves[HomeLayout.resume] = CatalogModel.Shelf(
@@ -1008,7 +1051,7 @@ struct HomeView: View {
         let additionalRows = Set(activity.keys).union(listeningRows).union(latest.keys)
             .union(genreRows).union(releaseRows).union(seasonalRows).union(studioRows).union(liveTVRows).union(onNowRows)
         let rows = visibleRows(shelves: shelves, additionalRows: additionalRows)
-        Group {
+        let content = Group {
             if catalog.loadingHome && catalog.shelves.isEmpty {
                 ProgressView("Loading Home")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1178,23 +1221,8 @@ struct HomeView: View {
         .onChange(of: kidsModePolicy.enabled) { _, enabled in
             if enabled { customGenre = nil }
         }
-        .onChange(of: activityPagingScope, initial: true) { _, scope in
-            guard activityPaging?.scope != scope else { return }
-            cancelActivityPaging()
-            #if os(tvOS)
-            automaticHiddenActivityRequests = 0
-            #endif
-            activityPaging = scope.map {
-                CombinedHomeActivityPaging(scope: $0, resume: catalog.homeResumePage, nextUp: catalog.homeNextUpPage)
-            }
-        }
-        #if os(tvOS)
-        .onChange(of: shouldPageFilteredActivityAutomatically, initial: true) { _, shouldPage in
-            guard shouldPage else { return }
-            automaticHiddenActivityRequests += 1
-            loadMoreActivity()
-        }
-        #endif
+
+        return observeActivityPaging(content)
         .onChange(of: catalog.loadingHome) { _, loading in
             if loading { cancelActivityPaging() }
         }
@@ -1204,11 +1232,6 @@ struct HomeView: View {
         .onChange(of: atCatalogRoot) { _, atRoot in
             if !atRoot { cancelActivityPaging() }
         }
-        #if os(tvOS)
-        .onDisappear {
-            if jellyfinActivityPageTask != nil { cancelActivityPaging() }
-        }
-        #endif
         .task(id: observedActivityPagingRequest) { await loadActivityPage(observedActivityPagingRequest) }
         .task { await catalog.loadHome() }
         #if os(iOS)
@@ -1233,7 +1256,7 @@ struct HomeView: View {
         .task(id: liveTVWatch) { await watchLiveTV(liveTVWatch) }
         .task(id: studioLoad) { await loadStudios(studioLoad) }
         .onDisappear {
-            activityPaging?.cancel()
+            cancelActivityPaging()
             cancelLatestPages()
             genrePage?.cancel()
             genrePage = nil
@@ -1692,7 +1715,13 @@ struct HomeView: View {
             )
         }
 
-        let paging = currentActivityPaging.flatMap { $0.scope.row.shelfID == row ? $0 : nil }
+        let activityRow = activityPagingScopes.keys.first { $0.shelfID == row }
+        let paging = activityRow.flatMap { currentActivityPaging(for: $0) }
+        let loadMore: (() -> Void)? = if let activityRow, paging?.canLoadMore == true {
+            { loadMoreActivity(activityRow) }
+        } else {
+            nil
+        }
         let isActivity = row == HomeLayout.resume || row == HomeLayout.nextUp
         let playsOnSelect = isActivity && playsActivityOnSelect
         #if os(iOS)
@@ -1713,9 +1742,10 @@ struct HomeView: View {
             hideFromNextUp: isActivity && allowsJellyfinNextUpDismissal ? hideNextUpActivity : nil,
             seeAll: customRows.first { $0.id == row }.map(customRowAction),
             rowStyle: rowStyle, imageType: rowImageType(row),
-            loadMore: paging?.canLoadMore == true ? loadMoreActivity : nil,
+            loadMore: loadMore,
             loadingMore: paging?.request != nil || (paging != nil && catalog.loadingHome),
-            retryingMore: paging?.hasFailure == true
+            retryingMore: paging?.hasFailure == true,
+            loadMoreIdentifier: activityRow == .standaloneResume ? "home.resume.loadMore" : "home.activity.loadMore"
         )
     }
 
