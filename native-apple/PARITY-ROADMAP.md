@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV live playback recovery | Verify the native retry path with stock HLS | Exercise a scoped live-stream interruption, one deliberate Retry, original channel and time-shift behavior, and exact tuner cleanup. |
 | Jellyfin iPhone in-player Guide to Saved Recordings | Match the pinned explicit DVR shortcut in the native Program Guide | Verify exact live Stop and release before opening the scoped recording list, refusal and safe Back. |
-| Jellyfin Apple TV Search result categories | Audit native category navigation and focus after results arrive | Verify deliberate native category selection, exact result and one Back with query, category and focus retained. |
+| Jellyfin Apple TV primary Subtitle Delay | Expose the pinned timing action through the native External Subtitles tab | Verify exact text cue timing, reset, same-source Back and stable native remote transport. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Search result categories, `390d11bc6`. Signed stock verified keyboard Down, direct horizontal category selection, and stable Movies focus after delayed People results. Details Back restored the exact result, query and category. Eight companion signed checks passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Recordings focus after Back, `73ebc67f4`. Six signed stock checks verified exact focus after completed and growing playback, reopening from the restored shortcut, retained Guide state, and deliberate same-channel tune with no duplicate release or recording write. Dedicated resources were retired.
 
