@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV fullscreen Cancel Series Recording | Checking the pinned distinction between one episode and the series rule | Verify explicit choice, exact series scope, unrelated rule and timer isolation, and continued native live playback. |
 | Jellyfin iPhone compact Trick Play Preview Size | Checking pinned viewer scale and normal phone Timeline Settings | Verify actual calibrated Single and Filmstrip frame sizes, per-viewer persistence, unchanged seek clock and Full Screen. |
-| Jellyfin Apple TV early Next Up during Credits | Checking the pinned opt-in replacement preference | Verify authorized early card timing, exact written source position and accepted or refused old Stop, while the default retains Skip Credits. |
+| Jellyfin Apple TV watched status after deliberate Credits skip | Checking pinned completion when an explicit skip ends before the watched threshold | Verify exact authorized title update only on deliberate Credits skip and correct source clock, never on Back or hidden offer. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV early Next Up during Credits, `bbfbaa739`. Eight signed stock UI cases, a combined acceptance rerun and signed Settings scope verified the opt-in and default, correct last-episode fallback and exact accepted or refused Stop. Intro, default Credits and terminal Next Up passed. Dedicated resources were retired.
 
 - Jellyfin iPhone Full Screen Trick Play, `ab7c72487`. Signed stock Jellyfin verified real selected-edition aspect-fit previews below native controls, pause enabled and disabled, same-session EDL release at second 31, Filmstrip and stale scope. Thirty-one focused cases passed. Dedicated resources were retired.
 
