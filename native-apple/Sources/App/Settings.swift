@@ -1181,10 +1181,10 @@ struct MoonfinSettingsView: View {
     @ViewBuilder private var skipSegmentSettings: some View {
         Form {
             PlaybackMarkerPreferencePickers(kinds: [.intro, .credits], identifierPrefix: "playback.marker-settings")
-            #if os(iOS)
-            let offersCountdown = isPhone && promptsForSegment
-            #else
             let showsNextUp = automationPreference(\.display, edit: PlaybackAutomationEdit.display).wrappedValue != .disabled
+            #if os(iOS)
+            let offersCountdown = isPhone && (promptsForSegment || showsNextUp)
+            #else
             let offersCountdown = promptsForSegment || showsNextUp
             #endif
             if accounts.active?.kind == .jellyfin && offersCountdown {

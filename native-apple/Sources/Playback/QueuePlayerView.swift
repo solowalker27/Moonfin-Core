@@ -36,9 +36,9 @@ struct QueuePlayerView: View {
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var calendarPreferenceData = Data()
     @State private var queue: PlaybackQueue
     @AppStorage(PlaybackNextUpDisplay.replaceCreditsStorageKey) private var replacesCreditsWithNextUp = false
-    #if os(tvOS)
     @AppStorage(PlaybackMarkerCountdownStyle.storageKey) private var nextUpCountdownStyle = PlaybackMarkerCountdownStyle.defaultValue
     @State private var nextUpDeadline: (countdown: PlaybackNextUpCountdown, instant: ContinuousClock.Instant)?
+    #if os(tvOS)
     @FocusState private var nextUpPlayFocused: Bool
     #endif
     @State private var creditsWatchedPlaybackID: UUID?
@@ -366,9 +366,7 @@ struct QueuePlayerView: View {
         }
         .task(id: countdown) {
             guard let countdown else {
-                #if os(tvOS)
                 nextUpDeadline = nil
-                #endif
                 secondsRemaining = 0
                 return
             }
@@ -825,29 +823,24 @@ struct QueuePlayerView: View {
     }
 
     @ViewBuilder private func nextUpCard(_ prompt: PlaybackQueue.NextUp, candidate: PlaybackRequest) -> some View {
-        #if os(tvOS)
-        if managesAppleTVJellyfinNextUp {
-            let clock = activeTVNextUpDeadline(for: prompt)
+        if managesAppleTVJellyfinNextUp || usesIPhoneJellyfinNextUpStyle {
+            let clock = activeNextUpDeadline(for: prompt)
             TimelineView(.animation(minimumInterval: 0.125, paused: clock == nil || nextUpCountdownStyle == .none)) { _ in
-                nextUpCardContent(prompt, candidate: candidate, countdownDecoration: tvNextUpCountdownDecoration(clock))
+                nextUpCardContent(prompt, candidate: candidate, countdownDecoration: nextUpCountdownDecoration(clock))
             }
         } else {
             nextUpCardContent(prompt, candidate: candidate)
         }
-        #else
-        nextUpCardContent(prompt, candidate: candidate)
-        #endif
     }
 
-    #if os(tvOS)
-    private func activeTVNextUpDeadline(for offer: PlaybackQueue.NextUp)
+    private func activeNextUpDeadline(for offer: PlaybackQueue.NextUp)
         -> (countdown: PlaybackNextUpCountdown, instant: ContinuousClock.Instant)? {
         guard let nextUpDeadline, nextUpDeadline.countdown.offer == offer,
               nextUpDeadline.countdown == countdownPrompt else { return nil }
         return nextUpDeadline
     }
 
-    private func tvNextUpCountdownDecoration(_ clock: (countdown: PlaybackNextUpCountdown, instant: ContinuousClock.Instant)?)
+    private func nextUpCountdownDecoration(_ clock: (countdown: PlaybackNextUpCountdown, instant: ContinuousClock.Instant)?)
         -> NextUpCountdownDecoration {
         guard let clock, nextUpCountdownStyle != .none else { return .styled(timer: nil, progress: nil) }
         let total = Duration.seconds(clock.countdown.timeout.seconds)
@@ -858,7 +851,6 @@ struct QueuePlayerView: View {
         let progress = nextUpCountdownStyle.showsProgress ? remaining / total : nil
         return .styled(timer: timer, progress: progress)
     }
-    #endif
 
     private func nextUpCardContent(_ prompt: PlaybackQueue.NextUp, candidate: PlaybackRequest,
                                    countdownDecoration: NextUpCountdownDecoration = .legacy) -> some View {
@@ -875,7 +867,17 @@ struct QueuePlayerView: View {
                 HStack {
                     heading
                     Spacer(minLength: 4)
+                    if usesIPhoneJellyfinNextUpStyle, !typeSize.isAccessibilitySize,
+                       case .styled(let timer?, _) = countdownDecoration {
+                        nextUpTimer(timer)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
                     dismissButton
+                }
+                if usesIPhoneJellyfinNextUpStyle, typeSize.isAccessibilitySize,
+                   case .styled(let timer?, _) = countdownDecoration {
+                    nextUpTimer(timer)
                 }
             }
             HStack(alignment: .top, spacing: 12) {
@@ -910,12 +912,9 @@ struct QueuePlayerView: View {
                     dismissButton
                 }
             }
-            if case .styled(let timer?, _) = countdownDecoration {
-                Text(timer)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+            if !usesIPhoneJellyfinNextUpStyle, case .styled(let timer?, _) = countdownDecoration {
+                nextUpTimer(timer)
                     .frame(maxWidth: .infinity, alignment: .trailing)
-                    .accessibilityIdentifier("playback.next-up.countdown")
             } else if case .legacy = countdownDecoration,
                       let countdown = countdownPrompt, countdown.offer == prompt, countdown.timeout != .off {
                 let total = countdown.timeout.seconds
@@ -927,7 +926,19 @@ struct QueuePlayerView: View {
                 }
                 .accessibilityIdentifier("playback.next-up.countdown")
             }
-            Button("Play Next", systemImage: "play.fill") { resolveNextUp(NextUpCompletion(offer: prompt, action: .play)) }
+            Button {
+                resolveNextUp(NextUpCompletion(offer: prompt, action: .play))
+            } label: {
+                if usesIPhoneJellyfinNextUpStyle, let progress = countdownDecoration.progress {
+                    Label {
+                        Text("Play Next")
+                    } icon: {
+                        iPhoneNextUpPlayRing(progress)
+                    }
+                } else {
+                    Label("Play Next", systemImage: "play.fill")
+                }
+            }
                 .buttonStyle(.borderedProminent)
                 .disabled(nextUpTransition != nil || selectedPreview != nil || attemptedTimedNextUp == prompt
                           || !hasRequiredPlexNextUpSource)
@@ -945,8 +956,10 @@ struct QueuePlayerView: View {
                             .accessibilityHidden(true)
                     }
                 }
+                #endif
                 .accessibilityValue(Text(countdownDecoration.progress?.formatted(.percent.precision(.fractionLength(0))) ?? ""),
                                     isEnabled: countdownDecoration.progress != nil)
+                #if os(tvOS)
                 .focused($nextUpPlayFocused)
                 #endif
         }
@@ -965,6 +978,37 @@ struct QueuePlayerView: View {
         .frame(maxWidth: compact ? 240 : 310, alignment: .leading)
         .background(.regularMaterial, in: .rect(cornerRadius: compact ? 18 : 24))
         .accessibilityElement(children: .contain)
+    }
+
+    private func nextUpTimer(_ timer: String) -> some View {
+        Text(timer)
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("playback.next-up.countdown")
+    }
+
+    private func iPhoneNextUpPlayRing(_ progress: Double) -> some View {
+        ZStack {
+            Circle().stroke(Color.white.opacity(0.25), lineWidth: 2)
+            Circle()
+                .trim(from: 0, to: progress)
+                .stroke(.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Image(systemName: "play.fill")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.white)
+        }
+        .frame(width: 20, height: 20)
+        .accessibilityHidden(true)
+    }
+
+    private var usesIPhoneJellyfinNextUpStyle: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone && queue.current.serverKind == .jellyfin
+            && queue.current.supportsTimedNextUpPreview && queue.upcoming.first?.serverKind == .jellyfin
+        #else
+        false
+        #endif
     }
 
     private var managesAppleTVJellyfinNextUp: Bool {
@@ -1024,9 +1068,9 @@ struct QueuePlayerView: View {
     private func runCountdown(_ countdown: PlaybackNextUpCountdown) async {
         do {
             try await countdown.timeout.countDown(onStart: { deadline in
-                #if os(tvOS)
-                if managesAppleTVJellyfinNextUp { nextUpDeadline = (countdown, deadline) }
-                #endif
+                if managesAppleTVJellyfinNextUp || usesIPhoneJellyfinNextUpStyle {
+                    nextUpDeadline = (countdown, deadline)
+                }
             }) { secondsRemaining = $0 }
             guard countdownPrompt == countdown else { return }
             resolveNextUp(NextUpCompletion(offer: countdown.offer, action: countdown.autoplay ? .autoplay : .close))
