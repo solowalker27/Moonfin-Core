@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV merged Home activity playback | Extend the pinned context action to authorized linked Jellyfin results | Verify exact target account and edition, original resume clock and dual-level Back. |
 | Jellyfin iPhone native controls after Playback Info | Investigate the existing touch Close visibility failure | Verify Done, actual native control visibility, one-tap reveal and Close on the same stock VOD source. |
-| Jellyfin Apple TV pre-play PGS selection | Audit the pinned exact-edition subtitle chooser for external bitmap | Verify selecting an eligible stock sidecar before Play, original Direct Play and EDL, pure Cancel and Off. |
+| Jellyfin Apple TV external PGS across episodes | Reuse exact authorized series subtitle selection on an eligible successor | Verify matching bitmap language and forced status, accepted Stop, original edited clock, Off and isolation. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV pre-play external PGS, `0ec65ff69`. Signed stock verified pure Cancel and three Direct Play starts on the exact edited source with PGS, PGS and Japanese audio, and Off with Japanese. Only the two bitmap plays fetched a sidecar. Each stopped once. In-player PGS and the signed iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Home episode entry, `0653ed276`. Ten signed checks covered exact Continue Watching and Next Up playback, ordinary Details and Play-on-Select, both Back focus levels, and one accepted Stop. Existing Aya and Series playback passed. Dedicated resources were retired.
 
