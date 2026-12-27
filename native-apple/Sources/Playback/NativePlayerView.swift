@@ -56,7 +56,6 @@ struct NativePlayerView: View {
     @State private var showsTVExternalSubtitles = false
     @State private var dismissedTVMarker: PlaybackServer.Segment?
     @State private var handledTVMarkerRemote = false
-    @State private var handledTVPlayedCredits = false
     @State private var earlyCreditsPlayerItem: AVPlayerItem?
     @FocusState private var tvMarkerFocused: Bool
     @State private var liveChannelFavorite = LiveTVChannelFavoriteCoordinator()
@@ -73,7 +72,7 @@ struct NativePlayerView: View {
     let onReplay: (() -> Void)?
     let onClose: (() -> Void)?
     let onDismissPlaybackPrompt: (() -> Bool)?
-    private let onExplicitCreditsSkip: (() -> Void)?
+    private let onCreditsSkipped: (() -> Void)?
     let syncPlay: SyncPlayPlayback?
     let watchParty: MoonbaseWatchPartyPlayer?
     private var synchronized: Bool { syncPlay != nil || watchParty != nil }
@@ -242,7 +241,7 @@ struct NativePlayerView: View {
         onActivity: (() -> Void)? = nil,
         onClose: (() -> Void)? = nil,
         onDismissPlaybackPrompt: (() -> Bool)? = nil,
-        onExplicitCreditsSkip: (() -> Void)? = nil,
+        onCreditsSkipped: (() -> Void)? = nil,
         syncPlay: SyncPlayPlayback? = nil,
         watchParty: MoonbaseWatchPartyPlayer? = nil,
         remoteSignal: RemotePlaybackSignal? = nil,
@@ -270,7 +269,8 @@ struct NativePlayerView: View {
         let secondarySubtitleDefaults: UserDefaults? = nil
         #endif
         _session = State(initialValue: NativePlayerSession(
-            request: request, onPosition: onPosition, onActivity: onActivity, startsPaused: syncPlay != nil || watchParty != nil,
+            request: request, onPosition: onPosition, onActivity: onActivity, onAutomaticCreditsSkip: onCreditsSkipped,
+            startsPaused: syncPlay != nil || watchParty != nil,
             observesNextUp: onNextUpPreview != nil && syncPlay == nil && watchParty == nil,
             episodeTrackSelection: episodeTrackSelection, secondarySubtitleDefaults: secondarySubtitleDefaults
         ))
@@ -282,7 +282,7 @@ struct NativePlayerView: View {
         self.onReplay = onReplay
         self.onClose = onClose
         self.onDismissPlaybackPrompt = onDismissPlaybackPrompt
-        self.onExplicitCreditsSkip = onExplicitCreditsSkip
+        self.onCreditsSkipped = onCreditsSkipped
         self.syncPlay = syncPlay
         self.watchParty = watchParty
         self.remoteSignal = remoteSignal
@@ -1963,9 +1963,8 @@ struct NativePlayerView: View {
             dismissTVMarker(marker)
             Task {
                 guard tvJellyfinMarker == marker else { return }
-                if kind == .credits, !handledTVPlayedCredits, marker.range.contains(session.navigationPosition) {
-                    handledTVPlayedCredits = true
-                    onExplicitCreditsSkip?()
+                if kind == .credits, marker.range.contains(session.navigationPosition) {
+                    onCreditsSkipped?()
                 }
                 await session.skipMarker()
             }

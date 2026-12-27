@@ -346,6 +346,7 @@ final class NativePlayerSession {
     private let liveRecoveryTiming: LiveTVRecoveryTiming
     private let onPosition: ((Int64) -> Void)?
     private let onActivity: (() -> Void)?
+    private let onAutomaticCreditsSkip: (() -> Void)?
     private let secondarySubtitleDefaults: UserDefaults?
 
     @ObservationIgnored private var generation = 0
@@ -525,6 +526,7 @@ final class NativePlayerSession {
         request: PlaybackRequest,
         onPosition: ((Int64) -> Void)? = nil,
         onActivity: (() -> Void)? = nil,
+        onAutomaticCreditsSkip: (() -> Void)? = nil,
         startsPaused: Bool = false,
         observesNextUp: Bool = false,
         videoSpeedSelection: PlaybackVideoSpeedSelection? = nil,
@@ -539,6 +541,7 @@ final class NativePlayerSession {
             : (StreamingQuality.allCases.first { $0.bitrate == request.maxStreamingBitrate } ?? .automatic)
         self.onPosition = onPosition
         self.onActivity = onActivity
+        self.onAutomaticCreditsSkip = onAutomaticCreditsSkip
         self.secondarySubtitleDefaults = secondarySubtitleDefaults
         self.startsPaused = startsPaused
         self.observesNextUp = observesNextUp
@@ -3267,6 +3270,11 @@ final class NativePlayerSession {
             guard let self, generation == attempt, !Task.isCancelled else { return }
             if let item, player.currentItem === item, !seeking, !isFinished, prompt == nil,
                segment.range.contains(currentMediaTime) {
+                #if os(tvOS)
+                if request.serverKind == .jellyfin, segment.type.caseInsensitiveCompare("Outro") == .orderedSame {
+                    onAutomaticCreditsSkip?()
+                }
+                #endif
                 await seekFromNavigation(to: segment.skipTarget, reportsActivity: false)
             }
             guard generation == attempt, !Task.isCancelled else { return }

@@ -170,6 +170,16 @@ class IntroRelay(CINEMA["Relay"]):
     def dispatch(self):
         original = urlsplit(self.path)
         route = original.path
+        if self.server.holds_auto_marker:
+            if self.command == "POST" and route == "/fixture/release-auto-marker":
+                self.server.release_auto_marker.set()
+                return self.status(204)
+            if self.command == "GET" and route == f"/MediaSegments/{self.server.stock['episode']}":
+                with self.server.lock:
+                    self.server.receipt["transport"].append({"kind": "segments-held", "item": self.server.stock["episode"],
+                                                             "source": "", "status": None})
+                if not self.server.release_auto_marker.wait(45):
+                    return self.status(503)
         if self.server.refuses_watched and self.command == "POST":
             if route == "/fixture/release-credits-watched":
                 self.server.release_watched.set()
@@ -284,8 +294,10 @@ def server(options):
                 relay.lock = Lock()
                 relay.release_stop = Event()
                 relay.watched_viewers = watched_viewers
-                relay.refuses_watched = options.case == "watched-refuse"
+                relay.refuses_watched = options.case in ("watched-refuse", "watched-auto-refuse")
                 relay.release_watched = Event()
+                relay.holds_auto_marker = options.case == "watched-auto-stale"
+                relay.release_auto_marker = Event()
                 relay.receipt = {"intros": [], "transport": [], "watchedReadbacks": []}
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
@@ -308,7 +320,9 @@ def main():
     parser.add_argument("--case", choices=("activate", "cancel", "credits-activate", "credits-cancel",
                                              "credits-next", "credits-refuse", "early-next", "early-refuse",
                                              "early-back", "early-no-next", "early-settings",
-                                             "watched-activate", "watched-cancel", "watched-refuse"), default="activate")
+                                             "watched-activate", "watched-cancel", "watched-refuse",
+                                             "watched-auto", "watched-auto-refuse", "watched-auto-off",
+                                             "watched-auto-stale"), default="activate")
     parser.add_argument("--receipt", type=Path, required=True)
     options = parser.parse_args()
     if options.simulator and (options.result_bundle is None or options.derived_data is None):
@@ -328,6 +342,10 @@ def main():
         "watched-activate": "testStockJellyfinExplicitCreditsMarkOnlyTheCurrentViewerEpisodeWatchedOnAppleTV",
         "watched-cancel": "testStockJellyfinCreditsBackLeavesBothViewersUnwatchedOnAppleTV",
         "watched-refuse": "testStockJellyfinRefusedWatchedUpdateDoesNotBlockExplicitCreditsSeekOnAppleTV",
+        "watched-auto": "testStockJellyfinAutomaticCreditsMarkOnlyTheExactEpisodeWatchedOnAppleTV",
+        "watched-auto-refuse": "testStockJellyfinAutomaticCreditsSeekWhileWatchedUpdateIsHeldOnAppleTV",
+        "watched-auto-off": "testStockJellyfinDisabledCreditsLeaveTheOriginalUnplayedOnAppleTV",
+        "watched-auto-stale": "testStockJellyfinDelayedAutomaticCreditsCannotMarkOrSeekAnotherEpisodeOnAppleTV",
     }[options.case]
     with server(options) as (relay, password):
         print(json.dumps(relay.stock), flush=True)

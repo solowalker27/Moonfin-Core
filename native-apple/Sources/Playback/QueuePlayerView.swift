@@ -28,6 +28,7 @@ struct QueuePlayerView: View {
     #if os(tvOS)
     @AppStorage(PlaybackNextUpDisplay.replaceCreditsStorageKey) private var replacesCreditsWithNextUp = false
     @FocusState private var nextUpPlayFocused: Bool
+    @State private var creditsWatchedPlaybackID: UUID?
     #endif
     @State private var episodeSeriesStartup: (playbackID: UUID, subtitle: JellyfinSeriesPrimarySubtitleChoices.Startup?,
                                                audio: JellyfinSeriesAudioChoices.Startup?)?
@@ -216,7 +217,7 @@ struct QueuePlayerView: View {
         }, onActivity: {
             if queue.playbackID == playbackID { stillWatching.noteActivity() }
         }, onClose: close, onDismissPlaybackPrompt: dismissAppleTVNextUp,
-           onExplicitCreditsSkip: { markCreditsWatched(for: request, playbackID: playbackID) },
+           onCreditsSkipped: { markCreditsWatched(for: request, playbackID: playbackID) },
            remoteSignal: transportPlayerID == playbackID ? transportSignal : nil,
            liveTVSession: request.isLive && authorizesLiveChannelSelection() ? liveTVSession : nil,
            authorizesLiveChannelSelection: authorizesLiveChannelSelection,
@@ -585,13 +586,15 @@ struct QueuePlayerView: View {
 
     private func markCreditsWatched(for request: PlaybackRequest, playbackID: UUID) {
         #if os(tvOS)
-        guard queue.playbackID == playbackID, authorizesAutomation(), kidsModePolicy.allows(.markWatched),
+        guard queue.playbackID == playbackID, creditsWatchedPlaybackID != playbackID, !isClosing,
+              authorizesAutomation(), kidsModePolicy.allows(.markWatched),
               request.supportsTimedNextUpPreview, request.activeRecording == nil, !request.itemID.isEmpty,
               let catalog, let server = catalog.server, request.matchesServerSession(server.session) else { return }
         let itemID = request.itemID
         guard let mutation = try? server.request(for: .played(itemID, enabled: true)) else { return }
+        creditsWatchedPlaybackID = playbackID
         Task {
-            guard queue.playbackID == playbackID, authorizesAutomation() else { return }
+            guard queue.playbackID == playbackID, !isClosing, authorizesAutomation() else { return }
             guard (try? await server.send(mutation)) != nil, queue.playbackID == playbackID,
                   !isClosing, authorizesAutomation() else { return }
             catalog.updateLocalProgress(itemID: itemID, ticks: 0, finished: true)

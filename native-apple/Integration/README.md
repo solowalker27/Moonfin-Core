@@ -126,6 +126,8 @@ On Apple TV, use `--case early-settings` to enable **Replace Skip Credits with N
 
 Use `--case watched-activate` to pause the original below Jellyfin’s watched threshold and select **Skip Credits**. The viewer’s original episode must be marked played by one authorized request while playback lands at the exact post-credits position. The successor and a second viewer remain unplayed. `--case watched-cancel` checks that Back dismisses the offer without a watched write or a seek. Use `--case watched-refuse` to hold the watched request while playback seeks, then forward that request without authentication and verify stock Jellyfin’s refusal. These cases read the results directly from stock after the original stops.
 
+Use `--case watched-auto` with **Skip Automatically** to verify the same marked-played behavior when playback enters Credits. `--case watched-auto-refuse` holds the watched request through the automatic seek, then checks the original’s Stop after stock Jellyfin refuses the request. `--case watched-auto-off` verifies that **Do Nothing** leaves the original source clock inside Credits and sends no watched request. `--case watched-auto-stale` delays the original episode’s actual marker response until the viewer switches episodes to check that the earlier marker has no effect on either title.
+
 ## Live Plex playback
 
 Use a disposable, unclaimed Plex Media Server with a local Movies library named `Moonfin Plex Fixtures`. Put a generated H.264/AAC MP4 three minutes long in that library, titled `Moonfin Plex Fixture`. The test uses a loopback URL and reads the server without an account token. A fresh server may need to download its official codecs before it can produce HLS.
