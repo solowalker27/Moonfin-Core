@@ -1097,7 +1097,9 @@ struct NativePlayerView: View {
             }
             Button("Close Player", role: .cancel) { close() }
         } message: { prompt in
-            if session.hasExplicitPlexEmbeddedSubtitle, case .playback(_, true) = prompt {
+            if case .playback = prompt, let failedLiveChannelName {
+                Text("Failed to play \(failedLiveChannelName)")
+            } else if session.hasExplicitPlexEmbeddedSubtitle, case .playback(_, true) = prompt {
                 Text("\(prompt.message)\n\nPlex saves the selected tracks for this file when transcoding.")
             } else if session.hasExplicitPlexTracks, case .playback(_, true) = prompt {
                 Text("\(prompt.message)\n\nPlex saves the selected audio for this file when transcoding.")
@@ -1105,6 +1107,14 @@ struct NativePlayerView: View {
                 Text(prompt.message)
             }
         }
+    }
+
+    private var failedLiveChannelName: String? {
+        #if os(tvOS)
+        let request = session.request
+        if request.isLive, request.serverKind == .jellyfin, !request.title.isEmpty { return request.title }
+        #endif
+        return nil
     }
 
     #if os(iOS)

@@ -285,7 +285,9 @@ Run `MoonfinNativeTests/LiveHLSRecoveryTests` with `run-live-hls-fixture.py` to 
 
 Use `--appletv --live-recovery transient` with the stock runner to rewind, resume behind live, and interrupt one authorized playlist read for the original tuner. The signed test checks that the clock advances behind live again on the same session and that Back releases the one tuner.
 
-Use `--appletv --live-recovery retry` with the stock runner to interrupt the exact original HLS stream. The loopback relay refuses bounded automatic same-channel negotiations before stock Jellyfin allocates a tuner. The signed Siri Remote test checks the native Retry alert, releases the fixture interruption, and sends one Select. Jellyfin reports two sequential sessions on the same channel, one Stop and Close each, and zero recording mutations.
+Use `--appletv --live-recovery retry` with the stock runner to interrupt the exact original HLS stream. The loopback relay refuses bounded automatic same-channel negotiations before stock Jellyfin allocates a tuner. The signed Siri Remote test checks that the accessible alert names the selected channel, releases the fixture interruption, and sends one Select on Retry. Jellyfin reports two sequential sessions on the same channel, one Stop and Close each, and zero recording mutations.
+
+Use `--appletv --live-recovery retry-after-retune` to tune a different channel first. Only that channel fails. The alert names the replacement channel, Retry opens the same tuned channel in a new session, and Guide shows its moving stream before the final Back closes the tuner.
 
 ## Episodes during playback
 

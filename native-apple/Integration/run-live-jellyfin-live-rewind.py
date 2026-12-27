@@ -34,6 +34,8 @@ TV_RECOVERY_TESTS = {
                   "testSiriRemoteKeepsTheStockLiveDelayAfterATransientInterruption"),
     "retry": ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
               "testSiriRemoteRetriesOnlyTheInterruptedStockJellyfinChannel"),
+    "retry-after-retune": ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
+                          "testSiriRemoteNamesTheRetunedStockJellyfinChannelWhenItFails"),
 }
 TV_INFO_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
                 "testSiriRemoteOpensStockJellyfinLivePlaybackInformationWithoutRetuning")
@@ -219,7 +221,8 @@ class RecoveryRelay(RewindRelay):
 
     def request_rejection(self, path, query, body):
         server = self.server
-        if (server.live_recovery != "retry" or self.command != "POST" or not body or not self.authorized(query)
+        if (server.live_recovery not in {"retry", "retry-after-retune"} or self.command != "POST" or not body
+                or not self.authorized(query)
                 or path.lower() != f"/items/{server.channel_id.lower()}/playbackinfo"
                 or json.loads(body).get("UserId") != server.viewer_id):
             return None
@@ -446,10 +449,11 @@ def main():
     scenario.add_argument("--live-quality", choices=("accepted", "refused", "stop-refused", "stop-held-close",
                                                      "stop-held-refused-close"),
                           help="Verify Apple TV live quality with a stock manifest and controlled request outcomes.")
-    scenario.add_argument("--live-recovery", choices=("transient", "retry"),
+    scenario.add_argument("--live-recovery", choices=("transient", "retry", "retry-after-retune"),
                           help="Verify Apple TV playback through a scoped stock Jellyfin live interruption.")
     options = parser.parse_args()
     info_context = options.playback_info or options.live_info_retune
+    recovery_retune = options.live_recovery == "retry-after-retune"
     if options.iphone and not options.live_info_retune:
         parser.error("--iphone requires --live-info-retune.")
     if (options.playback_info or options.live_quality or options.live_recovery) and not options.appletv:
@@ -470,7 +474,7 @@ def main():
             playlist = root / "media/tuner.m3u"
             playlist.write_text(playlist.read_text().replace('tvg-id="fixture"', f'tvg-id="fixture" tvg-chno="{LIVE_INFO_CHANNEL_NUMBER}"'))
         tuner_source = FIXTURE["TUNER"]
-        if options.live_info_retune:
+        if options.live_info_retune or recovery_retune:
             prepare_live_context_media(root / "media")
             tuner_source = tuner_source.replace('self.path != "/channel.ts"', 'self.path not in {"/channel.ts", "/weather.ts", "/empty.ts"}')
         if options.live_quality:
@@ -513,6 +517,13 @@ def main():
             "Stock Jellyfin did not offer the synthetic Live TV channel.",
         )
         retune_context = None
+        recovery_channel = channel
+        if recovery_retune:
+            recovery_channel = FIXTURE["wait_for"](
+                lambda: next((row for row in viewer.request("/LiveTv/Channels?" + query)["Items"]
+                              if row["Name"] == SECOND_INFO_NAME and row["Id"] != channel["Id"]), None),
+                "Stock Jellyfin did not expose the authorized second live channel.",
+            )
         if info_context:
             lineup_query = urlencode({"UserId": user, "AddCurrentProgram": "true"})
             def live_context():
@@ -579,7 +590,7 @@ def main():
             if relay.playback_info:
                 relay.receipt.update(sources=[], requests=[], recordingWrites=0, contextReads=[])
             if options.live_recovery:
-                relay.channel_id = channel["Id"]
+                relay.channel_id = recovery_channel["Id"]
                 relay.live_recovery = options.live_recovery
                 relay.recovery_clock = monotonic()
                 relay.live_interruption = None
@@ -612,6 +623,8 @@ def main():
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_RETUNE": json.dumps(retune_context) if retune_context else "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_QUALITY": options.live_quality or "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_RECOVERY": options.live_recovery or "",
+            "TEST_RUNNER_MOONFIN_STOCK_LIVE_FAILURE_ITEM": recovery_channel["Id"] if options.live_recovery else "",
+            "TEST_RUNNER_MOONFIN_STOCK_LIVE_FAILURE_NAME": recovery_channel["Name"] if options.live_recovery else "",
         })
         if options.iphone:
             environment["TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_PASSWORD"] = password
@@ -635,7 +648,7 @@ def main():
                     codec != "copy" for codec in rendered_video_codecs(root / "config")):
                 raise RuntimeError("Stock Jellyfin did not render the changed quality with a video encoder.")
             if relay and (not options.live_quality or options.live_quality.startswith("stop-")):
-                expected_tunes = 3 if options.live_info_retune else 2 if options.live_recovery == "retry" else 1
+                expected_tunes = 3 if options.live_info_retune or recovery_retune else 2 if options.live_recovery == "retry" else 1
                 if docker("logs", tuner).splitlines().count("Opened tuner channel") != expected_tunes:
                     raise RuntimeError(f"Expected exactly {expected_tunes} stock tuner opens.")
         finally:

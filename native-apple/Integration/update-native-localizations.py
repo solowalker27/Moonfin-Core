@@ -73,6 +73,7 @@ TRANSLATION_KEYS = {
 }
 INTERPOLATED_TRANSLATION_KEYS = {
     "Version %@": ("versionNumber", "{number}"),
+    "Failed to play %@": ("failedToPlayChannel", "{name}"),
     "%@ days": ("adminLibRefreshDays", "{days}"),
     "Every %@ seconds": ("adminLibThumbnailEverySeconds", "{count}"),
     "%@s": ("secondsValue", "{value}"),
