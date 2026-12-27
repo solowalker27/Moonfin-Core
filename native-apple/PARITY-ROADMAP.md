@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV channel-specific live failure | Identify the exact failed channel in the native alert | Verify original and retuned channel identity, Retry and Close, and no incorrect nearby-channel name. |
 | Jellyfin iPhone native controls after Playback Info | Investigate the existing touch Close visibility failure | Verify Done, actual native control visibility, one-tap reveal and Close on the same stock VOD source. |
-| Jellyfin Apple TV primary Subtitle Delay | Expose the pinned timing action through the native External Subtitles tab | Verify exact text cue timing, reset, same-source Back and stable native remote transport. |
+| Jellyfin Apple TV external PGS captions | Verify the stock bitmap sidecar on the exact selected edition | Verify actual bitmap rendering, explicit Off, original EDL clock, and retained Direct Play where stock supports it. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV primary Subtitle Delay, `dcdae80cf`. Stock signed tests verified exact +100 and −100 ms text timing and Reset, independent secondary cues, primary Off and repeated native Play/Pause on original Direct Play after Back. The signed iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin iPhone live Playback Info channel and programme, `7c5e77a7e`. Signed iPhone and Apple TV stock checks verified current context, exact retune isolation, refused lookup and a future-only schedule. Pause, Guide and Done kept the iPhone tuner. VOD keyboard dismissal passed. The pre-existing touch Close assertion is a separate check. Dedicated resources were retired.
 
