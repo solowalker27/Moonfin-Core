@@ -1328,6 +1328,106 @@ final class MoonfinUITests: XCTestCase {
     }
 
     @MainActor
+    // Translates the reference Search tab's D-pad movement and stable group identity.
+    func testStockJellyfinAppleTVSearchFiltersByCategoryAndRestoresExactResultFocus() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["MOONFIN_TV_SEARCH_CATEGORIES_URL"], let address = URL(string: url), address.host == "127.0.0.1",
+              let key = env["MOONFIN_TV_SEARCH_CATEGORIES_KEY"], let raw = env["MOONFIN_TV_SEARCH_CATEGORIES_STOCK"] else {
+            throw XCTSkip("Run with the explicitly gated stock Jellyfin Search Categories fixture.")
+        }
+        struct Stock: Decodable {
+            let term: String
+            let movie: String
+            let series: String
+            let person: String
+            let synopsis: String
+        }
+        struct Receipt: Decodable {
+            let heldPeople: Int
+            let peopleAnswers: Int
+            let exactTitleAnswers: Int
+            let details: [String]
+            let unexpectedWrites: [String]
+            let invalid: [String]
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        func fixture(_ path: String, method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/" + path))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let field = searchAppleTVCatalog(stock.term, in: app, remote: remote)
+        func category(_ title: String) -> XCUIElement { app.buttons["catalog.search.category." + title].firstMatch }
+        func item(_ id: String) -> XCUIElement { app.buttons["catalog.item." + id].firstMatch }
+        let all = category("All Results")
+        let movies = category("Movies")
+        let shows = category("TV Shows")
+        let people = category("People")
+        let movie = item(stock.movie)
+        let series = item(stock.series)
+        let person = item(stock.person)
+        XCTAssertTrue(movie.waitForExistence(timeout: 10))
+        XCTAssertTrue(series.exists)
+        let deadline = ContinuousClock.now + .seconds(5)
+        var activity = try await fixture("state")
+        while activity.heldPeople == 0 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(120))
+            activity = try await fixture("state")
+        }
+        XCTAssertGreaterThan(activity.heldPeople, 0)
+        XCTAssertEqual(activity.peopleAnswers, 0)
+        XCTAssertGreaterThan(activity.exactTitleAnswers, 0)
+        XCTAssertFalse(people.exists)
+        XCTAssertTrue(all.exists && movies.exists && shows.exists,
+                      "Populated groups should provide individually focusable Search category controls.")
+        for _ in 0..<8 where !all.hasFocus && !movies.hasFocus && !shows.hasFocus { remote.press(.down) }
+        XCTAssertTrue(all.hasFocus, "Down from the keyboard should enter the populated category row at All Results.")
+        remote.press(.right)
+        XCTAssertTrue(movies.hasFocus)
+        XCTAssertFalse(series.exists, "Moving to Movies should filter immediately without opening a menu.")
+        remote.press(.down)
+        XCTAssertTrue(movie.wait(for: \.hasFocus, toEqual: true, timeout: 8))
+        _ = try await fixture("release", method: "POST")
+        XCTAssertTrue(people.waitForExistence(timeout: 8))
+        XCTAssertTrue(movie.hasFocus, "A late authorized group must not replace the selected category or steal card focus.")
+        XCTAssertFalse(person.exists)
+        XCTAssertFalse(series.exists)
+        XCTAssertEqual(field.value as? String, stock.term)
+
+        remote.press(.select)
+        let detail = app.staticTexts[stock.synopsis].firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 10))
+        remote.press(.menu)
+        XCTAssertTrue(detail.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(movie.wait(for: \.hasFocus, toEqual: true, timeout: 8))
+        XCTAssertEqual(field.value as? String, stock.term)
+        XCTAssertFalse(series.exists)
+        remote.press(.up)
+        XCTAssertTrue(movies.wait(for: \.hasFocus, toEqual: true, timeout: 8))
+        remote.press(.right)
+        XCTAssertTrue(shows.hasFocus)
+        XCTAssertTrue(series.exists)
+        XCTAssertFalse(movie.exists)
+        remote.press(.right)
+        XCTAssertTrue(people.hasFocus)
+        remote.press(.down)
+        XCTAssertTrue(person.wait(for: \.hasFocus, toEqual: true, timeout: 8))
+        XCTAssertFalse(series.exists)
+        XCTAssertEqual(field.value as? String, stock.term)
+        activity = try await fixture("state")
+        XCTAssertGreaterThan(activity.peopleAnswers, 0)
+        XCTAssertEqual(Set(activity.details), [stock.movie])
+        XCTAssertTrue(activity.unexpectedWrites.isEmpty, "\(activity.unexpectedWrites)")
+        XCTAssertTrue(activity.invalid.isEmpty, "\(activity.invalid)")
+    }
+
+    @MainActor
     // Translates Flutter's search_late_people_test.dart actual-card focus check.
     func testAppleTVCatalogSearchKeepsFocusWhenJellyfinPeopleArriveLate() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_LATE_PEOPLE_FIXTURE"],

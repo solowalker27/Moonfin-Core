@@ -1351,6 +1351,17 @@ Run `python3 native-apple/Integration/run-tvos-title-links-fixture.py <dedicated
 
 The `moonfin://item?id=<id>` Display route can carry a `serverId` matching the current Jellyfin base URL and a `userId` matching the selected viewer. Only the existing profile startup policy may restore a viewer on cold launch. This route opens title details for display. Latest Media tiles use the Display route for More Info. Eligible standalone Jellyfin video also exposes Play through a viewer- and server-scoped `moonfin://play` URL. The app resolves the exact title under the active profile and consumes the normal Details playback intent once.
 
+## Jellyfin Search categories on Apple TV
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-search-categories.py SIMULATOR_ID \
+  --derived-data /private/tmp/MoonfinStockSearchCategoriesDerived \
+  --result-bundle /private/tmp/MoonfinStockSearchCategories.xcresult \
+  --receipt /private/tmp/MoonfinStockSearchCategories.json
+```
+
+The signed workflow uses an ordinary viewer on disposable stock Jellyfin with a generated movie, series, and credited actor. Down from the native Search keyboard enters the populated category row. Right changes the category immediately, and Down focuses its first result. The fixture holds the authorized People answer until the movie is focused. The movie retains focus when People arrives, and one Back from its exact Details restores the movie, Movies category, and typed query. The test then navigates through TV Shows to the newly populated People result. The receipt checks the exact authorized viewer and movie, with no playback or user-state writes.
+
 ## Jellyfin SyncPlay reconnect with separate viewers
 
 Run the signed iPhone hosted `LiveSyncPlayTests` against stock Jellyfin with the `Moonfin Plain Fixture` catalog item. Give the existing `MOONFIN_LIVE_JELLYFIN_USER` account group creation and join permission. Set `MOONFIN_LIVE_SYNCPLAY_GUEST` and `MOONFIN_LIVE_SYNCPLAY_GUEST_PASSWORD` for a separate join-only viewer, and set `MOONFIN_LIVE_SYNCPLAY_OUTSIDER` and `MOONFIN_LIVE_SYNCPLAY_OUTSIDER_PASSWORD` for a viewer without SyncPlay permission. Supply these in the hosted test environment alongside the stock Jellyfin URL and owner password. Check the result bundle for an executed pass for the separate-viewer case.

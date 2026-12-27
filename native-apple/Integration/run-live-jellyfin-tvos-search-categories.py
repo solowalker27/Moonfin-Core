@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Exercise the native Apple TV Search category row and exact stock Jellyfin result focus."""
+
+import argparse
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import secrets
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Event, Lock, Thread
+import time
+from urllib.parse import urlencode, urlsplit
+
+
+NATIVE = Path(__file__).resolve().parents[1]
+DVR = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-dvr.py"))
+LibraryRelay = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-browse-search.py"))["LibraryRelay"]
+IMAGE = "ghcr.io/jellyfin/jellyfin:12.4"
+USERNAME = "search-categories-fixture-viewer"
+TERM = "quartz"
+MOVIE = "Quartz Aperture"
+SERIES = "Quartz Station"
+PERSON = "Robin Quartz"
+SYNOPSIS = "An exact stock Jellyfin movie from the isolated Apple TV Search fixture."
+HOST_TEST = "MoonfinNativeTVTests/JellyfinTVSearchFixtureTests/testSeedStockJellyfinSearchCategoriesViewer"
+UI_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+           "testStockJellyfinAppleTVSearchFiltersByCategoryAndRestoresExactResultFocus")
+
+
+def write_media(root):
+    clip = root / "fixture.mp4"
+    subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=navy:s=320x180:r=24:d=12",
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(clip),
+    ], check=True)
+    movie = root / "media" / "movies" / MOVIE
+    movie.mkdir(parents=True)
+    os.link(clip, movie / f"{MOVIE}.mp4")
+    (movie / f"{MOVIE}.nfo").write_text(
+        f"<movie><title>{MOVIE}</title><plot>{SYNOPSIS}</plot>"
+        f"<actor><name>{PERSON}</name><role>Field operator</role></actor></movie>\n")
+    series = root / "media" / "tv" / SERIES
+    season = series / "Season 01"
+    season.mkdir(parents=True)
+    (series / "tvshow.nfo").write_text(f"<tvshow><title>{SERIES}</title></tvshow>\n")
+    episode = season / f"{SERIES} S01E01"
+    os.link(clip, episode.with_suffix(".mp4"))
+    episode.with_suffix(".nfo").write_text(
+        "<episodedetails><title>First Signal</title><season>1</season><episode>1</episode></episodedetails>\n")
+
+
+def prepare(address):
+    admin = DVR["Jellyfin"](address)
+    DVR["initialize_server"](admin, secrets.token_urlsafe(18))
+    version = admin.request("/System/Info/Public")["Version"]
+    if not version.startswith("12.4"):
+        raise RuntimeError(f"Expected stock Jellyfin 12.4, got {version}.")
+    password = secrets.token_urlsafe(18)
+    admin.request("/Users/New", "POST", {"Name": USERNAME, "Password": password})
+    viewer = DVR["Jellyfin"](address)
+    login = viewer.request("/Users/AuthenticateByName", "POST", {"Username": USERNAME, "Pw": password})
+    if login["User"]["Policy"]["IsAdministrator"]:
+        raise RuntimeError("The app must use the ordinary stock viewer.")
+    viewer_id = login["User"]["Id"]
+    viewer.authorization += ', Token="' + login["AccessToken"] + '"'
+    admin.add_library("Search Movies", "movies", "/media/movies")
+    admin.add_library("Search TV", "tvshows", "/media/tv")
+    admin.request("/Library/Refresh", "POST")
+    title_query = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie,Series", "SearchTerm": TERM})
+    people_query = urlencode({"UserId": viewer_id, "SearchTerm": TERM, "Limit": 24, "EnableImageTypes": "Primary"})
+    for _ in range(48):
+        titles = {row["Name"]: row for row in viewer.request(f"/Users/{viewer_id}/Items?{title_query}")["Items"]}
+        people = {row["Name"]: row for row in viewer.request(f"/Persons?{people_query}")["Items"]}
+        if set(titles) == {MOVIE, SERIES} and PERSON in people:
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError("Stock Jellyfin did not index the test movie, series, and credited actor for the exact viewer.")
+    return {"version": version, "viewer": viewer_id, "term": TERM, "synopsis": SYNOPSIS,
+            "movie": titles[MOVIE]["Id"], "series": titles[SERIES]["Id"], "person": people[PERSON]["Id"]}, password
+
+
+class SearchCategoriesRelay(LibraryRelay):
+    def catalog_rejection(self, path, query):
+        if query.get("searchterm") != TERM or not (path == "/Persons" or path.endswith("/Items")):
+            return None
+        token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+        viewer = self.server.viewer_id
+        proper_scope = query.get("userid") == viewer if path == "/Persons" else path == f"/Users/{viewer}/Items"
+        with self.server.lock:
+            if not proper_scope or not token or token[1] not in self.server.tokens:
+                self.server.receipt["invalid"].append(path)
+                return 403
+            hold = path == "/Persons" and not self.server.released.is_set()
+            if hold:
+                self.server.receipt["heldPeople"] += 1
+        if hold and not self.server.released.wait(timeout=100):
+            return 504
+        return None
+
+    def observe_response(self, path, query, body, status):
+        with self.server.lock:
+            receipt = self.server.receipt
+            if self.command == "GET" and status == 200:
+                if query.get("searchterm") == TERM:
+                    if path == "/Persons":
+                        receipt["peopleAnswers"] += 1
+                    elif path == f"/Users/{self.server.viewer_id}/Items" and query.get("fields") != "Type,OfficialRating":
+                        receipt["exactTitleAnswers"] += 1
+                if match := re.fullmatch(r"/Users/([^/]+)/Items/([^/]+)", path):
+                    if match[2] in {self.server.stock[key] for key in ("movie", "series", "person")}:
+                        token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+                        if match[1] != self.server.viewer_id or not token or token[1] not in self.server.tokens:
+                            receipt["invalid"].append(path)
+                        receipt["details"].append(match[2])
+            if self.command == "POST" and (path.startswith("/Sessions/Playing") or "/UserData" in path
+                                           or "/PlayedItems" in path or "/FavoriteItems" in path):
+                receipt["unexpectedWrites"].append(path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("device", help="Exact dedicated Apple TV simulator ID.")
+    parser.add_argument("--derived-data", type=Path, required=True)
+    parser.add_argument("--result-bundle", type=Path, required=True)
+    parser.add_argument("--receipt", type=Path, required=True)
+    args = parser.parse_args()
+    with TemporaryDirectory(prefix="moonfin-stock-search-categories-") as temporary:
+        root = Path(temporary)
+        for part in ("media", "config", "cache"):
+            (root / part).mkdir()
+        write_media(root)
+        container = subprocess.check_output([
+            "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
+            "--label", "org.moonfin.fixture=stock-tvos-search-categories",
+            "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",
+            "--mount", f"type=bind,source={root / 'config'},target=/config",
+            "--mount", f"type=bind,source={root / 'cache'},target=/cache", IMAGE,
+        ], text=True).strip()
+        try:
+            address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
+            stock, password = prepare(address)
+            print(json.dumps(stock), flush=True)
+            with ThreadingHTTPServer(("127.0.0.1", 0), SearchCategoriesRelay) as relay:
+                relay.upstream = urlsplit(address)
+                relay.fixture_key = secrets.token_urlsafe(24)
+                relay.viewer_id = stock["viewer"]
+                relay.stock = stock
+                relay.tokens = set()
+                relay.lock = Lock()
+                relay.released = Event()
+                relay.receipt = {"heldPeople": 0, "peopleAnswers": 0, "exactTitleAnswers": 0,
+                                 "details": [], "unexpectedWrites": [], "invalid": []}
+                thread = Thread(target=relay.serve_forever, daemon=True)
+                thread.start()
+                environment = dict(os.environ, **{
+                    "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_URL": f"http://127.0.0.1:{relay.server_port}",
+                    "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_USERNAME": USERNAME,
+                    "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_PASSWORD": password,
+                    "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_VIEWER": stock["viewer"],
+                    "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_KEY": relay.fixture_key,
+                    "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_STOCK": json.dumps(stock),
+                })
+                try:
+                    result = subprocess.run([
+                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNativeTV",
+                        "-destination", "id=" + args.device, "-derivedDataPath", str(args.derived_data.resolve()),
+                        "-resultBundlePath", str(args.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
+                        "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + HOST_TEST, "-only-testing:" + UI_TEST,
+                    ], env=environment).returncode
+                    if result == 0:
+                        summary = json.loads(subprocess.check_output([
+                            "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle.resolve()),
+                        ]))
+                        assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (2, 0, 0)
+                finally:
+                    with relay.lock:
+                        args.receipt.write_text(json.dumps({"stock": stock, **relay.receipt}, indent=2) + "\n")
+                    relay.released.set()
+                    relay.shutdown()
+                    thread.join()
+        finally:
+            subprocess.check_output(["docker", "stop", container])
+    return result
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -16,6 +16,8 @@ struct SearchView: View {
     @Environment(\.catalogIsAtRoot) private var atCatalogRoot
     @Environment(\.quickLookRouter) private var quickLookRouter
     @FocusState private var focusedResult: NativeSearchSections.Match.ID?
+    @FocusState private var focusedCategory: ResultCategory?
+    @Namespace private var jellyfinCategoryFocus
     @State private var jellyfinReturnFocus: JellyfinReturnFocus?
     @State private var typedSuggestions: (request: JellyfinSuggestionRequest, names: [String])?
     #endif
@@ -139,6 +141,14 @@ struct SearchView: View {
     }
     #endif
 
+    private var usesJellyfinCategoryRow: Bool {
+        #if os(tvOS)
+        atCatalogRoot && activeJellyfinSession != nil && requestsFirstScope == nil
+        #else
+        false
+        #endif
+    }
+
     private enum ResultCategory: Hashable {
         case all, catalog(NativeSearchSections.Category), requests, games
 
@@ -164,10 +174,15 @@ struct SearchView: View {
         )
         let requests = seerrQuery
         let ordinary = requests == seerrResults?.query ? seerrResults?.titles ?? [] : []
+        let gameRequest = gameQuery
+        let games = gameRequest == gameResults?.query ? gameResults?.results ?? [] : []
+        let categories: [ResultCategory] = [.all] + groups.map { .catalog($0.category) }
+            + (ordinary.isEmpty ? [] : [.requests]) + (games.isEmpty ? [] : [.games])
         let prefersRequests = NativeSeerrSearch.prefersRequests(from: requestsFirstScope, for: requests,
                                                                 hasResults: !ordinary.isEmpty)
         let selection = Binding<ResultCategory>(get: {
             let requested = categorySelection ?? (prefersRequests ? .requests : .all)
+            if usesJellyfinCategoryRow && !categories.contains(requested) { return .all }
             return requested == .requests && ordinary.isEmpty ? .all : requested
         }, set: { categorySelection = $0 })
         let selectedCategory = selection.wrappedValue
@@ -176,8 +191,6 @@ struct SearchView: View {
         let returningResult = jellyfinResultToRestore(in: selectedGroups)
         #endif
         let suggested = requests == nil ? [] : NativeSeerrSearch.titles(supplemented?.seerr ?? [], excluding: Set(ordinary.map(\.id)))
-        let gameRequest = gameQuery
-        let games = gameRequest == gameResults?.query ? gameResults?.results ?? [] : []
         let searchingGames = gameRequest != nil && gameResults?.query != gameRequest
         let checkingSeerr = seerrContext != nil && seerrAccount?.context != seerrContext && scopedLibrary == nil
             && NativeSeerrSearch.Query.supports(term)
@@ -205,9 +218,14 @@ struct SearchView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
+                        #if os(tvOS)
+                        if usesJellyfinCategoryRow, categories.count > 1 {
+                            jellyfinCategoryRow(categories, selection: selection)
+                        }
+                        #endif
                         if selectedCategory == .all, !relevant.isEmpty { grid(relevant, title: "Smart Search") }
                         if unavailable { unavailableServers }
-                        if !groups.isEmpty || !ordinary.isEmpty || !games.isEmpty {
+                        if !usesJellyfinCategoryRow, categories.count > 1 {
                             Picker("Result Category", selection: selection) {
                                 Text("All Results").tag(ResultCategory.all)
                                 ForEach(groups) { group in
@@ -537,6 +555,40 @@ struct SearchView: View {
     }
 
     #if os(tvOS)
+    private func jellyfinCategoryRow(_ categories: [ResultCategory], selection: Binding<ResultCategory>) -> some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 18) {
+                ForEach(categories, id: \.self) { category in
+                    let isSelected = selection.wrappedValue == category
+                    Button {
+                        selection.wrappedValue = category
+                    } label: {
+                        HStack(spacing: 10) {
+                            Text(LocalizedStringKey(category.title))
+                            Image(systemName: "checkmark")
+                                .opacity(isSelected ? 1 : 0)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .focused($focusedCategory, equals: category)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .accessibilityIdentifier("catalog.search.category." + category.title)
+                }
+            }
+            .padding(.vertical, 8)
+            .padding(.horizontal, 8)
+        }
+        .scrollIndicators(.hidden)
+        .defaultFocus($focusedCategory, selection.wrappedValue, priority: .userInitiated)
+        .focusScope(jellyfinCategoryFocus)
+        .focusSection()
+        .onChange(of: focusedCategory) { previous, next in
+            guard previous != nil, let next, categories.contains(next) else { return }
+            selection.wrappedValue = next
+        }
+    }
+
     private func loadJellyfinSuggestions(_ request: JellyfinSuggestionRequest?) async {
         guard !Task.isCancelled, request == jellyfinSuggestionRequest else { return }
         typedSuggestions = nil

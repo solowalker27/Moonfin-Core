@@ -255,4 +255,28 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         XCTAssertEqual(accounts.active, viewer)
     }
 }
+
+@MainActor
+final class JellyfinTVSearchFixtureTests: XCTestCase {
+    func testSeedStockJellyfinSearchCategoriesViewer() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let url = environment["MOONFIN_TV_SEARCH_CATEGORIES_URL"],
+              let address = URL(string: url), address.host == "127.0.0.1",
+              let username = environment["MOONFIN_TV_SEARCH_CATEGORIES_USERNAME"],
+              let password = environment["MOONFIN_TV_SEARCH_CATEGORIES_PASSWORD"],
+              let expectedViewer = environment["MOONFIN_TV_SEARCH_CATEGORIES_VIEWER"] else {
+            throw XCTSkip("Seed only the disposable stock Jellyfin Search Categories fixture.")
+        }
+        let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: username,
+                                                  password: password, deviceID: "moonfin-stock-search-categories-tv")
+        XCTAssertEqual(viewer.userID, expectedViewer)
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        let accounts = Accounts(demo: false, defaults: defaults)
+        try accounts.add(viewer)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, viewer)
+    }
+}
 #endif
