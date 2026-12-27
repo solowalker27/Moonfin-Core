@@ -3764,6 +3764,216 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(returned.invalidRequests, 0)
     }
 
+    func testSiriRemoteRecordsTheExactStockJellyfinSeriesFromFullscreen() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let url = fixture["MOONFIN_ACTIVE_DVR_URL"].flatMap(URL.init(string:)),
+              url.host == "127.0.0.1", let key = fixture["MOONFIN_ACTIVE_DVR_SERIES_KEY"],
+              let channel = fixture["MOONFIN_ACTIVE_DVR_SERIES_CHANNEL"],
+              let program = fixture["MOONFIN_ACTIVE_DVR_SERIES_PROGRAM"],
+              let viewer = fixture["MOONFIN_ACTIVE_DVR_USER_ID"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin fullscreen series fixture.")
+        }
+        let repeatEpisode = fixture["MOONFIN_ACTIVE_DVR_SERIES_REPEAT"] == "1"
+        continueAfterFailure = false
+        struct Event: Decodable {
+            let kind: String
+            let route: String?
+            let method: String?
+            let program: String?
+            let channel: String?
+            let viewer: String?
+            let rule: String?
+            let currentTimer: String?
+            let seriesTimer: String?
+            let newOnly: Bool?
+            let skipRecorded: Bool?
+            let session: String?
+            let stream: String?
+            let canSeek: Bool?
+            let status: Int
+            let authorized: Bool
+        }
+        struct Receipt: Decodable { let events: [Event] }
+        func receipt() async throws -> [Event] {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data).events
+        }
+        func until(timeout: Duration = .seconds(14), _ condition: ([Event]) -> Bool,
+                   file: StaticString = #filePath, line: UInt = #line) async throws -> [Event] {
+            let deadline = ContinuousClock.now + timeout
+            var events = try await receipt()
+            while !condition(events), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                events = try await receipt()
+            }
+            XCTAssertTrue(condition(events), "Stock Jellyfin did not report the expected DVR event.", file: file, line: line)
+            return events
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        openLiveTVLibrary(in: app, with: remote)
+        let channelRow = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", "DVR Channel")).firstMatch
+        XCTAssertTrue(channelRow.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<8 where !hasFocus(channelRow) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(channelRow), app.debugDescription)
+        remote.press(.select)
+        let watch = app.cells["Watch Live"].firstMatch
+        XCTAssertTrue(watch.waitForExistence(timeout: 12), app.debugDescription)
+        for direction in [XCUIRemote.Button.up, .up, .up, .down] where !hasFocus(watch) { remote.press(direction) }
+        XCTAssertTrue(hasFocus(watch), app.debugDescription)
+        remote.press(.select)
+        let closePlayer = element("playback-close", in: app)
+        XCTAssertTrue(closePlayer.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await until { $0.contains { $0.kind == "start" } }
+        let start = try XCTUnwrap(playing.first { $0.kind == "start" })
+        let session = try XCTUnwrap(start.session)
+        let tuner = try XCTUnwrap(start.stream)
+        XCTAssertEqual(start.channel, channel)
+
+        let record = app.cells["Record"].firstMatch
+        let cancelCurrent = app.cells["Cancel Recording"].firstMatch
+        let guide = app.cells["Program Guide"].firstMatch
+        let timeline = app.cells["Live TV Timeline"].firstMatch
+        let controls = [record, cancelCurrent, guide, timeline, app.cells["Channels"].firstMatch,
+                        app.cells["Favorite Channel"].firstMatch, app.cells["Unfavorite Channel"].firstMatch,
+                        app.cells["Show more options."].firstMatch]
+        func selectTransport(_ target: XCUIElement) {
+            for _ in 0..<4 where !controls.contains(where: hasFocus) { remote.press(.up) }
+            XCTAssertTrue(target.waitForExistence(timeout: 12), app.debugDescription)
+            for _ in 0..<8 where !hasFocus(target) {
+                let focused = controls.first(where: hasFocus)
+                remote.press((focused?.frame.midX ?? 0) > target.frame.midX ? .left : .right)
+            }
+            XCTAssertTrue(hasFocus(target), app.debugDescription)
+            remote.press(.select)
+        }
+        let airing = app.navigationBars["Telescope Workshop"]
+        let close = app.buttons["dvr.player.close"].firstMatch
+        let createSeries = app.cells["Record Series"].firstMatch
+        let notRecorded = app.buttons["Episodes Not Already Recorded"].firstMatch
+        let newOnly = app.buttons["New Episodes Only"].firstMatch
+        let all = app.buttons["All Episodes"].firstMatch
+        func selectRow(_ row: XCUIElement) {
+            XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<9 where !hasFocus(row) { remote.press(.down) }
+            XCTAssertTrue(hasFocus(row), app.debugDescription)
+            remote.press(.select)
+        }
+        func openSeriesChoices() {
+            selectTransport(record)
+            XCTAssertTrue(airing.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertTrue(app.cells["Record Current Episode"].firstMatch.exists, app.debugDescription)
+            selectRow(createSeries)
+            XCTAssertTrue(newOnly.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(notRecorded.exists)
+            XCTAssertTrue(all.exists)
+        }
+
+        openSeriesChoices()
+        let beforeCancel = try await receipt()
+        XCTAssertFalse(beforeCancel.contains { $0.kind == "write" })
+        remote.press(.menu)
+        XCTAssertTrue(newOnly.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(airing.exists, "Back dismisses the episode chooser before the airing sheet.")
+        for _ in 0..<6 where !hasFocus(close) { remote.press(.up) }
+        XCTAssertTrue(hasFocus(close), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(airing.waitForNonExistence(timeout: 8), app.debugDescription)
+        let canceled = try await receipt()
+        XCTAssertFalse(canceled.contains { $0.kind == "write" })
+
+        openSeriesChoices()
+        let beforeConfirm = try await receipt()
+        XCTAssertFalse(beforeConfirm.contains { $0.kind == "write" })
+        for _ in 0..<6 where !hasFocus(newOnly) {
+            remote.press(hasFocus(all) ? .up : .down)
+        }
+        XCTAssertTrue(hasFocus(newOnly), app.debugDescription)
+        let confirmation = XCTAttachment(screenshot: app.screenshot())
+        confirmation.name = "Stock Apple TV series picker with New Episodes Only focused"
+        confirmation.lifetime = .keepAlways
+        add(confirmation)
+        remote.press(.select)
+        let result = app.alerts["Recording"]
+        XCTAssertTrue(result.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(result.staticTexts["Series recording scheduled."].exists, app.debugDescription)
+        XCTAssertTrue(result.buttons["OK"].firstMatch.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(result.waitForNonExistence(timeout: 8), app.debugDescription)
+
+        let submitted = try await until { $0.contains { $0.kind == "write" } }
+        let writes = submitted.filter { $0.kind == "write" }
+        XCTAssertEqual(writes.count, 1)
+        let write = try XCTUnwrap(writes.first)
+        XCTAssertEqual(write.route, "/livetv/seriestimers")
+        XCTAssertEqual(write.method, "POST")
+        XCTAssertEqual(write.program, program)
+        XCTAssertEqual(write.channel, channel)
+        XCTAssertEqual(write.newOnly, true)
+        XCTAssertEqual(write.skipRecorded, true)
+        XCTAssertTrue(write.authorized)
+        XCTAssertTrue((200..<300).contains(write.status))
+        let refreshed = Array(submitted.dropFirst(beforeConfirm.count).prefix { $0.kind != "write" })
+        XCTAssertTrue(refreshed.contains { $0.kind == "defaults" && $0.program == program })
+        XCTAssertTrue(refreshed.contains { $0.kind == "airing" && $0.channel == channel && $0.viewer == viewer })
+        XCTAssertTrue(refreshed.contains { $0.kind == "timers" && $0.viewer == viewer && $0.currentTimer == nil })
+
+        selectTransport(repeatEpisode ? record : cancelCurrent)
+        XCTAssertTrue(airing.waitForExistence(timeout: 10), app.debugDescription)
+        let settings = app.cells["Series Settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 10),
+                      "The existing series rule must be recognized independently of the current airing's one-time timer.")
+        XCTAssertTrue(app.cells["Cancel Series Recording"].firstMatch.exists, app.debugDescription)
+        XCTAssertFalse(createSeries.exists, app.debugDescription)
+        XCTAssertEqual(app.cells["Cancel Current Recording"].firstMatch.exists, !repeatEpisode, app.debugDescription)
+        if repeatEpisode {
+            XCTAssertTrue(app.cells["Record Current Episode"].firstMatch.exists)
+            XCTAssertTrue(app.staticTexts["This series rule skips the current airing."].exists)
+        }
+        selectRow(settings)
+        XCTAssertTrue(app.navigationBars["Series Settings"].waitForExistence(timeout: 10), app.debugDescription)
+        let episodeSettings = element("dvr.series.episodes", in: app)
+        XCTAssertTrue(episodeSettings.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(episodeSettings.label.contains("New Episodes Only")
+                      || (episodeSettings.value as? String)?.contains("New Episodes Only") == true,
+                      episodeSettings.debugDescription)
+        let read = try await until { $0.contains { $0.kind == "seriesRead" && $0.newOnly == true && $0.skipRecorded == true } }
+        XCTAssertNotNil(read.last { $0.kind == "seriesRead" }?.rule)
+        remote.press(.menu)
+        XCTAssertTrue(airing.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(airing.waitForNonExistence(timeout: 8), app.debugDescription)
+
+        _ = try await until(timeout: .seconds(105)) { $0.contains { $0.canSeek == true && $0.session == session } }
+        selectTransport(timeline)
+        let position = element("playback.liveTVStatus", in: app)
+        XCTAssertTrue(position.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(position.waitForNonExistence(timeout: 8), app.debugDescription)
+        selectTransport(guide)
+        let preview = app.buttons["playback.guide.preview"].firstMatch
+        XCTAssertTrue(preview.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        try await assertMovingPreview(preview, in: app, name: "Stock live tuner continues after scheduling the series")
+        let stillLive = try await receipt()
+        XCTAssertFalse(stillLive.contains { $0.kind == "stop" || $0.kind == "close" })
+        remote.press(.menu)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(closePlayer.waitForNonExistence(timeout: 8), app.debugDescription)
+        let ended = try await until { $0.contains { $0.kind == "close" } }
+        XCTAssertEqual(ended.filter { $0.kind == "write" }.count, 1)
+        XCTAssertEqual(ended.filter { $0.kind == "start" }.count, 1)
+        XCTAssertEqual(ended.filter { $0.kind == "stop" }.map(\.session), [session])
+        XCTAssertEqual(ended.filter { $0.kind == "close" }.map(\.stream), [tuner])
+        XCTAssertTrue(ended.allSatisfy { $0.authorized && (200..<300).contains($0.status) })
+    }
+
     func testSiriRemoteCancelsOnlyTheExactStockJellyfinCurrentRecording() async throws {
         try await exerciseStockJellyfinCurrentRecordingCancellation(fullscreen: false)
     }

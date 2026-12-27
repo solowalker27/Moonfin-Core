@@ -104,7 +104,7 @@ def prepare_media(media):
     ET.ElementTree(guide).write(media / "guide.xml", encoding="utf-8", xml_declaration=True)
 
 
-def start_recording(administrator, user):
+def configure_guide(administrator):
     administrator.request("/LiveTv/TunerHosts", "POST", {
         "Type": "m3u", "Url": "/media/tuner.m3u", "FriendlyName": "Synthetic tuner", "TunerCount": 1,
     })
@@ -118,6 +118,10 @@ def start_recording(administrator, user):
     except RuntimeError as error:
         if "HTTP 409" not in str(error):
             raise
+
+
+def start_recording(administrator, user):
+    configure_guide(administrator)
     query = urlencode({"UserId": user})
     program = wait_for(
         lambda: next((row for row in administrator.request("/LiveTv/Programs?" + query)["Items"]
@@ -331,6 +335,28 @@ def run_current_cancellation(options, cleanup, root, address, tuner, viewer, use
                           "finalTunerOpens": docker("logs", tuner).count("Opened tuner channel")}), flush=True)
 
 
+def stock_dvr_server(cleanup, prepare):
+    network = "moonfin-active-dvr-" + secrets.token_hex(6)
+    root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="moonfin-active-dvr-")))
+    for folder in ("media", "config", "cache"):
+        (root / folder).mkdir()
+    prepare(root / "media")
+    docker("network", "create", network)
+    cleanup.callback(docker, "network", "rm", network)
+    tuner = docker("run", "--detach", "--rm", "--network", network, "--network-alias", "tuner",
+                   "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",
+                   "python:3.11-slim", "python", "-c", TUNER)
+    cleanup.callback(docker, "stop", tuner)
+    jellyfin = docker("run", "--detach", "--rm", "--network", network, "--publish", "127.0.0.1::8096",
+                      "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",
+                      "--mount", f"type=bind,source={root / 'config'},target=/config",
+                      "--mount", f"type=bind,source={root / 'cache'},target=/cache",
+                      "ghcr.io/jellyfin/jellyfin:12.4")
+    cleanup.callback(docker, "stop", jellyfin)
+    address = "http://" + docker("port", jellyfin, "8096/tcp")
+    return root, tuner, address
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="The booted simulator identifier.")
@@ -348,27 +374,13 @@ def main():
     result = options.result_bundle.resolve()
     if result.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
-    network = "moonfin-active-dvr-" + secrets.token_hex(6)
-    with ExitStack() as cleanup:
-        root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="moonfin-active-dvr-")))
-        for folder in ("media", "config", "cache"):
-            (root / folder).mkdir()
-        prepare_media(root / "media")
+    def prepare(media):
+        prepare_media(media)
         if options.cancel_current:
-            add_decoy_airing(root / "media")
-        docker("network", "create", network)
-        cleanup.callback(docker, "network", "rm", network)
-        tuner = docker("run", "--detach", "--rm", "--network", network, "--network-alias", "tuner",
-                       "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",
-                       "python:3.11-slim", "python", "-c", TUNER)
-        cleanup.callback(docker, "stop", tuner)
-        jellyfin = docker("run", "--detach", "--rm", "--network", network, "--publish", "127.0.0.1::8096",
-                          "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",
-                          "--mount", f"type=bind,source={root / 'config'},target=/config",
-                          "--mount", f"type=bind,source={root / 'cache'},target=/cache",
-                          "ghcr.io/jellyfin/jellyfin:12.4")
-        cleanup.callback(docker, "stop", jellyfin)
-        address = "http://" + docker("port", jellyfin, "8096/tcp")
+            add_decoy_airing(media)
+
+    with ExitStack() as cleanup:
+        root, tuner, address = stock_dvr_server(cleanup, prepare)
         administrator = DVR["Jellyfin"](address)
         admin = DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
         print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
