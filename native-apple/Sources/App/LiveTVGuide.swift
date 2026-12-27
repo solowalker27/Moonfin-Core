@@ -809,6 +809,7 @@ struct LiveTVGuideView: View {
     var playRecording: ((LiveTVItem, Int64) -> Void)? = nil
     var watchRecordingInPlayer: LiveTVGuideRecordingWatch? = nil
     #if os(tvOS)
+    var liveChannelRetired = false
     var onFocusedDetailsChanged: ((LiveTVGuideFocusDetails?) -> Void)? = nil
     @FocusState private var focusedTarget: LiveTVGuideFocusDetails.Target?
     @State private var positionedPlaybackChannelID: String?
@@ -840,7 +841,10 @@ struct LiveTVGuideView: View {
     #if os(tvOS)
     @FocusState private var calendarFocused: Bool
     @FocusState private var recordingsFocused: Bool
+    @Environment(\.resetFocus) private var resetGuideFocus
+    @Namespace private var recordingsShortcutFocus
     @State private var showsGuideRecordings = false
+    @State private var restoresRecordingShortcutOnReturn = false
     #endif
     #if os(iOS)
     @AppStorage(LiveTVGuideLayoutPreferences.storageKey) private var guideLayoutData = Data()
@@ -873,8 +877,13 @@ struct LiveTVGuideView: View {
         guard canOpenRecordings else { return nil }
         return {
             guard canOpenRecordings else { return }
+            restoresRecordingShortcutOnReturn = currentChannelID != nil
             showsGuideRecordings = true
         }
+    }
+
+    private var prefersRecordingShortcutOnReturn: Bool {
+        liveChannelRetired && restoresRecordingShortcutOnReturn && canOpenRecordings
     }
     #endif
 
@@ -1001,6 +1010,10 @@ struct LiveTVGuideView: View {
             }
             #else
             guideContents()
+                #if os(tvOS)
+                .defaultFocus($recordingsFocused, prefersRecordingShortcutOnReturn, priority: .userInitiated)
+                .focusScope(recordingsShortcutFocus)
+                #endif
             #endif
         }
         .navigationTitle("Program Guide")
@@ -1080,8 +1093,16 @@ struct LiveTVGuideView: View {
             guard wasOpen, !isOpen else { return }
             Task { @MainActor in
                 await Task.yield()
-                if openRecordings != nil { recordingsFocused = true }
+                guard !showsGuideRecordings, canOpenRecordings else { return }
+                if prefersRecordingShortcutOnReturn {
+                    resetGuideFocus(in: recordingsShortcutFocus)
+                } else {
+                    recordingsFocused = true
+                }
             }
+        }
+        .onChange(of: recordingsFocused) { _, focused in
+            if focused && !showsGuideRecordings { restoresRecordingShortcutOnReturn = false }
         }
         .background {
             if let onFocusedDetailsChanged {

@@ -6933,6 +6933,12 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let detail = app.navigationBars[stock.recordingTitle]
         let all = app.buttons["liveGuide.tvFilter.all"]
         let favorites = app.buttons["liveGuide.tvFilter.favorites"]
+        let guideChannel = grid.buttons["liveGuide.channel." + stock.channel]
+        let guideTimes = grid.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[0-9]{1,2}:[0-9]{2}.*"))
+        XCTAssertTrue(guideChannel.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(all.isSelected, app.debugDescription)
+        let originalWindow = guideTimes.allElementsBoundByIndex.map(\.label)
+        XCTAssertFalse(originalWindow.isEmpty, app.debugDescription)
 
         func openRecording() {
             XCTAssertTrue(shortcut.waitForExistence(timeout: 8), app.debugDescription)
@@ -6963,8 +6969,16 @@ final class LiveTVChannelPickerUITests: XCTestCase {
                 XCTAssertTrue(preview.exists, app.debugDescription)
             }
             XCTAssertFalse(recordings.exists, app.debugDescription)
-            if !retired {
-                XCTAssertTrue(shortcut.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+            XCTAssertTrue(shortcut.wait(for: \.hasFocus, toEqual: true, timeout: 8),
+                          "One Back from Saved Recordings must restore the exact Recordings shortcut. \(app.debugDescription)")
+            XCTAssertTrue(guideChannel.exists, app.debugDescription)
+            XCTAssertTrue(all.isSelected, app.debugDescription)
+            XCTAssertEqual(guideTimes.allElementsBoundByIndex.map(\.label), originalWindow)
+            if retired {
+                let capture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                capture.name = "Recordings is focused on Back to the retired Guide"
+                capture.lifetime = .keepAlways
+                add(capture)
             }
         }
         openRecording()
@@ -7117,14 +7131,20 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(oldGuide.events.filter { $0.phase == "start" }.map(\.session), [liveSession, recordingSession])
         XCTAssertEqual(oldGuide.events.filter { $0.phase == "close" }.map(\.tuner), [liveTuner])
         XCTAssertEqual(oldGuide.tunerOpens, starting.tunerOpens)
+        XCTAssertEqual(oldGuide.recordingWrites, 0)
         try assertRecordingStillGrowing(oldGuide, beyond: played.recordingTimer?.bytes ?? 0)
 
         if scenario == .activeRetune {
             let channelRow = grid.buttons["liveGuide.channel." + stock.channel]
             XCTAssertTrue(channelRow.waitForExistence(timeout: 8), app.debugDescription)
-            focusGuideChannel(channelRow, in: app, with: remote)
+            remote.press(.down)
+            for _ in 0..<6 where !hasFocus(channelRow) { remote.press(.left) }
+            XCTAssertTrue(hasFocus(channelRow), app.debugDescription)
+            XCTAssertTrue(channelRow.isSelected, app.debugDescription)
             let beforeSelect = try await load()
             XCTAssertEqual(beforeSelect.events.filter { $0.phase == "start" }.map(\.session), [liveSession, recordingSession])
+            XCTAssertEqual(beforeSelect.events.filter { $0.phase == "negotiate" && $0.item == stock.channel }.count, 1)
+            XCTAssertEqual(beforeSelect.recordingWrites, 0)
             remote.press(.select)
             XCTAssertTrue(grid.waitForNonExistence(timeout: 8), app.debugDescription)
             let retuned = try await until { receipt in
@@ -7138,6 +7158,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             XCTAssertEqual(newStart.authorized, true)
             XCTAssertEqual(newStart.status, 204)
             XCTAssertNotNil(newStart.tuner)
+            XCTAssertEqual(retuned.events.filter { $0.phase == "negotiate" && $0.item == stock.channel }.map(\.session),
+                           [liveSession, newSession])
             XCTAssertEqual(retuned.events.filter { $0.phase == "start" }.map(\.session),
                            [liveSession, recordingSession, newSession])
             XCTAssertEqual(retuned.events.filter { $0.phase == "stop" }.map(\.session), [liveSession, recordingSession])

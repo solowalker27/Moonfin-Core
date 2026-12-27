@@ -78,7 +78,7 @@ struct LiveTVPlayerGuideView: View {
                 await loadPrograms()
             }
             #if os(tvOS)
-            .defaultFocus($previewFocused, true)
+            .defaultFocus($previewFocused, !liveChannelRetired)
             #endif
         }
         #if os(tvOS)
@@ -109,6 +109,7 @@ struct LiveTVPlayerGuideView: View {
                         authorizesChannelWatch: authorizesChannelWatch, recordingRevision: recordingRevision,
                         lineupRevision: lineupRevision, onRecordingChanged: recordingChanged,
                         onFavoriteChanged: favoriteChanged, watchRecordingInPlayer: watchRecording,
+                        liveChannelRetired: liveChannelRetired,
                         onFocusedDetailsChanged: { focusedDetails = $0 }, tune: selectChannel)
         #else
         LiveTVGuideView(client: client, currentChannelID: channelID,
