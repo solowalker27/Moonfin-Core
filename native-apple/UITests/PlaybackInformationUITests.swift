@@ -70,6 +70,9 @@ final class PlaybackInformationUITests: XCTestCase {
         let authorized: Bool
         let videoStreamCopy: String?
         let subtitleIndex: Int?
+        let requestedSubtitleIndex: Int?
+        let requestedAudioIndex: Int?
+        let allowsDirectPlay: Bool?
     }
 
     @MainActor
@@ -340,6 +343,174 @@ final class PlaybackInformationUITests: XCTestCase {
         func normalized(_ value: String) -> String { value.replacingOccurrences(of: "-", with: "").lowercased() }
         XCTAssertTrue(ended.allSatisfy { $0.authorized && normalized($0.item) == normalized(item)
             && ($0.source == nil || $0.source.map(normalized) == normalized(source)) })
+    }
+
+    @MainActor
+    // The reference Details chooser forwards the explicit subtitle on the exact selected edition.
+    func testStockJellyfinDetailsStartsExactExternalPGSWithNativeAudioAndOff() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["MOONFIN_TV_PREPLAY_PGS"] == "1", let url = env["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)),
+              url.host == "127.0.0.1", let key = env["MOONFIN_BROWSE_SEARCH_KEY"],
+              let item = env["MOONFIN_TV_PLAYBACK_INFO_ITEM"], let source = env["MOONFIN_TV_PLAYBACK_INFO_SOURCE"],
+              let cut = env["MOONFIN_TV_PLAYBACK_INFO_CUT"], let supplied = env["MOONFIN_TV_EXTERNAL_PGS_TRACKS"] else {
+            throw XCTSkip("Run with the stock Apple TV Details PGS fixture.")
+        }
+        struct Stock: Decodable {
+            let bitmap: Int
+            let bitmapName: String
+            let audioName: String
+        }
+        struct Receipt: Decodable { let events: [Event] }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(supplied.utf8))
+        func events() async throws -> [Event] {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data).events
+        }
+        func wait(after count: Int, matching predicate: (Event) -> Bool) async throws -> Event {
+            let deadline = ContinuousClock.now + .seconds(20)
+            repeat {
+                if let event = try await events().dropFirst(count).first(where: predicate) { return event }
+                try await Task.sleep(for: .milliseconds(160))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as Event?, "Expected the next exact stock playback receipt after event \(count).")
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+
+        let down = Array(repeating: XCUIRemote.Button.down, count: 7)
+        let up = Array(repeating: XCUIRemote.Button.up, count: 6)
+        let play = app.buttons["detail.play"].firstMatch
+        let version = app.buttons["detail.version"].firstMatch
+        let audio = app.buttons["detail.audio"].firstMatch
+        let subtitles = app.buttons["detail.subtitles"].firstMatch
+        let pgs = app.buttons[stock.bitmapName].firstMatch
+        let japanese = app.buttons[stock.audioName].firstMatch
+        let featured = app.descendants(matching: .any)["catalog.featured"].firstMatch
+        XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
+        let card = featured.label.contains("Playback Diagnostics Fixture") && !featured.label.contains("Unplayed")
+            ? featured : app.descendants(matching: .any)["catalog.item.\(item)"].firstMatch
+        func select(_ item: XCUIElement, moving directions: [XCUIRemote.Button]) {
+            selectCaptionPaneControl(item, in: app, remote: remote, moving: directions)
+        }
+        select(card, moving: down)
+        select(version, moving: down)
+        select(app.buttons[cut].firstMatch, moving: down)
+        XCTAssertEqual(version.value as? String, cut)
+        func openSubtitles() {
+            select(subtitles, moving: [.down, .down, .right, .down, .right, .right, .down])
+        }
+        openSubtitles()
+        XCTAssertTrue(pgs.waitForExistence(timeout: 8), "The exact MP4 edition should offer its published PGS sidecar.")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "French")).firstMatch.exists)
+        remote.press(.menu)
+        XCTAssertTrue(pgs.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(subtitles.value as? String, "Automatic")
+        XCTAssertEqual(audio.value as? String, "Automatic")
+        let cancelled = try await events()
+        XCTAssertFalse(cancelled.contains { ["negotiate", "edl", "start", "subtitle", "stream", "hls"].contains($0.event) },
+                       "Closing the native picker must leave the exact edition and choices untouched.")
+        openSubtitles()
+        select(pgs, moving: down)
+        XCTAssertTrue(pgs.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(subtitles.value as? String, stock.bitmapName)
+
+        func verifyJapaneseAudio() {
+            let controls = ["Playback Options", "Playback Timeline", "Playback Speed", "AVAudibleSettings",
+                            "AVLegibleSettings", "Playback Info", "Quality"].map { app.cells[$0].firstMatch }
+            let audible = app.cells["AVAudibleSettings"].firstMatch
+            for direction in [XCUIRemote.Button.up, .up, .down, .up] where !controls.contains(where: { $0.exists && $0.hasFocus }) {
+                remote.press(direction)
+            }
+            XCTAssertTrue(audible.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<8 {
+                if audible.hasFocus { break }
+                guard let focus = controls.first(where: { $0.exists && $0.hasFocus }) else { break }
+                remote.press(focus.frame.midX < audible.frame.midX ? .right : .left)
+            }
+            XCTAssertTrue(audible.hasFocus, app.debugDescription)
+            remote.press(.select)
+            let languages = app.cells.matching(identifier: "AVLanguagesMenu")
+            let japaneseRows = app.cells.matching(NSPredicate(format: "label CONTAINS[c] %@", "Japanese"))
+            if !japaneseRows.firstMatch.waitForExistence(timeout: 2), languages.firstMatch.exists {
+                for _ in 0..<5 where !languages.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(.down) }
+                XCTAssertTrue(languages.allElementsBoundByIndex.contains(where: \.hasFocus))
+                remote.press(.select)
+            }
+            XCTAssertTrue(japaneseRows.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(japaneseRows.allElementsBoundByIndex.contains { $0.isSelected || $0.label.hasPrefix("selected") },
+                          "The native audio track must still be the explicitly selected Japanese stream.")
+            remote.press(.menu)
+            if languages.firstMatch.exists { remote.press(.menu) }
+        }
+
+        func playEdition(bitmap: Bool, japaneseAudio: Bool) async throws {
+            let before = try await events()
+            select(play, moving: up + [.left, .left, .up, .left, .down])
+            let negotiation = try await wait(after: before.count) { $0.event == "negotiate" }
+            XCTAssertEqual(negotiation.source, source)
+            XCTAssertEqual(negotiation.allowsDirectPlay, true,
+                           "A selected local PGS sidecar or Off should not force Jellyfin to encode the selected MP4.")
+            XCTAssertNil(negotiation.requestedSubtitleIndex)
+            XCTAssertNil(negotiation.requestedAudioIndex)
+            let start = try await wait(after: before.count) { $0.event == "start" }
+            let session = try XCTUnwrap(start.session)
+            XCTAssertEqual(start.source, source)
+            XCTAssertEqual(start.method, "DirectPlay")
+            XCTAssertEqual(Double(try XCTUnwrap(start.ticks)) / 10_000_000, 8, accuracy: 0.8)
+            _ = try await wait(after: before.count) {
+                $0.event == "progress" && $0.session == session && ($0.ticks ?? 0) >= 155_000_000
+            }
+            let moving = try await events()
+            remote.press(.playPause)
+            let paused = try await wait(after: moving.count) { $0.event == "progress" && $0.session == session && $0.paused == true }
+            if bitmap {
+                XCTAssertTrue((155_000_000..<235_000_000).contains(paused.ticks ?? 0))
+                try await assertSubtitleBitmap(.yellow, in: app)
+            } else {
+                try await assertSubtitleBitmap(nil, in: app)
+            }
+            if japaneseAudio { verifyJapaneseAudio() }
+            let close = app.playerCloseControl
+            for _ in 0..<3 where close.exists {
+                remote.press(.menu)
+                if close.waitForNonExistence(timeout: 2) { break }
+            }
+            XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+            let stop = try await wait(after: before.count) { $0.event == "stop" && $0.session == session }
+            XCTAssertEqual(stop.source, source)
+            XCTAssertEqual(stop.status, 204)
+            let all = try await events()
+            let played = Array(all.dropFirst(before.count))
+            XCTAssertEqual(played.filter { $0.event == "negotiate" }.count, 1)
+            XCTAssertEqual(played.filter { $0.event == "start" }.count, 1)
+            XCTAssertEqual(played.filter { $0.event == "stop" }.count, 1)
+            XCTAssertEqual(played.filter { $0.event == "subtitle" }.compactMap(\.subtitleIndex), bitmap ? [stock.bitmap] : [])
+            XCTAssertFalse(played.contains { $0.event == "hls" || $0.event == "encoderRelease" })
+            func normalized(_ value: String) -> String { value.replacingOccurrences(of: "-", with: "").lowercased() }
+            XCTAssertTrue(played.allSatisfy { $0.authorized && normalized($0.item) == normalized(item)
+                && ($0.source == nil || $0.source.map(normalized) == normalized(source)) })
+        }
+        try await playEdition(bitmap: true, japaneseAudio: false)
+
+        select(audio, moving: down + [.right, .down, .right] + up)
+        select(japanese, moving: down)
+        XCTAssertEqual(audio.value as? String, stock.audioName)
+        XCTAssertEqual(subtitles.value as? String, stock.bitmapName)
+        try await playEdition(bitmap: true, japaneseAudio: true)
+
+        openSubtitles()
+        select(app.buttons["Off"].firstMatch, moving: down)
+        XCTAssertEqual(subtitles.value as? String, "Off")
+        XCTAssertEqual(audio.value as? String, stock.audioName)
+        try await playEdition(bitmap: false, japaneseAudio: true)
     }
 
     @MainActor

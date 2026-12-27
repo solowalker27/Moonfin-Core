@@ -147,6 +147,12 @@ struct PlaybackServer {
            selectedTracks?.audioIndex == nil, request.serverKind == .jellyfin, !googleCast, !request.isLive, !request.isAudio {
             selectedTracks = nil
         }
+        #if os(tvOS)
+        if preferringNativeJellyfinSubtitle, selectedTracks?.prefersNativeJellyfinExternalPGS == true,
+           request.serverKind == .jellyfin, !googleCast, !request.isAudio, !request.isLive {
+            selectedTracks = nil
+        }
+        #endif
         if let jellyfinBitmapSelection, request.serverKind == .jellyfin, !googleCast, let requestedSource {
             var selection = selectedTracks ?? PlaybackTrackSelection()
             selection.changeSource(to: requestedSource)

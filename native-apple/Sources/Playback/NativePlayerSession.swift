@@ -579,7 +579,7 @@ final class NativePlayerSession {
         do {
             var resolved: PlaybackServer.Stream
             let resolvingServer: PlaybackServer?
-            var preparedSeriesItem: PreparedItem?
+            var preparedNativeItem: PreparedItem?
             let allowsMatroska = !transcode && allowsMatroskaNegotiation
             if let local = request.localURL {
                 resolvingServer = nil
@@ -593,9 +593,9 @@ final class NativePlayerSession {
                 resolvingServer = client
                 server = client
                 if !transcode, activeSourceID == nil, qualityOverride == nil,
-                   let seriesPlayback = try await prepareRememberedJellyfinSubtitle(using: client, attempt: attempt) {
-                    resolved = seriesPlayback.stream
-                    preparedSeriesItem = seriesPlayback.item
+                   let nativePlayback = try await prepareNativeJellyfinStartup(using: client, attempt: attempt) {
+                    resolved = nativePlayback.stream
+                    preparedNativeItem = nativePlayback.item
                 } else {
                     guard generation == attempt, !Task.isCancelled else { return }
                     resolved = try await client.resolve(forceTranscoding: transcode, initialTime: initialTime,
@@ -638,7 +638,7 @@ final class NativePlayerSession {
                 hasMultipleParts = native.hasMultipleParts
             }
             await install(stream: resolved, policy: policy, initialTime: initialTime, attempt: attempt,
-                          preparedItem: preparedSeriesItem, restoresSeriesPrimarySubtitle: true)
+                          preparedItem: preparedNativeItem, restoresSeriesPrimarySubtitle: true)
             restoreSecondarySubtitle(attempt: attempt)
         } catch {
             guard generation == attempt, !Task.isCancelled else { return }
@@ -2118,6 +2118,12 @@ final class NativePlayerSession {
         let playerItem: AVPlayerItem
         let certificate: CertificateProgressivePlayback?
         var hls: ProtectedHLSPlayback?
+        var jellyfinExternalPGS: PreparedJellyfinExternalPGS?
+    }
+
+    private struct PreparedJellyfinExternalPGS {
+        let subtitle: PreparedSeriesPrimarySubtitle
+        let audio: NativeMediaTracks.EpisodeTrackMatch?
     }
 
     private func prepareItem(for stream: PlaybackServer.Stream) async throws -> PreparedItem {
@@ -2129,8 +2135,13 @@ final class NativePlayerSession {
         return PreparedItem(playerItem: certificate?.item ?? AVPlayerItem(url: stream.url), certificate: certificate)
     }
 
-    private func prepareRememberedJellyfinSubtitle(using server: PlaybackServer, attempt: Int) async throws
+    private func prepareNativeJellyfinStartup(using server: PlaybackServer, attempt: Int) async throws
         -> (stream: PlaybackServer.Stream, item: PreparedItem)? {
+        #if os(tvOS)
+        if let selection = request.trackSelection, selection.prefersNativeJellyfinExternalPGS {
+            return try await prepareJellyfinExternalPGS(selection, using: server, attempt: attempt)
+        }
+        #endif
         guard request.trackSelection?.prefersNativeJellyfinSeriesSubtitle == true,
               let startup = request.jellyfinSeriesPrimarySubtitleStartup else { return nil }
         let stream: PlaybackServer.Stream
@@ -2151,6 +2162,67 @@ final class NativePlayerSession {
         }
         return (stream, item)
     }
+
+    #if os(tvOS)
+    private func prepareJellyfinExternalPGS(_ selection: PlaybackTrackSelection, using server: PlaybackServer,
+                                            attempt: Int) async throws -> (stream: PlaybackServer.Stream, item: PreparedItem)? {
+        guard request.serverKind == .jellyfin, !request.userID.isEmpty, !request.accessToken.isEmpty,
+              let sourceID = selection.sourceID, request.mediaSourceID == sourceID else {
+            throw PlaybackFailure("The selected subtitle is unavailable.")
+        }
+        let resolved = try await server.resolve(preferringNativeJellyfinSubtitle: true)
+        var keepsStream = false
+        defer { if !keepsStream { release(stream: resolved, from: server) } }
+        try Task.checkCancellation()
+        guard attempt == generation else { throw CancellationError() }
+        guard resolved.sourceID?.caseInsensitiveCompare(sourceID) == .orderedSame,
+              let information = resolved.information else {
+            throw PlaybackFailure("The selected edition is unavailable.")
+        }
+        let advertisedSidecars = information.subtitles.filter { $0.isExternal == true && $0.codec == "PGS" }
+        let subtitleIndex = selection.subtitles.serverIndex
+        if let subtitleIndex, subtitleIndex >= 0 {
+            guard advertisedSidecars.filter({ $0.id == subtitleIndex }).count == 1 else {
+                throw PlaybackFailure("The selected subtitle is unavailable.")
+            }
+        } else {
+            guard selection.subtitles == .off, !advertisedSidecars.isEmpty else {
+                throw PlaybackFailure("The selected subtitle is unavailable.")
+            }
+        }
+        let requestedAudio = information.audio.filter { $0.id == selection.audioIndex }
+        if selection.audioIndex != nil, requestedAudio.count != 1 {
+            throw PlaybackFailure("The selected audio track is unavailable.")
+        }
+        guard resolved.method == "DirectPlay" else { return nil }
+        var item = try await prepareItem(for: resolved)
+        let subtitle: PreparedSeriesPrimarySubtitle
+        if let subtitleIndex, subtitleIndex >= 0 {
+            guard resolved.externalSubtitles.contains(where: { $0.id == subtitleIndex && $0.isExternalPGSSidecar }) else {
+                throw PlaybackFailure("The selected subtitle is unavailable.")
+            }
+            subtitle = .external(subtitleIndex)
+        } else {
+            guard let off = await PreparedNativeSubtitleOff(asset: item.playerItem.asset) else { return nil }
+            subtitle = .off(off)
+        }
+        let audio: NativeMediaTracks.EpisodeTrackMatch?
+        if let chosen = requestedAudio.first {
+            guard let identity = PlaybackEpisodeTrackIdentity(language: chosen.language, title: chosen.title ?? chosen.displayTitle),
+                  let match = await NativeMediaTracks.matchingEpisodeTrack(identity, kind: .audible, in: item.playerItem.asset) else {
+                return nil
+            }
+            audio = match
+        } else {
+            audio = nil
+        }
+        try Task.checkCancellation()
+        guard attempt == generation else { throw CancellationError() }
+        item.jellyfinExternalPGS = .init(subtitle: subtitle, audio: audio)
+        keepsStream = true
+        return (resolved, item)
+    }
+    #endif
 
     private func replaceNativeItem(with item: PreparedItem?) {
         let previous = certificatePlayback
@@ -2223,7 +2295,11 @@ final class NativePlayerSession {
         }
         let resolvedSeriesSubtitle = restoresSeriesPrimarySubtitle
             ? request.jellyfinSeriesPrimarySubtitleStartup?.resolve(for: request, in: stream) : nil
-        let seriesSubtitle = await PreparedSeriesPrimarySubtitle(resolvedSeriesSubtitle?.selection, asset: prepared.playerItem.asset)
+        let seriesSubtitle: PreparedSeriesPrimarySubtitle? = if let selected = prepared.jellyfinExternalPGS?.subtitle {
+            selected
+        } else {
+            await PreparedSeriesPrimarySubtitle(resolvedSeriesSubtitle?.selection, asset: prepared.playerItem.asset)
+        }
         let seriesAudio: NativeMediaTracks.EpisodeTrackMatch?
         if restoresSeriesPrimarySubtitle, let identity = request.jellyfinSeriesAudioStartup?.resolve(for: request, in: stream) {
             seriesAudio = await NativeMediaTracks.matchingEpisodeTrack(identity, kind: .audible, in: prepared.playerItem.asset)
@@ -2272,7 +2348,7 @@ final class NativePlayerSession {
         watchLiveStream(stream, autoplay: shouldPlay)
 
         let hasPreplayTracks = stream.usesPlexPreplaySubtitle || preplayAudio != nil
-        let startupAudio = carriedAudio ?? seriesAudio
+        let startupAudio = carriedAudio ?? prepared.jellyfinExternalPGS?.audio ?? seriesAudio
         let appliesStartupTracks = hasPreplayTracks || startupAudio != nil || episodeEmbedded != nil || carriedSubtitleOff != nil
             || appliesSeriesSubtitle
         if position.playerTime > 0 || appliesStartupTracks {
@@ -2347,7 +2423,7 @@ final class NativePlayerSession {
                     guard attempt == generation, player.currentItem === item, !Task.isCancelled else { return }
                 }
             case .external(let id):
-                selectExternalSubtitle(id, explicitly: carriesChoice)
+                selectExternalSubtitle(id, explicitly: carriesChoice || prepared.jellyfinExternalPGS != nil)
             }
         }
         if shouldPlay && appliesStartupTracks { player.play() }

@@ -1295,6 +1295,18 @@ struct MediaDetailView: View {
                        && $0.codec?.caseInsensitiveCompare("mov_text") == .orderedSame }) {
                     choices.prefersNativeJellyfinSeriesSubtitle = true
                 }
+                #elseif os(tvOS)
+                if let scope = preplaySubtitleScope, scope.sourceID == choices.sourceID, details.container == "MP4" {
+                    let sidecars = details.subtitles.filter { $0.isExternal == true && $0.codec == "PGS" }
+                    switch choices.subtitles {
+                    case .track(let index):
+                        choices.prefersNativeJellyfinExternalPGS = sidecars.contains { $0.id == index }
+                    case .off:
+                        choices.prefersNativeJellyfinExternalPGS = !sidecars.isEmpty
+                    case .automatic:
+                        break
+                    }
+                }
                 #endif
                 selected.preferredMediaSourceID = choices.sourceID
                 selected.preferredTrackSelection = choices
