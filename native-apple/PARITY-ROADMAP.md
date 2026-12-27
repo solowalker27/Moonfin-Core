@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV transport after player sheets | Restore immediate native Play/Pause after Remote Back | Verify External Subtitles and Timeline on the same paused and moving source, repeated Play/Pause, and no extra seek or session. |
 | Jellyfin iPhone Skip countdown display | Apply the pinned timer and progress choice to the native marker | Verify saved display and defaults, original source clock, Pause, EDL and ordinary Skip and Back. |
-| Jellyfin Apple TV Next Up countdown display | Apply the pinned shared timer and progress choice | Verify actual deadline, saved style in the native card, Play Now and Back, and the exact accepted Stop. |
+| Jellyfin Apple TV Skip Button Auto-Hide | Match the pinned Off, five- and ten-second choices | Verify passive dismissal on the same source, true Pause and Back, new marker scope and unchanged Next Up. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Next Up countdown display, `976c50858`. Fourteen signed stock result bundles verified all styles, readable native layout, the same deadline through Pause and EDL, and exact accepted and refused Stops. Timeout Off, Back, Minimal, Disabled and marker regressions passed. Dedicated resources were retired.
 
 - Jellyfin iPhone Next Up during Credits, `dce5b9b04`. Nine signed stock cases verified the default-off setting, same-source dismissal, last episode and ordinary Auto, and both deliberate and positive-timeout Next Up using the exact old Stop. Refusal opened no successor. Fifty-eight focused signed cases and the signed Apple TV build passed. Dedicated resources were retired.
 
