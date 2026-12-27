@@ -32,9 +32,15 @@ TITLE = "Morning Watch"
 NEXT_TITLE = "Evening Watch"
 MARKER_START = 40_000_000
 MEDIA_END = 650_000_000
+COUNTDOWN_CUT = (18, 26)
 
 
-def media(folder, credits, terminal, has_next):
+def edl_rows(edl_start, countdown_edit):
+    opening = f"0 {edl_start} 0"
+    return [opening, f"{COUNTDOWN_CUT[0]} {COUNTDOWN_CUT[1]} 0"] if countdown_edit else [opening]
+
+
+def media(folder, credits, terminal, has_next, countdown_edit=False):
     show = folder / "shows" / SERIES
     season = show / "Season 01"
     (season / "edl").mkdir(parents=True)
@@ -43,7 +49,7 @@ def media(folder, credits, terminal, has_next):
     stem.with_suffix(".nfo").write_text(
         f"<episodedetails><title>{TITLE}</title><season>1</season><episode>1</episode></episodedetails>\n")
     edl_start = 56 if terminal else 6
-    (season / "edl" / f"{stem.name}.edl").write_text(f"0 {edl_start} 0\n")
+    (season / "edl" / f"{stem.name}.edl").write_text("\n".join(edl_rows(edl_start, countdown_edit)) + "\n")
     chapters = folder / "chapters.txt"
     marker_title = "Credits" if credits else "Intro"
     marker_end = 65000 if terminal else 36000
@@ -80,7 +86,7 @@ title={marker_title}
             "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(next_stem.with_suffix(".mp4")))
 
 
-def prepare(address, credits, terminal, has_next, holds_stop):
+def prepare(address, credits, terminal, has_next, holds_stop, countdown_edit=False):
     bootstrap = JELLYFIN(address)
     for _ in range(40):
         try:
@@ -123,8 +129,8 @@ def prepare(address, credits, terminal, has_next, holds_stop):
     source = episode["MediaSources"][0]["Id"]
     edl_start = 56 if terminal else 6
     actual_edl = viewer.request(f"/Plugins/Edl/ByItem/{episode_id}?" + urlencode({"mediaSourceId": source}))
-    if actual_edl.decode().splitlines() != [f"0 {edl_start} 0"]:
-        raise RuntimeError("The real EDL plugin did not publish the opening cut on the exact episode.")
+    if actual_edl.decode().splitlines() != edl_rows(edl_start, countdown_edit):
+        raise RuntimeError("The real EDL plugin did not publish the authored cuts on the exact episode.")
     task = next((entry for entry in admin.request("/ScheduledTasks") if entry["Name"] == "Media Segment Scan"), None)
     if not task:
         raise RuntimeError("Stock Jellyfin did not expose its Media Segment Scan task.")
@@ -260,7 +266,8 @@ def server(options):
         terminal = options.case in ("credits-next", "credits-refuse")
         has_next = credits and options.case != "early-no-next"
         holds_stop = terminal or options.case in ("early-next", "early-refuse")
-        media(library, credits, terminal, has_next)
+        countdown_edit = options.case == "countdown-edit"
+        media(library, credits, terminal, has_next, countdown_edit=countdown_edit)
         container = RUN("docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
                         "--label", "org.moonfin.fixture=stock-tvos-intro",
                         "--mount", f"type=bind,source={config},target=/config",
@@ -269,7 +276,10 @@ def server(options):
         try:
             stock_port = int(RUN("docker", "port", container, "8096/tcp", capture=True).strip().rsplit(":", 1)[-1])
             stock_address = f"http://127.0.0.1:{stock_port}"
-            stock, password, admin, viewer_id = prepare(stock_address, credits, terminal, has_next, holds_stop)
+            stock, password, admin, viewer_id = prepare(stock_address, credits, terminal, has_next, holds_stop,
+                                                       countdown_edit=countdown_edit)
+            if countdown_edit:
+                stock["countdownCutStart"], stock["countdownCutEnd"] = (seconds * 10_000_000 for seconds in COUNTDOWN_CUT)
             watched_viewers = None
             if tracks_watched_state:
                 configuration = admin.request("/System/Configuration")
@@ -317,17 +327,19 @@ def main():
     parser.add_argument("--simulator")
     parser.add_argument("--platform", choices=("appletv", "iphone"), default="appletv")
     parser.add_argument("--derived-data", type=Path)
+    parser.add_argument("--xctestrun", type=Path, help="Use an existing signed build-for-testing for the selected platform.")
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--case", choices=("activate", "cancel", "credits-activate", "credits-cancel",
                                              "credits-next", "credits-refuse", "early-next", "early-refuse",
                                              "early-back", "early-no-next", "early-settings",
                                              "watched-activate", "watched-cancel", "watched-refuse",
                                              "watched-auto", "watched-auto-refuse", "watched-auto-off",
-                                             "watched-auto-stale"), default="activate")
+                                             "watched-auto-stale", "countdown-default", "credits-countdown-progress",
+                                             "credits-countdown-none", "countdown-settings", "countdown-edit"), default="activate")
     parser.add_argument("--receipt", type=Path, required=True)
     options = parser.parse_args()
-    if options.simulator and (options.result_bundle is None or options.derived_data is None):
-        parser.error("--simulator requires --result-bundle and --derived-data")
+    if options.simulator and (options.result_bundle is None or (options.derived_data is None and options.xctestrun is None)):
+        parser.error("--simulator requires --result-bundle and --derived-data or --xctestrun")
     if options.platform == "iphone" and not (options.case == "activate" or options.case.startswith("watched-")):
         parser.error("The iPhone workflow supports the stock Intro and Credits watched cases.")
     test = {
@@ -349,6 +361,11 @@ def main():
         "watched-auto-refuse": "testStockJellyfinAutomaticCreditsSeekWhileWatchedUpdateIsHeldOnAppleTV",
         "watched-auto-off": "testStockJellyfinDisabledCreditsLeaveTheOriginalUnplayedOnAppleTV",
         "watched-auto-stale": "testStockJellyfinDelayedAutomaticCreditsCannotMarkOrSeekAnotherEpisodeOnAppleTV",
+        "countdown-default": "testStockJellyfinIntroCountdownUsesTheDefaultSourceClockOnAppleTV",
+        "credits-countdown-progress": "testStockJellyfinCreditsCanShowOnlyCountdownProgressOnAppleTV",
+        "credits-countdown-none": "testStockJellyfinCreditsCanHideTheCountdownOnAppleTV",
+        "countdown-settings": "testStockJellyfinCountdownChoicesPersistThroughAppleTVSettings",
+        "countdown-edit": "testStockJellyfinIntroCountdownJumpsAcrossAnEditOnAppleTV",
     }[options.case]
     with server(options) as (relay, password):
         print(json.dumps(relay.stock), flush=True)
@@ -377,10 +394,14 @@ def main():
                     "-only-testing:MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVStockJellyfinIntroViewer",
                     "-only-testing:MoonfinNativeTVUITests/PlaybackEpisodeBrowserUITests/" + test,
                 ]
-            result = subprocess.run([
-                "xcodebuild", "test", "-project", str(SCRIPTS.parent / "MoonfinNative.xcodeproj"),
-                "-scheme", scheme, "-destination", f"platform={simulator_platform},id={options.simulator}",
-                "-derivedDataPath", str(options.derived_data), "-resultBundlePath", str(options.result_bundle),
+            if options.xctestrun:
+                command = ["xcodebuild", "test-without-building", "-xctestrun", str(options.xctestrun.resolve())]
+            else:
+                command = ["xcodebuild", "test", "-project", str(SCRIPTS.parent / "MoonfinNative.xcodeproj"),
+                           "-scheme", scheme, "-derivedDataPath", str(options.derived_data)]
+            result = subprocess.run(command + [
+                "-destination", f"platform={simulator_platform},id={options.simulator}",
+                "-resultBundlePath", str(options.result_bundle),
                 "-parallel-testing-enabled", "NO", "-jobs", "3", *tests,
             ], env=env).returncode
         options.receipt.write_text(json.dumps({"stock": relay.stock, **relay.receipt}, indent=2) + "\n")

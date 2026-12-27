@@ -57,6 +57,7 @@ struct NativePlayerView: View {
     @State private var castingSelection: GoogleCastCoordinator.Selection?
     #elseif os(tvOS)
     @State private var showsTVExternalSubtitles = false
+    @AppStorage(PlaybackMarkerCountdownStyle.storageKey) private var tvMarkerCountdownStyle = PlaybackMarkerCountdownStyle.defaultValue
     @State private var dismissedTVMarker: PlaybackServer.Segment?
     @State private var handledTVMarkerRemote = false
     @State private var earlyCreditsPlayerItem: AVPlayerItem?
@@ -734,7 +735,7 @@ struct NativePlayerView: View {
                     else { close() }
                 })
             } else if tvJellyfinMarker != nil {
-                if let marker = visibleTVMarker { tvMarkerButton(marker) }
+                if let marker = visibleTVMarker { tvMarkerOffer(marker) }
             } else {
                 playbackMarkerOverlay
             }
@@ -2049,9 +2050,21 @@ struct NativePlayerView: View {
         handledTVMarkerRemote = true
     }
 
-    private func tvMarkerButton(_ marker: PlaybackServer.Segment) -> some View {
+    @ViewBuilder private func tvMarkerOffer(_ marker: PlaybackServer.Segment) -> some View {
+        if tvMarkerCountdownStyle == .none {
+            tvMarkerButton(marker, countdown: nil)
+        } else {
+            TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+                tvMarkerButton(marker, countdown: PlaybackMarkerCountdown(style: tvMarkerCountdownStyle,
+                                                                          range: marker.range,
+                                                                          position: session.navigationPosition))
+            }
+        }
+    }
+
+    private func tvMarkerButton(_ marker: PlaybackServer.Segment, countdown: PlaybackMarkerCountdown?) -> some View {
         let kind: PlaybackMarkerKind = marker.type.caseInsensitiveCompare("Intro") == .orderedSame ? .intro : .credits
-        return Button(kind.skipTitle, systemImage: "forward.end") {
+        return Button {
             guard visibleTVMarker == marker else { return }
             dismissTVMarker(marker)
             Task {
@@ -2061,8 +2074,23 @@ struct NativePlayerView: View {
                 }
                 await session.skipMarker()
             }
+        } label: {
+            HStack(spacing: 16) {
+                Label(kind.skipTitle, systemImage: "forward.end")
+                if let countdown {
+                    if countdown.showsInlineTimer {
+                        Text(countdown.timerText)
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    if countdown.showsProgress { tvMarkerCountdownRing(countdown) }
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(.glass)
+        .accessibilityLabel(Text(kind.skipTitle))
+        .accessibilityValue(Text(countdown?.accessibilityValue ?? ""))
         .accessibilityIdentifier("playback.marker.\(kind.preferenceKey)")
         .focused($tvMarkerFocused)
         .padding(.horizontal)
@@ -2074,6 +2102,25 @@ struct NativePlayerView: View {
         .task(id: marker) {
             tvMarkerFocused = true
         }
+    }
+
+    private func tvMarkerCountdownRing(_ countdown: PlaybackMarkerCountdown) -> some View {
+        ZStack {
+            Circle().stroke(Color.primary.opacity(0.18), lineWidth: 3)
+            Circle()
+                .trim(from: 0, to: countdown.remainingFraction)
+                .stroke(.tint, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            if countdown.showsRingNumber {
+                Text(countdown.remainingSeconds, format: .number)
+                    .font(.caption.weight(.semibold).monospacedDigit())
+            } else {
+                Image(systemName: "forward.end.fill")
+                    .font(.caption2.weight(.semibold))
+            }
+        }
+        .frame(width: 46, height: 46)
+        .accessibilityHidden(true)
     }
     #endif
 

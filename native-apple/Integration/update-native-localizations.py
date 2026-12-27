@@ -62,12 +62,17 @@ TRANSLATION_KEYS = {
     "Remove from Favorites": "contextMenuRemoveFromFavorites",
     "View Details": "trackActionViewDetails",
     "Playback Info": "playbackInformation",
+    "Media Segment Countdown": "settingsMediaSegmentCountdown",
+    "Progress Bar": "settingsProgressBar",
+    "Timer": "settingsTimer",
+    "Both": "settingsBoth",
 }
 INTERPOLATED_TRANSLATION_KEYS = {
     "Version %@": ("versionNumber", "{number}"),
     "%@ days": ("adminLibRefreshDays", "{days}"),
     "Every %@ seconds": ("adminLibThumbnailEverySeconds", "{count}"),
     "Ends at %@": ("endsAt", "{time}"),
+    "Ends in %@": ("endsIn", "{time}"),
     "Watching %@": ("friendsWatching", "{title}"),
     "Last watched %@": ("friendsLastWatched", "{title}"),
     "Last seen %@": ("friendsLastSeen", "{time}"),

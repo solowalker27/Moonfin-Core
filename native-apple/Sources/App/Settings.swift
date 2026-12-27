@@ -14,6 +14,7 @@ struct MoonfinSettingsView: View {
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var videoPlaybackTimeData = Data()
     @AppStorage(PlaybackNextUpDisplay.replaceCreditsStorageKey) private var replacesCreditsWithNextUp = false
     @AppStorage(PlaybackMarkerPreferences.storageKey) private var mediaSegmentActions = PlaybackMarkerPreferences.defaultValue
+    @AppStorage(PlaybackMarkerCountdownStyle.storageKey) private var markerCountdownStyle = PlaybackMarkerCountdownStyle.defaultValue
     @AppStorage(JellyfinTVTopShelfMode.storageKey) private var topShelfMode = JellyfinTVTopShelfMode.latestMedia
     #endif
     @AppStorage(JellyfinSavedSubtitleSearchLanguages.storageKey) private var savedSubtitleSearchLanguages = ""
@@ -1162,12 +1163,57 @@ struct MoonfinSettingsView: View {
     @ViewBuilder private var skipSegmentSettings: some View {
         Form {
             PlaybackMarkerPreferencePickers(kinds: [.intro, .credits], identifierPrefix: "playback.marker-settings")
+            #if os(tvOS)
+            let preferences = PlaybackMarkerPreferences(raw: mediaSegmentActions)
+            if accounts.active?.kind == .jellyfin && (preferences[.intro] == .prompt || preferences[.credits] == .prompt) {
+                NavigationLink {
+                    TVMarkerCountdownSettings(selection: $markerCountdownStyle)
+                } label: {
+                    HStack {
+                        Text("Media Segment Countdown")
+                        Spacer()
+                        Text(markerCountdownStyle.title).foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityLabel("Media Segment Countdown")
+                .accessibilityValue(Text(markerCountdownStyle.title))
+                .accessibilityIdentifier("playback.marker-settings.countdown")
+            }
+            #endif
         }
         .navigationTitle("Skip Segments")
     }
 }
 
 #if os(tvOS)
+private struct TVMarkerCountdownSettings: View {
+    @Binding var selection: PlaybackMarkerCountdownStyle
+    @FocusState private var focusedStyle: PlaybackMarkerCountdownStyle?
+
+    var body: some View {
+        Form {
+            ForEach(PlaybackMarkerCountdownStyle.allCases) { style in
+                Button {
+                    selection = style
+                } label: {
+                    HStack {
+                        Text(style.title)
+                        Spacer()
+                        if style == selection {
+                            Image(systemName: "checkmark").accessibilityHidden(true)
+                        }
+                    }
+                }
+                .accessibilityAddTraits(style == selection ? .isSelected : [])
+                .accessibilityIdentifier("playback.marker-settings.countdown.\(style.rawValue)")
+                .focused($focusedStyle, equals: style)
+            }
+        }
+        .defaultFocus($focusedStyle, selection)
+        .navigationTitle("Media Segment Countdown")
+    }
+}
+
 private struct TVTrickPlaySettings: View {
     @Binding var layout: VideoPlaybackTimeLayout
     @FocusState private var focusedMode: VideoTimelineStoryboardMode?

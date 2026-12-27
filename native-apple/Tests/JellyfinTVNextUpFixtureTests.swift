@@ -5,6 +5,37 @@ import XCTest
 @testable import MoonfinNative
 
 final class JellyfinTVNextUpFixtureTests: XCTestCase {
+    func testMarkerCountdownUsesSourceBoundsAndThePinnedRingLayouts() throws {
+        XCTAssertEqual(PlaybackMarkerCountdownStyle.defaultValue, .both)
+        let short = try XCTUnwrap(PlaybackMarkerCountdown(style: .both, range: 4..<36, position: 6.5))
+        XCTAssertEqual(short.remainingSeconds, 29)
+        XCTAssertEqual(short.remainingFraction, 29.5 / 32, accuracy: 0.0001)
+        XCTAssertTrue(short.showsProgress)
+        XCTAssertTrue(short.showsRingNumber)
+        XCTAssertFalse(short.showsInlineTimer)
+
+        let long = try XCTUnwrap(PlaybackMarkerCountdown(style: .both, range: 4..<130, position: 70))
+        XCTAssertEqual(long.remainingSeconds, 60)
+        XCTAssertTrue(long.showsProgress)
+        XCTAssertFalse(long.showsRingNumber)
+        XCTAssertTrue(long.showsInlineTimer)
+
+        let timer = try XCTUnwrap(PlaybackMarkerCountdown(style: .timer, range: 4..<36, position: 6.5))
+        XCTAssertFalse(timer.showsProgress)
+        XCTAssertFalse(timer.showsRingNumber)
+        XCTAssertTrue(timer.showsInlineTimer)
+
+        let progress = try XCTUnwrap(PlaybackMarkerCountdown(style: .progressBar, range: 4..<36, position: 3))
+        XCTAssertEqual(progress.remainingFraction, 1)
+        XCTAssertTrue(progress.showsProgress)
+        XCTAssertFalse(progress.showsInlineTimer)
+        XCTAssertFalse(progress.showsRingNumber)
+        XCTAssertEqual(PlaybackMarkerCountdown(style: .progressBar, range: 4..<36, position: 37)?.remainingFraction, 0)
+        XCTAssertNil(PlaybackMarkerCountdown(style: .none, range: 4..<36, position: 6))
+        XCTAssertNil(PlaybackMarkerCountdown(style: .both, range: 4..<4, position: 4))
+        XCTAssertNil(PlaybackMarkerCountdown(style: .both, range: 4..<36, position: .nan))
+    }
+
     func testCreditsNextUpSearchRequiresAppleTVJellyfinAndBothPlaybackSettings() {
         let revision = UUID()
         let verified: Set<SettingsSearchIndex.Scope.Feature> = [.nextUp, .replaceCreditsWithNextUp]

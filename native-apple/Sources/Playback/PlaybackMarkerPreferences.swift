@@ -111,3 +111,53 @@ struct PlaybackMarkerState {
         return .automatic(segment)
     }
 }
+
+#if os(tvOS)
+enum PlaybackMarkerCountdownStyle: String, CaseIterable, Identifiable {
+    case progressBar, timer, both, none
+
+    static let storageKey = "playback.mediaSegmentCountdown"
+    static let defaultValue = Self.both
+    var id: String { rawValue }
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .progressBar: LocalizedStringResource("Progress Bar")
+        case .timer: LocalizedStringResource("Timer")
+        case .both: LocalizedStringResource("Both")
+        case .none: LocalizedStringResource("None")
+        }
+    }
+}
+
+struct PlaybackMarkerCountdown {
+    let style: PlaybackMarkerCountdownStyle
+    let remainingSeconds: Int
+    let remainingFraction: Double
+
+    init?(style: PlaybackMarkerCountdownStyle, range: Range<Double>, position: Double) {
+        let duration = range.upperBound - range.lowerBound
+        guard style != .none, duration.isFinite, duration > 0, position.isFinite else { return nil }
+        let remaining = min(duration, max(0, range.upperBound - position))
+        guard let remainingSeconds = Int(exactly: remaining.rounded(.down)) else { return nil }
+        self.style = style
+        self.remainingSeconds = remainingSeconds
+        remainingFraction = remaining / duration
+    }
+
+    var showsProgress: Bool { style == .progressBar || style == .both }
+    var showsRingNumber: Bool { style == .both && remainingSeconds < 60 }
+    var showsInlineTimer: Bool { style == .timer || (style == .both && !showsRingNumber) }
+
+    var timerText: String {
+        let seconds = (remainingSeconds % 60).formatted(.number.precision(.integerLength(2)))
+        let minutes = (remainingSeconds / 60).formatted(.number.grouping(.never))
+        let time = remainingSeconds >= 60 ? "\(minutes):\(seconds)" : ":\(seconds)"
+        return String(localized: "Ends in \(time)")
+    }
+
+    var accessibilityValue: String {
+        showsInlineTimer || showsRingNumber ? timerText : remainingFraction.formatted(.percent.precision(.fractionLength(0)))
+    }
+}
+#endif

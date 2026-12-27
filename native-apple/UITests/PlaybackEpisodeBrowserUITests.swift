@@ -4745,6 +4745,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
     }
 }
 #elseif os(tvOS)
+import Vision
 import XCTest
 
 @MainActor
@@ -4783,6 +4784,8 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let nextSource: String?
         let watchedViewer: String?
         let watchedThreshold: Int64?
+        let countdownCutStart: Int64?
+        let countdownCutEnd: Int64?
     }
 
     private struct CreditsWatchedState: Decodable, Equatable {
@@ -4806,6 +4809,210 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         }
 
         let transport: [Event]
+    }
+
+    func testStockJellyfinIntroCountdownUsesTheDefaultSourceClockOnAppleTV() async throws {
+        let (address, stock) = try await stockIntro(scenario: "countdown-default")
+        let app = launchStockIntro()
+        defer { app.terminate() }
+        try await verifyStockMarkerCountdown(stock, at: address, in: app, display: .both, selectsSkip: false)
+    }
+
+    func testStockJellyfinCreditsCanShowOnlyCountdownProgressOnAppleTV() async throws {
+        let (address, stock) = try await stockIntro(scenario: "credits-countdown-progress")
+        let app = launchStockIntro(preferences: ["-playback.mediaSegmentCountdown", "progressBar"])
+        defer { app.terminate() }
+        try await verifyStockMarkerCountdown(stock, at: address, in: app, display: .progress, selectsSkip: true)
+    }
+
+    func testStockJellyfinCreditsCanHideTheCountdownOnAppleTV() async throws {
+        let (address, stock) = try await stockIntro(scenario: "credits-countdown-none")
+        let app = launchStockIntro(preferences: ["-playback.mediaSegmentCountdown", "none"])
+        defer { app.terminate() }
+        try await verifyStockMarkerCountdown(stock, at: address, in: app, display: .none, selectsSkip: false)
+    }
+
+    func testStockJellyfinIntroCountdownJumpsAcrossAnEditOnAppleTV() async throws {
+        let (address, stock) = try await stockIntro(scenario: "countdown-edit")
+        let cutStart = try XCTUnwrap(stock.countdownCutStart)
+        let cutEnd = try XCTUnwrap(stock.countdownCutEnd)
+        let app = launchStockIntro(preferences: ["-playback.mediaSegmentCountdown", "both"])
+        defer { app.terminate() }
+        let session = try await openStockIntro(stock, at: address, in: app)
+        let skip = stockMarkerOffer(stock, in: app)
+        XCTAssertTrue(skip.wait(for: \.hasFocus, toEqual: true, timeout: 6), app.debugDescription)
+        remote.press(.playPause)
+        let paused = try await introReceipt(at: address) {
+            $0.transport.contains { $0.kind == "progress" && $0.session == session && $0.paused == true }
+        }
+        let pause = try XCTUnwrap(paused.transport.last { $0.kind == "progress" && $0.session == session && $0.paused == true })
+        XCTAssertLessThan(try XCTUnwrap(pause.ticks), cutStart)
+        let before = try XCTUnwrap(stockTimerSeconds(in: skip))
+        remote.press(.playPause)
+        func atEditEnd(_ event: IntroReceipt.Event) -> Bool {
+            guard event.kind == "progress", event.session == session, event.source == stock.source,
+                  let ticks = event.ticks else { return false }
+            return (cutEnd..<(cutEnd + 10_000_000)).contains(ticks)
+        }
+        let afterEdit = try await introReceipt(at: address, timeout: .seconds(18)) {
+            $0.transport.dropFirst(paused.transport.count).contains(where: atEditEnd)
+        }
+        let edit = try XCTUnwrap(afterEdit.transport.dropFirst(paused.transport.count).first(where: atEditEnd))
+        let editTicks = try XCTUnwrap(edit.ticks)
+        let remainingAtEdit = Int((stock.introEnd - editTicks) / 10_000_000)
+        for _ in 0..<15 where (stockTimerSeconds(in: skip) ?? before) > remainingAtEdit + 1 {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let after = try XCTUnwrap(stockTimerSeconds(in: skip))
+        XCTAssertLessThanOrEqual(after, remainingAtEdit + 1)
+        XCTAssertGreaterThanOrEqual(before - after, Int((cutEnd - cutStart) / 10_000_000))
+        XCTAssertTrue(skip.hasFocus, app.debugDescription)
+        XCTAssertEqual(afterEdit.transport.filter { $0.kind == "start" }.map(\.session), [session])
+        XCTAssertFalse(afterEdit.transport.contains { $0.kind == "stop" })
+        remote.press(.menu)
+        XCTAssertTrue(skip.waitForNonExistence(timeout: 5), app.debugDescription)
+        try await exitStockIntro(stock, session: session, at: address, in: app, before: stock.introEnd)
+    }
+
+    private func stockTimerSeconds(in skip: XCUIElement) -> Int? {
+        guard let value = skip.value as? String, value.hasPrefix("Ends in "),
+              let seconds = value.split(separator: ":").last else { return nil }
+        return Int(seconds)
+    }
+
+    func testStockJellyfinCountdownChoicesPersistThroughAppleTVSettings() async throws {
+        let (address, stock) = try await stockIntro(scenario: "countdown-settings")
+        let app = launchStockIntro()
+        defer { app.terminate() }
+        func openCountdown() -> XCUIElement {
+            openStockPlaybackSetting("Skip Segments", result: "skip-segments", in: app)
+            let setting = element("playback.marker-settings.countdown", in: app)
+            XCTAssertTrue(setting.waitForExistence(timeout: 8), "Skip Segments should expose Media Segment Countdown.")
+            return setting
+        }
+        let setting = openCountdown()
+        XCTAssertEqual(setting.value as? String, "Both")
+        for (key, label) in [("progressBar", "Progress Bar"), ("none", "None"), ("both", "Both"), ("timer", "Timer")] {
+            selectCaptionControl(setting, in: app)
+            let choice = element("playback.marker-settings.countdown." + key, in: app)
+            XCTAssertTrue(choice.waitForExistence(timeout: 8), app.debugDescription)
+            for direction in [XCUIRemote.Button.up, .up, .up, .down, .down, .down, .down]
+            where !hasRemoteFocus(choice, in: app) { remote.press(direction) }
+            XCTAssertTrue(hasRemoteFocus(choice, in: app), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(choice.isSelected, app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(setting.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(setting.value as? String, label)
+        }
+        app.terminate()
+        app.launch()
+        XCTAssertEqual(openCountdown().value as? String, "Timer")
+        app.terminate()
+        app.launch()
+        try await verifyStockMarkerCountdown(stock, at: address, in: app, display: .timer, selectsSkip: true)
+    }
+
+    private enum StockCountdownDisplay { case both, progress, timer, none }
+
+    private func verifyStockMarkerCountdown(_ stock: StockIntro, at address: URL, in app: XCUIApplication,
+                                            display: StockCountdownDisplay, selectsSkip: Bool) async throws {
+        let session = try await openStockIntro(stock, at: address, in: app)
+        let skip = stockMarkerOffer(stock, in: app)
+        XCTAssertTrue(skip.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(skip.wait(for: \.hasFocus, toEqual: true, timeout: 4), app.debugDescription)
+        XCTAssertEqual(skip.label, stock.markerType == "Intro" ? "Skip Intro" : "Skip Credits")
+
+        func reading() -> Int? {
+            guard let value = skip.value as? String else { return nil }
+            switch display {
+            case .both, .timer:
+                return stockTimerSeconds(in: skip)
+            case .progress:
+                guard value.hasSuffix("%") else { return nil }
+                return Int(value.dropLast())
+            case .none:
+                return nil
+            }
+        }
+
+        remote.press(.playPause)
+        let paused = try await introReceipt(at: address) {
+            $0.transport.contains { $0.kind == "progress" && $0.session == session && $0.paused == true }
+        }
+        let pause = try XCTUnwrap(paused.transport.last { $0.kind == "progress" && $0.session == session && $0.paused == true })
+        let ticks = try XCTUnwrap(pause.ticks)
+        XCTAssertEqual(pause.source, stock.source)
+        XCTAssertGreaterThanOrEqual(ticks, stock.edlStart)
+        XCTAssertLessThan(ticks, stock.introEnd)
+        let pausedControl = skip.screenshot()
+        if display == .timer {
+            let image = try XCTUnwrap(pausedControl.image.cgImage)
+            let recognition = VNRecognizeTextRequest()
+            recognition.recognitionLanguages = ["en-US"]
+            try VNImageRequestHandler(cgImage: image).perform([recognition])
+            let text = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+            XCTAssertTrue(text.contains(skip.label), "The countdown must leave the entire Skip label visible. Found: \(text)")
+            XCTAssertTrue(text.contains("Ends in"), "Timer must display the remaining time beside the label. Found: \(text)")
+        }
+        let screenshot = XCTAttachment(screenshot: pausedControl)
+        screenshot.name = "Paused stock \(stock.markerType), \(display) countdown"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        if display == .none {
+            XCTAssertTrue((skip.value as? String ?? "").isEmpty, app.debugDescription)
+        } else {
+            let initial = try XCTUnwrap(reading(), "The focused marker must expose the chosen countdown.")
+            if display == .progress {
+                let percent = Double(stock.introEnd - ticks) / Double(stock.introEnd - stock.introStart) * 100
+                XCTAssertEqual(Double(initial), percent, accuracy: 3)
+            } else {
+                XCTAssertLessThanOrEqual(abs(initial - Int((stock.introEnd - ticks) / 10_000_000)), 1)
+            }
+            try await Task.sleep(for: .milliseconds(1300))
+            XCTAssertEqual(reading(), initial, "A paused countdown must keep the original source position.")
+            remote.press(.playPause)
+            for _ in 0..<24 where (reading() ?? initial) >= initial { try await Task.sleep(for: .milliseconds(150)) }
+            XCTAssertLessThan(try XCTUnwrap(reading()), initial, "The same countdown must advance with playback.")
+            XCTAssertTrue(skip.hasFocus, app.debugDescription)
+            remote.press(.playPause)
+        }
+        let beforeAction = try await introReceipt(at: address) { receipt in
+            guard let last = receipt.transport.last(where: { $0.kind == "progress" && $0.session == session }) else { return false }
+            return last.paused == true
+        }
+        if selectsSkip {
+            remote.press(.select)
+            XCTAssertTrue(skip.waitForNonExistence(timeout: 5), app.debugDescription)
+            let selected = try await introReceipt(at: address) {
+                $0.transport.dropFirst(beforeAction.transport.count).contains {
+                    $0.kind == "progress" && $0.session == session && $0.source == stock.source
+                        && $0.ticks == stock.introEnd && $0.paused == true
+                }
+            }
+            XCTAssertTrue(selected.transport.dropFirst(beforeAction.transport.count).contains {
+                $0.kind == "progress" && $0.session == session && $0.source == stock.source
+                    && $0.ticks == stock.introEnd && $0.paused == true
+            })
+        } else {
+            remote.press(.menu)
+            XCTAssertTrue(skip.waitForNonExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(element("playback-screen", in: app).exists, app.debugDescription)
+            let dismissed = try await introReceipt(at: address)
+            XCTAssertFalse(dismissed.transport.contains { $0.kind == "stop" || ($0.session == session && ($0.ticks ?? 0) >= stock.introEnd) })
+        }
+        remote.press(.playPause)
+        let resumed = try await introReceipt(at: address) { receipt in
+            receipt.transport.dropFirst(beforeAction.transport.count).contains {
+                $0.kind == "progress" && $0.session == session && $0.source == stock.source && $0.paused == false
+            }
+        }
+        XCTAssertTrue(resumed.transport.dropFirst(beforeAction.transport.count).contains {
+            $0.kind == "progress" && $0.session == session && $0.source == stock.source && $0.paused == false
+        })
+        XCTAssertEqual(resumed.transport.filter { $0.kind == "start" }.map(\.session), [session])
+        XCTAssertEqual(resumed.transport.filter { $0.kind == "negotiate" }.count, 1)
+        try await exitStockIntro(stock, session: session, at: address, in: app, before: selectsSkip ? nil : stock.introEnd)
     }
 
     // Nouveau gives an offered Intro the Select action while the original episode plays.
@@ -5186,6 +5393,10 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
     }
 
     private func openStockEarlyNextUpSettings(in app: XCUIApplication) {
+        openStockPlaybackSetting("Replace Skip Credits", result: "replace-credits-with-next-up", in: app)
+    }
+
+    private func openStockPlaybackSetting(_ query: String, result: String, in app: XCUIApplication) {
         let home = element("Home", in: app)
         let settings = element("Settings", in: app)
         for _ in 0..<5 where !home.hasFocus { remote.press(.up) }
@@ -5196,8 +5407,8 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertTrue(search.waitForExistence(timeout: 8), app.debugDescription)
         remote.press(.down)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
-        search.typeText("Replace Skip Credits")
-        selectCaptionControl(element("settings.search.result.replace-credits-with-next-up", in: app), in: app)
+        search.typeText(query)
+        selectCaptionControl(element("settings.search.result." + result, in: app), in: app)
     }
 
     private func expectStockEarlyNextUp(_ stock: StockIntro, in app: XCUIApplication) -> XCUIElement {
