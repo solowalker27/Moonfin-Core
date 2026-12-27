@@ -68,6 +68,31 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertFalse(offers(restricted))
     }
 
+    func testReplaceCreditsSearchRequiresAnEligibleJellyfinPhoneOrAppleTV() {
+        let checked: Set<SettingsSearchIndex.Scope.Feature> = [.nextUp, .replaceCreditsWithNextUp]
+        let phone = SettingsSearchIndex.Scope(profileRevision: UUID(), kind: .jellyfin, platform: .mobile,
+                                               phoneCreditsNextUp: true, verified: checked)
+        let tablet = SettingsSearchIndex.Scope(profileRevision: UUID(), kind: .jellyfin, platform: .mobile,
+                                                verified: checked)
+        let tv = SettingsSearchIndex.Scope(profileRevision: UUID(), kind: .jellyfin, platform: .tv,
+                                            verified: checked)
+        func offers(_ scope: SettingsSearchIndex.Scope) -> Bool {
+            results("Replace Skip Credits with Next Up", scope).contains { $0.route == .replaceCreditsWithNextUp }
+        }
+        XCTAssertTrue(offers(phone))
+        XCTAssertFalse(offers(tablet))
+        XCTAssertTrue(offers(tv))
+
+        var emby = phone
+        emby.kind = .emby
+        XCTAssertFalse(offers(emby))
+        for requirement in checked {
+            var unavailable = phone
+            unavailable.verified.remove(requirement)
+            XCTAssertFalse(offers(unavailable))
+        }
+    }
+
     func testRetiredProfilesAndLostPermissionsCannotOpenExistingSearchResults() throws {
         let revision = UUID()
         let admin = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .mobile,

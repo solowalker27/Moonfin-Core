@@ -134,6 +134,8 @@ Use `--case watched-auto` with **Skip Automatically** to verify the same marked-
 
 On iPhone, add `--platform iphone` to run the same stock media fixture. The `watched-activate` and `watched-auto` cases verify that skipping Credits marks the selected episode for the active viewer after a seek to original second 36, below Jellyfin’s 95% watched threshold. `watched-refuse` and `watched-auto-refuse` hold the watched request while the original playback seeks and then verify stock Jellyfin’s 401. Back, Off, delayed markers after an episode switch, and the Intro case verify that their actions do not mark an episode watched.
 
+For early Next Up on iPhone, run the same stock fixture with `--platform iphone --case early-settings` to verify the default-off setting, its persistence through relaunch, and the early offer from normal playback. The `early-next` and `early-refuse` cases prove that the exact original session finishes before any successor request. `early-back` and `early-dismiss` retain the original playback position and intent. `early-no-next`, `early-off`, and `early-auto` verify ordinary Credits behavior. `early-iphone-countdown` exercises autoplay with an explicitly configured ten-second countdown and the same held-Stop check.
+
 ## Live Plex playback
 
 Use a disposable, unclaimed Plex Media Server with a local Movies library named `Moonfin Plex Fixtures`. Put a generated H.264/AAC MP4 three minutes long in that library, titled `Moonfin Plex Fixture`. The test uses a loopback URL and reads the server without an account token. A fresh server may need to download its official codecs before it can produce HLS.

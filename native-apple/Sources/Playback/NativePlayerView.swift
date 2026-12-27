@@ -55,16 +55,17 @@ struct NativePlayerView: View {
     @State private var isSeekingFromPicture = false
     @State private var googleCastSelection: GoogleCastCoordinator.Selection?
     @State private var castingSelection: GoogleCastCoordinator.Selection?
+    @State private var dismissedIPhoneCreditsMarker: PlaybackServer.Segment?
     #elseif os(tvOS)
     @State private var showsTVExternalSubtitles = false
     @AppStorage(PlaybackMarkerCountdownStyle.storageKey) private var tvMarkerCountdownStyle = PlaybackMarkerCountdownStyle.defaultValue
     @State private var dismissedTVMarker: PlaybackServer.Segment?
     @State private var handledTVMarkerRemote = false
-    @State private var earlyCreditsPlayerItem: AVPlayerItem?
     @FocusState private var tvMarkerFocused: Bool
     @State private var liveChannelFavorite = LiveTVChannelFavoriteCoordinator()
     private var tvSecondarySubtitlePreferences = TVSecondarySubtitlePreferences()
     #endif
+    @State private var earlyCreditsPlayerItem: AVPlayerItem?
     @State private var cinemaSkipHidden = false
     @State private var cinemaSkipReveal = UUID()
     @State private var cinemaAdvance: Task<Void, Never>?
@@ -374,7 +375,6 @@ struct NativePlayerView: View {
                 let plexFile = session.verifiedPlexNextUpFile
                 if position.window == .outside, session.isFinished,
                    session.request.supportsTimedNextUpPreview || plexFile != nil || position.plexSplitChild != nil { return }
-                #if os(tvOS)
                 if position.window == .credits, let item = creditsNextUpPlayerItem {
                     earlyCreditsPlayerItem = item
                     onNextUpPreview?(PlaybackNextUpPreview(window: .credits, finish: { display in
@@ -384,11 +384,13 @@ struct NativePlayerView: View {
                     }))
                     return
                 }
-                #endif
                 onNextUpPreview?(PlaybackNextUpPreview(window: position.window, finish: { display in
                     if let child = position.plexSplitChild, child != session.verifiedPlexNextUpSplitChild { return false }
                     return session.finishFromNextUp(display: display)
                 }, plexDirectFile: plexFile, plexSplitChild: position.plexSplitChild))
+            }
+            .onChange(of: session.creditsNextUpPlayerItem.map(ObjectIdentifier.init)) { _, itemID in
+                if earlyCreditsPlayerItem.map(ObjectIdentifier.init) != itemID { earlyCreditsPlayerItem = nil }
             }
             .onChange(of: session.isFinished) { _, finished in
                 guard finished else { return }
@@ -644,8 +646,8 @@ struct NativePlayerView: View {
                 }
                 #endif
                 if !usesAVKitVideoActions {
-                    Button(action: close) {
-                        Label("Close Player", systemImage: "xmark")
+                    Button(action: dismissPlaybackPromptOrClose) {
+                        Label(dismissesEarlyCreditsPreview ? "Return to Playback" : "Close Player", systemImage: "xmark")
                             .labelStyle(.iconOnly)
                             #if os(iOS)
                             .frame(width: 44, height: 44)
@@ -840,6 +842,16 @@ struct NativePlayerView: View {
                 guard !isSeekingFromPicture, status == session.player.timeControlStatus else { return }
                 updateNativeTransportStatus(status)
             }
+            .onChange(of: dismissedNextUpPreview) { _, dismissed in
+                guard dismissed, earlyCreditsPlayerItem != nil else { return }
+                earlyCreditsPlayerItem = nil
+                if let marker = session.marker, marker.type.caseInsensitiveCompare("Outro") == .orderedSame {
+                    dismissedIPhoneCreditsMarker = marker
+                }
+            }
+            .onChange(of: session.marker) { _, marker in
+                if marker != dismissedIPhoneCreditsMarker { dismissedIPhoneCreditsMarker = nil }
+            }
             .task(id: castingSelection) {
                 guard let owner = castingSelection, let controller = GoogleCastCoordinator.shared else { return }
                 await controller.observePlayback(for: owner, isCurrent: { authorizesGoogleCast(owner) })
@@ -870,9 +882,6 @@ struct NativePlayerView: View {
             if tvJellyfinMarker?.type.caseInsensitiveCompare("Outro") == .orderedSame {
                 dismissedTVMarker = tvJellyfinMarker
             }
-        }
-        .onChange(of: session.creditsNextUpPlayerItem.map(ObjectIdentifier.init)) { _, itemID in
-            if earlyCreditsPlayerItem.map(ObjectIdentifier.init) != itemID { earlyCreditsPlayerItem = nil }
         }
         .sheet(isPresented: $showsTVStreamingQuality, onDismiss: { tvStreamingQualityError = nil }) {
             if isTVJellyfinLiveQuality {
@@ -1887,7 +1896,7 @@ struct NativePlayerView: View {
         switch action {
         case .close:
             if showsPrimarySubtitleDelay { showsPrimarySubtitleDelay = false }
-            else { close() }
+            else { dismissPlaybackPromptOrClose() }
         case .information:
             guard session.playbackInformation != nil else { return .ignored }
             showsPlaybackInformation = true
@@ -2004,23 +2013,28 @@ struct NativePlayerView: View {
 
 
     private var nextUpWindow: PlaybackNextUpWindow {
-        #if os(tvOS)
         if creditsNextUpPlayerItem != nil { return .credits }
-        #endif
         return session.nextUpWindow
     }
 
-    #if os(tvOS)
     private var creditsNextUpPlayerItem: AVPlayerItem? {
         guard allowsCreditsNextUp, !dismissedNextUpPreview, !synchronized,
               let item = session.creditsNextUpPlayerItem else { return nil }
+        #if os(iOS)
+        guard !controlsLock.isLocked, !showsPrimarySubtitleDelay, !showsNavigation,
+              !showsPlaybackInformation, castReceiver == nil else { return nil }
+        let marker = session.marker
+        #else
+        let marker = tvJellyfinMarker
+        guard marker != dismissedTVMarker || earlyCreditsPlayerItem === item else { return nil }
+        #endif
         if earlyCreditsPlayerItem === item { return item }
-        guard let marker = tvJellyfinMarker, marker != dismissedTVMarker,
-              marker.type.caseInsensitiveCompare("Outro") == .orderedSame,
+        guard let marker, marker.type.caseInsensitiveCompare("Outro") == .orderedSame,
               marker.range.contains(session.navigationPosition) else { return nil }
         return item
     }
 
+    #if os(tvOS)
     private var tvJellyfinMarker: PlaybackServer.Segment? {
         guard isStandaloneJellyfinVideo, let marker = session.marker,
               ["intro", "outro"].contains(marker.type.lowercased()) else { return nil }
@@ -2133,7 +2147,8 @@ struct NativePlayerView: View {
             .accessibilityIdentifier("playback.cinema.skip")
             .padding(.horizontal)
             .padding(.bottom, 64)
-        } else if let marker = session.marker, !synchronized, !isPresentingNextUp {
+        } else if let marker = session.marker, !synchronized, !isPresentingNextUp,
+                  !suppressesIPhoneCreditsMarker(marker) {
             Button(marker.title, systemImage: "forward.end") {
                 Task { await session.skipMarker(marker) }
             }
@@ -2176,6 +2191,29 @@ struct NativePlayerView: View {
             guard !Task.isCancelled else { return }
             onFinish(nil)
         }
+    }
+
+    private func suppressesIPhoneCreditsMarker(_ marker: PlaybackServer.Segment) -> Bool {
+        #if os(iOS)
+        guard marker.type.caseInsensitiveCompare("Outro") == .orderedSame else { return false }
+        return marker == dismissedIPhoneCreditsMarker || creditsNextUpPlayerItem != nil
+            || (dismissedNextUpPreview && earlyCreditsPlayerItem != nil)
+        #else
+        false
+        #endif
+    }
+
+    private var dismissesEarlyCreditsPreview: Bool {
+        #if os(iOS)
+        earlyCreditsPlayerItem != nil && isPresentingNextUp
+        #else
+        false
+        #endif
+    }
+
+    private func dismissPlaybackPromptOrClose() {
+        if dismissesEarlyCreditsPreview, onDismissPlaybackPrompt?() == true { return }
+        close()
     }
 
     private func close() {

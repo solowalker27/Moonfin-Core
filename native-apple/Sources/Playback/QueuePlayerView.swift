@@ -25,8 +25,8 @@ struct QueuePlayerView: View {
     @AppStorage(ScreensaverContext.audioPreferenceKey) private var showsScreensaverDuringAudio = false
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var calendarPreferenceData = Data()
     @State private var queue: PlaybackQueue
-    #if os(tvOS)
     @AppStorage(PlaybackNextUpDisplay.replaceCreditsStorageKey) private var replacesCreditsWithNextUp = false
+    #if os(tvOS)
     @FocusState private var nextUpPlayFocused: Bool
     #endif
     @State private var creditsWatchedPlaybackID: UUID?
@@ -227,7 +227,7 @@ struct QueuePlayerView: View {
             }
         }, onActivity: {
             if queue.playbackID == playbackID { stillWatching.noteActivity() }
-        }, onClose: close, onDismissPlaybackPrompt: dismissAppleTVNextUp,
+        }, onClose: close, onDismissPlaybackPrompt: dismissPlaybackPrompt,
            onCreditsSkipped: { markCreditsWatched(for: request, playbackID: playbackID) },
            remoteSignal: transportPlayerID == playbackID ? transportSignal : nil,
            liveTVSession: request.isLive && authorizesLiveChannelSelection() ? liveTVSession : nil,
@@ -321,7 +321,7 @@ struct QueuePlayerView: View {
         }
         #if os(tvOS)
         .onExitCommand {
-            if !dismissAppleTVNextUp() { close() }
+            if !dismissPlaybackPrompt() { close() }
         }
         #endif
         .preferredColorScheme(.dark)
@@ -615,7 +615,9 @@ struct QueuePlayerView: View {
     }
 
     private var allowsCreditsNextUp: Bool {
-        #if os(tvOS)
+        #if os(iOS)
+        guard managesIPhoneJellyfinEpisodeNextUp else { return false }
+        #endif
         let current = queue.current
         guard replacesCreditsWithNextUp, current.isEpisode, !bypassesVideoPrompt,
               !isClosing, stillWatching.pending == nil, !showsQueue, !showsEpisodes,
@@ -623,9 +625,6 @@ struct QueuePlayerView: View {
               let next = queue.upcoming.first, next.isEpisode, next.itemID != current.itemID else { return false }
         return current.deviceID == next.deviceID && current.accessToken == next.accessToken
             && current.authorization == next.authorization
-        #else
-        false
-        #endif
     }
 
     private var displayedNextUp: PlaybackQueue.NextUp? {
@@ -890,8 +889,13 @@ struct QueuePlayerView: View {
         #endif
     }
 
-    private func dismissAppleTVNextUp() -> Bool {
-        guard managesAppleTVJellyfinNextUp, let prompt = displayedNextUp else { return false }
+    private func dismissPlaybackPrompt() -> Bool {
+        #if os(iOS)
+        guard !queue.didFinishCurrent, nextUpPreview?.presentation.window == .credits else { return false }
+        #else
+        guard managesAppleTVJellyfinNextUp else { return false }
+        #endif
+        guard let prompt = displayedNextUp else { return false }
         dismissNextUp(prompt)
         return true
     }

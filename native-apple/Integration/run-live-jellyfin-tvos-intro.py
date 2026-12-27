@@ -265,7 +265,7 @@ def server(options):
         credits = options.case.startswith(("credits-", "early-")) or tracks_watched_state
         terminal = options.case in ("credits-next", "credits-refuse")
         has_next = credits and options.case != "early-no-next"
-        holds_stop = terminal or options.case in ("early-next", "early-refuse")
+        holds_stop = terminal or options.case in ("early-next", "early-refuse", "early-iphone-countdown")
         countdown_edit = options.case == "countdown-edit"
         media(library, credits, terminal, has_next, countdown_edit=countdown_edit)
         container = RUN("docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
@@ -332,6 +332,7 @@ def main():
     parser.add_argument("--case", choices=("activate", "cancel", "credits-activate", "credits-cancel",
                                              "credits-next", "credits-refuse", "early-next", "early-refuse",
                                              "early-back", "early-no-next", "early-settings",
+                                             "early-dismiss", "early-off", "early-auto", "early-iphone-countdown",
                                              "watched-activate", "watched-cancel", "watched-refuse",
                                              "watched-auto", "watched-auto-refuse", "watched-auto-off",
                                              "watched-auto-stale", "countdown-default", "credits-countdown-progress",
@@ -340,8 +341,8 @@ def main():
     options = parser.parse_args()
     if options.simulator and (options.result_bundle is None or (options.derived_data is None and options.xctestrun is None)):
         parser.error("--simulator requires --result-bundle and --derived-data or --xctestrun")
-    if options.platform == "iphone" and not (options.case == "activate" or options.case.startswith("watched-")):
-        parser.error("The iPhone workflow supports the stock Intro and Credits watched cases.")
+    if options.platform == "iphone" and not (options.case == "activate" or options.case.startswith(("early-", "watched-"))):
+        parser.error("The iPhone workflow supports the stock Intro, Credits watched, and early Next Up cases.")
     test = {
         "activate": "testStockJellyfinIntroSelectSeeksToItsOriginalEndOnAppleTV",
         "cancel": "testStockJellyfinIntroBackHidesTheExactOfferWithoutSeekingOnAppleTV",
@@ -366,34 +367,35 @@ def main():
         "credits-countdown-none": "testStockJellyfinCreditsCanHideTheCountdownOnAppleTV",
         "countdown-settings": "testStockJellyfinCountdownChoicesPersistThroughAppleTVSettings",
         "countdown-edit": "testStockJellyfinIntroCountdownJumpsAcrossAnEditOnAppleTV",
-    }[options.case]
+    }.get(options.case)
+    if options.platform == "appletv" and test is None:
+        parser.error("This early Next Up case uses the iPhone workflow.")
     with server(options) as (relay, password):
         print(json.dumps(relay.stock), flush=True)
         result = 0
         if options.simulator:
-            env = {
-                **os.environ,
-                "TEST_RUNNER_MOONFIN_TV_INTRO_SEED": "1",
-                "TEST_RUNNER_MOONFIN_TV_INTRO_URL": f"http://127.0.0.1:{relay.server_port}",
-                "TEST_RUNNER_MOONFIN_TV_INTRO_PASSWORD": password,
-                "TEST_RUNNER_MOONFIN_TV_INTRO_CASE": options.case,
-            }
             if options.platform == "iphone":
-                env = {
-                    **os.environ,
-                    "TEST_RUNNER_MOONFIN_IPHONE_CREDITS_URL": f"http://127.0.0.1:{relay.server_port}",
-                    "TEST_RUNNER_MOONFIN_IPHONE_CREDITS_PASSWORD": password,
-                    "TEST_RUNNER_MOONFIN_IPHONE_CREDITS_CASE": options.case,
-                }
+                early = options.case.startswith("early-")
+                prefix = "MOONFIN_IPHONE_EARLY_NEXT" if early else "MOONFIN_IPHONE_CREDITS"
+                iphone_test = "testStockJellyfinEarlyNextUpOnIPhone" if early else "testStockJellyfinCreditsWatchedOnIPhone"
                 scheme, simulator_platform = "MoonfinNative", "iOS Simulator"
-                tests = ["-only-testing:MoonfinNativeUITests/PlaybackEpisodeBrowserUITests/testStockJellyfinCreditsWatchedOnIPhone",
+                tests = ["-only-testing:MoonfinNativeUITests/PlaybackEpisodeBrowserUITests/" + iphone_test,
                          "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO"]
             else:
+                prefix = "MOONFIN_TV_INTRO"
                 scheme, simulator_platform = "MoonfinNativeTV", "tvOS Simulator"
                 tests = [
                     "-only-testing:MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVStockJellyfinIntroViewer",
                     "-only-testing:MoonfinNativeTVUITests/PlaybackEpisodeBrowserUITests/" + test,
                 ]
+            env = {
+                **os.environ,
+                f"TEST_RUNNER_{prefix}_URL": f"http://127.0.0.1:{relay.server_port}",
+                f"TEST_RUNNER_{prefix}_PASSWORD": password,
+                f"TEST_RUNNER_{prefix}_CASE": options.case,
+            }
+            if options.platform == "appletv":
+                env["TEST_RUNNER_MOONFIN_TV_INTRO_SEED"] = "1"
             if options.xctestrun:
                 command = ["xcodebuild", "test-without-building", "-xctestrun", str(options.xctestrun.resolve())]
             else:

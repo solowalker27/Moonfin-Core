@@ -48,9 +48,7 @@ enum PlaybackNextUpWindow {
 
 enum PlaybackNextUpDisplay: String, CaseIterable, Identifiable {
     static let storageKey = "playback.nextUpDisplay"
-    #if os(tvOS)
     static let replaceCreditsStorageKey = "replace_skip_outro_with_next_up"
-    #endif
 
     case extended
     case minimal

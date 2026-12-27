@@ -3739,7 +3739,6 @@ final class NativePlayerSession {
         finishFromNextUp(display: display, duringCredits: false)
     }
 
-    #if os(tvOS)
     var creditsNextUpPlayerItem: AVPlayerItem? {
         guard request.supportsTimedNextUpPreview, request.isEpisode, !isLoading, !isFinished, prompt == nil else { return nil }
         return player.currentItem
@@ -3749,7 +3748,6 @@ final class NativePlayerSession {
         guard creditsNextUpPlayerItem === item else { return false }
         return finishFromNextUp(display: display, duringCredits: true)
     }
-    #endif
 
     private func finishFromNextUp(display: PlaybackNextUpDisplay, duringCredits: Bool) -> Bool {
         let previewTimeline = nextUpTimeline

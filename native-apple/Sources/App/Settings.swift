@@ -10,10 +10,10 @@ struct MoonfinSettingsView: View {
     @Environment(\.locale) private var locale
     @AppStorage("appearance") private var appearance = Appearance.system
     @AppStorage(NativeHomeRowsStyle.storageKey) private var homeRowsStyle = NativeHomeRowsStyle.classic
-    #if os(tvOS)
-    @AppStorage(VideoPlaybackTimePreferences.storageKey) private var videoPlaybackTimeData = Data()
     @AppStorage(PlaybackNextUpDisplay.replaceCreditsStorageKey) private var replacesCreditsWithNextUp = false
     @AppStorage(PlaybackMarkerPreferences.storageKey) private var mediaSegmentActions = PlaybackMarkerPreferences.defaultValue
+    #if os(tvOS)
+    @AppStorage(VideoPlaybackTimePreferences.storageKey) private var videoPlaybackTimeData = Data()
     @AppStorage(PlaybackMarkerCountdownStyle.storageKey) private var markerCountdownStyle = PlaybackMarkerCountdownStyle.defaultValue
     @AppStorage(JellyfinTVTopShelfMode.storageKey) private var topShelfMode = JellyfinTVTopShelfMode.latestMedia
     #endif
@@ -83,11 +83,12 @@ struct MoonfinSettingsView: View {
         return access
     }
 
-    #if os(tvOS)
     private var offersCreditsNextUp: Bool {
-        accounts.active?.kind == .jellyfin && PlaybackMarkerPreferences(raw: mediaSegmentActions)[.credits] == .prompt
+        #if os(iOS)
+        guard isPhone else { return false }
+        #endif
+        return accounts.active?.kind == .jellyfin && PlaybackMarkerPreferences(raw: mediaSegmentActions)[.credits] == .prompt
     }
-    #endif
 
     private var searchScope: SettingsSearchIndex.Scope {
         let active = accounts.active
@@ -110,14 +111,14 @@ struct MoonfinSettingsView: View {
         let platform = SettingsSearchIndex.Scope.Platform.mobile
         #else
         let platform = SettingsSearchIndex.Scope.Platform.tv
-        if offersCreditsNextUp { verified.insert(.replaceCreditsWithNextUp) }
         #endif
+        if offersCreditsNextUp { verified.insert(.replaceCreditsWithNextUp) }
         return .init(profileRevision: accounts.activeProfileRevision, kind: active?.kind, demo: demo,
                      kidsMode: kidsModePolicy.enabled || accounts.kidsMode.isEnabled, platform: platform,
-                     phoneSubtitleDownloadLanguages: offersPhoneSubtitleDownloadLanguages, verified: verified)
+                     phoneSubtitleDownloadLanguages: isPhone, phoneCreditsNextUp: isPhone, verified: verified)
     }
 
-    private var offersPhoneSubtitleDownloadLanguages: Bool {
+    private var isPhone: Bool {
         #if os(iOS)
         UIDevice.current.userInterfaceIdiom == .phone
         #else
@@ -920,14 +921,12 @@ struct MoonfinSettingsView: View {
                 .accessibilityValue(Text(nextUpTimeout.wrappedValue.title))
                 .accessibilityIdentifier("settings.playback.nextUpTimeout")
                 .id("next-up-timeout")
-                #if os(tvOS)
                 if offersCreditsNextUp {
                     Toggle("Replace Skip Credits with Next Up", isOn: $replacesCreditsWithNextUp)
                         .accessibilityHint("Offers the next episode when the current episode reaches its credits.")
                         .accessibilityIdentifier("settings.playback.replaceCreditsWithNextUp")
                         .id("replace-credits-with-next-up")
                 }
-                #endif
             }
             if let account = accounts.active {
                 NavigationLink {
