@@ -210,8 +210,10 @@ final class NativePlayerSession {
     var canClearTVExternalSubtitle: Bool {
         guard request.serverKind == .jellyfin, let selectedExternalSubtitle,
               selectedEmbeddedSubtitle == nil, nativeSubtitleSelection?.1 == nil else { return false }
+        guard let track = externalSubtitleTracks.first(where: { $0.id == selectedExternalSubtitle }) else { return false }
+        if jellyfinExternalPGSClient(for: track) != nil { return true }
         if request.isEpisode { return remoteSubtitleTarget != nil }
-        return externalSubtitleTracks.contains { $0.id == selectedExternalSubtitle && $0.savedFormat == .text }
+        return track.savedFormat == .text
     }
 
     func clearTVExternalSubtitle() -> Bool {
@@ -1249,7 +1251,14 @@ final class NativePlayerSession {
                    track.savedFormat != .pgs || request.serverKind == .jellyfin {
                     content = try await loadSavedExternalSubtitle(track, from: file)
                 } else if track.savedFormat == .pgs {
+                    #if os(tvOS)
+                    guard let client = jellyfinExternalPGSClient(for: track) else {
+                        throw PlaybackFailure("The selected subtitle is unavailable.")
+                    }
+                    content = .bitmap(try await client.loadPGS(trackID: track.id))
+                    #else
                     throw PlaybackFailure("The selected subtitle is unavailable.")
+                    #endif
                 } else {
                     content = .text(try await loadExternalSubtitle(track, verifiedPlexSidecar: isCarriedPlexSRT || keepsNativeSubtitlesOff))
                 }
@@ -1523,6 +1532,18 @@ final class NativePlayerSession {
         externalSubtitleTracks = []
     }
 
+    #if os(tvOS)
+    private func jellyfinExternalPGSClient(for track: PlaybackSubtitleTrack) -> PlaybackSubtitleClient? {
+        guard request.serverKind == .jellyfin, request.localURL == nil, !request.isAudio, !request.isLive,
+              !request.userID.isEmpty, !request.accessToken.isEmpty, !request.authorization.isEmpty,
+              track.isExternalPGSSidecar, let baseURL = server?.baseURL,
+              let stream, stream.method == "DirectPlay", let sourceID = stream.sourceID, !sourceID.isEmpty,
+              stream.externalSubtitles.contains(track) else { return nil }
+        return PlaybackSubtitleClient(baseURL: baseURL, authorization: request.authorization,
+                                      itemID: request.itemID, mediaSourceID: sourceID)
+    }
+    #endif
+
     private func loadExternalSubtitle(_ track: PlaybackSubtitleTrack, verifiedPlexSidecar: Bool = false) async throws -> PlaybackSubtitleCues {
         if let localFile = track.localFile, request.localURL != nil {
             return try PlaybackSubtitleCues.readable(Data(contentsOf: localFile, options: .mappedIfSafe))
@@ -1630,8 +1651,10 @@ final class NativePlayerSession {
             let playerTime = currentTime
             let position = timeline.resolve(playerTime: playerTime)
             if !position.isFinished, position.playerTime <= playerTime {
-                primary = subtitleCues?.text(at: position.mediaTime - Double(primarySubtitleDelayMilliseconds) / 1_000)
-                frameIndex = bitmapSubtitleCues?.frameIndex(at: position.mediaTime - Double(primarySubtitleDelayMilliseconds) / 1_000)
+                let adjustedTextTime = position.mediaTime - Double(primarySubtitleDelayMilliseconds) / 1_000
+                primary = subtitleCues?.text(at: adjustedTextTime)
+                let bitmapTime = request.localURL == nil ? position.mediaTime : adjustedTextTime
+                frameIndex = bitmapSubtitleCues?.frameIndex(at: bitmapTime)
                 secondary = secondarySubtitleCues?.text(
                     at: SecondarySubtitleRules.cueTime(mediaTime: position.mediaTime, delay: secondarySubtitleDelay)
                 )

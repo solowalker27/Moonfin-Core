@@ -305,6 +305,16 @@ struct PlaybackServer {
         } else {
             selectedBitmap = selectedTracks?.subtitles == .off && !bitmapTracks.isEmpty ? .off : nil
         }
+        var externalSubtitles: [PlaybackSubtitleTrack] = []
+        if urlAndMethod.1 == "DirectPlay", !request.isAudio {
+            externalSubtitles = source.mediaStreams?.tracks ?? []
+            #if os(tvOS)
+            if isJellyfinVideo, !googleCast, !request.userID.isEmpty, !request.accessToken.isEmpty {
+                let sidecars = source.mediaStreams?.externalPGS.filter(\.isExternalPGSSidecar) ?? []
+                externalSubtitles.append(contentsOf: sidecars)
+            }
+            #endif
+        }
         return Stream(
             url: finalURL,
             sourceID: source.id,
@@ -312,8 +322,7 @@ struct PlaybackServer {
             liveStreamID: source.liveStreamID,
             runtime: ticks > 0 && !request.isLive ? Double(ticks) / 10_000_000 : nil,
             method: urlAndMethod.1,
-            externalSubtitles: urlAndMethod.1 == "DirectPlay" && !request.isAudio
-                ? source.mediaStreams?.tracks ?? [] : [],
+            externalSubtitles: externalSubtitles,
             information: PlaybackInformation(method: urlAndMethod.1, streamURL: finalURL, source: source.information,
                                              sourceID: source.id, playSessionID: info.sessionID),
             usesServerEncoder: usesServerEncoder,

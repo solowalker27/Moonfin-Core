@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 
 #if os(iOS)
@@ -80,12 +81,22 @@ final class PlaybackInformationUITests: XCTestCase {
               let source = environment["MOONFIN_TV_PLAYBACK_INFO_SOURCE"],
               let cut = environment["MOONFIN_TV_PLAYBACK_INFO_CUT"], !cut.isEmpty,
               let scenario = environment["MOONFIN_TV_PLAYER_SHEET"],
-              ["subtitles-paused", "subtitles-moving", "subtitles-delay-paused", "timeline-paused", "timeline-moving"].contains(scenario) else {
+              ["subtitles-paused", "subtitles-moving", "subtitles-delay-paused", "subtitles-pgs-paused",
+               "timeline-paused", "timeline-moving"].contains(scenario) else {
             throw XCTSkip("Run with the disposable stock Jellyfin Apple TV player-sheet fixture.")
         }
         continueAfterFailure = false
         let beginsPaused = scenario.hasSuffix("-paused")
         let testsPrimaryDelay = scenario == "subtitles-delay-paused"
+        let testsExternalPGS = scenario == "subtitles-pgs-paused"
+        var exactBitmapIndex: Int?
+        var exactSecondaryIndex: Int?
+        if testsExternalPGS {
+            let data = Data(try XCTUnwrap(environment["MOONFIN_TV_EXTERNAL_PGS_TRACKS"]).utf8)
+            let stock = try JSONDecoder().decode([String: Int].self, from: data)
+            exactBitmapIndex = try XCTUnwrap(stock["bitmap"])
+            exactSecondaryIndex = try XCTUnwrap(stock["secondary"])
+        }
         let expectsFirstPressLoss = environment["MOONFIN_TV_PLAYER_SHEET_EXPECT_FIRST_PRESS_LOSS"] == "1"
         let sheetTitle = scenario.hasPrefix("subtitles-") ? "External Subtitles" : "Playback Timeline"
         struct Receipt: Decodable { let events: [Event] }
@@ -143,7 +154,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
 
         app.launchArguments = ["-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"]
-        if testsPrimaryDelay {
+        if testsPrimaryDelay || testsExternalPGS {
             app.launchArguments += ["-tvJellyfinSecondarySubtitlesEnabled", "YES"]
         }
         app.launch()
@@ -169,7 +180,7 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(start.source, source)
         XCTAssertEqual(start.method, "DirectPlay")
         XCTAssertEqual(start.status, 204)
-        XCTAssertEqual(Double(initialTicks) / 10_000_000, testsPrimaryDelay ? 8 : 4, accuracy: 0.7)
+        XCTAssertEqual(Double(initialTicks) / 10_000_000, testsPrimaryDelay || testsExternalPGS ? 8 : 4, accuracy: 0.7)
         XCTAssertTrue(initial.contains { $0.event == "edl" && $0.source == source && $0.status == 200 })
         func progress(_ report: Event, paused: Bool) -> Bool {
             report.event == "progress" && report.session == session && report.source == source && report.paused == paused
@@ -217,10 +228,22 @@ final class PlaybackInformationUITests: XCTestCase {
                 }
             }
             try await verifyPrimarySubtitleDelay(in: app, remote: remote, originalTicks: originalTicks,
-                                                 primaryIndex: primary, secondaryIndex: secondary, bitmapIndex: bitmap,
+                                                 primaryIndex: primary, secondaryIndex: secondary,
                                                  requireSubtitle: requireSubtitle)
             let captionActivity = try await events()
             XCTAssertFalse(captionActivity.contains { $0.event == "subtitle" && $0.subtitleIndex == bitmap })
+        }
+        if let exactBitmapIndex, let exactSecondaryIndex {
+            XCTAssertTrue((155_000_000..<235_000_000).contains(originalTicks),
+                          "Pause where only the original EDL clock, after the eight-second cut, can show the yellow cue.")
+            selectExternalPGS(in: app, remote: remote, bitmap: exactBitmapIndex, secondary: exactSecondaryIndex)
+            _ = try await waitForEvent(message: "Read the exact authorized selected bitmap sidecar once.") {
+                $0.event == "subtitle" && $0.subtitleIndex == exactBitmapIndex && $0.authorized && $0.status == 200
+            }
+            _ = try await waitForEvent(message: "Read the independent selected text subtitle.") {
+                $0.event == "subtitle" && $0.subtitleIndex == exactSecondaryIndex && $0.authorized && $0.status == 200
+            }
+            XCTAssertFalse(element("playback.primarySubtitleDelay.open").exists)
         }
         let inSheet = try await events()
         XCTAssertEqual(inSheet.last(where: { $0.event == "progress" })?.paused, beginsPaused)
@@ -232,6 +255,10 @@ final class PlaybackInformationUITests: XCTestCase {
         remote.press(.menu)
         XCTAssertTrue(sheetContent.waitForNonExistence(timeout: 6), "One Back should dismiss only \(sheetTitle).")
         XCTAssertTrue(close.exists, app.debugDescription)
+        if testsExternalPGS {
+            try await assertSubtitleBitmap(.yellow, in: app)
+            XCTAssertEqual(app.staticTexts["playback.secondarySubtitleText"].label, "Independent secondary cue")
+        }
 
         var ledger = try await events()
         XCTAssertEqual(ledger.last(where: { $0.event == "progress" })?.paused, beginsPaused,
@@ -261,11 +288,30 @@ final class PlaybackInformationUITests: XCTestCase {
             }
             ledger = reports
             previousPause = paused ? ticks : nil
-            if !paused && index < 3 {
+            if testsExternalPGS && index == 0 {
+                (_, ledger) = try await waitForEvent(after: ledger.count,
+                                                    message: "Moving playback must cross the second authored PGS cue.") {
+                    progress($0, paused: false) && ($0.ticks ?? 0) >= 250_000_000
+                }
+                try await assertSubtitleBitmap(.green, in: app)
+            }
+            if !paused && index < 3 && !(testsExternalPGS && index == 0) {
                 (_, ledger) = try await waitForEvent(after: ledger.count, message: "The resumed source must advance before the next Pause.") {
                     progress($0, paused: false) && ($0.ticks ?? 0) > ticks + 3_000_000
                 }
             }
+        }
+
+        if testsExternalPGS {
+            try await assertSubtitleBitmap(.green, in: app)
+            app.openTVExternalSubtitles(with: remote)
+            let off = element("playback.captions.primary.off")
+            selectCaptionPaneControl(off, in: app, remote: remote, moving: [.down, .down, .down, .up, .up])
+            XCTAssertEqual(sheetContent.value as? String, "Off")
+            remote.press(.menu)
+            XCTAssertTrue(sheetContent.waitForNonExistence(timeout: 8))
+            try await assertSubtitleBitmap(nil, in: app)
+            XCTAssertEqual(app.staticTexts["playback.secondarySubtitleText"].label, "Independent secondary cue")
         }
 
         focusTransport(speed)
@@ -286,15 +332,106 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(ended.filter { $0.event == "start" }.count, 1)
         XCTAssertEqual(ended.filter { $0.event == "stop" }.count, 1)
         XCTAssertTrue(ended.contains { $0.event == "stream" && $0.authorized && [200, 206].contains($0.status) })
+        if let exactBitmapIndex, let exactSecondaryIndex {
+            let selectedTracks = ended.filter { $0.event == "subtitle" }.compactMap(\.subtitleIndex)
+            XCTAssertEqual(selectedTracks.sorted(), [exactBitmapIndex, exactSecondaryIndex].sorted(),
+                           "Only the selected edition's exact PGS and independent text may be requested.")
+        }
         func normalized(_ value: String) -> String { value.replacingOccurrences(of: "-", with: "").lowercased() }
         XCTAssertTrue(ended.allSatisfy { $0.authorized && normalized($0.item) == normalized(item)
             && ($0.source == nil || $0.source.map(normalized) == normalized(source)) })
     }
 
     @MainActor
+    private func selectCaptionPaneControl(_ target: XCUIElement, in app: XCUIApplication, remote: XCUIRemote,
+                                          moving directions: [XCUIRemote.Button]) {
+        XCTAssertTrue(target.waitForExistence(timeout: 8), app.debugDescription)
+        func focused() -> Bool {
+            if target.hasFocus { return true }
+            let rows = app.cells.matching(NSPredicate(format: "label == %@", target.label))
+            return rows.allElementsBoundByIndex.contains(where: \.hasFocus)
+                || app.cells.containing(.button, identifier: target.identifier).allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+        for direction in directions {
+            if focused() { break }
+            remote.press(direction)
+        }
+        XCTAssertTrue(focused(), app.debugDescription)
+        remote.press(.select)
+    }
+
+    @MainActor
+    // Translates external_pgs_subtitles_test.dart and verifies exact decoded glyphs rather than the row alone.
+    private func selectExternalPGS(in app: XCUIApplication, remote: XCUIRemote, bitmap: Int, secondary: Int) {
+        func element(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+        let directions = Array(repeating: XCUIRemote.Button.down, count: 5) + Array(repeating: .up, count: 5)
+        let primary = element("playback.captions.primary")
+        selectCaptionPaneControl(element("playback.captions.secondary"), in: app, remote: remote, moving: directions)
+        selectCaptionPaneControl(element("playback.captions.secondary.\(secondary)"), in: app, remote: remote, moving: directions)
+        if !primary.waitForExistence(timeout: 2) { remote.press(.menu) }
+        XCTAssertTrue(primary.waitForExistence(timeout: 8))
+        selectCaptionPaneControl(primary, in: app, remote: remote, moving: [.up, .up, .up, .down, .down])
+        let selected = element("playback.captions.primary.external.\(bitmap)")
+        XCTAssertTrue(selected.waitForExistence(timeout: 8),
+                      "The exact advertised stock Jellyfin external PGS should be selectable on the unchanged Direct Play source.")
+        selectCaptionPaneControl(selected, in: app, remote: remote, moving: directions)
+        if !primary.waitForExistence(timeout: 2) { remote.press(.menu) }
+        XCTAssertTrue(primary.waitForExistence(timeout: 8))
+    }
+
+    private enum BitmapCueColor { case yellow, green }
+
+    @MainActor
+    private func assertSubtitleBitmap(_ expected: BitmapCueColor?, in app: XCUIApplication) async throws {
+        let deadline = ContinuousClock.now + .seconds(6)
+        let bitmap = app.images["playback.subtitleBitmap"].firstMatch
+        while ContinuousClock.now < deadline {
+            let image = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+            let width = 160
+            let height = 90
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+                guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return true
+            }
+            XCTAssertTrue(drawn)
+            var yellow = 0
+            var green = 0
+            var magenta = 0
+            for y in 20..<70 {
+                for x in 35..<125 {
+                    let index = (y * width + x) * 4
+                    let r = pixels[index]
+                    let g = pixels[index + 1]
+                    let b = pixels[index + 2]
+                    if r > 185 && g > 145 && b < 95 { yellow += 1 }
+                    if g > 165 && r < 105 && b < 115 { green += 1 }
+                    if r > 160 && b > 160 && g < 100 { magenta += 1 }
+                }
+            }
+            switch expected {
+            case .yellow where bitmap.exists && yellow > 25 && green < 8 && magenta < 8: return
+            case .green where bitmap.exists && green > 25 && yellow < 8 && magenta < 8: return
+            case nil where !bitmap.exists && yellow < 8 && green < 8 && magenta < 8: return
+            default: try await Task.sleep(for: .milliseconds(300))
+            }
+        }
+        let receipt = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        receipt.name = "Stock Apple TV PGS color mismatch"
+        receipt.lifetime = .keepAlways
+        add(receipt)
+        XCTFail("The selected exact PGS bitmap should render its authored source-clock color, then disappear when turned Off.")
+    }
+
+    @MainActor
     // Translates the reference cue ruler's 100 ms adjustment and the subtitle-session delay separation.
     private func verifyPrimarySubtitleDelay(in app: XCUIApplication, remote: XCUIRemote, originalTicks: Int64,
-                                            primaryIndex: Int, secondaryIndex: Int, bitmapIndex: Int,
+                                            primaryIndex: Int, secondaryIndex: Int,
                                             requireSubtitle: (Int) async throws -> Void) async throws {
         func element(_ identifier: String) -> XCUIElement {
             app.descendants(matching: .any).matching(identifier: identifier).firstMatch
@@ -403,13 +540,6 @@ final class PlaybackInformationUITests: XCTestCase {
         remote.press(.menu)
         XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
 
-        select(primary, moving: up + down)
-        let selectedPrimary = element("playback.captions.primary.external.\(primaryIndex)")
-        XCTAssertTrue(selectedPrimary.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertFalse(element("playback.captions.primary.external.\(bitmapIndex)").exists,
-                       "The Direct Play picker should omit the unsupported external bitmap advertised by Jellyfin.")
-        remote.press(.menu)
-        XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
         select(off, moving: down + up)
         XCTAssertEqual(primary.value as? String, "Off")
         XCTAssertFalse(delay.exists, "The primary delay should disappear when switching captions Off.")

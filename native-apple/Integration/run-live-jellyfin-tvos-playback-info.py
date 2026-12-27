@@ -139,7 +139,7 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
             event, item, source, report = "edl", fields[-1], query.get("mediasourceid"), {}
         elif path == "/Videos/ActiveEncodings" and self.command == "DELETE":
             event, item, source, report = "encoderRelease", self.server.fixture_item, None, {}
-        elif (self.server.primary_delay and len(fields) >= 6 and fields[0].lower() == "videos"
+        elif (self.server.recognizes_subtitle_reads and len(fields) >= 6 and fields[0].lower() == "videos"
               and fields[3] == "Subtitles" and self.command == "GET"):
             event, item, source, report = "subtitle", fields[1], fields[2], {}
         elif len(fields) >= 3 and fields[0].lower() == "videos" and self.command == "GET":
@@ -225,8 +225,34 @@ def write_primary_delay_cues(folder, stem):
     bitmap["write_bitmap"](folder / f"{stem}.spa.sup", display_times=(8.2,))
 
 
+def write_external_pgs_fixture(folder, selected_stem, other_file):
+    bitmap = runpy.run_path(str(NATIVE / "Integration/run-silo-bitmap-subtitle-fixture.py"))["write_bitmap"]
+    first = folder / "first.sup"
+    second = folder / "second.sup"
+    bitmap(first, display_times=(15.5,), clear_time=24)
+    bitmap(second, display_times=(24.2,), clear_time=92, color=(145, 34, 54))
+    (folder / f"{selected_stem}.spa.sup").write_bytes(first.read_bytes() + second.read_bytes())
+    first.unlink()
+    second.unlink()
+    (folder / f"{selected_stem}.eng.srt").write_text("1\n00:00:09,000 --> 00:01:30,000\nSeparate English cue\n")
+    (folder / f"{selected_stem}.fra.srt").write_text("1\n00:00:09,000 --> 00:01:30,000\nIndependent secondary cue\n")
+
+    embedded = folder / "embedded.sup"
+    bitmap(embedded, display_times=(2,), color=(170, 220, 220))
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(other_file), "-f", "sup", "-i", str(embedded),
+        "-map", "0", "-map", "1:s:0", "-c", "copy", "-metadata:s:s:0", "language=jpn",
+        str(other_file.with_suffix(".mkv")),
+    ], check=True)
+    embedded.unlink()
+    other_file.unlink()
+    bitmap(other_file.with_suffix(".spa.sup"), display_times=(2,), color=(175, 25, 170))
+    other_file.with_suffix(".nfo").write_text(f"<movie><title>{TITLE}</title><year>2025</year></movie>\n")
+
+
 def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_pause=False, fullscreen=False,
-                  preview_edl=PREVIEW_EDL, phone_motion=False, phone_filmstrip=False, player_sheet=False, primary_delay=False):
+                  preview_edl=PREVIEW_EDL, phone_motion=False, phone_filmstrip=False, player_sheet=False,
+                  primary_delay=False, external_pgs=False):
     for name in (TITLE, DECOY):
         folder = media / f"{name} (2025)"
         folder.mkdir(parents=True)
@@ -236,7 +262,8 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
         stem = folder.name
         if name == TITLE and mode == "direct":
             stem += f" - {SELECTED_CUT}"
-            write_movie(folder / f"{folder.name} - {OTHER_CUT}.mp4", "libx264", "320x180",
+            other_file = folder / f"{folder.name} - {OTHER_CUT}.mp4"
+            write_movie(other_file, "libx264", "320x180",
                         duration=64 if seek_preview else 48, color="magenta" if seek_preview else None)
         testing_quality = name == TITLE and quality_stop is not None
         testing_preview = name == TITLE and seek_preview
@@ -246,7 +273,8 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
             duration = 100
         size = "640x272" if testing_preview and fullscreen else "640x360"
         write_movie(folder / f"{stem}.{extension}", codec, size, high_bitrate=testing_quality, duration=duration,
-                    color="red" if testing_preview else None, preview_bands=testing_preview, motion_marker=motion_marker,
+                    color="navy" if external_pgs else "red" if testing_preview else None,
+                    preview_bands=testing_preview, motion_marker=motion_marker,
                     phone_filmstrip=phone_filmstrip)
         metadata = f"<movie><title>{name}</title><year>2025</year></movie>\n"
         for movie in folder.glob(f"*.{extension}"):
@@ -254,10 +282,12 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
         if name == TITLE:
             sidecar = folder / "edl"
             sidecar.mkdir()
-            edl = PRIMARY_DELAY_EDL if primary_delay else preview_edl if seek_preview else EDL
+            edl = PRIMARY_DELAY_EDL if primary_delay or external_pgs else preview_edl if seek_preview else EDL
             (sidecar / f"{stem}.edl").write_text(edl)
             if primary_delay:
                 write_primary_delay_cues(folder, stem)
+            elif external_pgs:
+                write_external_pgs_fixture(folder, stem, other_file)
             else:
                 (folder / f"{stem}.en.srt").write_text("1\n00:00:05,000 --> 00:00:12,000\nKnown source\n")
 
@@ -331,7 +361,8 @@ def assert_stock_previews(administrator, viewer, user_id, item, selected, altern
 
 
 def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstrip=False, fullscreen=False,
-                   preview_edl=PREVIEW_EDL, phone_filmstrip=False, second_viewer=False, player_sheet=False, primary_delay=False):
+                   preview_edl=PREVIEW_EDL, phone_filmstrip=False, second_viewer=False, player_sheet=False,
+                   primary_delay=False, expected_external_pgs=None):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     # A scan may start as soon as the library is added, so install the sprite layout first.
@@ -395,7 +426,7 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
                      if track.get("Type") == "Subtitle"]
         if not any(external and codec in {"srt", "subrip"} for codec, external in subtitles):
             raise RuntimeError(f"Stock Jellyfin did not advertise the selected cut's external SRT: {subtitles!r}")
-        if primary_delay:
+        if primary_delay or expected_external_pgs is not None:
             by_language = {track["Language"]: track for track in selected["MediaStreams"]
                            if track["Type"] == "Subtitle" and track.get("IsExternal") and track.get("Language")}
             for role, languages, codecs in (("primary", ("eng", "en"), {"srt", "subrip"}),
@@ -405,8 +436,17 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
                 if track.get("Codec", "").lower() not in codecs:
                     raise RuntimeError(f"Expected real {role} stream in the selected cut: {list(by_language)!r}")
                 delay_tracks[role] = track["Index"]
+        if expected_external_pgs is not None:
+            other, = [entry for entry in sources if OTHER_CUT in entry["Name"]]
+            decoys = {(track.get("IsExternal") is True, track.get("Codec", "").lower())
+                      for track in other["MediaStreams"] if track["Type"] == "Subtitle"}
+            if not {(True, "pgssub"), (False, "pgssub")}.issubset(decoys):
+                raise RuntimeError(f"Expected stock embedded and external PGS decoys on the alternate edition: {decoys!r}")
+            route = f"/Videos/{item_id}/{source_id}/Subtitles/{delay_tracks['bitmap']}/0/Stream.pgssub"
+            if viewer.request(route) != expected_external_pgs:
+                raise RuntimeError("The ordinary viewer did not get the exact selected stock SUP bytes.")
     export = viewer.request(f"/Plugins/Edl/ByItem/{item_id}?" + urlencode({"mediaSourceId": source_id}))
-    expected_edl = PRIMARY_DELAY_EDL if primary_delay else preview_edl if seek_preview else EDL
+    expected_edl = PRIMARY_DELAY_EDL if primary_delay or expected_external_pgs is not None else preview_edl if seek_preview else EDL
     assert export.decode().splitlines() == expected_edl.splitlines()
     if seek_preview:
         alternate, = [entry["Id"] for entry in sources if OTHER_CUT in entry["Name"]]
@@ -446,7 +486,7 @@ def main():
     parser.add_argument("--mode", choices=("direct", "remux", "encode"), default="direct")
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--tv-player-sheet", choices=("subtitles-paused", "subtitles-moving", "subtitles-delay-paused",
-                                                          "timeline-paused", "timeline-moving"),
+                                                          "subtitles-pgs-paused", "timeline-paused", "timeline-moving"),
                           help="Verify the first Siri Remote Play/Pause after returning from a player sheet.")
     scenario.add_argument("--quality-stop", choices=("held", "refused"),
                           help="Exercise a quality replan holding or refusing the original exact Stop.")
@@ -492,6 +532,7 @@ def main():
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
     primary_delay = arguments.tv_player_sheet == "subtitles-delay-paused"
+    external_pgs = arguments.tv_player_sheet == "subtitles-pgs-paused"
     iphone_size = arguments.iphone_preview_size
     iphone_placement = arguments.iphone_preview_placement
     iphone_compact = iphone_size or iphone_placement
@@ -520,7 +561,11 @@ def main():
         arrange_media(root / "media", arguments.mode, arguments.quality_stop, seek_preview,
                       bool(arguments.scrub_pause or iphone_scrub), fullscreen, preview_edl,
                       phone_motion=bool(iphone_scrub), phone_filmstrip=phone_filmstrip, player_sheet=bool(arguments.tv_player_sheet),
-                      primary_delay=primary_delay)
+                      primary_delay=primary_delay, external_pgs=external_pgs)
+        expected_external_pgs = None
+        if external_pgs:
+            selected, = (root / "media").glob(f"**/*{SELECTED_CUT}.spa.sup")
+            expected_external_pgs = selected.read_bytes()
         shutil.copytree(arguments.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -536,7 +581,8 @@ def main():
             password, viewer, library, item, source, cut, second_password, delay_tracks = arrange_viewer(
                 address, arguments.mode, arguments.quality_stop, seek_preview, filmstrip,
                 fullscreen, preview_edl, phone_filmstrip, second_viewer=bool(iphone_compact),
-                player_sheet=bool(arguments.tv_player_sheet), primary_delay=primary_delay)
+                player_sheet=bool(arguments.tv_player_sheet), primary_delay=primary_delay,
+                expected_external_pgs=expected_external_pgs)
             if arguments.preview_size:
                 print(json.dumps({"compactPreviewFixture": {"viewer": viewer, "mode": arguments.preview_size,
                                                             "percent": arguments.preview_size_percent}}), flush=True)
@@ -548,7 +594,7 @@ def main():
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.viewer_id = viewer
                 relay.fixture_item = item
-                relay.primary_delay = primary_delay
+                relay.recognizes_subtitle_reads = primary_delay or external_pgs
                 relay.quality_stop = arguments.quality_stop
                 relay.intercepted_stop = False
                 relay.inline_capture = root / "iphone-held-preview.png" if arguments.iphone_inline_preview else None
@@ -575,6 +621,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET": arguments.tv_player_sheet or "",
                     "TEST_RUNNER_MOONFIN_TV_PRIMARY_DELAY_TRACKS": json.dumps(delay_tracks),
+                    "TEST_RUNNER_MOONFIN_TV_EXTERNAL_PGS_TRACKS": json.dumps(delay_tracks) if external_pgs else "",
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET_EXPECT_FIRST_PRESS_LOSS": "1" if arguments.expect_tv_player_sheet_first_press_loss else "",
                     "TEST_RUNNER_MOONFIN_TV_QUALITY_STOP": arguments.quality_stop or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PREVIEW_SIZE": iphone_size or "",

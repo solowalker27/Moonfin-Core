@@ -46,6 +46,10 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
     var embeddedPGSMetadata: EmbeddedPGSMetadata? = nil
 
     var isExtractedEmbeddedPGS: Bool { embeddedPGSMetadata != nil }
+    #if os(tvOS)
+    var isExternalPGSSidecar: Bool { savedFormat == .pgs && secondaryRestoreMetadata?.isExternal == true }
+    #endif
+
 
     func matchesSourceMetadata(of other: PlaybackSubtitleTrack) -> Bool {
         if let plexSource, let otherSource = other.plexSource { return plexSource == otherSource }
@@ -379,6 +383,12 @@ struct PlaybackSubtitleClient {
         }
         return data
     }
+
+    #if os(tvOS)
+    func loadPGS(trackID: Int) async throws -> PGSSubtitleTimeline {
+        try PGSSubtitleTimeline(data: await loadPGSData(trackID: trackID))
+    }
+    #endif
 
     func loadPGSData(trackID: Int) async throws -> Data {
         let request = try subtitleRequest(trackID: trackID, tail: ["0", "Stream.pgssub"])
