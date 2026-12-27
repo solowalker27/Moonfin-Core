@@ -33,13 +33,39 @@ IPHONE_PREVIEW_TEST = ("MoonfinNativeUITests/NativeMediaTrackUITests/"
                        "testStockJellyfinIPhoneTimelinePreviewsTheSelectedEditionBeforeSeeking")
 PREVIEW_EDL = "0 12 0\n"
 IPHONE_PREVIEW_EDL = PREVIEW_EDL + "24 31 0\n"
+IPHONE_SCRUB_EDL = PREVIEW_EDL + "19 31 0\n"
+
+
+IPHONE_SCRUB_LIFECYCLE_TEST = ("MoonfinNativeTests/LiveJellyfinPlaybackTests/"
+                              "testIPhoneJellyfinScrubHoldRejectsStaleProfileAndEndsWithPlayback")
 
 
 class DiagnosticRelay(LIBRARY["LibraryRelay"]):
     do_DELETE = LIBRARY["LibraryRelay"].exchange
 
     def exchange(self):
-        if urlsplit(self.path).path == "/fixture/inline-preview-capture":
+        route = urlsplit(self.path).path
+        if self.server.inline_scrub and route.startswith("/fixture/inline-scrub/"):
+            if self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
+                return self.reply(404)
+            action = route.rsplit("/", 1)[-1]
+            if self.command == "POST" and action == "arm" and self.server.capture_thread is None:
+                def capture_held_source():
+                    sleep(1.65)
+                    for index in range(4):
+                        image = self.server.inline_scrub_capture / f"held-{index}.png"
+                        subprocess.run(["xcrun", "simctl", "io", self.server.inline_device, "screenshot",
+                                        str(image)], stdout=subprocess.DEVNULL, check=True)
+                        sleep(0.72)
+                self.server.capture_thread = Thread(target=capture_held_source)
+                self.server.capture_thread.start()
+                return self.reply(202)
+            if self.command == "GET" and action in {"0", "1", "2", "3"}:
+                image = self.server.inline_scrub_capture / f"held-{action}.png"
+                if image.is_file():
+                    return self.reply(200, image.read_bytes(), "image/png")
+            return self.reply(404)
+        if route == "/fixture/inline-preview-capture":
             if (not self.server.inline_capture or self.command != "GET"
                     or self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key
                     or not self.server.inline_capture.is_file()):
@@ -48,6 +74,7 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
         return super().exchange()
 
     do_GET = exchange
+    do_POST = exchange
 
     def reply(self, status, body=b"", content_type="application/json", headers=None):
         fields = urlsplit(self.path).path.strip("/").split("/")
@@ -61,6 +88,10 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
         super().reply(status, body, content_type, headers)
 
     def catalog_rejection(self, path, query):
+        if (self.server.inline_scrub == "unavailable" and self.command == "GET"
+                and path.lower().startswith(f"/videos/{self.server.fixture_item.lower()}/trickplay/")):
+            self.observe_response(path, query, None, 404)
+            return 404
         if path != "/Sessions/Playing/Stopped" or not self.server.quality_stop:
             return None
         token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
@@ -157,7 +188,7 @@ def write_movie(output, codec, size, high_bitrate=False, duration=48, color=None
 
 
 def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_pause=False, fullscreen=False,
-                  preview_edl=PREVIEW_EDL):
+                  preview_edl=PREVIEW_EDL, phone_motion=False):
     for name in (TITLE, DECOY):
         folder = media / f"{name} (2025)"
         folder.mkdir(parents=True)
@@ -172,7 +203,7 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
         testing_quality = name == TITLE and quality_stop is not None
         testing_preview = name == TITLE and seek_preview
         motion_marker = testing_preview and scrub_pause
-        duration = 120 if motion_marker else 64 if testing_preview else 70 if testing_quality and quality_stop == "refused" else 48
+        duration = 120 if motion_marker and not phone_motion else 64 if testing_preview else 70 if testing_quality and quality_stop == "refused" else 48
         size = "640x272" if testing_preview and fullscreen else "640x360"
         write_movie(folder / f"{stem}.{extension}", codec, size, high_bitrate=testing_quality, duration=duration,
                     color="red" if testing_preview else None, preview_bands=testing_preview, motion_marker=motion_marker)
@@ -335,6 +366,8 @@ def main():
                           help="Exercise a quality replan holding or refusing the original exact Stop.")
     scenario.add_argument("--iphone-inline-preview", action="store_true",
                           help="Verify iPhone SwiftUI timeline previews from the selected edition before touch release.")
+    scenario.add_argument("--iphone-scrub-pause", choices=("on", "off", "paused", "disabled", "unavailable", "lifecycle"),
+                          help="Check the actual iPhone source frames during a held Timeline gesture.")
     scenario.add_argument("--seek-preview", action="store_true",
                           help="Exercise staged backward Trickplay and source-time commit for the selected edition.")
     scenario.add_argument("--seek-filmstrip", action="store_true",
@@ -360,9 +393,10 @@ def main():
     arguments = parser.parse_args()
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
+    iphone_inline = arguments.iphone_inline_preview or arguments.iphone_scrub_pause
     compact_mode = arguments.preview_size or arguments.preview_distance or arguments.preview_follow
     seek_preview = any((arguments.seek_preview, arguments.seek_filmstrip, arguments.seek_fullscreen, compact_mode,
-                        arguments.seek_preview_disabled, arguments.scrub_pause, arguments.iphone_inline_preview))
+                        arguments.seek_preview_disabled, arguments.scrub_pause, iphone_inline))
     filmstrip = arguments.seek_filmstrip or compact_mode == "filmstrip"
     if (arguments.quality_stop or seek_preview) and arguments.mode != "direct":
         parser.error("This workflow starts with the exact eligible Direct Play edition.")
@@ -371,9 +405,14 @@ def main():
 
     with TemporaryDirectory(prefix="moonfin-tv-playback-info-") as temporary:
         root = Path(temporary)
-        preview_edl = IPHONE_PREVIEW_EDL if arguments.iphone_inline_preview else PREVIEW_EDL
+        preview_edl = PREVIEW_EDL
+        if arguments.iphone_scrub_pause:
+            preview_edl = IPHONE_SCRUB_EDL
+        elif arguments.iphone_inline_preview:
+            preview_edl = IPHONE_PREVIEW_EDL
         arrange_media(root / "media", arguments.mode, arguments.quality_stop, seek_preview,
-                      bool(arguments.scrub_pause), arguments.seek_fullscreen, preview_edl)
+                      bool(arguments.scrub_pause or arguments.iphone_scrub_pause),
+                      arguments.seek_fullscreen, preview_edl, phone_motion=bool(arguments.iphone_scrub_pause))
         shutil.copytree(arguments.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -403,6 +442,8 @@ def main():
                 relay.quality_stop = arguments.quality_stop
                 relay.intercepted_stop = False
                 relay.inline_capture = root / "iphone-held-preview.png" if arguments.iphone_inline_preview else None
+                relay.inline_scrub = arguments.iphone_scrub_pause
+                relay.inline_scrub_capture = root
                 relay.inline_device = arguments.device
                 relay.capture_thread = None
                 relay.released = Event()
@@ -422,7 +463,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_CUT": cut,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
                     "TEST_RUNNER_MOONFIN_TV_QUALITY_STOP": arguments.quality_stop or "",
-                    "TEST_RUNNER_MOONFIN_IPHONE_INLINE_PREVIEW": "1" if arguments.iphone_inline_preview else "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_INLINE_PREVIEW": "1" if iphone_inline else "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_SCRUB_PAUSE": arguments.iphone_scrub_pause or "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW": "1" if seek_preview else "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_FILMSTRIP": "1" if filmstrip else "",
                     "TEST_RUNNER_MOONFIN_TV_PREVIEW_SIZE": str(arguments.preview_size_percent) if arguments.preview_size else "",
@@ -432,10 +474,19 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW_DISABLED": "1" if arguments.seek_preview_disabled else "",
                     "TEST_RUNNER_MOONFIN_TV_SCRUB_PAUSE": arguments.scrub_pause or "",
                 })
-                scheme = "MoonfinNative" if arguments.iphone_inline_preview else "MoonfinNativeTV"
-                tests = ([IPHONE_PREVIEW_TEST] if arguments.iphone_inline_preview else
-                         [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"],
-                          QUALITY_TEST if arguments.quality_stop else PREVIEW_TEST if seek_preview else TEST])
+                scheme = "MoonfinNative" if iphone_inline else "MoonfinNativeTV"
+                if arguments.iphone_scrub_pause == "lifecycle":
+                    env.update({
+                        "TEST_RUNNER_MOONFIN_LIVE_JELLYFIN_URL": env["TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL"],
+                        "TEST_RUNNER_MOONFIN_LIVE_JELLYFIN_USER": VIEWER,
+                        "TEST_RUNNER_MOONFIN_LIVE_JELLYFIN_PASSWORD": password,
+                    })
+                    tests = [IPHONE_SCRUB_LIFECYCLE_TEST]
+                elif iphone_inline:
+                    tests = [IPHONE_PREVIEW_TEST]
+                else:
+                    tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"],
+                             QUALITY_TEST if arguments.quality_stop else PREVIEW_TEST if seek_preview else TEST]
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),

@@ -391,14 +391,22 @@ final class NativePlayerSession {
         let sourceID: String
         let rate: Float
     }
+    private struct JellyfinTimelineScrub {
+        let id = UUID()
+        let scope: UUID
+        let item: AVPlayerItem
+        var resumeRate: Float?
+    }
+
     @ObservationIgnored private var plexTimelineScrub: PlexTimelineScrub?
+    @ObservationIgnored private var jellyfinTimelineScrub: JellyfinTimelineScrub?
     @ObservationIgnored private var jellyfinTimelineScope: UUID?
     @ObservationIgnored private var jellyfinTimelineSheet: (key: PlaybackPreviewImage, image: CGImage)?
     #endif
 
     private var hasTemporaryNavigationPause: Bool {
         #if os(iOS)
-        if plexTimelineScrub != nil { return true }
+        if plexTimelineScrub != nil || jellyfinTimelineScrub?.resumeRate != nil { return true }
         #endif
         return navigationResumeRate != nil
     }
@@ -1641,8 +1649,55 @@ final class NativePlayerSession {
                     sheet = loaded
                 }
                 return PlaybackNavigationImages.crop(sheet, to: preview.sourceRect)
-            }, filmstrip: { _ in [:] }, compactThumbnailOnly: true
+            }, filmstrip: { _ in [:] },
+            scrubActions: VideoTimelineScrubActions(begin: { [weak self] in
+                guard isCurrentProfile() else { return nil }
+                return self?.beginJellyfinTimelineScrub(scope: scope)
+            }, previewReady: { [weak self] id in
+                guard isCurrentProfile() else { return }
+                self?.holdJellyfinTimelineScrub(id)
+            }, seek: { [weak self] id, position in
+                guard let self else { return }
+                if !Task.isCancelled, isCurrentProfile(), currentJellyfinTimelineScrub(id) != nil {
+                    await seekFromNavigation(to: position)
+                }
+                finishJellyfinTimelineScrub(id, isCurrentProfile: isCurrentProfile())
+            }, cancel: { [weak self] id in
+                self?.finishJellyfinTimelineScrub(id, isCurrentProfile: isCurrentProfile())
+            }), compactThumbnailOnly: true
         )
+    }
+
+    private func beginJellyfinTimelineScrub(scope: UUID) -> UUID? {
+        guard jellyfinTimelineScope == scope, jellyfinTimelineScrub == nil, !hasTemporaryNavigationPause,
+              !isLoading, !seeking, !isFinished, prompt == nil, let item = player.currentItem,
+              player.timeControlStatus != .paused else { return nil }
+        let scrub = JellyfinTimelineScrub(scope: scope, item: item)
+        jellyfinTimelineScrub = scrub
+        return scrub.id
+    }
+
+    private func currentJellyfinTimelineScrub(_ id: UUID) -> JellyfinTimelineScrub? {
+        guard let scrub = jellyfinTimelineScrub, scrub.id == id, scrub.scope == jellyfinTimelineScope,
+              scrub.item === player.currentItem, !isLoading, !isFinished, prompt == nil else { return nil }
+        return scrub
+    }
+
+    private func holdJellyfinTimelineScrub(_ id: UUID) {
+        guard let scrub = currentJellyfinTimelineScrub(id), scrub.resumeRate == nil,
+              !seeking, !hasTemporaryNavigationPause, player.timeControlStatus != .paused else { return }
+        jellyfinTimelineScrub?.resumeRate = player.rate > 0 ? player.rate : player.defaultRate
+        unpauseRewindPosition = nil
+        player.pause()
+    }
+
+    private func finishJellyfinTimelineScrub(_ id: UUID, isCurrentProfile: Bool) {
+        guard jellyfinTimelineScrub?.id == id else { return }
+        defer { jellyfinTimelineScrub = nil }
+        guard !Task.isCancelled, isCurrentProfile, let rate = currentJellyfinTimelineScrub(id)?.resumeRate,
+              !seeking, navigationResumeRate == nil, player.timeControlStatus == .paused else { return }
+        unpauseRewindPosition = nil
+        player.playImmediately(atRate: rate)
     }
 
     func plexTimelineStoryboard(isCurrentProfile: @escaping () -> Bool) -> VideoTimelineStoryboardSource? {
@@ -1833,6 +1888,7 @@ final class NativePlayerSession {
         navigationResumeRate = nil
         #if os(iOS)
         plexTimelineScrub = nil
+        jellyfinTimelineScrub = nil
         jellyfinTimelineScope = nil
         jellyfinTimelineSheet = nil
         #endif
@@ -3233,6 +3289,7 @@ final class NativePlayerSession {
         }
         navigationClient = client
         #if os(iOS)
+        jellyfinTimelineScrub = nil
         jellyfinTimelineScope = nil
         jellyfinTimelineSheet = nil
         #endif

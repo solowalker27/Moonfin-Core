@@ -1973,6 +1973,9 @@ final class NativeMediaTrackUITests: XCTestCase {
               let edition = fixture["MOONFIN_TV_PLAYBACK_INFO_CUT"] else {
             throw XCTSkip("Run the disposable stock Jellyfin iPhone inline preview fixture.")
         }
+        let scrub = fixture["MOONFIN_IPHONE_SCRUB_PAUSE"].flatMap { $0.isEmpty ? nil : $0 }
+        let beginsPaused = scrub == nil || scrub == "paused"
+        let expectsPreview = scrub != "disabled" && scrub != "unavailable"
         continueAfterFailure = false
         struct Event: Decodable {
             let event: String
@@ -1980,13 +1983,15 @@ final class NativeMediaTrackUITests: XCTestCase {
             let source: String?
             let session: String?
             let ticks: Int64?
+            let paused: Bool?
             let method: String?
             let status: Int
             let authorized: Bool
         }
         struct Receipt: Decodable { let events: [Event] }
-        func fixtureResponse(_ route: String) async throws -> (Data, Int?) {
+        func fixtureResponse(_ route: String, method: String = "GET") async throws -> (Data, Int?) {
             var request = URLRequest(url: address.appending(path: "fixture/" + route))
+            request.httpMethod = method
             request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
             let (data, response) = try await URLSession.shared.data(for: request)
             return (data, (response as? HTTPURLResponse)?.statusCode)
@@ -2045,6 +2050,26 @@ final class NativeMediaTrackUITests: XCTestCase {
         let control = enabled.switches.firstMatch
         if enabled.value as? String != "1" { tap(control.exists ? control : enabled, in: app) }
 
+        let pauseSetting = app.switches["settings.videoTimeline.pauseWhileScrubbing"]
+        let foundPauseSetting = pauseSetting.exists
+        if scrub == "off" {
+            XCTAssertTrue(pauseSetting.isHittable, app.debugDescription)
+            XCTAssertEqual(pauseSetting.value as? String, "1")
+            let toggle = pauseSetting.switches.firstMatch
+            tap(toggle.exists ? toggle : pauseSetting, in: app)
+            XCTAssertEqual(pauseSetting.value as? String, "0")
+        } else if scrub == "disabled" {
+            let trickPlay = app.switches["settings.videoTimeline.storyboard.enabled"]
+            XCTAssertTrue(trickPlay.isHittable, app.debugDescription)
+            XCTAssertEqual(trickPlay.value as? String, "1")
+            let toggle = trickPlay.switches.firstMatch
+            tap(toggle.exists ? toggle : trickPlay, in: app)
+            XCTAssertEqual(trickPlay.value as? String, "0")
+            XCTAssertTrue(pauseSetting.waitForNonExistence(timeout: 4))
+        } else if scrub != nil, foundPauseSetting {
+            XCTAssertEqual(pauseSetting.value as? String, "1")
+        }
+
         tap(destination("Search", in: app), in: app)
         let search = app.searchFields.firstMatch
         tap(search, in: app)
@@ -2064,7 +2089,12 @@ final class NativeMediaTrackUITests: XCTestCase {
         let native = app.buttons.matching(NSPredicate(format: "identifier == %@", "Play/Pause"))
         let nativePause = native.matching(NSPredicate(format: "label == %@", "Pause")).firstMatch
         let nativePlay = native.matching(NSPredicate(format: "label == %@", "Play")).firstMatch
-        PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+        if beginsPaused {
+            PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+        } else if !nativePause.isHittable {
+            picture.tap()
+            XCTAssertTrue(nativePause.waitForExistence(timeout: 4), app.debugDescription)
+        }
         let initial = try XCTUnwrap(seconds(slider.value as? String))
         let duration = try XCTUnwrap(seconds(app.staticTexts["playback.videoTimeline.belowRight"].label))
         XCTAssertGreaterThanOrEqual(initial, 34)
@@ -2081,39 +2111,90 @@ final class NativeMediaTrackUITests: XCTestCase {
         let track = slider.frame
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let thumb = origin.withOffset(CGVector(dx: track.minX + Double(initial) / Double(duration) * track.width, dy: track.midY))
-        let target = origin.withOffset(CGVector(dx: track.minX + 0.43 * track.width, dy: track.midY))
-        thumb.press(forDuration: 0.1, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 6)
-        let (png, status) = try await fixtureResponse("inline-preview-capture")
-        XCTAssertEqual(status, 200, "Capture the preview while the native slider is held.")
-        let image = try XCTUnwrap(UIImage(data: png)?.cgImage)
-        let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
-        attachment.name = "Jellyfin exact edition while dragging on iPhone"
-        attachment.lifetime = .keepAlways
-        add(attachment)
-        let scale = Double(image.width) / app.frame.width
-        let area = CGRect(x: 0, y: track.maxY * scale, width: Double(image.width), height: 150 * scale)
-        let crop = try XCTUnwrap(image.cropping(to: area.integral))
-        let width = 120
-        let height = 60
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        try pixels.withUnsafeMutableBytes { buffer in
-            let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: width, height: height,
-                bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
-            context.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let fraction = scrub == nil ? 0.43 : 0.395
+        let target = origin.withOffset(CGVector(dx: track.minX + fraction * track.width, dy: track.midY))
+        if scrub != nil {
+            let (_, status) = try await fixtureResponse("inline-scrub/arm", method: "POST")
+            XCTAssertEqual(status, 202)
         }
-        let green = stride(from: 0, to: pixels.count, by: 4).filter { index in
-            pixels[index + 1] > 150 && pixels[index] < 65 && pixels[index + 2] < 65
-        }.count
-        XCTAssertGreaterThan(green, 90, "The visible tile must come from the edited range of the selected edition.")
-        XCTAssertLessThan(green, 2_000, "The original picture should remain behind the compact preview until release.")
+        thumb.press(forDuration: 0.1, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 6)
+
+        func imageAt(_ route: String, description: String) async throws -> CGImage {
+            let (png, status) = try await fixtureResponse(route)
+            XCTAssertEqual(status, 200, "Capture the source while the native slider is held.")
+            let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+            attachment.name = description
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            return try XCTUnwrap(UIImage(data: png)?.cgImage)
+        }
+        let viewport = app.frame
+        func countColor(in image: CGImage, region: CGRect, matches: (UInt8, UInt8, UInt8) -> Bool) throws -> Int {
+            let scale = Double(image.width) / viewport.width
+            let crop = try XCTUnwrap(image.cropping(to: CGRect(
+                x: region.minX * scale, y: region.minY * scale, width: region.width * scale, height: region.height * scale
+            ).integral))
+            let width = 120
+            let height = 60
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            try pixels.withUnsafeMutableBytes { buffer in
+                let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: width, height: height,
+                    bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+                context.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
+            }
+            return stride(from: 0, to: pixels.count, by: 4).filter { index in
+                matches(pixels[index], pixels[index + 1], pixels[index + 2])
+            }.count
+        }
+        func verifyPreview(_ image: CGImage) throws {
+            let area = CGRect(x: 0, y: track.maxY, width: viewport.width, height: 115)
+            let green = try countColor(in: image, region: area) { red, green, blue in
+                green > 150 && red < 65 && blue < 65
+            }
+            if expectsPreview {
+                XCTAssertGreaterThan(green, 90, "The visible tile must come from the edited range of the selected edition.")
+                XCTAssertLessThan(green, 2_500, "The original picture should remain behind the compact preview until release.")
+            } else {
+                XCTAssertLessThan(green, 90, "An unavailable or disabled tile should leave only the original picture.")
+            }
+        }
+        if let scrub {
+            let pictureTop = (viewport.height - viewport.width * 9 / 16) / 2
+            let marker = CGRect(x: viewport.width * 0.15, y: pictureTop + viewport.width * 0.16,
+                                width: viewport.width * 0.05, height: viewport.width * 0.027)
+            var whiteCounts: [Int] = []
+            var previewImage: CGImage?
+            for index in 0..<4 {
+                let image = try await imageAt("inline-scrub/\(index)", description: "Jellyfin \(scrub) source frame \(index)")
+                if index == 1 { previewImage = image }
+                whiteCounts.append(try countColor(in: image, region: marker) { red, green, blue in
+                    red > 180 && green > 180 && blue > 180
+                })
+            }
+            let variation = (whiteCounts.max() ?? 0) - (whiteCounts.min() ?? 0)
+            print("Jellyfin iPhone \(scrub) held-frame marker counts: \(whiteCounts)")
+            if scrub == "on" || scrub == "paused" {
+                XCTAssertLessThan(variation, 100, "An enabled and available preview must hold the actual source frames.")
+            } else {
+                XCTAssertGreaterThan(variation, 2_000, "The actual source frames must advance without an active preview hold.")
+            }
+            try verifyPreview(XCTUnwrap(previewImage))
+            XCTAssertTrue(foundPauseSetting, "The iPhone Video Timeline must expose Pause While Scrubbing before it is configured.")
+        } else {
+            try await verifyPreview(imageAt("inline-preview-capture", description: "Jellyfin exact edition while dragging on iPhone"))
+        }
+
+        let expectedLanding = beginsPaused ? 30...32 : 30...35
         let landed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             guard slider.exists, let time = seconds(slider.value as? String) else { return false }
-            return (30...32).contains(time)
+            return expectedLanding.contains(time)
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 6), .completed, "Release inside the EDL cut must land at its end on the original source clock.")
         XCTAssertFalse(app.images["playback.videoTimeline.storyboard"].exists)
-        XCTAssertTrue(nativePlay.exists, "Scrubbing an already-paused source should leave it paused.")
+        if beginsPaused {
+            XCTAssertTrue(nativePlay.exists, "Scrubbing an already-paused source should leave it paused.")
+        }
         let close = app.revealPlayerCloseControl()
         close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(play.waitForExistence(timeout: 6), "One Close should return to the selected title details.")
@@ -2130,11 +2211,30 @@ final class NativeMediaTrackUITests: XCTestCase {
         XCTAssertEqual(stops.first?.source, source)
         XCTAssertEqual(stops.first?.session, start.session)
         let stopTicks = try XCTUnwrap(stops.first?.ticks)
-        XCTAssertEqual(Double(stopTicks) / 10_000_000, 31, accuracy: 1, "EDL must report the cut boundary in source time.")
+        if beginsPaused {
+            XCTAssertEqual(Double(stopTicks) / 10_000_000, 31, accuracy: 1, "EDL must report the cut boundary in source time.")
+        } else {
+            let transport = final.dropFirst(before.count).filter { $0.event == "progress" && $0.session == start.session }
+            let boundary = try XCTUnwrap(transport.firstIndex {
+                abs(Double($0.ticks ?? 0) / 10_000_000 - 31) < 0.7
+            }, "The committed seek must report original source second 31 after EDL.")
+            XCTAssertTrue(transport[boundary...].contains { $0.paused == false })
+            XCTAssertGreaterThanOrEqual(stopTicks, 310_000_000)
+            if scrub == "on" {
+                XCTAssertTrue(transport[..<boundary].contains { $0.paused == true })
+            } else {
+                XCTAssertFalse(transport[..<boundary].contains { $0.paused == true })
+            }
+        }
 
         let previews = final.filter { $0.event == "preview" }
-        XCTAssertFalse(previews.isEmpty, "The iPhone inline seekbar must request the selected Jellyfin sprite while held.")
-        XCTAssertTrue(previews.allSatisfy { $0.item == item && $0.source == source && $0.status == 200 && $0.authorized })
+        if scrub == "disabled" {
+            XCTAssertTrue(previews.isEmpty, "Disabled Trick Play should not fetch an image.")
+        } else {
+            XCTAssertFalse(previews.isEmpty, "The iPhone inline seekbar must request the selected Jellyfin sprite while held.")
+            let expectedStatus = scrub == "unavailable" ? 404 : 200
+            XCTAssertTrue(previews.allSatisfy { $0.item == item && $0.source == source && $0.status == expectedStatus && $0.authorized })
+        }
     }
 
     @MainActor

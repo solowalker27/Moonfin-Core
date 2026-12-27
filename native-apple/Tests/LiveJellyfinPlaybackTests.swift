@@ -4,6 +4,69 @@ import XCTest
 @testable import MoonfinNative
 
 final class LiveJellyfinPlaybackTests: XCTestCase {
+    #if os(iOS)
+    @MainActor
+    func testIPhoneJellyfinScrubHoldRejectsStaleProfileAndEndsWithPlayback() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_IPHONE_SCRUB_PAUSE"] == "lifecycle",
+              let sourceID = environment["MOONFIN_TV_PLAYBACK_INFO_SOURCE"] else {
+            throw XCTSkip("Run the disposable iPhone Jellyfin scrub lifecycle fixture.")
+        }
+        let (server, media) = try await fixture(named: "Playback Diagnostics Fixture")
+        var request = request(for: media, on: server)
+        request.mediaSourceID = sourceID
+        request.resumeTicks = 350_000_000
+        let playback = NativePlayerSession(request: request)
+        defer { playback.stop() }
+
+        var profileRevision = 0
+        func storyboard() -> VideoTimelineStoryboardSource? {
+            let revision = profileRevision
+            return playback.jellyfinTimelineStoryboard { profileRevision == revision }
+        }
+        func startPlaying() async throws -> VideoTimelineStoryboardSource {
+            await playback.start()
+            try await waitForPlayback(playback) {
+                $0 >= 35 && playback.player.timeControlStatus == .playing && storyboard() != nil
+            }
+            return try XCTUnwrap(storyboard())
+        }
+        func beginAvailablePreview(_ source: VideoTimelineStoryboardSource) async throws -> (VideoTimelineScrubActions, UUID) {
+            let actions = try XCTUnwrap(source.scrubActions)
+            let id = try XCTUnwrap(actions.begin())
+            let image = await source.thumbnail(25)
+            XCTAssertNotNil(image, "The selected Jellyfin edition must supply the actual tile.")
+            return (actions, id)
+        }
+
+        let live = try await startPlaying()
+        let (stale, staleID) = try await beginAvailablePreview(live)
+        profileRevision += 1
+        stale.previewReady(staleID)
+        let original = playback.navigationPosition
+        try await waitForPlayback(playback) { $0 > original + 0.3 && playback.player.timeControlStatus == .playing }
+        await stale.seek(staleID, 25)
+        XCTAssertGreaterThan(playback.navigationPosition, 35, "A stale profile must not seek the original player.")
+
+        let current = try XCTUnwrap(storyboard())
+        let (close, closeID) = try await beginAvailablePreview(current)
+        close.previewReady(closeID)
+        try await waitForPlayback(playback) { _ in playback.player.timeControlStatus == .paused }
+        playback.stop()
+        close.cancel(closeID)
+        XCTAssertEqual(playback.player.timeControlStatus, .paused, "Close must discard the temporary resume intent.")
+
+        let replay = try await startPlaying()
+        let (end, endID) = try await beginAvailablePreview(replay)
+        end.previewReady(endID)
+        try await waitForPlayback(playback) { _ in playback.player.timeControlStatus == .paused }
+        let duration = try XCTUnwrap(playback.navigationDuration)
+        await end.seek(endID, duration)
+        XCTAssertTrue(playback.isFinished)
+        XCTAssertEqual(playback.player.timeControlStatus, .paused, "Reaching the end must discard the temporary resume intent.")
+    }
+    #endif
+
     @MainActor
     func testDirectPlayAppliesLiveJellyfinEDLAndSavesProgress() async throws {
         let (server, media) = try await fixture(named: "Moonfin EDL Fixture")

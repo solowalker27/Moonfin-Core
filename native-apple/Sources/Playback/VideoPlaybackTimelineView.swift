@@ -360,6 +360,7 @@ struct VideoPlaybackTimeSettingsView: View {
     let accountID: String
     let canEdit: () -> Bool
     var supportsStoryboardPreviews = false
+    var supportsCompactStoryboardPreviews = false
     var supportsPlexSeekPreview = false
     var moonbaseSync: VideoPlaybackTimeSyncView? = nil
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var data = Data()
@@ -372,6 +373,8 @@ struct VideoPlaybackTimeSettingsView: View {
                     .accessibilityIdentifier("settings.videoTimeline.enabled")
                 if supportsStoryboardPreviews && showTimeline.wrappedValue {
                     storyboardControls
+                } else if supportsCompactStoryboardPreviews && showTimeline.wrappedValue {
+                    compactStoryboardSwitch
                 } else if supportsPlexSeekPreview && showTimeline.wrappedValue {
                     plexStoryboardControls
                 }
@@ -397,6 +400,20 @@ struct VideoPlaybackTimeSettingsView: View {
         }
         .disabled(!canEdit())
         .navigationTitle("Video Timeline")
+    }
+
+    private var compactStoryboardSwitch: some View {
+        let mode = selection(\.storyboard.mode)
+        let enabled = Binding(get: { mode.wrappedValue.showsPreview },
+                              set: { mode.wrappedValue = $0 ? .single : .disabled })
+        return Group {
+            Toggle("Trick Play", isOn: enabled)
+                .accessibilityIdentifier("settings.videoTimeline.storyboard.enabled")
+            if enabled.wrappedValue {
+                Toggle("Pause While Scrubbing", isOn: selection(\.pauseWhileScrubbing))
+                    .accessibilityIdentifier("settings.videoTimeline.pauseWhileScrubbing")
+            }
+        }
     }
 
     private var plexStoryboardControls: some View {

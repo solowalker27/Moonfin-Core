@@ -55,6 +55,8 @@ python3 native-apple/Integration/run-live-jellyfin-tvos-playback-info.py SIMULAT
   --result-bundle /private/tmp/MoonfinInlinePreview.xcresult
 ```
 
+Use the same runner with `--iphone-scrub-pause on` to verify Pause While Scrubbing in iPhone Video Timeline settings. The fixture captures four live movie frames during the same held drag and checks the restored playback intent and EDL-adjusted source time after release. Separate `off`, `paused`, `disabled`, and `unavailable` runs cover a moving source, an already-paused source, Disabled Trick Play, and an authorized sprite request whose image is unavailable. The `lifecycle` case checks a stale profile callback, Close, and a seek to the end of the source.
+
 The standard test scheme skips the live suites unless the environment is configured. The runner passes the generated credentials to a separate test launch and prints the XCTest result bundle path.
 
 ## Simulator background services
