@@ -34,6 +34,8 @@ TV_LETTER_INDEX_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                         "testAppleTVJellyfinAlphabetJumpsToAFilteredTitleAndReturnsToTheIndex")
 TV_LIBRARY_CARD_PLAY_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                             "testAppleTVJellyfinMovieLibraryContextStartsTheExactGridOrListMovie")
+IPHONE_INFO_TOUCH_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                          "testStockJellyfinIPhoneTouchReturnsFromPlaybackInfo")
 TV_LIBRARY_CARD_PLAY_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
                             "testSeedAppleTVJellyfinLibraryCardPlaybackViewer")
 TV_LIBRARY_CARD_WATCHED_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
@@ -633,7 +635,8 @@ class TVLibraryCardPlaybackRelay(LibraryRelay):
             self.server.receipt["transport"].append({
                 "event": event, "item": item, "authorized": token_value in self.server.tokens, "status": status,
                 "position": payload.get("PositionTicks"), "source": payload.get("MediaSourceId"),
-                "session": payload.get("PlaySessionId"),
+                "session": payload.get("PlaySessionId"), "paused": payload.get("IsPaused"),
+                "method": payload.get("PlayMethod"),
             })
 
 
@@ -742,6 +745,8 @@ def main():
     parser.add_argument("device", help="A dedicated booted simulator identifier.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
+    parser.add_argument("--xctestrun", type=Path, help="Use an existing signed test build.")
+    parser.add_argument("--receipt", type=Path, help="Save the disposable relay receipt.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--folders", action="store_true", help="Exercise direct stock folder browsing.")
     mode.add_argument("--folder-view", action="store_true", help="Exercise the per-library stock Folder View preference.")
@@ -753,6 +758,8 @@ def main():
     mode.add_argument("--tv-folder-view", action="store_true", help="Exercise saved Apple TV Movies Folder View.")
     mode.add_argument("--tv-typed-folder-defaults", action="store_true", help="Exercise default and saved Apple TV Mixed and Home Videos Folder View.")
     mode.add_argument("--tv-library-card-play", action="store_true", help="Exercise Apple TV Movie grid and list context playback.")
+    mode.add_argument("--iphone-info-touch", choices=("moving", "paused"),
+                      help="Verify native iPhone touch controls after Playback Info closes.")
     mode.add_argument("--tv-library-card-watched", action="store_true", help="Exercise Apple TV Movie card watched state.")
     mode.add_argument("--tv-library-card-favorite", action="store_true", help="Exercise Apple TV Movie card Favorites.")
     mode.add_argument("--tv-library-card-playlist", action="store_true", help="Exercise Apple TV Movie card Add to Playlist.")
@@ -761,6 +768,7 @@ def main():
     card_mutation = options.tv_library_card_watched or options.tv_library_card_favorite
     uses_playlist_movies = (options.tv_library_card_play or options.tv_library_card_playlist
                             or options.tv_playlist_row_play or card_mutation)
+    uses_playback_movies = uses_playlist_movies or options.iphone_info_touch
     result = options.result_bundle.resolve()
     if result.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
@@ -775,6 +783,8 @@ def main():
         fixture, test, handler = "library-clear-filters", CLEAR_FILTERS_TEST, FilterRelay
     elif options.tv_library_card_play:
         fixture, test, handler = "tv-library-card-play", TV_LIBRARY_CARD_PLAY_TEST, TVLibraryCardPlaybackRelay
+    elif options.iphone_info_touch:
+        fixture, test, handler = "iphone-info-touch", IPHONE_INFO_TOUCH_TEST, TVLibraryCardPlaybackRelay
     elif options.tv_playlist_row_play:
         fixture, test, handler = "tv-playlist-row-play", TV_PLAYLIST_ROW_PLAY_TEST, TVPlaylistRowPlayRelay
     elif options.tv_library_card_playlist:
@@ -821,7 +831,7 @@ def main():
             viewer_id = login["User"]["Id"]
             if options.tv_letter_index or options.tv_library_search:
                 fixture_values = arrange_catalog(root, administrator, viewer, viewer_id, alphabet=True)
-            elif uses_playlist_movies:
+            elif uses_playback_movies:
                 fixture_values = arrange_library_card_play(root, administrator, viewer, viewer_id)
                 if options.tv_playlist_row_play:
                     playlist, row_order = arrange_playlist_row_play(viewer, viewer_id, fixture_values)
@@ -884,7 +894,7 @@ def main():
                     relay.receipt["letterPages"] = []
                     if options.tv_letter_index:
                         relay.released.set()
-                elif uses_playlist_movies:
+                elif uses_playback_movies:
                     relay.owned, relay.other = fixture_values["OWNED"], fixture_values["OTHER"]
                     relay.receipt["transport"] = []
                     relay.released.set()
@@ -918,6 +928,8 @@ def main():
                     print(f"Stock Jellyfin verified both ordinary viewers and their exact {state_field} states.", flush=True)
                 elif options.tv_library_card_play:
                     print("Stock ordinary viewer verified the two exact playable Movies and the persisted 18-second bookmark.", flush=True)
+                elif options.iphone_info_touch:
+                    print(f"Stock ordinary viewer verified the exact fresh movie source for {options.iphone_info_touch} iPhone playback.", flush=True)
                 elif options.tv_clear_filters:
                     print("Stock viewer verified Year 2024, an empty Year plus Tags combination, and an outside decoy.", flush=True)
                 elif options.clear_filters:
@@ -933,6 +945,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": USERNAME,
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
+                    "TEST_RUNNER_MOONFIN_IPHONE_INFO_TOUCH": options.iphone_info_touch or "",
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_CARD_MUTATION":
                         "favorite" if options.tv_library_card_favorite else "watched" if card_mutation else "",
                     **{"TEST_RUNNER_MOONFIN_BROWSE_SEARCH_" + key: value for key, value in fixture_values.items()},
@@ -954,13 +967,16 @@ def main():
                     tests.append(TV_TYPED_FOLDER_DEFAULTS_SEED)
                 if uses_playlist_movies:
                     tests.append(TV_LIBRARY_CARD_PLAY_SEED)
+                if options.xctestrun:
+                    command = ["xcodebuild", "test-without-building", "-xctestrun", str(options.xctestrun.resolve())]
+                else:
+                    command = ["xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
+                               "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
+                               "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO"]
                 try:
-                    subprocess.run([
-                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
-                        "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
-                        "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                        *("-only-testing:" + target for target in tests),
-                        "-resultBundlePath", str(result),
+                    subprocess.run(command + [
+                        "-destination", "id=" + options.device, "-parallel-testing-enabled", "NO",
+                        *("-only-testing:" + target for target in tests), "-resultBundlePath", str(result),
                     ], env=environment, check=True)
                     summary = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result),
@@ -971,7 +987,10 @@ def main():
                     relay.released.set()
                     relay.shutdown()
                     thread.join()
-                    print(json.dumps(relay.receipt, sort_keys=True), flush=True)
+                    snapshot = json.dumps(relay.receipt, sort_keys=True)
+                    if options.receipt:
+                        options.receipt.write_text(json.dumps(relay.receipt, indent=2) + "\n")
+                    print(snapshot, flush=True)
         finally:
             subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
 

@@ -1102,6 +1102,12 @@ Run `python3 native-apple/Integration/run-native-track-fixture.py --playback-inf
 
 Run the same script with `--playback-information-progressive` and set `TEST_RUNNER_MOONFIN_PLAYBACK_INFO_PROGRESSIVE_FIXTURE=1` to exercise `NativeMediaTrackUITests/testPlaybackInfoShowsMixedDeliveredTracksWithoutListingJellyfinSessions`. The fixture copies HEVC and converts 5.1 TrueHD to stereo AAC. The signed app distinguishes the delivered formats from the server's requested processing.
 
+### iPhone touch controls after Playback Info
+
+Run `python3 native-apple/Integration/run-live-jellyfin-library-browse-search.py SIMULATOR_ID --iphone-info-touch moving --xctestrun SIGNED_TEST_PRODUCT --result-bundle RESULT.xcresult --receipt RECEIPT.json` with Docker and FFmpeg. Repeat with `--iphone-info-touch paused` and a fresh fixture. The signed tests compare the actual playback-control pixels before and after Done. The moving case checks one picture tap immediately after Done and a separate single tap after the controls hide at idle. Both cases check the original transport intent, native Pause and Play, a visible return to the same movie details, and one accepted Stop for the original stock Jellyfin Direct Play session.
+
+The demo test `PlaybackInformationUITests/testLocalPlaybackShowsNativeStreamInformation` exercises the same touch path without a server. `PlaybackChromeUITests` covers ordinary idle hiding and paused controls.
+
 ## Native streaming quality
 
 Run `python3 native-apple/Integration/run-emby-quality-fixture.py` and set `TEST_RUNNER_MOONFIN_EMBY_QUALITY_FIXTURE_URL` to its loopback address for `StreamingQualityUITests`. The fixture opens a video through the Emby sign-in flow, changes the bitrate to 2 Mbps over HLS, and returns to Automatic.

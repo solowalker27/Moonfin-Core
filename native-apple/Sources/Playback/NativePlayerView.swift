@@ -968,7 +968,7 @@ struct NativePlayerView: View {
         )) {
             Button("OK", role: .cancel) { channelError = nil }
         } message: { Text(channelError ?? "") }
-        .sheet(isPresented: $showsPlaybackInformation, onDismiss: restorePlaybackKeyboardFocus) {
+        .sheet(isPresented: $showsPlaybackInformation, onDismiss: playbackInformationDismissed) {
             #if os(tvOS)
             if let liveScope = livePlaybackInformationScope {
                 PlaybackInformationView(session: session, liveScope: liveScope)
@@ -1161,6 +1161,16 @@ struct NativePlayerView: View {
         await controller.command(action, owner: owner, isCurrent: { authorizesGoogleCast(owner) })
     }
     #endif
+
+    private func playbackInformationDismissed() {
+        restorePlaybackKeyboardFocus()
+        #if os(iOS)
+        // AVKit hides its moving transport under the sheet. Align the app's actions for the next picture tap.
+        if usesAVKitVideoActions, session.player.timeControlStatus != .paused {
+            actionChrome.expire(actionChrome.activityID)
+        }
+        #endif
+    }
 
     private func restorePlaybackKeyboardFocus() {
         #if os(iOS)

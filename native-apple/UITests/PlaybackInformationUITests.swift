@@ -3,6 +3,30 @@ import XCTest
 
 #if os(iOS)
 final class PlaybackInformationUITests: XCTestCase {
+    private struct TouchChrome {
+        let close: CGRect
+        let transport: CGRect
+        let info: CGRect
+
+        var frames: [CGRect] { [close, transport, info] }
+    }
+
+    private struct TransportReport: Decodable {
+        let event: String
+        let item: String
+        let authorized: Bool
+        let status: Int
+        let position: Int64?
+        let source: String?
+        let session: String?
+        let paused: Bool?
+        let method: String?
+    }
+
+    private struct TransportReceipt: Decodable {
+        let transport: [TransportReport]
+    }
+
     @MainActor
     func testHardwareKeyboardOpensPlaybackInformationAndReturnsToTheTitle() {
         continueAfterFailure = false
@@ -25,33 +49,317 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(play.waitForExistence(timeout: 8))
     }
 
-    func testLocalPlaybackShowsNativeStreamInformation() {
+    @MainActor
+    func testLocalPlaybackShowsNativeStreamInformation() async throws {
         continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
-        app.launchArguments = ["--demo"]
+        app.launchArguments = ["--demo", "-resumePlayback", "NO"]
         app.launch()
+        defer { app.terminate() }
+
         let featured = app.buttons["The Silent Coast"].firstMatch
         XCTAssertTrue(featured.waitForExistence(timeout: 10), app.debugDescription)
         featured.tap()
-        let play = app.buttons["detail.play"]
-        XCTAssertTrue(play.waitForExistence(timeout: 8))
-        play.tap()
+        openPlayback(in: app)
 
-        let info = app.buttons["playback.information.open"]
-        XCTAssertTrue(info.waitForExistence(timeout: 8))
-        info.tap()
-        XCTAssertTrue(app.navigationBars["Playback Info"].waitForExistence(timeout: 8))
+        let moving = try waitForInitialChrome(in: app)
+        tap(moving.transport, in: app)
+        let paused = try waitForChrome(in: app, paused: true)
+        openPlaybackInfo(in: app, chrome: paused, resolution: "960 × 540")
+        _ = try returnFromPlaybackInfo(in: app, before: paused, paused: true)
+        await closeNativePlayer(in: app, returningTo: "The Silent Coast")
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneTouchReturnsFromPlaybackInfo() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], !key.isEmpty,
+              let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let library = fixture["MOONFIN_BROWSE_SEARCH_OWNED"],
+              let item = fixture["MOONFIN_BROWSE_SEARCH_FRESH"],
+              let source = fixture["MOONFIN_BROWSE_SEARCH_FRESH_SOURCE"],
+              let entryMode = fixture["MOONFIN_IPHONE_INFO_TOUCH"], ["moving", "paused"].contains(entryMode) else {
+            throw XCTSkip("Run the disposable stock iPhone Playback Info touch fixture.")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+
+        func reports() async throws -> [TransportReport] {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(TransportReceipt.self, from: data).transport
+        }
+
+        func waitForReport(after count: Int = 0, file: StaticString = #filePath, line: UInt = #line,
+                           matching predicate: (TransportReport) -> Bool) async throws -> TransportReport {
+            let deadline = ContinuousClock.now + .seconds(16)
+            var events = try await reports()
+            while !events.dropFirst(count).contains(where: predicate), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                events = try await reports()
+            }
+            return try XCTUnwrap(events.dropFirst(count).first(where: predicate),
+                                 "Stock Jellyfin did not report the expected playback operation.", file: file, line: line)
+        }
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "NO", "-applyEDL", "NO", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        for (field, value) in [(app.textFields["login.address"], address.absoluteString),
+                               (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            for _ in 0..<4 where !field.isHittable { app.swipeUp() }
+            XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
+            field.tap()
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        for _ in 0..<4 where !signIn.isHittable { app.swipeUp() }
+        signIn.tap()
+        let passwordSheet = app.sheets["Save Password?"]
+        let postponePassword = passwordSheet.buttons["Not Now"]
+        if postponePassword.waitForExistence(timeout: 4) {
+            postponePassword.tap()
+            if !passwordSheet.waitForNonExistence(timeout: 2), postponePassword.isHittable {
+                postponePassword.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(passwordSheet.waitForNonExistence(timeout: 5))
+        }
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        let librariesTab = app.tabBars.buttons["Libraries"].firstMatch
+        XCTAssertTrue(librariesTab.waitForExistence(timeout: 8))
+        let window = app.windows.firstMatch
+        let libraries = app.navigationBars["Libraries"]
+        for _ in 0..<4 {
+            if libraries.exists { break }
+            let frame = librariesTab.frame
+            window.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: frame.midX - window.frame.minX, dy: frame.midY - window.frame.minY)
+            ).tap()
+            if libraries.waitForExistence(timeout: 2) { break }
+        }
+        XCTAssertTrue(libraries.exists, app.debugDescription)
+        let archive = app.buttons["catalog.library." + library]
+        XCTAssertTrue(archive.waitForExistence(timeout: 10), app.debugDescription)
+        archive.tap()
+        let title = app.buttons["catalog.item." + item].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10), app.debugDescription)
+        title.tap()
+        openPlayback(in: app)
+
+        let start = try await waitForReport { $0.event == "start" && $0.status == 204 }
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.item, item)
+        XCTAssertEqual(start.source, source)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertTrue(start.authorized)
+        func isCurrent(_ report: TransportReport) -> Bool {
+            report.item == item && report.source == source && report.session == session && report.authorized
+        }
+
+        let moving = try waitForInitialChrome(in: app)
+        let beginsPaused = entryMode == "paused"
+        var before = moving
+        if beginsPaused {
+            let count = try await reports().count
+            tap(moving.transport, in: app)
+            before = try waitForChrome(in: app, paused: true)
+            _ = try await waitForReport(after: count) { $0.event == "progress" && $0.paused == true && isCurrent($0) }
+        }
+        let beforeSheet = try await reports().count
+        openPlaybackInfo(in: app, chrome: before, resolution: "320 × 180")
+        let after = try returnFromPlaybackInfo(in: app, before: before, paused: beginsPaused)
+        let roundTrip = try await reports()
+        XCTAssertFalse(roundTrip.dropFirst(beforeSheet).contains {
+            $0.event == "stop" || ($0.event == "progress" && $0.paused == !beginsPaused)
+        }, "The sheet must preserve the original transport intent and session.")
+
+        if beginsPaused {
+            tap(after.transport, in: app)
+            _ = try waitForChrome(in: app, paused: false)
+            _ = try await waitForReport(after: roundTrip.count) { $0.event == "progress" && $0.paused == false && isCurrent($0) }
+        } else {
+            tap(after.transport, in: app)
+            let paused = try waitForChrome(in: app, paused: true)
+            _ = try await waitForReport(after: roundTrip.count) { $0.event == "progress" && $0.paused == true && isCurrent($0) }
+            let beforeResume = try await reports().count
+            tap(paused.transport, in: app)
+            _ = try waitForChrome(in: app, paused: false)
+            _ = try await waitForReport(after: beforeResume) { $0.event == "progress" && $0.paused == false && isCurrent($0) }
+        }
+
+        await closeNativePlayer(in: app, returningTo: "Amber Preview")
+        let stopped = try await waitForReport { $0.event == "stop" && $0.status == 204 && isCurrent($0) }
+        let events = try await reports()
+        XCTAssertEqual(events.filter { $0.event == "start" }.map(\.session), [session])
+        XCTAssertEqual(events.filter { $0.event == "stop" }.map(\.session), [session])
+        XCTAssertTrue(events.filter { ["start", "progress", "stop"].contains($0.event) }.allSatisfy(isCurrent))
+        XCTAssertTrue(events.contains { $0.event == "stream" && $0.item == item && $0.authorized && [200, 206].contains($0.status) })
+        XCTAssertGreaterThan(try XCTUnwrap(stopped.position), try XCTUnwrap(start.position))
+    }
+
+    @MainActor
+    private func openPlayback(in app: XCUIApplication) {
+        let play = app.buttons["detail.play"]
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        play.tap()
+        XCTAssertTrue(app.buttons["playback.information.open"].waitForExistence(timeout: 10), app.debugDescription)
+    }
+
+    @MainActor
+    private func openPlaybackInfo(in app: XCUIApplication, chrome: TouchChrome, resolution: String) {
+        attach(app.screenshot(), named: "Native playback controls before opening Playback Info")
+        tap(chrome.info, in: app)
+        XCTAssertTrue(app.navigationBars["Playback Info"].waitForExistence(timeout: 8), app.debugDescription)
         let rows = app.descendants(matching: .any)
         let method = rows["playback.information.method"].firstMatch
         let codec = rows["playback.information.videoCodec"].firstMatch
-        let resolution = rows["playback.information.videoResolution"].firstMatch
         XCTAssertTrue(method.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertEqual(method.value as? String, "Direct Play")
         XCTAssertTrue(codec.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertEqual(codec.value as? String, "H.264")
-        XCTAssertEqual(resolution.value as? String, "960 × 540")
-        app.buttons["Done"].tap()
-        XCTAssertTrue(app.playerCloseControl.exists)
+        XCTAssertEqual(rows["playback.information.videoResolution"].firstMatch.value as? String, resolution)
+    }
+
+    @MainActor
+    private func nativeTransport(in app: XCUIApplication, paused: Bool) -> XCUIElementQuery {
+        app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", paused ? "Play" : "Pause"))
+    }
+
+    @MainActor
+    private func visibleChrome(in app: XCUIApplication, paused: Bool) -> TouchChrome? {
+        let native = nativeTransport(in: app, paused: paused)
+        let close = app.playerCloseControl
+        let info = app.buttons["playback.information.open"]
+        let transport = native.firstMatch
+        guard close.exists, info.exists, transport.exists else { return nil }
+        let chrome = TouchChrome(close: close.frame, transport: transport.frame, info: info.frame)
+        guard let pixels = app.screenshot().image.cgImage,
+              chrome.frames.allSatisfy({ app.showsPlaybackControl(in: $0, screenshot: pixels) }) else { return nil }
+        return chrome
+    }
+
+    @MainActor
+    private func waitForInitialChrome(in app: XCUIApplication) throws -> TouchChrome {
+        if let chrome = visibleChrome(in: app, paused: false) { return chrome }
+        let pause = nativeTransport(in: app, paused: false).firstMatch
+        if !pause.exists || !pause.isHittable { tapPicture(in: app) }
+        return try waitForChrome(in: app, paused: false)
+    }
+
+    @MainActor
+    private func waitForChrome(in app: XCUIApplication, paused: Bool) throws -> TouchChrome {
+        var chrome: TouchChrome?
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            chrome = self.visibleChrome(in: app, paused: paused)
+            return chrome != nil
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [visible], timeout: 5)
+        if result != .completed {
+            attach(app.screenshot(), named: "Playback controls at the reveal deadline")
+        }
+        XCTAssertEqual(result, .completed,
+                       "Native Close and \(paused ? "Play" : "Pause") should be visible together with Playback Info.")
+        let shown = try XCTUnwrap(chrome)
+        let close = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["playback-close", "Close Button"]))
+        XCTAssertEqual(close.allElementsBoundByIndex.filter(\.isHittable).count, 1)
+        XCTAssertEqual(nativeTransport(in: app, paused: paused).allElementsBoundByIndex.filter(\.isHittable).count, 1)
+        XCTAssertFalse(nativeTransport(in: app, paused: !paused).allElementsBoundByIndex.contains(where: \.isHittable))
+        XCTAssertEqual(app.buttons.matching(identifier: "playback.information.open").allElementsBoundByIndex.filter(\.isHittable).count, 1)
+        return shown
+    }
+
+    @MainActor
+    private func returnFromPlaybackInfo(in app: XCUIApplication, before: TouchChrome, paused: Bool) throws -> TouchChrome {
+        let sheet = app.navigationBars["Playback Info"]
+        sheet.buttons["Done"].tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 8), app.debugDescription)
+        let immediatelyAfter = app.screenshot()
+        let pixels = try XCTUnwrap(immediatelyAfter.image.cgImage)
+        let afterDone = before.frames.map { app.showsPlaybackControl(in: $0, screenshot: pixels) }
+        let closeExists = app.playerCloseControl.exists
+        attach(immediatelyAfter, named: "After Done, optical Close/transport/Info \(afterDone), accessibility Close \(closeExists)")
+
+        if paused {
+            if visibleChrome(in: app, paused: true) == nil { tapPicture(in: app) }
+            return try waitForChrome(in: app, paused: true)
+        }
+
+        // Check a tap on return, then let the controls complete their normal idle cycle for the second tap.
+        if !afterDone[0], !afterDone[1] {
+            tapPicture(in: app)
+            _ = try waitForChrome(in: app, paused: false)
+            attach(app.screenshot(), named: "First picture tap immediately after Done")
+            XCTAssertFalse(afterDone[2], "The app's action row should be hidden when both native controls are hidden after Done.")
+        }
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let pixels = app.screenshot().image.cgImage else { return false }
+            return before.frames.allSatisfy { !app.showsPlaybackControl(in: $0, screenshot: pixels) }
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [hidden], timeout: 8)
+        if result != .completed {
+            let remaining = app.screenshot()
+            let optical = remaining.image.cgImage.map { pixels in
+                before.frames.map { app.showsPlaybackControl(in: $0, screenshot: pixels) }
+            }
+            attach(remaining, named: "Chrome at idle deadline, optical Close/transport/Info \(optical ?? [])")
+        }
+        XCTAssertEqual(result, .completed,
+                       "Native transport, Close, and the Info action should all be visually hidden before the picture tap.")
+        attach(app.screenshot(), named: "Native playback chrome fully hidden")
+        tapPicture(in: app)
+        let shown = try waitForChrome(in: app, paused: paused)
+        attach(app.screenshot(), named: "Native playback chrome after one picture tap")
+        return shown
+    }
+
+    @MainActor
+    private func closeNativePlayer(in app: XCUIApplication, returningTo title: String) async {
+        let close = app.buttons["Close Button"].firstMatch
+        if !close.exists {
+            tapPicture(in: app)
+            XCTAssertTrue(close.waitForExistence(timeout: 5), app.debugDescription)
+        }
+        XCTAssertTrue(close.isHittable, app.debugDescription)
+        close.tap()
+        let detailTitle = app.staticTexts.matching(NSPredicate(format: "label == %@", title)).firstMatch
+        let visibleDetails = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            detailTitle.exists && app.showsPlaybackControl(in: detailTitle.frame)
+        }, object: nil)
+        let result = await XCTWaiter.fulfillment(of: [visibleDetails], timeout: 8)
+        if result != .completed {
+            attach(app.screenshot(), named: "Picture after one tap on the native Close element")
+        }
+        XCTAssertEqual(result, .completed, "Native Close should visibly return to the exact title.")
+        XCTAssertTrue(app.buttons["detail.play"].exists, app.debugDescription)
+        attach(app.screenshot(), named: "Visually verified title after tapping native Close")
+    }
+
+    @MainActor
+    private func tapPicture(in app: XCUIApplication) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.41)).tap()
+    }
+
+    @MainActor
+    private func tap(_ frame: CGRect, in app: XCUIApplication) {
+        let viewport = app.frame
+        XCTAssertTrue(viewport.contains(CGPoint(x: frame.midX, y: frame.midY)))
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX - viewport.minX, dy: frame.midY - viewport.minY)).tap()
+    }
+
+    private func attach(_ screenshot: XCUIScreenshot, named name: String) {
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }
 #endif
