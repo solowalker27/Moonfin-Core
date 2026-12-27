@@ -1,18 +1,21 @@
 import SwiftUI
 
 struct FederatedHomeActivityShelf: View {
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
     let title: LocalizedStringKey
     let identifier: String
     let hits: [FederatedSearch.Hit]
     let catalog: CatalogModel
     let open: (FederatedSearch.Hit) -> Void
     var openDetails: ((FederatedSearch.Hit) -> Void)? = nil
+    var playFromMenu: ((FederatedSearch.Hit) -> Void)? = nil
     var hide: ((MediaItem) -> Void)? = nil
     var canHideFromContinueWatching: (MediaItem) -> Bool = { _ in true }
     var rowStyle = NativeHomeRowsStyle.classic
     var imageType: NativeHomeRowImageType? = nil
     var isListeningShelf = false
     var hideListeningHit: ((FederatedSearch.Hit) -> Void)? = nil
+    var returnFocus: Binding<FederatedSearch.Hit.ID?>? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -21,7 +24,7 @@ struct FederatedHomeActivityShelf: View {
                 .accessibilityAddTraits(.isHeader)
                 .padding(.horizontal, CatalogLayout.inset)
             NativeHomeMediaRow(items: hits, style: rowStyle, prefersWide: !isListeningShelf, identifier: identifier,
-                               media: \.item, imageType: imageType) { hit, wide, artwork in
+                               media: \.item, imageType: imageType, returnFocus: returnFocus) { hit, wide, artwork in
                 let isLocal = hit.session == catalog.server?.session
                 VStack(alignment: .leading, spacing: 5) {
                     MediaTile(catalog: isLocal ? catalog : CatalogModel(session: hit.session), item: hit.item, wide: wide, homeImageType: artwork) { _ in
@@ -32,8 +35,14 @@ struct FederatedHomeActivityShelf: View {
                         : hit.session.serverName)
                     .contextMenu {
                         if let openDetails {
-                            Button("Open Details", systemImage: "info.circle") { openDetails(hit) }
+                            Button(detailsTitle(for: hit), systemImage: "info.circle") { openDetails(hit) }
                                 .accessibilityIdentifier("home.activity.open-details")
+                        } else if let playFromMenu, hit.session.kind == .jellyfin,
+                                  let playable = NativeMediaBarActivation.activityPlayableItem(hit.item, policy: kidsModePolicy) {
+                            let hasBookmark = (playable.userData?.positionTicks ?? 0) > 0 && playable.userData?.played != true
+                            let title: LocalizedStringKey = hasBookmark ? "Resume" : "Play"
+                            Button(title, systemImage: "play.fill") { playFromMenu(hit) }
+                                .accessibilityIdentifier("home.activity.play")
                         }
                         if let hideListeningHit {
                             Button("Hide from Continue Listening", systemImage: "eye.slash") { hideListeningHit(hit) }
@@ -53,5 +62,12 @@ struct FederatedHomeActivityShelf: View {
         #if os(tvOS)
         .focusSection()
         #endif
+    }
+
+    private func detailsTitle(for hit: FederatedSearch.Hit) -> LocalizedStringKey {
+        #if os(tvOS)
+        if catalog.server?.session.kind == .jellyfin, hit.session.kind == .jellyfin { return "Go to Details" }
+        #endif
+        return "Open Details"
     }
 }

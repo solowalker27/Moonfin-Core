@@ -194,6 +194,9 @@ struct HomeView: View {
     @State private var recentShelves: [RecentHomeSection: (request: FederatedLatestLoad, rows: [FederatedHomeLatest.Row])] = [:]
     @State private var federatedLatestPages: [String: FederatedLatestPage] = [:]
     @State private var foreignActivitySelection: FederatedSearch.TitleSelection?
+    #if os(tvOS)
+    @State private var federatedActivityFocusTarget: FederatedSearch.Hit.ID?
+    #endif
     @State private var genreResult: (GenreLoad, FederatedHomeGenres.Snapshot)?
     @State private var genrePage: Task<Void, Never>?
     @State private var studioResult: (StudioLoad, [HomeStudioShelf.Card])?
@@ -959,8 +962,9 @@ struct HomeView: View {
                                     identifier: isResume ? "home.federated-resume" : "home.federated-next-up",
                                     hits: hits, catalog: catalog, open: playsActivityOnSelect ? playFederatedActivityItem : openFederatedHomeHit,
                                     openDetails: playsActivityOnSelect ? openFederatedActivityDetails : nil,
+                                    playFromMenu: offersFederatedActivityPlaybackMenu ? playFederatedActivityFromMenu : nil,
                                     hide: isResume ? hide : nil, canHideFromContinueWatching: canHideFromContinueWatching,
-                                    rowStyle: rowStyle, imageType: rowImageType(row)
+                                    rowStyle: rowStyle, imageType: rowImageType(row), returnFocus: federatedActivityReturnFocus
                                 )
                             } else if let shelf = latest[row] {
                                 recentShelf(shelf, section: .added)
@@ -1632,21 +1636,72 @@ struct HomeView: View {
     }
 
     private func playFederatedActivityItem(_ hit: FederatedSearch.Hit) {
-        guard playsActivityOnSelect, federatedActivitySources.contains(hit.session) else { return }
+        guard playsActivityOnSelect else { return }
+        playAuthorizedFederatedActivityItem(hit)
+    }
+
+    private var offersFederatedActivityPlaybackMenu: Bool {
+        #if os(tvOS)
+        allowsActivityAction && !playsActivityOnSelect && catalogPlayFromHome != nil && catalog.server?.session.kind == .jellyfin
+        #else
+        false
+        #endif
+    }
+
+    private func playFederatedActivityFromMenu(_ hit: FederatedSearch.Hit) {
+        guard offersFederatedActivityPlaybackMenu, hit.session.kind == .jellyfin else { return }
+        playAuthorizedFederatedActivityItem(hit)
+    }
+
+    private func playAuthorizedFederatedActivityItem(_ hit: FederatedSearch.Hit) {
+        guard federatedActivitySources.contains(hit.session) else { return }
         if hit.session == catalog.server?.session {
             playActivityItem(hit.item)
         } else if NativeMediaBarActivation.activityPlayableItem(hit.item, policy: kidsModePolicy) != nil {
             foreignActivitySelection = accounts.federatedTitleSelection(hit, playsOnOpen: true)
+            rememberFederatedActivityFocus(for: hit)
         } else {
             openFederatedHomeHit(hit)
         }
+    }
+
+    private var federatedActivityReturnFocus: Binding<FederatedSearch.Hit.ID?>? {
+        #if os(tvOS)
+        guard catalog.server?.session.kind == .jellyfin else { return nil }
+        return Binding {
+            atCatalogRoot && foreignActivitySelection == nil ? federatedActivityFocusTarget : nil
+        } set: { target in
+            federatedActivityFocusTarget = target
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    private func rememberFederatedActivityFocus(for hit: FederatedSearch.Hit) {
+        #if os(tvOS)
+        guard catalog.server?.session.kind == .jellyfin, hit.session.kind == .jellyfin,
+              foreignActivitySelection?.hit.id == hit.id else { return }
+        federatedActivityFocusTarget = hit.id
+        #endif
     }
 
     private func openFederatedActivityDetails(_ hit: FederatedSearch.Hit) {
         if hit.session == catalog.server?.session {
             openActivityDetails(hit.item)
         } else {
+            #if os(tvOS)
+            if catalog.server?.session.kind == .jellyfin, hit.session.kind == .jellyfin,
+               federatedActivitySources.contains(hit.session),
+               NativeMediaBarActivation.activityPlayableItem(hit.item, policy: kidsModePolicy) != nil {
+                foreignActivitySelection = accounts.federatedTitleSelection(hit, opensHomeActivityDetails: true)
+            } else {
+                openFederatedHomeHit(hit)
+            }
+            #else
             openFederatedHomeHit(hit)
+            #endif
+            rememberFederatedActivityFocus(for: hit)
         }
     }
 

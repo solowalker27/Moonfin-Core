@@ -195,6 +195,54 @@ private actor ShelfArtworkGate {
 
 @MainActor
 final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
+    func testSeedStockJellyfinMergedHomeViewers() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let scenario = environment["MOONFIN_TV_MERGED_HOME_CASE"] else {
+            throw XCTSkip("Seed only the two disposable stock Jellyfin Home activity viewers.")
+        }
+        func signIn(_ role: String) async throws -> ServerSession {
+            let prefix = "MOONFIN_TV_MERGED_HOME_\(role)_"
+            let address = try XCTUnwrap(environment[prefix + "URL"].flatMap(URL.init(string:)))
+            XCTAssertEqual(address.host, "127.0.0.1")
+            let username = try XCTUnwrap(environment[prefix + "USERNAME"])
+            let password = try XCTUnwrap(environment[prefix + "PASSWORD"])
+            let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: username,
+                                                      password: password, deviceID: "moonfin-stock-merged-home-tv")
+            XCTAssertEqual(viewer.userID, environment[prefix + "VIEWER"])
+            XCTAssertEqual(viewer.serverName, environment[prefix + "SERVER"])
+            return viewer
+        }
+        let owner = try await signIn("OWNER")
+        let origin = try await signIn("ORIGIN")
+        XCTAssertNotEqual(owner.accountID, origin.accountID)
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(true, forKey: "mergeOpenServerLibraries")
+        defaults.set(true, forKey: "resumePlayback")
+        defaults.removeObject(forKey: PlaybackRewindPreferences.resumeStorageKey)
+        var bar = NativeMediaBarPreferences(data: Data())
+        var layout = HomeLayout()
+        for viewer in [owner, origin] {
+            bar.set(.off, for: viewer.accountID)
+            layout.setEnabled(false, row: HomeLayout.pinnedLibraries, accountID: viewer.accountID)
+            if scenario == "play-on-select" {
+                layout.setActivityDefaultAction(.play, accountID: viewer.accountID)
+            }
+        }
+        defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
+        defaults.set(layout.data, forKey: HomeLayout.storageKey)
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let fixtureNames = Set([owner, origin].map(\.serverName))
+        for saved in accounts.saved where saved.baseURL.host == "127.0.0.1" && fixtureNames.contains(saved.serverName) {
+            accounts.remove(saved)
+        }
+        try accounts.add(origin)
+        try accounts.add(owner)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, owner)
+    }
+
     func testSeedStockJellyfinHomeActivityViewer() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_TV_HOME_ACTIVITY_URL"].flatMap(URL.init(string:)),

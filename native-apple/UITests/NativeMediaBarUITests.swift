@@ -1359,6 +1359,206 @@ final class NativeMediaBarUITests: XCTestCase {
 #elseif os(tvOS)
 final class NativeMediaBarUITests: XCTestCase {
     @MainActor
+    func testStockJellyfinMergedHomeUsesTheOwnerOfTheSelectedEpisode() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let ownerURL = environment["MOONFIN_TV_MERGED_HOME_OWNER_URL"].flatMap(URL.init(string:)),
+              let originURL = environment["MOONFIN_TV_MERGED_HOME_ORIGIN_URL"].flatMap(URL.init(string:)),
+              ownerURL.host == "127.0.0.1", originURL.host == "127.0.0.1", ownerURL.port != originURL.port,
+              let key = environment["MOONFIN_TV_MERGED_HOME_KEY"], let fixture = environment["MOONFIN_TV_MERGED_HOME_EPISODES"],
+              let scenario = environment["MOONFIN_TV_MERGED_HOME_CASE"] else {
+            throw XCTSkip("Run with the two disposable stock Jellyfin Home activity servers.")
+        }
+        struct Profile: Decodable {
+            struct Episode: Decodable {
+                let id: String
+                let source: String
+                let title: String
+                let synopsis: String
+                let startTicks: Int64
+                let action: String
+            }
+            let server: String
+            let username: String
+            let episode: Episode
+        }
+        struct Fixture: Decodable {
+            let owner: Profile
+            let origin: Profile
+        }
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let authorized: Bool
+                let status: Int
+                let position: Int64?
+                let source: String?
+                let session: String?
+            }
+            let transport: [Event]
+            let edl: [Event]
+            let details: [Event]
+            let shelves: [Event]
+            let writes: [Event]
+        }
+        func receipt(at url: URL) async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(at url: URL, _ condition: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(15)
+            var read = try await receipt(at: url)
+            while !condition(read), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                read = try await receipt(at: url)
+            }
+            XCTAssertTrue(condition(read), "The exact stock Jellyfin endpoint should acknowledge the ordinary viewer.")
+            return read
+        }
+
+        continueAfterFailure = false
+        let stock = try JSONDecoder().decode(Fixture.self, from: Data(fixture.utf8))
+        let episode = stock.owner.episode
+        XCTAssertEqual(stock.origin.episode.id, episode.id, "Both real servers should expose the same stock item ID.")
+        XCTAssertNotEqual(stock.origin.episode.startTicks, episode.startTicks)
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.descendants(matching: .any)["Home"].firstMatch
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        let switchProfile = app.buttons["Switch or Add Account"].firstMatch
+        let originProfile = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", stock.origin.username)).firstMatch
+        let ownerCard = app.buttons[episode.title].firstMatch
+        let originCard = app.buttons[stock.origin.episode.title].firstMatch
+        let detail = app.staticTexts[episode.synopsis].firstMatch
+        let otherDetail = app.staticTexts[stock.origin.episode.synopsis].firstMatch
+        let player = app.playerCloseControl
+        let playsOnSelect = scenario == "play-on-select"
+
+        func formControlFocused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            if control.hasFocus { return true }
+            let row = app.cells[control.label].firstMatch
+            return row.exists && (row.hasFocus || row.descendants(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+
+        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<6 where !home.hasFocus && !settings.hasFocus { remote.press(.up) }
+        for _ in 0..<5 where !settings.hasFocus { remote.press(.right) }
+        XCTAssertTrue(settings.hasFocus, app.debugDescription)
+        if !switchProfile.waitForExistence(timeout: 2) { remote.press(.select) }
+        for _ in 0..<12 where !formControlFocused(switchProfile) { remote.press(.down) }
+        XCTAssertTrue(formControlFocused(switchProfile), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(originProfile.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<5 where !formControlFocused(originProfile) { remote.press(.down) }
+        XCTAssertTrue(formControlFocused(originProfile), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(ownerCard.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(originCard.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<5 where !ownerCard.hasFocus && !originCard.hasFocus { remote.press(.down) }
+        if originCard.hasFocus {
+            remote.press(ownerCard.frame.minX > originCard.frame.minX ? .right : .left)
+        }
+        XCTAssertTrue(ownerCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let shelf = scenario == "next-up" ? "home.federated-next-up" : "home.federated-resume"
+        XCTAssertTrue(app.descendants(matching: .any)[shelf].firstMatch.exists, app.debugDescription)
+
+        func attestNoPlayback() async throws {
+            let owner = try await receipt(at: ownerURL)
+            let origin = try await receipt(at: originURL)
+            XCTAssertTrue(owner.transport.isEmpty && origin.transport.isEmpty)
+            XCTAssertTrue(owner.writes.isEmpty && origin.writes.isEmpty)
+            XCTAssertFalse(player.exists)
+        }
+        func openContextAction() {
+            remote.press(.select, forDuration: 1)
+            let identifier = playsOnSelect ? "home.activity.open-details" : "home.activity.play"
+            let label = playsOnSelect ? "Go to Details" : episode.action
+            let action = app.descendants(matching: .any).matching(
+                NSPredicate(format: "identifier == %@ AND label == %@", identifier, label)
+            ).firstMatch
+            XCTAssertTrue(action.waitForExistence(timeout: 5),
+                          "The merged Home episode needs the native contextual \(label) action. \(app.debugDescription)")
+            let cell = app.cells.containing(.other, identifier: label).firstMatch
+            XCTAssertTrue(cell.wait(for: \.hasFocus, toEqual: true, timeout: 5), app.debugDescription)
+        }
+
+        try await attestNoPlayback()
+        openContextAction()
+        remote.press(.select)
+        let verb = playsOnSelect ? "Open" : "Play"
+        let confirm = app.buttons["\(verb) on \(stock.owner.server)"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(confirm.hasFocus, app.debugDescription)
+        XCTAssertFalse(app.buttons["\(verb) on \(stock.origin.server)"].exists)
+        remote.press(.menu)
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(ownerCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        try await attestNoPlayback()
+
+        openContextAction()
+        remote.press(.select)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(confirm.hasFocus, app.debugDescription)
+        remote.press(.select)
+        if playsOnSelect {
+            XCTAssertTrue(detail.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertFalse(otherDetail.exists)
+            let opened = try await received(at: ownerURL) {
+                $0.details.contains { $0.item == episode.id && $0.authorized && $0.status == 200 }
+            }
+            try await attestNoPlayback()
+            XCTAssertTrue(app.buttons["detail.play"].wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(detail.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(ownerCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+            let returned = try await receipt(at: ownerURL)
+            XCTAssertEqual(returned.details.filter { $0.item == episode.id }.count,
+                           opened.details.filter { $0.item == episode.id }.count)
+            try await attestNoPlayback()
+            remote.press(.select)
+        }
+
+        XCTAssertTrue(player.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await received(at: ownerURL) { state in
+            state.transport.contains { $0.event == "start" }
+                && state.transport.contains { $0.event == "stream" && (200..<300).contains($0.status) }
+                && state.transport.contains { $0.event == "progress" && ($0.position ?? 0) > episode.startTicks + 5_000_000 }
+                && state.edl.contains { $0.item == episode.id && $0.source == episode.source && $0.authorized && $0.status == 200 }
+        }
+        let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertFalse(session.isEmpty)
+        XCTAssertEqual(start.position, episode.startTicks)
+        remote.press(.menu)
+        XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(detail.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(otherDetail.exists)
+        XCTAssertTrue(app.buttons["detail.play"].wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(detail.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(ownerCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+
+        let owner = try await received(at: ownerURL) { $0.transport.contains { $0.event == "stop" && $0.session == session } }
+        let lifecycle = owner.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }
+        XCTAssertEqual(lifecycle.map(\.event), ["negotiate", "start", "stop"])
+        XCTAssertEqual(lifecycle.filter { $0.event != "negotiate" }.map(\.source), [episode.source, episode.source])
+        XCTAssertEqual(lifecycle.filter { $0.event != "negotiate" }.map(\.session), [session, session])
+        XCTAssertTrue(owner.transport.allSatisfy { $0.item == episode.id && $0.authorized && (200..<300).contains($0.status) })
+        XCTAssertTrue(owner.shelves.contains { $0.authorized && $0.status == 200 })
+        XCTAssertTrue(owner.writes.isEmpty)
+        let origin = try await receipt(at: originURL)
+        XCTAssertTrue(origin.shelves.contains { $0.authorized && $0.status == 200 })
+        XCTAssertFalse(origin.details.contains { $0.item == episode.id })
+        XCTAssertTrue(origin.edl.isEmpty && origin.transport.isEmpty && origin.writes.isEmpty)
+    }
+
+    @MainActor
     func testStockJellyfinHomeActivityUsesTheExactEpisodeAndSourceClock() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_TV_HOME_ACTIVITY_URL"].flatMap(URL.init(string:)),

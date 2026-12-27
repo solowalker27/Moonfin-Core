@@ -1427,6 +1427,18 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-home
 
 Repeat with `--case next-up` and `--case play-on-select` and fresh result and receipt paths. Each run signs in as an ordinary viewer in disposable stock Jellyfin 12.4 and verifies the authored EDL for the indexed episode. Select opens Details in the default mode. Hold Select to reach Resume in Continue Watching or Play in Next Up. The Play preference opens Details with autoplay on Select and puts Go to Details in the context menu. The signed test checks the exact EDL source clock, one start and Stop on the same authorized session, and the return through Episode Details to the focused Home card.
 
+## Merged Jellyfin Home episode actions on Apple TV
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-merged-home.py SIMULATOR_ID \
+  --case resume --plugin-build /private/tmp/JellyfinEdlBuild \
+  --derived-data /private/tmp/MoonfinStockMergedHomeDerived \
+  --result-bundle /private/tmp/MoonfinStockMergedHomeResume.xcresult \
+  --receipt /private/tmp/MoonfinStockMergedHomeResume.json
+```
+
+Repeat with `--case next-up` and `--case play-on-select` and fresh result and receipt paths. The test opens two ordinary saved profiles on separate disposable Jellyfin servers with the same stock episode ID, different descriptions, and distinct EDL cuts and playback positions. The remote opens the context menu on the other server’s exact Home card. The signed workflow exercises cancellation and explicit confirmation, Go to Details in Play mode, authorized playback and Stop on the owning server, and Back through Episode Details to the owning card. Both profiles can read their own Home rows. The receipt shows whether any details request or playback and watch-state update for the selected episode reached the other server.
+
 ## Apple TV channel carousel
 
 Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and set `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_URL` to its printed address. With `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_SEED=1`, run `MoonfinNativeTVTests/LiveTVChannelPickerTests` and `MoonfinNativeTVUITests/LiveTVChannelPickerUITests` on the same signed Apple TV simulator with parallel testing disabled. The Siri Remote test uses the current and upcoming programs and authenticated logo artwork, opens the full channel list, and checks that browsing, Back, and selecting the current channel leave the tuner alone. Selecting a different channel must close the old tuner before opening the new one.

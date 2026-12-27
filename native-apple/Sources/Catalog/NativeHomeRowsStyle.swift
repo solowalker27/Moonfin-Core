@@ -51,6 +51,7 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
     var selectedPanelID: Item.ID? = nil
     var carouselMetadata: ((Item) -> String)? = nil
     var carouselDidScroll: (() -> Void)? = nil
+    var returnFocus: Binding<Item.ID?>? = nil
     @ViewBuilder let tile: (Item, Bool, NativeHomeRowImageType?) -> Tile
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var visible: Item.ID?
@@ -87,7 +88,23 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
                     .accessibilityIdentifier("home.carousel.\(identifier)")
             }
         }
+        #if os(tvOS)
+        .task(id: returnFocusTarget) {
+            guard let returnFocusTarget else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            focused = returnFocusTarget
+            returnFocus?.wrappedValue = nil
+        }
+        #endif
     }
+
+    #if os(tvOS)
+    private var returnFocusTarget: Item.ID? {
+        guard let target = returnFocus?.wrappedValue, items.contains(where: { $0.id == target }) else { return nil }
+        return target
+    }
+    #endif
 
     private var selectedItem: Item? {
         #if os(tvOS)
@@ -105,7 +122,7 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
         let widthScale = artwork == .banner ? 1.4 : presentation.widthScale
         let content = tile(item, presentation.wide, artwork).frame(width: width * widthScale)
         #if os(tvOS)
-        if presentation.showsDetails { content.focused($focused, equals: item.id) }
+        if presentation.showsDetails || returnFocus != nil { content.focused($focused, equals: item.id) }
         else { content }
         #else
         content

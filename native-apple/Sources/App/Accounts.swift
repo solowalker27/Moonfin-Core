@@ -46,12 +46,12 @@ final class Accounts {
     private(set) var activeProfileRevision = UUID()
     private var playbackAutomationPreferences: PlaybackAutomationPreferences
     private enum FederatedLocation {
-        case item(FederatedSearch.Hit, playsOnOpen: Bool)
+        case item(FederatedSearch.Hit, playsOnOpen: Bool, opensHomeActivityDetails: Bool = false)
         case genre(FederatedHomeGenres.Card)
 
         var session: ServerSession {
             switch self {
-            case .item(let hit, _): hit.session
+            case .item(let hit, _, _): hit.session
             case .genre(let card): card.session
             }
         }
@@ -133,13 +133,19 @@ final class Accounts {
     }
 
     var federatedSearchDestination: FederatedSearch.Hit? {
-        guard case .item(let hit, _) = federatedDestination?.location else { return nil }
+        guard case .item(let hit, _, _) = federatedDestination?.location else { return nil }
         return hit
     }
 
     func federatedHomePlaybackIntent(for session: ServerSession) -> NativeMediaBarActivation.Intent? {
         guard active == session, federatedDestination?.location.session == session else { return nil }
         return federatedDestination?.playback
+    }
+
+    func opensFederatedHomeActivityDetails(for session: ServerSession) -> Bool {
+        guard active == session, session.kind == .jellyfin, let destination = federatedDestination, destination.tab == .home,
+              case .item(let hit, false, true) = destination.location else { return false }
+        return hit.session == session
     }
 
     var federatedGenreDestination: FederatedHomeGenres.Card? {
@@ -154,9 +160,11 @@ final class Accounts {
         return try await openFederatedTitle(selection, pin: pin, tab: tab)
     }
 
-    func federatedTitleSelection(_ hit: FederatedSearch.Hit, playsOnOpen: Bool = false) -> FederatedSearch.TitleSelection? {
+    func federatedTitleSelection(_ hit: FederatedSearch.Hit, playsOnOpen: Bool = false,
+                                 opensHomeActivityDetails: Bool = false) -> FederatedSearch.TitleSelection? {
         guard active != nil, hit.session != active, federatedSearchSources.contains(hit.session) else { return nil }
-        return .init(hit: hit, originRevision: activeProfileRevision, playsOnOpen: playsOnOpen)
+        return .init(hit: hit, originRevision: activeProfileRevision, playsOnOpen: playsOnOpen,
+                     opensHomeActivityDetails: opensHomeActivityDetails)
     }
 
     func federatedListeningSelection(_ hit: FederatedSearch.Hit) -> FederatedSearch.TitleSelection? {
@@ -180,7 +188,9 @@ final class Accounts {
             throw ConnectionError.accountUnavailable
         }
         let plays = selection.playsOnOpen && tab == .home
-        return try await authorizeSaved(hit.session, pin: pin, opening: (.item(hit, playsOnOpen: plays), tab),
+        let opensHomeActivityDetails = selection.opensHomeActivityDetails && tab == .home && !plays
+        return try await authorizeSaved(hit.session, pin: pin,
+                                        opening: (.item(hit, playsOnOpen: plays, opensHomeActivityDetails: opensHomeActivityDetails), tab),
                                         verifyListeningWith: selection.verifiesListeningResume ? loadListeningDetail : nil)
     }
 
@@ -512,7 +522,7 @@ final class Accounts {
         let outcome = try await unlockOutcome(for: stored, pin: pin)
         try requireCurrentDestination()
         guard outcome == .accepted else { return outcome }
-        if let loadListeningDetail, let destination, case .item(let hit, false) = destination.location {
+        if let loadListeningDetail, let destination, case .item(let hit, false, _) = destination.location {
             var verified = try await loadListeningDetail(stored, hit.item.id)
             try requireCurrentDestination()
             guard verified.id == hit.item.id, HomeListeningPage.isResumableAudio(verified) else {
@@ -549,7 +559,7 @@ final class Accounts {
         active = session
         if let destination {
             let playback: NativeMediaBarActivation.Intent?
-            if case .item(let hit, true) = destination.location,
+            if case .item(let hit, true, _) = destination.location,
                let item = NativeMediaBarActivation.activityPlayableItem(hit.item, policy: .init(enabled: kidsMode.isEnabled)) {
                 let revision = activeProfileRevision
                 playback = .init(item: item, accountID: session.accountID, source: .activity, authorizes: { [weak self] in

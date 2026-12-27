@@ -29,7 +29,7 @@ SYNOPSIS = "Exact selected Home Activity episode synopsis."
 BOOKMARK = 240_000_000
 
 
-def make_media(root, cut_length):
+def make_media(root, cut_length, *, selected_title="Selected Lantern", synopsis=SYNOPSIS):
     clip = root / "episode.mp4"
     subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
@@ -42,10 +42,10 @@ def make_media(root, cut_length):
     season = series / "Season 01"
     season.mkdir(parents=True)
     (series / "tvshow.nfo").write_text(f"<tvshow><title>{SERIES}</title><year>2025</year></tvshow>\n")
-    for number, title in enumerate(("Previous Lantern", "Selected Lantern", "Next Lantern"), 1):
+    for number, title in enumerate(("Previous Lantern", selected_title, "Next Lantern"), 1):
         stem = season / f"{SERIES} S01E{number:02d}"
         os.link(clip, stem.with_suffix(".mp4"))
-        plot = "" if number != 2 else f"<plot>{SYNOPSIS}</plot>"
+        plot = "" if number != 2 else f"<plot>{synopsis}</plot>"
         stem.with_suffix(".nfo").write_text(
             f"<episodedetails><title>{title}</title><season>1</season><episode>{number}</episode>"
             f"<aired>2025-01-0{number}</aired>{plot}</episodedetails>\n"
@@ -55,23 +55,28 @@ def make_media(root, cut_length):
     (sidecar / f"{SERIES} S01E02.edl").write_text(f"0 {cut_length} 0\n")
 
 
-def prepare(address, scenario, cut_length):
+def prepare(address, scenario, cut_length, *, username=USERNAME, server_name=None, synopsis=SYNOPSIS,
+            bookmark_ticks=BOOKMARK):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     version = admin.request("/System/Info/Public")["Version"]
     if not version.startswith("12.4"):
         raise RuntimeError(f"Expected stock Jellyfin 12.4, got {version}.")
     password = secrets.token_urlsafe(18)
-    admin.request("/Users/New", "POST", {"Name": USERNAME, "Password": password})
+    admin.request("/Users/New", "POST", {"Name": username, "Password": password})
     viewer = DVR["Jellyfin"](address)
-    login = viewer.request("/Users/AuthenticateByName", "POST", {"Username": USERNAME, "Pw": password})
+    login = viewer.request("/Users/AuthenticateByName", "POST", {"Username": username, "Pw": password})
     if login["User"]["Policy"]["IsAdministrator"]:
         raise RuntimeError("The fixture app must use an ordinary viewer.")
     viewer_id = login["User"]["Id"]
     viewer.authorization += ', Token="' + login["AccessToken"] + '"'
     config = admin.request("/System/Configuration")
     config["MinResumeDurationSeconds"] = 0
+    if server_name:
+        config["ServerName"] = server_name
     admin.request("/System/Configuration", "POST", config)
+    if server_name and viewer.request("/System/Info/Public")["ServerName"] != server_name:
+        raise RuntimeError("The fixture server did not adopt its exact authored display name.")
     admin.add_library("Home Activity Television", "tvshows", "/media")
     admin.request("/Library/Refresh", "POST")
     for _ in range(45):
@@ -80,7 +85,7 @@ def prepare(address, scenario, cut_length):
         )["Items"]
         episodes = {episode["IndexNumber"]: episode for episode in indexed
                     if episode.get("SeriesName") == SERIES and episode.get("ParentIndexNumber") == 1}
-        if set(episodes) == {1, 2, 3} and episodes[2].get("Overview") == SYNOPSIS and episodes[2].get("MediaSources"):
+        if set(episodes) == {1, 2, 3} and episodes[2].get("Overview") == synopsis and episodes[2].get("MediaSources"):
             break
         time.sleep(1)
     else:
@@ -95,17 +100,18 @@ def prepare(address, scenario, cut_length):
     next_up = scenario == "next-up"
     user_data = f"/UserItems/{item}/UserData"
     if not next_up:
-        viewer.request(user_data, "POST", {"PlaybackPositionTicks": BOOKMARK})
+        viewer.request(user_data, "POST", {"PlaybackPositionTicks": bookmark_ticks})
         path = "/UserItems/Resume?MediaTypes=Video"
     else:
         path = f"/Shows/NextUp?UserId={viewer_id}&EnableResumable=false"
-    bookmark = 0 if next_up else BOOKMARK
+    bookmark = 0 if next_up else bookmark_ticks
     if viewer.request(user_data)["PlaybackPositionTicks"] != bookmark:
         raise RuntimeError("The fixture's exact ordinary viewer bookmark was not retained.")
     if [entry["Id"] for entry in viewer.request(path)["Items"]] != [item]:
         raise RuntimeError("The ordinary viewer's Jellyfin Home shelf did not contain the exact episode.")
-    episode = {"id": item, "source": source["Id"], "synopsis": SYNOPSIS, "action": "Play" if next_up else "Resume",
-               "startTicks": cut_length * 10_000_000 if next_up else BOOKMARK}
+    episode = {"id": item, "source": source["Id"], "title": episodes[2]["Name"], "synopsis": synopsis,
+               "action": "Play" if next_up else "Resume",
+               "startTicks": cut_length * 10_000_000 if next_up else bookmark_ticks}
     return {"version": version, "viewer": viewer_id, "episode": episode, "edlCutSeconds": cut_length,
             "bookmarkedTicks": bookmark, "case": scenario}, password
 
