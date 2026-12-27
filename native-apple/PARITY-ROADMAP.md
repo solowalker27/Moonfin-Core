@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Back from DVR to the retired Guide | Restore Recordings shortcut focus after completed and growing playback | Verify one Back at each level, exact recorded item, usable focus and no implicit retune. |
 | Jellyfin iPhone in-player Guide to Saved Recordings | Match the pinned explicit DVR shortcut in the native Program Guide | Verify exact live Stop and release before opening the scoped recording list, refusal and safe Back. |
-| Jellyfin Apple TV Home Media Bar | Audit non-Banner styles and native remote behavior | Verify one identified gap with exact title selection, playback and restored focus across Back. |
+| Jellyfin Apple TV Search result categories | Audit native category navigation and focus after results arrive | Verify deliberate native category selection, exact result and one Back with query, category and focus retained. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Aya Home artwork, `006beb930`. Signed stock verified exact rendered artwork, forward wrap, focus holding the title, Details and Back, and native direct Play/Pause on the exact 18-second bookmark. Existing Banner signed regressions passed. Dedicated resources were retired.
 
 - Jellyfin iPhone Skip Button Auto-Hide, `8fc1f479b`. Seven signed stock cases verified searchable settings, paused and moving controls, one-tap reveal, independent EDL deadlines, and deliberate Skip and Dismiss. Three early, terminal and automatic regressions, 33 focused checks and the signed Apple TV build passed. Dedicated resources were retired.
 
