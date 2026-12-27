@@ -94,6 +94,7 @@ struct QueuePlayerView: View {
     let episodeBrowserProfile: ServerSession?
     let episodeBrowserAccess: @MainActor () -> Bool
     let makeEpisodePlayback: ((MediaItem) -> PlaybackRequest)?
+    let onOpenGuideRecordings: (() -> Void)?
     let makeRecordingPlayback: ((LiveTVItem, Int64) -> PlaybackRequest)?
 
     init(
@@ -116,6 +117,7 @@ struct QueuePlayerView: View {
         episodeBrowserProfile: ServerSession? = nil,
         episodeBrowserAccess: @escaping @MainActor () -> Bool = { false },
         makeEpisodePlayback: ((MediaItem) -> PlaybackRequest)? = nil,
+        onOpenGuideRecordings: (() -> Void)? = nil,
         makeRecordingPlayback: ((LiveTVItem, Int64) -> PlaybackRequest)? = nil
     ) {
         _queue = State(initialValue: PlaybackQueue(request: request, preceding: preceding))
@@ -137,6 +139,7 @@ struct QueuePlayerView: View {
         self.episodeBrowserProfile = episodeBrowserProfile
         self.episodeBrowserAccess = episodeBrowserAccess
         self.makeEpisodePlayback = makeEpisodePlayback
+        self.onOpenGuideRecordings = onOpenGuideRecordings
         self.makeRecordingPlayback = makeRecordingPlayback
     }
 
@@ -247,6 +250,11 @@ struct QueuePlayerView: View {
            onLiveChannelSelected: { next in
                guard authorizesLiveChannelSelection() else { return }
                queue = PlaybackQueue(request: next)
+           }, onOpenGuideRecordings: onOpenGuideRecordings.map { open in
+               {
+                   guard !isClosing, authorizesLiveChannelSelection() else { return }
+                   open()
+               }
            }, prepareGuideRecording: prepareGuideRecording,
            allowsKeyboardInput: !showsQueue && !showsEpisodes && episodeTransition == nil && stillWatching.pending == nil,
            hasNextAudioItem: requiresAudiobookStop ? nextAudiobookFile != nil : !queue.upcoming.isEmpty,

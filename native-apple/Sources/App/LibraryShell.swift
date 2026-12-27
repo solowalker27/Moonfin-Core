@@ -29,6 +29,16 @@ struct MoonfinLibraryShell: View {
         case home, libraries, downloads, settings, search
     }
 
+    #if os(iOS)
+    private struct GuideRecordingsHandoff: Identifiable {
+        let id = UUID()
+        let tab: DestinationTab
+        let viewer: ServerSession
+        let revision: UUID
+        var ready = false
+    }
+    #endif
+
     let accounts: Accounts
     let session: ServerSession?
     let demo: Bool
@@ -48,6 +58,7 @@ struct MoonfinLibraryShell: View {
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
     @State private var plexDownloadsAllowed = false
+    @State private var guideRecordingsHandoff: GuideRecordingsHandoff?
     @State private var followedEvents = AutoDownloadEventDebouncer()
     @AppStorage(AutoDownloadPreferences.enabledKey) private var followsNewEpisodes = true
     @AppStorage(DownloadNetworkPolicy.wifiOnlyKey) private var wifiOnlyDownloads = false
@@ -428,6 +439,7 @@ struct MoonfinLibraryShell: View {
                 player(for: playback)
                     .id(playback.id)
             }
+            .fullScreenCover(item: presentedGuideRecordings, content: guideRecordingsScreen)
         #endif
     }
 
@@ -473,7 +485,9 @@ struct MoonfinLibraryShell: View {
 
     #if os(iOS)
     private var browsingPlayback: Binding<PresentedPlayback?> {
-        Binding(get: { quickLook?.placement == .sheet ? nil : playback }, set: { playback = $0 })
+        Binding {
+            quickLook?.placement == .sheet || guideRecordingsHandoff?.ready == true ? nil : playback
+        } set: { playback = $0 }
     }
 
     private var quickLookSheet: Binding<PresentedQuickLook?> {
@@ -582,6 +596,7 @@ struct MoonfinLibraryShell: View {
             episodeBrowserProfile: session,
             episodeBrowserAccess: { accounts.active == session && kidsModePolicy.allows(.play) },
             makeEpisodePlayback: { makeRequest(for: $0, startAtBeginning: true) },
+            onOpenGuideRecordings: guideRecordingsAction(for: playback),
             makeRecordingPlayback: { item, resumeTicks in
                 makeRequest(itemID: item.id, title: item.name, resumeTicks: resumeTicks,
                             runtimeTicks: item.runtimeTicks, activeRecording: item.activeRecording)
@@ -597,6 +612,62 @@ struct MoonfinLibraryShell: View {
 
     #if os(tvOS)
     private func dismissTVPlayback() { playback = nil }
+    #endif
+
+    private func guideRecordingsAction(for presented: PresentedPlayback) -> (() -> Void)? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, presented.request.isLive,
+              let session, session.kind == .jellyfin, presented.request.matchesServerSession(session),
+              selectedTab == .home || selectedTab == .libraries else { return nil }
+        let handoff = GuideRecordingsHandoff(tab: selectedTab, viewer: session, revision: accounts.activeProfileRevision)
+        guard authorizesGuideRecordings(handoff) else { return nil }
+        return {
+            guard playback?.phonePresentationID == presented.phonePresentationID else { return }
+            if authorizesGuideRecordings(handoff) { guideRecordingsHandoff = handoff }
+            playback = nil
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    #if os(iOS)
+    private func authorizesGuideRecordings(_ handoff: GuideRecordingsHandoff) -> Bool {
+        selectedTab == handoff.tab && session == handoff.viewer && accounts.active == handoff.viewer
+            && accounts.activeProfileRevision == handoff.revision
+            && kidsModePolicy.allows(.liveTV) && kidsModePolicy.allows(.play)
+    }
+    private var presentedGuideRecordings: Binding<GuideRecordingsHandoff?> {
+        Binding {
+            guard let handoff = guideRecordingsHandoff, handoff.ready,
+                  authorizesGuideRecordings(handoff) else { return nil }
+            return handoff
+        } set: { guideRecordingsHandoff = $0 }
+    }
+
+    private func guideRecordingsScreen(_ handoff: GuideRecordingsHandoff) -> some View {
+        // A separate stack retains both view-based and value-based links in the originating tab.
+        NavigationStack {
+            if authorizesGuideRecordings(handoff) {
+                LiveTVDestinationView(destination: .recordings, client: LiveTVClient(session: handoff.viewer)) {
+                    item, _, ticks in
+                    guard authorizesGuideRecordings(handoff), guideRecordingsHandoff?.id == handoff.id,
+                          playback == nil else { return }
+                    play(itemID: item.id, title: item.name, resumeTicks: ticks, runtimeTicks: item.runtimeTicks,
+                         activeRecording: item.activeRecording)
+                }
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Back", systemImage: "chevron.backward") { guideRecordingsHandoff = nil }
+                            .accessibilityIdentifier("liveGuide.recordings.back")
+                    }
+                }
+            }
+        }
+        .fullScreenCover(item: $playback, onDismiss: playbackDismissed) { playback in
+            player(for: playback).id(playback.id)
+        }
+    }
     #endif
 
     private var tabs: some View {
@@ -1223,6 +1294,13 @@ struct MoonfinLibraryShell: View {
 
     private func playbackDismissed() {
         #if os(iOS)
+        if let handoff = guideRecordingsHandoff, !handoff.ready {
+            if playback == nil, authorizesGuideRecordings(handoff) {
+                guideRecordingsHandoff?.ready = true
+            } else {
+                guideRecordingsHandoff = nil
+            }
+        }
         downloads.setSmartDownloadPlayback(itemID: nil, accountID: accountID)
         if kidsModePolicy.allows(.downloads), let session {
             Task {
@@ -1402,6 +1480,8 @@ private struct SavedSeasonPlayback {
 private struct PresentedPlayback: Identifiable {
     #if os(tvOS)
     let tvPresentationID = UUID()
+    #elseif os(iOS)
+    let phonePresentationID = UUID()
     #endif
     let request: PlaybackRequest
     let episode: MediaItem?

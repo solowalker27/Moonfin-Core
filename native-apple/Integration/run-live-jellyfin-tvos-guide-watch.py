@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Play a completed or growing stock Jellyfin recording from the Apple TV live Guide."""
+"""Verify stock Jellyfin recordings opened from the Apple TV or iPhone live Guide."""
 
 import argparse
 from contextlib import ExitStack, closing
@@ -25,12 +25,12 @@ TITLE = "Guide Archive Fixture"
 LIVE_TITLE = "Guide Live Fixture"
 
 
-def prepare_media(media):
+def prepare_media(media, archive_seconds=65):
     ACTIVE["prepare_media"](media)
     guide_file = media / "guide.xml"
     guide = ET.parse(guide_file)
     old = guide.find("programme")
-    filing = datetime.now(timezone.utc) + timedelta(seconds=65)
+    filing = datetime.now(timezone.utc) + timedelta(seconds=archive_seconds)
     date = "%Y%m%d%H%M%S +0000"
     old.set("stop", filing.strftime(date))
     old.find("title").text = TITLE
@@ -148,11 +148,23 @@ class WatchRelay(REWIND["RewindRelay"]):
         route = urlsplit(self.path)
         parts = route.path.strip("/").split("/")
         query = {name.lower(): values[0] for name, values in parse_qs(route.query).items()}
+        if self.server.iphone and route.path.lower() == "/users/authenticatebyname" and status == 200:
+            authentication = json.loads(body)
+            if authentication["User"]["Id"] == self.server.viewer_id:
+                with self.server.lock:
+                    self.server.tokens.add(authentication["AccessToken"])
+        if self.server.iphone and self.command == "GET" and route.path.lower() == "/livetv/recordings" and status == 200:
+            self.append({"phase": "recordingsList", "viewer": query.get("userid"), "status": status,
+                         "authorized": self.authorized(query),
+                         "recordings": [item.get("Id") for item in json.loads(body).get("Items", [])]})
         if len(parts) == 3 and parts[0] == "Items" and parts[2] == "PlaybackInfo" and status == 200:
             data = json.loads(body)
-            self.append({"phase": "negotiate", "item": parts[1], "session": data.get("PlaySessionId"),
-                         "source": query.get("mediasourceid"), "errorCode": data.get("ErrorCode"),
-                         "status": status, "authorized": self.authorized(query)})
+            event = {"phase": "negotiate", "item": parts[1], "session": data.get("PlaySessionId"),
+                     "source": query.get("mediasourceid"), "errorCode": data.get("ErrorCode"),
+                     "status": status, "authorized": self.authorized(query)}
+            if self.server.iphone and parts[1] == self.server.receipt["recording"]:
+                event["sources"] = [source["Id"] for source in data.get("MediaSources", []) if source.get("Id")]
+            self.append(event)
         elif len(parts) == 3 and parts[0].lower() == "livetv" and parts[1].lower() == "recordings":
             self.append({"phase": "recording", "item": parts[2], "viewer": query.get("userid"),
                          "status": status, "authorized": self.authorized(query)})
@@ -171,6 +183,7 @@ class WatchRelay(REWIND["RewindRelay"]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device")
+    parser.add_argument("--iphone", action="store_true", help="Open Saved Recordings from an iPhone live Guide.")
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--xctestrun-dir", type=Path, help="Wait for a signed build-for-testing in this directory.")
     parser.add_argument("--result-bundle", type=Path)
@@ -178,6 +191,8 @@ def main():
     parser.add_argument("--case", choices=("accept", "refuse", "close", "retune"), default="accept")
     parser.add_argument("--active", action="store_true", help="Keep the exact tuner recording in progress.")
     options = parser.parse_args()
+    if options.iphone and (options.active or options.case not in ("accept", "refuse", "close")):
+        parser.error("The iPhone workflow uses a completed recording.")
     if options.active and options.case == "close":
         parser.error("--case close uses the completed recording")
     if not options.active and options.case == "retune":
@@ -187,10 +202,12 @@ def main():
 
     with ExitStack() as cleanup:
         prepare = ACTIVE["prepare_media"] if options.active else prepare_media
+        if options.iphone:
+            prepare = lambda media: prepare_media(media, archive_seconds=50)
         root, tuner, address = ACTIVE["stock_dvr_server"](cleanup, prepare)
         administrator = DVR["Jellyfin"](address)
         admin_id = DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
-        viewer, user, _, token = ACTIVE["authorize_viewer"](administrator, address)
+        viewer, user, password, token = ACTIVE["authorize_viewer"](administrator, address)
         growing = None
         if options.active:
             item = ACTIVE["start_recording"](administrator, admin_id)
@@ -203,6 +220,12 @@ def main():
         stock = {"version": administrator.request("/System/Info/Public")["Version"], "channel": channel,
                  "recording": recording["Id"], "recordingTitle": recording["Name"], "viewer": user,
                  "runtime": recording.get("RunTimeTicks"), "recordedTunerOpens": ACTIVE["docker"]("logs", tuner).count("Opened tuner channel")}
+        if options.iphone:
+            source_path = PurePosixPath(recording["Path"]).relative_to("/config")
+            media_file = root / "config" / source_path
+            if recording.get("PlayAccess") != "Full" or not media_file.is_file() or not media_file.stat().st_size:
+                raise RuntimeError("The ordinary viewer cannot play the exact completed tuner file.")
+            stock["recordingBytes"] = media_file.stat().st_size
         if growing:
             stock.update(growingSource=growing.source, initialTimer=timer, recordingTimer=timer)
         print(json.dumps(stock), flush=True)
@@ -220,6 +243,7 @@ def main():
         relay.refuse = options.case == "refuse"
         relay.tuner_container = tuner
         relay.growing = growing
+        relay.iphone = options.iphone
         relay.receipt = {**stock, "events": [], "sources": [], "requests": [], "windowSeconds": 0,
                          "sawShortWindow": False, "recordingWrites": 0, "tunerOpens": stock["recordedTunerOpens"]}
         thread = Thread(target=relay.serve_forever, daemon=True)
@@ -241,21 +265,28 @@ def main():
             "active-refuse": "testAppleTVGuideKeepsTheGrowingStockRecordingOnRefusedStop",
             "active-retune": "testAppleTVGuideDeliberatelyRetunesTheSameStockChannelAfterWatch",
         }
+        scheme = "MoonfinNative" if options.iphone else "MoonfinNativeTV"
+        tests_to_run = [
+            "-only-testing:" + ACTIVE["TV_SEED"],
+            "-only-testing:MoonfinNativeTVUITests/LiveTVChannelPickerUITests/" + tests[scenario],
+        ]
+        if options.iphone:
+            env["TEST_RUNNER_MOONFIN_IPHONE_GUIDE_RECORDINGS_PASSWORD"] = password
+            tests_to_run = ["-only-testing:MoonfinNativeUITests/LiveTVChannelPickerUITests/testStockIPhoneGuideOpensSavedRecordings"]
         command = ["xcodebuild"]
         if options.xctestrun_dir:
-            run_file = ACTIVE["wait_for"](lambda: next(iter(options.xctestrun_dir.glob("MoonfinNativeTV*.xctestrun")), None),
-                                         "The signed Apple TV test build did not become available.", attempts=240)
+            run_file = ACTIVE["wait_for"](lambda: next(iter(options.xctestrun_dir.glob(scheme + "_*.xctestrun")), None),
+                                         "The signed simulator test build did not become available.", attempts=240)
             command += ["test-without-building", "-xctestrun", str(run_file.resolve())]
         else:
-            command += ["test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNativeTV",
+            command += ["test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                         "-derivedDataPath", str(options.derived_data), "-jobs", "3", "CODE_SIGN_IDENTITY=-",
                         "COMPILER_INDEX_STORE_ENABLE=NO"]
         try:
             return subprocess.run(command + [
                 "-destination", "id=" + options.device, "-resultBundlePath", str(options.result_bundle),
                 "-parallel-testing-enabled", "NO",
-                "-only-testing:" + ACTIVE["TV_SEED"],
-                "-only-testing:MoonfinNativeTVUITests/LiveTVChannelPickerUITests/" + tests[scenario],
+                *tests_to_run,
             ], env=env).returncode
         finally:
             if growing:

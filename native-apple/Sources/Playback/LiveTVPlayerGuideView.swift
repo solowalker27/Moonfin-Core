@@ -44,12 +44,17 @@ struct LiveTVPlayerGuideView: View {
     let authorizesChannelWatch: () -> Bool
     let selectChannel: (LiveTVItem) -> Void
     var liveChannelRetired = false
+    var openRecordings: (() async throws -> Void)? = nil
     var prepareRecording: ((LiveTVItem, Int64) async throws -> LiveTVGuideRecordingPlayback)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var schedule: LiveTVOnNowSchedule?
     @State private var recordingRevision = 0
     @State private var lineupRevision = 0
+    #if os(iOS)
+    @State private var openingRecordings = false
+    @State private var recordingsError: String?
+    #endif
 
     private struct ScheduleIdentity: Hashable {
         let channelID: String
@@ -73,7 +78,37 @@ struct LiveTVPlayerGuideView: View {
                     Button("Close") { dismiss() }
                         .accessibilityIdentifier("playback.guide.close")
                 }
+                #if os(iOS)
+                if openRecordings != nil, authorizesChannelWatch() {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Recordings", systemImage: "record.circle") { openingRecordings = true }
+                            .disabled(openingRecordings)
+                            .accessibilityIdentifier("liveGuide.player.recordings")
+                    }
+                }
+                #endif
             }
+            #if os(iOS)
+            .task(id: openingRecordings) {
+                guard openingRecordings, let openRecordings else { return }
+                defer { openingRecordings = false }
+                do {
+                    try await openRecordings()
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    recordingsError = error.localizedDescription
+                }
+            }
+            .alert("Recordings", isPresented: .init(get: { recordingsError != nil }, set: {
+                if !$0 { recordingsError = nil }
+            })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(recordingsError ?? "")
+            }
+            #endif
             .task(id: ScheduleIdentity(channelID: channelID, recordingRevision: recordingRevision)) {
                 await loadPrograms()
             }

@@ -1247,6 +1247,16 @@ The ordinary viewer browses a completed recording from the in-player Guide while
 
 Add `--active` to watch an airing while the same stock Jellyfin recording is in progress. The fixture checks the exact timer, distinguishes the growing HLS source from the pinned recording file, and verifies that playback advances while the original file continues growing on one physical tuner. Combine `--active` with `--case refuse` to preserve the original live session after a refused Stop. Use `--active --case retune` to select the same channel from the retired Guide and verify one new live session with no automatic retune or duplicate tuner release.
 
+### iPhone player Guide to Saved Recordings
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-guide-watch.py \
+  --iphone --device SIMULATOR_ID --derived-data /private/tmp/MoonfinPhoneGuideDerived \
+  --result-bundle /private/tmp/MoonfinPhoneGuide.xcresult --receipt /private/tmp/MoonfinPhoneGuide.json
+```
+
+The ordinary viewer starts the stock channel from its native channel page and opens the in-player Program Guide. Closing the Guide preserves live playback. Selecting Recordings waits for Jellyfin to accept the exact session Stop and release that viewer's tuner, then opens the existing Saved Recordings list. The test plays the completed tuner file and verifies that Back returns to the original channel page with no automatic retune. Run again with `--case refuse` to verify that a refused Stop leaves the Guide usable, or with `--case close` to close the player during a held Stop and check for one tuner release and no unwanted navigation.
+
 ## Record while watching Live TV
 
 Run `python3 native-apple/Integration/run-live-player-dvr-fixture.py jellyfin` and `python3 native-apple/Integration/run-live-player-dvr-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_JELLYFIN_PLAYER_DVR_URL` and `TEST_RUNNER_MOONFIN_EMBY_PLAYER_DVR_URL` to their loopback URLs when running `LiveTVPlaybackRecordingUITests`.
