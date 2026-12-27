@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Hide from Continue Watching | Verify the pinned ordinary viewer action and return focus | Check the exact bookmark and watched state, pure Cancel, and focus on a surviving card. |
 | Jellyfin iPhone external PGS captions | Reuse the native exact-edition bitmap path for online Direct Play VOD | Verify real stock bitmap, Off, independent text, exact EDL source and normal native Back. |
-| Jellyfin Apple TV external PGS across episodes | Reuse exact authorized series subtitle selection on an eligible successor | Verify matching bitmap language and forced status, accepted Stop, original edited clock, Off and isolation. |
+| Jellyfin Apple TV external PGS in Next Up | Verify the independent automatic and deliberate successor path | Check exact bitmap and audio identity, accepted Stop, original edited clock, Off and refusal. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV manual Episodes external PGS, `49667ca2a`. Eight signed stock checks verified the unique reordered full bitmap and Japanese audio on the exact nine-second EDL successor after accepted Stop. Refusal, explicit Off and an ambiguous bitmap case preserved the expected scope. The signed iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV merged Home episode entry, `861624b14`. Eight signed stock checks verified two linked ordinary servers with colliding item IDs, exact owner Resume, Next Up and Details, pure Cancel, correct edited clock and one accepted Stop, and local Resume regression. Dedicated resources were retired.
 
