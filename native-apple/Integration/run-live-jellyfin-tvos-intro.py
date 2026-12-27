@@ -44,14 +44,16 @@ def edl_rows(edl_start, extra_cut):
     return [opening, f"{extra_cut[0]} {extra_cut[1]} 0"] if extra_cut else [opening]
 
 
-def media(folder, credits, terminal, has_next, extra_cut=None, adjacent_markers=False, next_title=NEXT_TITLE):
+def media(folder, credits, terminal, has_next, extra_cut=None, adjacent_markers=False, next_title=NEXT_TITLE,
+          pause_description=False):
     show = folder / "shows" / SERIES
     season = show / "Season 01"
     (season / "edl").mkdir(parents=True)
     stem = season / f"{SERIES} S01E01"
     (show / "tvshow.nfo").write_text(f"<tvshow><title>{SERIES}</title><year>2026</year></tvshow>\n")
+    overview = "<plot>A quiet night at Anchor House.</plot>" if pause_description else ""
     stem.with_suffix(".nfo").write_text(
-        f"<episodedetails><title>{TITLE}</title><season>1</season><episode>1</episode></episodedetails>\n")
+        f"<episodedetails><title>{TITLE}</title><season>1</season><episode>1</episode>{overview}</episodedetails>\n")
     edl_start = 56 if terminal else 6
     (season / "edl" / f"{stem.name}.edl").write_text("\n".join(edl_rows(edl_start, extra_cut)) + "\n")
     chapters = folder / "chapters.txt"
@@ -280,7 +282,7 @@ def server(options):
             for name in ("Jellyfin.Plugin.ChapterSegments.dll", "meta.json"):
                 (chapters_dir / name).write_bytes(archive.read(name))
         tracks_watched_state = options.case.startswith("watched-")
-        is_phone_credits = options.case in ("skip-phone-progress", "skip-phone-none")
+        is_phone_credits = options.case in ("skip-phone-progress", "skip-phone-none", "hide-phone-skip")
         credits = options.case.startswith(("credits-", "early-", "next-phone-")) or tracks_watched_state or is_phone_credits
         terminal = options.case in ("credits-next", "credits-refuse", "next-phone-terminal")
         has_next = credits and options.case != "early-no-next"
@@ -288,11 +290,13 @@ def server(options):
                                                    "early-style-default", "early-style-timer", "early-style-none", "early-style-off",
                                                    "next-phone-default", "next-phone-timer", "next-phone-none", "next-phone-off")
         countdown_edit = options.case in ("countdown-edit", "early-style-default", "skip-phone-edit", "next-phone-default")
-        adjacent_markers = options.case in ("autohide-replacement", "autohide-canceled")
+        adjacent_markers = options.case in ("autohide-replacement", "autohide-canceled", "hide-phone-replacement")
         extra_cut = REPLACEMENT_CUT if adjacent_markers else COUNTDOWN_CUT if countdown_edit else None
         next_title = LONG_NEXT_TITLE if options.case in ("next-phone-default", "next-phone-timer") else NEXT_TITLE
+        pause_description = options.case in ("hide-phone-settings", "hide-phone-off", "hide-phone-five",
+                                            "hide-phone-dismiss", "hide-phone-replacement")
         media(library, credits, terminal, has_next, extra_cut=extra_cut, adjacent_markers=adjacent_markers,
-              next_title=next_title)
+              next_title=next_title, pause_description=pause_description)
         container = RUN("docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
                         "--label", "org.moonfin.fixture=stock-tvos-intro",
                         "--mount", f"type=bind,source={config},target=/config",
@@ -374,13 +378,16 @@ def main():
                                              "autohide-replacement", "autohide-canceled", "credits-autohide-select",
                                              "early-autohide-next-up", "autohide-search",
                                              "next-phone-default", "next-phone-timer", "next-phone-progress",
-                                             "next-phone-none", "next-phone-off", "next-phone-terminal"), default="activate")
+                                             "next-phone-none", "next-phone-off", "next-phone-terminal",
+                                             "hide-phone-settings", "hide-phone-off", "hide-phone-five",
+                                             "hide-phone-skip", "hide-phone-dismiss", "hide-phone-replacement",
+                                             "hide-phone-moving"), default="activate")
     parser.add_argument("--receipt", type=Path, required=True)
     options = parser.parse_args()
     if options.simulator and (options.result_bundle is None or (options.derived_data is None and options.xctestrun is None)):
         parser.error("--simulator requires --result-bundle and --derived-data or --xctestrun")
     if options.platform == "iphone" and (options.case.startswith(("early-style-", "early-autohide-"))
-                                        or not (options.case == "activate" or options.case.startswith(("early-", "watched-", "skip-phone-", "next-phone-")))):
+                                        or not (options.case == "activate" or options.case.startswith(("early-", "watched-", "skip-phone-", "next-phone-", "hide-phone-")))):
         parser.error("The iPhone workflow supports the stock Intro, Credits watched, early Next Up, and Skip countdown cases.")
     test = {
         "activate": "testStockJellyfinIntroSelectSeeksToItsOriginalEndOnAppleTV",
@@ -429,7 +436,10 @@ def main():
         if options.simulator:
             if options.platform == "iphone":
                 early = options.case.startswith("early-")
-                if options.case.startswith("next-phone-"):
+                if options.case.startswith("hide-phone-"):
+                    prefix = "MOONFIN_IPHONE_SKIP_AUTO_HIDE"
+                    iphone_test = "testStockJellyfinSkipAutoHideOnIPhone"
+                elif options.case.startswith("next-phone-"):
                     prefix = "MOONFIN_IPHONE_NEXT_UP_STYLE"
                     iphone_test = "testStockJellyfinNextUpCountdownStyleOnIPhone"
                 elif options.case.startswith("skip-phone-"):

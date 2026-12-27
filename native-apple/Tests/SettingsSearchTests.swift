@@ -93,6 +93,29 @@ final class SettingsSearchTests: XCTestCase {
         }
     }
 
+    func testSkipAutoHideSearchRequiresAnEligibleJellyfinPhoneOrAppleTV() {
+        let revision = UUID()
+        let phone = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .mobile,
+                                               phoneSkipAutoHide: true, verified: [.skipAutoHide])
+        let tablet = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .mobile,
+                                                verified: [.skipAutoHide])
+        let tv = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .tv,
+                                            verified: [.skipAutoHide])
+        func offers(_ scope: SettingsSearchIndex.Scope) -> Bool {
+            results("Auto Hide Skip Button", scope).contains { $0.route == .skipAutoHide }
+        }
+
+        XCTAssertTrue(offers(phone))
+        XCTAssertTrue(offers(tv))
+        XCTAssertFalse(offers(tablet))
+        var unavailable = phone
+        unavailable.verified = []
+        XCTAssertFalse(offers(unavailable))
+        var otherProvider = phone
+        otherProvider.kind = .emby
+        XCTAssertFalse(offers(otherProvider))
+    }
+
     func testRetiredProfilesAndLostPermissionsCannotOpenExistingSearchResults() throws {
         let revision = UUID()
         let admin = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .mobile,

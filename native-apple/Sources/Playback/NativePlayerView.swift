@@ -12,6 +12,7 @@ struct NativePlayerView: View {
     @AppStorage(CaptionProfiles.separateHDRKey) private var separatesHDRCaptionAppearance = false
     @AppStorage("audiobookDefaultSpeed") private var audiobookDefaultSpeed = 1.0
     @AppStorage(PlaybackMarkerCountdownStyle.storageKey) private var markerCountdownStyle = PlaybackMarkerCountdownStyle.defaultValue
+    @AppStorage(PlaybackMarkerAutoHide.storageKey) private var markerAutoHide = PlaybackMarkerAutoHide.defaultValue
     private var playbackSkips = PlaybackSkipPreferences()
     @State private var session: NativePlayerSession
     @State private var showsNavigation = false
@@ -57,9 +58,9 @@ struct NativePlayerView: View {
     @State private var googleCastSelection: GoogleCastCoordinator.Selection?
     @State private var castingSelection: GoogleCastCoordinator.Selection?
     @State private var dismissedIPhoneMarker: PlaybackServer.Segment?
+    @State private var expiredIPhoneMarkerOffer: IPhoneMarkerAutoHideOffer?
     #elseif os(tvOS)
     @State private var isTVExternalSubtitlesFocused = false
-    @AppStorage(PlaybackMarkerAutoHide.storageKey) private var tvMarkerAutoHide = PlaybackMarkerAutoHide.defaultValue
     @State private var dismissedTVMarker: PlaybackServer.Segment?
     @State private var handledTVMarkerRemote = false
     @FocusState private var tvMarkerFocused: Bool
@@ -796,7 +797,9 @@ struct NativePlayerView: View {
         }
         .preferredColorScheme(.dark)
         #if os(iOS)
+        let skipAutoHideOffer = currentIPhoneAutoHideOffer
         let localPlayerPresentation = content
+            .task(id: skipAutoHideOffer) { await applyIPhoneMarkerAutoHide(for: skipAutoHideOffer) }
             .allowsHitTesting(!controlsLock.isLocked)
             .accessibilityHidden(controlsLock.isLocked)
             .overlay {
@@ -2087,7 +2090,7 @@ struct NativePlayerView: View {
     }
 
     private func autoHideTVMarker(_ marker: PlaybackServer.Segment, for item: AVPlayerItem?) async {
-        guard let item, let duration = tvMarkerAutoHide.duration else { return }
+        guard let item, let duration = markerAutoHide.duration else { return }
         do {
             try await Task.sleep(for: duration, clock: .continuous)
         } catch {
@@ -2185,10 +2188,8 @@ struct NativePlayerView: View {
                   !suppressesIPhoneMarker(marker) {
             Group {
                 #if os(iOS)
-                if UIDevice.current.userInterfaceIdiom == .phone, session.request.serverKind == .jellyfin,
-                   session.request.serverURL != nil, session.request.localURL == nil,
-                   !session.request.isAudio, !session.request.isLive {
-                    iPhoneMarkerOffer(marker)
+                if usesIPhoneJellyfinMarkerOffer {
+                    if showsIPhoneMarkerOffer { iPhoneMarkerOffer(marker) }
                 } else {
                     basicMarkerButton(marker)
                 }
@@ -2209,6 +2210,46 @@ struct NativePlayerView: View {
     }
 
     #if os(iOS)
+    private struct IPhoneMarkerAutoHideOffer: Hashable {
+        let marker: PlaybackServer.Segment
+        let session: ObjectIdentifier
+        let item: ObjectIdentifier?
+        let setting: PlaybackMarkerAutoHide
+    }
+
+    private var usesIPhoneJellyfinMarkerOffer: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && session.request.serverKind == .jellyfin
+            && session.request.serverURL != nil && session.request.localURL == nil
+            && !session.request.isAudio && !session.request.isLive
+    }
+
+    private var currentIPhoneAutoHideOffer: IPhoneMarkerAutoHideOffer? {
+        guard usesIPhoneJellyfinMarkerOffer, markerAutoHide != .off, !showsCinemaSkip,
+              let marker = session.marker, !synchronized, !isPresentingNextUp, !suppressesIPhoneMarker(marker) else { return nil }
+        return IPhoneMarkerAutoHideOffer(marker: marker, session: ObjectIdentifier(session),
+                                         item: session.player.currentItem.map(ObjectIdentifier.init),
+                                         setting: markerAutoHide)
+    }
+
+    private var showsIPhoneMarkerOffer: Bool {
+        guard let expiredIPhoneMarkerOffer, expiredIPhoneMarkerOffer == currentIPhoneAutoHideOffer else { return true }
+        return showsPlayerActions
+    }
+
+    private func applyIPhoneMarkerAutoHide(for offer: IPhoneMarkerAutoHideOffer?) async {
+        guard !Task.isCancelled else { return }
+        expiredIPhoneMarkerOffer = nil
+        guard let offer, let duration = offer.setting.duration else { return }
+        do {
+            try await Task.sleep(for: duration, clock: .continuous)
+        } catch {
+            return
+        }
+        guard !Task.isCancelled, currentIPhoneAutoHideOffer == offer else { return }
+        // Once the cooldown expires, the current marker follows the native controls.
+        expiredIPhoneMarkerOffer = offer
+    }
+
     private func iPhoneMarkerOffer(_ marker: PlaybackServer.Segment) -> some View {
         VStack(spacing: 8) {
             Button("Dismiss", systemImage: "xmark") {

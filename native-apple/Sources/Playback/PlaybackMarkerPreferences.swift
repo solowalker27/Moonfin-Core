@@ -163,7 +163,6 @@ struct PlaybackMarkerCountdown {
     }
 }
 
-#if os(tvOS)
 enum PlaybackMarkerAutoHide: String, CaseIterable, Identifiable {
     case fiveSeconds = "s5"
     case tenSeconds = "s10"
@@ -188,4 +187,3 @@ enum PlaybackMarkerAutoHide: String, CaseIterable, Identifiable {
         return LocalizedStringResource("\(seconds.formatted())s")
     }
 }
-#endif

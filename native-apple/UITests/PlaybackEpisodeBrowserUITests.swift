@@ -158,6 +158,8 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let watchedThreshold: Int64?
         let countdownCutStart: Int64?
         let countdownCutEnd: Int64?
+        let replacementCutEnd: Int64?
+        let replacementMarkerEnd: Int64?
     }
 
     private struct StockCreditsReadback: Decodable, Equatable {
@@ -654,6 +656,311 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         return countdown
     }
 
+    func testStockJellyfinSkipAutoHideOnIPhone() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let address = try fixture("MOONFIN_IPHONE_SKIP_AUTO_HIDE_URL")
+        let password = try XCTUnwrap(environment["MOONFIN_IPHONE_SKIP_AUTO_HIDE_PASSWORD"])
+        let scenario = try XCTUnwrap(environment["MOONFIN_IPHONE_SKIP_AUTO_HIDE_CASE"])
+        let stock = try JSONDecoder().decode(StockCreditsFixture.self,
+            from: await stockCreditsResponse("intro-episode", at: address))
+        let editSettings = scenario == "hide-phone-settings"
+        let off = scenario == "hide-phone-off"
+        let fiveSeconds = scenario == "hide-phone-five"
+        let selects = scenario == "hide-phone-skip"
+        let dismisses = scenario == "hide-phone-dismiss"
+        let replacesMarker = scenario == "hide-phone-replacement"
+        let moving = scenario == "hide-phone-moving"
+        let usesPausedDescription = !selects && !moving
+        XCTAssertTrue(stock.version.hasPrefix("12.4"))
+        XCTAssertEqual(stock.markerType, selects ? "Outro" : "Intro")
+        XCTAssertEqual(stock.introStart, 40_000_000)
+        XCTAssertEqual(stock.edlStart, 60_000_000)
+        XCTAssertEqual(stock.introEnd, replacesMarker ? 160_000_000 : 360_000_000)
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "lastUsed",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "YES",
+                               "-siloMediaSegmentActions", "intro:askToSkip,outro:askToSkip",
+                               "-applyEDL", "YES", "-maximumBitrate", "0", "-autoplayNextEpisode", "NO",
+                               "-replace_skip_outro_with_next_up", "NO"]
+        if !editSettings && !off {
+            app.launchArguments += ["-playback.mediaSegmentAutoHide", fiveSeconds ? "s5" : "s10"]
+        }
+        app.launch()
+        defer { app.terminate() }
+        authenticate(in: app, at: address, provider: "Jellyfin", username: "viewer", password: password)
+        let passwordSheet = app.sheets["Save Password?"]
+        let decline = passwordSheet.buttons["Not Now"]
+        if passwordSheet.exists, decline.isHittable {
+            decline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(passwordSheet.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10), app.debugDescription)
+
+        if usesPausedDescription {
+            let settings = app.tabBars.buttons["Settings"].firstMatch
+            tap(settings.exists ? settings : app.buttons["Settings"].firstMatch)
+            let description = app.switches["settings.playback.pauseDescription"]
+            reveal(description, in: app, attempts: 10)
+            XCTAssertTrue(description.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(description.value as? String, "0")
+            description.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+            XCTAssertEqual(description.value as? String, "1")
+        }
+        if editSettings {
+            let setting = openStockIPhoneAutoHideRow(in: app)
+            XCTAssertEqual(setting.value as? String, "Off")
+            tap(setting)
+            let five = app.buttons["playback.marker-settings.autoHide.s5"]
+            let ten = app.buttons["playback.marker-settings.autoHide.s10"]
+            tap(five)
+            XCTAssertTrue(five.isSelected)
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10), app.debugDescription)
+
+            let settings = app.tabBars.buttons["Settings"].firstMatch
+            tap(settings.exists ? settings : app.buttons["Settings"].firstMatch)
+            let search = app.searchFields.firstMatch
+            tap(search)
+            search.typeText("Auto Hide Skip Button")
+            tap(app.buttons["settings.search.result.skip-auto-hide"].firstMatch)
+            XCTAssertTrue(five.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertTrue(five.isSelected)
+            tap(ten)
+            XCTAssertTrue(ten.isSelected)
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertEqual(openStockIPhoneAutoHideRow(in: app).value as? String, "10s")
+        }
+
+        let searchTab = app.tabBars.buttons["Search"].firstMatch
+        tap(searchTab.exists ? searchTab : app.buttons["Search"].firstMatch)
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText("Anchor House")
+        tap(app.buttons["catalog.item.\(stock.series)"].firstMatch)
+        let play = app.buttons["detail.play-container"].firstMatch
+        reveal(play, in: app)
+        tap(play)
+
+        let opened = try await stockCreditsReceipt(at: address) { events in
+            events.contains { $0.kind == "start" && $0.item == stock.episode }
+                && events.contains { $0.kind == "segments" && $0.item == stock.episode && $0.status == 200 }
+        }
+        let start = try XCTUnwrap(opened.first { $0.kind == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.source, stock.source)
+        XCTAssertEqual(start.ticks, stock.edlStart)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.status, 204)
+        XCTAssertTrue(opened.contains { $0.kind == "edl" && $0.source == stock.source && $0.status == 200 })
+        XCTAssertTrue(opened.contains { $0.kind == "media" && $0.source == stock.source && $0.status == 206 })
+
+        let intro = app.buttons["playback.marker.intro"].firstMatch
+        let credits = app.buttons["playback.marker.outro"].firstMatch
+        let dismiss = app.buttons["playback.marker.dismiss"].firstMatch
+        let actions = app.buttons["playback.information.open"].firstMatch
+        let pausedDescription = app.staticTexts["playback.pauseDescription.text"]
+        let supplementalPlay = app.buttons["playback.pauseDescription.play"]
+        let uncoveredPicture = app.coordinate(withNormalizedOffset: usesPausedDescription
+            ? CGVector(dx: 0.26, dy: 0.47) : CGVector(dx: 0.53, dy: 0.41))
+        let native = app.buttons.matching(NSPredicate(format: "identifier == %@", "Play/Pause"))
+        let nativePause = native.matching(NSPredicate(format: "label == %@", "Pause")).firstMatch
+        let nativePlay = native.matching(NSPredicate(format: "label == %@", "Play")).firstMatch
+        let firstMarker = selects ? credits : intro
+        XCTAssertTrue(firstMarker.waitForExistence(timeout: 7), app.debugDescription)
+        let firstShown = ContinuousClock.now
+
+        func pauseOriginal() async throws -> Int64 {
+            PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+            let paused = try await stockCreditsReceipt(at: address) {
+                $0.contains { $0.kind == "progress" && $0.session == session && $0.paused == true }
+            }
+            let event = try XCTUnwrap(paused.last { $0.kind == "progress" && $0.session == session && $0.paused == true })
+            XCTAssertEqual(event.source, stock.source)
+            return try XCTUnwrap(event.ticks)
+        }
+
+        func controlsAreDrawn() -> Bool {
+            let frame = actions.frame
+            return !frame.isEmpty && app.showsPlaybackControl(in: frame)
+        }
+
+        func waitForChrome(visible: Bool, timeout: TimeInterval) {
+            let appearance = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                controlsAreDrawn() == visible
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [appearance], timeout: timeout), .completed, app.debugDescription)
+        }
+
+        func waitForPausedControlsToHide() {
+            XCTAssertTrue(pausedDescription.waitForExistence(timeout: 9), app.debugDescription)
+            XCTAssertEqual(pausedDescription.label, "A quiet night at Anchor House.")
+            waitForChrome(visible: false, timeout: 2)
+        }
+
+        func revealChrome() {
+            XCTAssertFalse(controlsAreDrawn())
+            uncoveredPicture.tap()
+            waitForChrome(visible: true, timeout: 3)
+            if usesPausedDescription {
+                XCTAssertTrue(pausedDescription.waitForNonExistence(timeout: 3), app.debugDescription)
+                XCTAssertTrue(supplementalPlay.isHittable, app.debugDescription)
+            } else {
+                XCTAssertTrue(nativePause.isHittable, app.debugDescription)
+            }
+        }
+
+        func screenshot(_ name: String) {
+            let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+
+        var marker = firstMarker
+        var markerShown = firstShown
+        if replacesMarker {
+            XCTAssertTrue(credits.waitForExistence(timeout: 14), app.debugDescription)
+            marker = credits
+            markerShown = ContinuousClock.now
+            XCTAssertFalse(intro.exists)
+            XCTAssertLessThan(firstShown.duration(to: markerShown), .seconds(11))
+            let replacementCut = try XCTUnwrap(stock.replacementCutEnd)
+            let crossed = try await stockCreditsReceipt(at: address) {
+                $0.contains { $0.kind == "progress" && $0.session == session && $0.source == stock.source
+                    && $0.ticks == replacementCut && $0.paused == false }
+            }
+            XCTAssertFalse(crossed.contains { $0.kind == "stop" || $0.kind == "watched" })
+        }
+
+        if moving {
+            waitForChrome(visible: false, timeout: 8)
+            XCTAssertTrue(marker.isHittable, "The pending prompt should survive the native OSD idle deadline.")
+            XCTAssertTrue(marker.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(dismiss.exists)
+            XCTAssertFalse(nativePause.exists)
+            screenshot("Moving playback after the marker cooldown")
+            revealChrome()
+            XCTAssertTrue(marker.isHittable)
+            XCTAssertTrue(dismiss.isHittable)
+            screenshot("Moving playback after one picture tap")
+        }
+        let pausedAt = try await pauseOriginal()
+        XCTAssertGreaterThanOrEqual(pausedAt, replacesMarker ? try XCTUnwrap(stock.replacementCutEnd) : stock.edlStart)
+        XCTAssertLessThan(pausedAt, replacesMarker ? try XCTUnwrap(stock.replacementMarkerEnd) : stock.introEnd)
+        XCTAssertTrue(marker.exists)
+        let close = app.playerCloseControl
+
+        if selects || dismisses {
+            if selects { tap(marker) } else { tap(dismiss) }
+            XCTAssertLessThan(markerShown.duration(to: .now), .seconds(10))
+            XCTAssertTrue(marker.waitForNonExistence(timeout: 5), app.debugDescription)
+            XCTAssertFalse(dismiss.exists)
+        } else if fiveSeconds {
+            // Native controls can remain visible while the marker deadline runs.
+            try await Task.sleep(until: markerShown + .milliseconds(4800), clock: .continuous)
+            XCTAssertTrue(actions.isHittable)
+            XCTAssertTrue(marker.isHittable)
+            waitForPausedControlsToHide()
+            XCTAssertTrue(marker.waitForNonExistence(timeout: 3), app.debugDescription)
+            XCTAssertFalse(dismiss.exists)
+            screenshot("Five Seconds expired with native controls hidden")
+            revealChrome()
+            XCTAssertTrue(marker.waitForExistence(timeout: 3), app.debugDescription)
+            XCTAssertTrue(dismiss.isHittable)
+        } else if !moving {
+            waitForPausedControlsToHide()
+            if off {
+                try await Task.sleep(until: markerShown + .seconds(11), clock: .continuous)
+                XCTAssertFalse(controlsAreDrawn())
+                XCTAssertTrue(marker.isHittable, app.debugDescription)
+                XCTAssertTrue(dismiss.isHittable)
+                screenshot("Off preserves the paused prompt without native controls")
+            } else {
+                let beforeExpiry = replacesMarker ? max(firstShown + .seconds(11), markerShown + .seconds(4))
+                    : markerShown + .seconds(6)
+                try await Task.sleep(until: beforeExpiry, clock: .continuous)
+                XCTAssertFalse(controlsAreDrawn())
+                XCTAssertTrue(marker.isHittable, "The old prompt's deadline must not hide its replacement.")
+                screenshot(replacesMarker ? "Replacement Credits survive the original Intro deadline" : "Ten Seconds remains visible after five")
+                XCTAssertTrue(marker.waitForNonExistence(timeout: 7), app.debugDescription)
+                let elapsed = markerShown.duration(to: .now)
+                XCTAssertGreaterThanOrEqual(elapsed, .seconds(7))
+                XCTAssertLessThanOrEqual(elapsed, .seconds(13))
+                XCTAssertFalse(dismiss.exists)
+                screenshot(replacesMarker ? "Replacement Credits after their own deadline" : "Ten Seconds expired with native controls hidden")
+            }
+            revealChrome()
+            XCTAssertTrue(marker.isHittable, app.debugDescription)
+            XCTAssertTrue(dismiss.isHittable)
+            if editSettings {
+                waitForPausedControlsToHide()
+                XCTAssertFalse(marker.exists, "Revealing the controls must not restart the ten-second cooldown.")
+                revealChrome()
+            }
+        }
+
+        if dismisses {
+            waitForPausedControlsToHide()
+            revealChrome()
+            try await Task.sleep(until: markerShown + .seconds(11), clock: .continuous)
+            XCTAssertFalse(marker.exists, "Touch Dismiss should remain dismissed when controls return.")
+            XCTAssertFalse(dismiss.exists)
+        }
+
+        let finalPosition: Int64
+        if selects {
+            let selected = try await stockCreditsReceipt(at: address) {
+                $0.contains { $0.kind == "progress" && $0.session == session && $0.source == stock.source
+                    && $0.ticks == stock.introEnd && $0.paused == true }
+                    && $0.contains { $0.kind == "watched" && $0.item == stock.episode && $0.status == 200 }
+            }
+            let watched = selected.filter { $0.kind == "watched" }
+            XCTAssertEqual(watched.map(\.item), [stock.episode])
+            XCTAssertEqual(watched.map(\.verb), ["POST"])
+            XCTAssertFalse(selected.contains { $0.kind.hasPrefix("stop") })
+            finalPosition = stock.introEnd
+        } else {
+            let unchanged = try await stockCreditsReceipt(at: address)
+            XCTAssertFalse(unchanged.contains { $0.kind.hasPrefix("stop") || $0.kind == "watched" })
+            let latest = try XCTUnwrap(unchanged.last { $0.kind == "progress" && $0.session == session })
+            XCTAssertEqual(latest.source, stock.source)
+            XCTAssertEqual(latest.ticks, pausedAt)
+            XCTAssertEqual(latest.paused, true)
+            finalPosition = pausedAt
+        }
+        for _ in 0..<3 where !close.isHittable {
+            uncoveredPicture.tap()
+            _ = close.waitForExistence(timeout: 2)
+        }
+        tap(close)
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        let stopped = try await stockCreditsReceipt(at: address) { $0.contains { $0.kind == "stop" && $0.session == session } }
+        let exact = stopped.filter { $0.kind == "stop" }
+        XCTAssertEqual(exact.map(\.session), [session])
+        XCTAssertEqual(exact.first?.source, stock.source)
+        XCTAssertEqual(exact.first?.ticks, finalPosition)
+        XCTAssertEqual(exact.first?.status, 204)
+        XCTAssertEqual(stopped.filter { $0.kind == "watched" }.map(\.item), selects ? [stock.episode] : [])
+    }
+
+    private func openStockIPhoneAutoHideRow(in app: XCUIApplication) -> XCUIElement {
+        if !app.navigationBars["Settings"].exists {
+            let settings = app.tabBars.buttons["Settings"].firstMatch
+            tap(settings.exists ? settings : app.buttons["Settings"].firstMatch)
+        }
+        let segments = app.descendants(matching: .any)["settings.playback.skipSegments"].firstMatch
+        reveal(segments, in: app, attempts: 10)
+        tap(segments)
+        let autoHide = app.descendants(matching: .any)["playback.marker-settings.autoHide"].firstMatch
+        XCTAssertTrue(autoHide.waitForExistence(timeout: 6), "Jellyfin iPhone Skip Segments should offer Auto Hide Skip Button.")
+        return autoHide
+    }
+
     func testStockJellyfinNextUpCountdownStyleOnIPhone() async throws {
         let environment = ProcessInfo.processInfo.environment
         let address = try fixture("MOONFIN_IPHONE_NEXT_UP_STYLE_URL")
@@ -689,6 +996,9 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
                              "-siloMediaSegmentActions", markerActions]
             if progressOnly || hidesDecoration {
                 arguments += ["-playback.mediaSegmentCountdown", progressOnly ? "progressBar" : "none"]
+            }
+            if let autoHide = environment["MOONFIN_IPHONE_TEST_SKIP_AUTO_HIDE"] {
+                arguments += ["-playback.mediaSegmentAutoHide", autoHide]
             }
             return arguments
         }
@@ -868,7 +1178,8 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             XCTAssertEqual(Double(try XCTUnwrap(resume.ticks)), Double(ticks), accuracy: 2_500_000)
             return
         } else if timeoutOff {
-            try await Task.sleep(for: .seconds(2))
+            let observationSeconds = environment["MOONFIN_IPHONE_TEST_SKIP_AUTO_HIDE"] == nil ? 2 : 7
+            try await Task.sleep(for: .seconds(observationSeconds))
             XCTAssertTrue(next.exists)
             XCTAssertFalse(timer.exists)
             XCTAssertNil(progressPercent())
@@ -953,6 +1264,9 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
                                "-siloMediaSegmentActions", automatic ? "intro:askToSkip,outro:skip" : "intro:askToSkip,outro:askToSkip"]
         if !editsSettings {
             app.launchArguments += ["-replace_skip_outro_with_next_up", off ? "NO" : "YES"]
+        }
+        if let autoHide = environment["MOONFIN_IPHONE_TEST_SKIP_AUTO_HIDE"] {
+            app.launchArguments += ["-playback.mediaSegmentAutoHide", autoHide]
         }
         app.launch()
         defer { app.terminate() }
