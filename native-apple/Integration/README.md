@@ -122,6 +122,8 @@ Run the same stock fixture with `--case credits-activate` to select Skip Credits
 
 On Apple TV, use `--case early-settings` to enable **Replace Skip Credits with Next Up** in Settings and verify the choice after relaunch. The `early-next` and `early-refuse` cases offer the successor during the four-to-36-second Credits marker while the EDL-adjusted original is still playing. Siri Remote Select deliberately finishes the original, and its exact Stop must be accepted before Jellyfin negotiates or streams the successor. `early-back` checks that first Back dismisses the offer and preserves the original source clock and ordinary Pause, Play, and Back. `early-no-next` verifies that Skip Credits remains available for the last episode.
 
+Use `--case watched-activate` to pause the original below Jellyfin’s watched threshold and select **Skip Credits**. The viewer’s original episode must be marked played by one authorized request while playback lands at the exact post-credits position. The successor and a second viewer remain unplayed. `--case watched-cancel` checks that Back dismisses the offer without a watched write or a seek. Use `--case watched-refuse` to hold the watched request while playback seeks, then forward that request without authentication and verify stock Jellyfin’s refusal. These cases read the results directly from stock after the original stops.
+
 ## Live Plex playback
 
 Use a disposable, unclaimed Plex Media Server with a local Movies library named `Moonfin Plex Fixtures`. Put a generated H.264/AAC MP4 three minutes long in that library, titled `Moonfin Plex Fixture`. The test uses a loopback URL and reads the server without an account token. A fresh server may need to download its official codecs before it can produce HLS.

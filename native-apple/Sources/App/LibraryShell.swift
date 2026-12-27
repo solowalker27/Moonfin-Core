@@ -577,7 +577,7 @@ struct MoonfinLibraryShell: View {
             onFinish: playbackFinished, onPosition: { request, ticks in
                 playbackPositionChanged(request, ticks, presentation: playback)
             }, onClose: onClose,
-            remoteSignal: remoteSignal, screensaverCatalog: catalog, liveTVSession: session,
+            remoteSignal: remoteSignal, catalog: catalog, liveTVSession: session,
             loadCinemaPrerolls: cinemaPrerollLoader(for: playback),
             episodeBrowserProfile: session,
             episodeBrowserAccess: { accounts.active == session && kidsModePolicy.allows(.play) },

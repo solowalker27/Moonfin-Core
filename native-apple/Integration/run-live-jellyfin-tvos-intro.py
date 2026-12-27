@@ -2,8 +2,9 @@
 """Verify Apple TV Intro and Credits markers with the stock Jellyfin Chapter Segments and EDL providers."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from hashlib import sha256
+from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
 import os
@@ -150,8 +151,33 @@ def prepare(address, credits, terminal, has_next, holds_stop):
 
 
 class IntroRelay(CINEMA["Relay"]):
+    def do_DELETE(self):
+        self.dispatch()
+
+    def watched_state(self):
+        def played(client, user, item):
+            query = urlencode({"UserId": user})
+            return client.request(f"/Items/{item}?{query}")["UserData"]["Played"]
+
+        episode, successor = (self.server.stock[key] for key in ("episode", "next"))
+        viewer, viewer_id, observer, observer_id = self.server.watched_viewers
+        state = {"current": played(viewer, viewer_id, episode), "successor": played(viewer, viewer_id, successor),
+                 "otherViewerCurrent": played(observer, observer_id, episode)}
+        with self.server.lock:
+            self.server.receipt["watchedReadbacks"].append(state)
+        return state
+
     def dispatch(self):
-        route = urlsplit(self.path).path
+        original = urlsplit(self.path)
+        route = original.path
+        if self.server.refuses_watched and self.command == "POST":
+            if route == "/fixture/release-credits-watched":
+                self.server.release_watched.set()
+                return self.status(204)
+            if route.startswith("/UserPlayedItems/"):
+                return self.refuse_watched(original)
+        if self.command == "GET" and route == "/fixture/credits-watched" and self.server.watched_viewers:
+            return self.status(200, json.dumps(self.watched_state()).encode())
         if self.command == "POST" and route == "/fixture/release-marker-stop":
             if self.server.refuses_stop:
                 viewer = self.server.administrator.request(f"/Users/{self.server.viewer_id}")
@@ -167,11 +193,37 @@ class IntroRelay(CINEMA["Relay"]):
                 return self.status(200, json.dumps(self.server.receipt).encode())
         return super().dispatch()
 
+    def refuse_watched(self, original):
+        event = self.event(original, {})
+        with self.server.lock:
+            self.server.receipt["transport"].append({**event, "kind": "watched-request", "status": None})
+        if not self.server.release_watched.wait(30):
+            return self.status(503)
+        # Preserve the incoming viewer identity in the receipt, then test Jellyfin's genuine refusal.
+        with closing(HTTPConnection("127.0.0.1", self.server.stock_port, timeout=20)) as stock:
+            stock.request("POST", self.path)
+            response = stock.getresponse()
+            body = response.read()
+        with self.server.lock:
+            self.server.receipt["transport"].append({**event, "status": response.status})
+        return self.status(response.status, body)
+
     def stop_hold_item(self):
         return self.server.stock["episode"] if self.server.stock["holdsEpisodeStop"] else None
 
     def event(self, original, details):
         route = original.path.strip("/").split("/")
+        if self.command in ("POST", "DELETE") and route[:1] == ["UserPlayedItems"] and len(route) == 2:
+            viewer_id = None
+            authorization = self.headers.get("Authorization")
+            if authorization:
+                client = JELLYFIN(f"http://127.0.0.1:{self.server.stock_port}")
+                client.authorization = authorization
+                try:
+                    viewer_id = client.request("/Users/Me")["Id"]
+                except (OSError, RuntimeError):
+                    pass
+            return {"kind": "watched", "item": route[-1], "source": "", "viewer": viewer_id, "verb": self.command}
         if self.command == "GET" and route[:1] == ["MediaSegments"] and len(route) == 2:
             return {"kind": "segments", "item": route[-1], "source": ""}
         return super().event(original, details)
@@ -193,7 +245,8 @@ def server(options):
         with ZipFile(options.chapter_segments) as archive:
             for name in ("Jellyfin.Plugin.ChapterSegments.dll", "meta.json"):
                 (chapters_dir / name).write_bytes(archive.read(name))
-        credits = options.case.startswith(("credits-", "early-"))
+        tracks_watched_state = options.case.startswith("watched-")
+        credits = options.case.startswith(("credits-", "early-")) or tracks_watched_state
         terminal = options.case in ("credits-next", "credits-refuse")
         has_next = credits and options.case != "early-no-next"
         holds_stop = terminal or options.case in ("early-next", "early-refuse")
@@ -205,7 +258,23 @@ def server(options):
                         "--mount", f"type=bind,source={library},target=/media,readonly", IMAGE, capture=True).strip()
         try:
             stock_port = int(RUN("docker", "port", container, "8096/tcp", capture=True).strip().rsplit(":", 1)[-1])
-            stock, password, admin, viewer_id = prepare(f"http://127.0.0.1:{stock_port}", credits, terminal, has_next, holds_stop)
+            stock_address = f"http://127.0.0.1:{stock_port}"
+            stock, password, admin, viewer_id = prepare(stock_address, credits, terminal, has_next, holds_stop)
+            watched_viewers = None
+            if tracks_watched_state:
+                configuration = admin.request("/System/Configuration")
+                configuration.update({"MaxResumePct": 95, "MinResumeDurationSeconds": 0})
+                admin.request("/System/Configuration", "POST", configuration)
+                configuration = admin.request("/System/Configuration")
+                stock["watchedThreshold"] = configuration["MaxResumePct"]
+                observer_password = secrets.token_urlsafe(18)
+                admin.request("/Users/New", "POST", {"Name": "credits-observer", "Password": observer_password})
+                viewer, _ = AUTHENTICATE(stock_address, "viewer", password)
+                observer, observer_id = AUTHENTICATE(stock_address, "credits-observer", observer_password)
+                if observer.request("/Users/Me")["Policy"]["IsAdministrator"]:
+                    raise RuntimeError("Expected an ordinary second viewer for watched isolation.")
+                stock["watchedViewer"] = viewer_id
+                watched_viewers = (viewer, viewer_id, observer, observer_id)
             with ThreadingHTTPServer(("127.0.0.1", 0), IntroRelay) as relay:
                 relay.stock_port = stock_port
                 relay.stock = stock
@@ -214,7 +283,10 @@ def server(options):
                 relay.refuses_stop = options.case in ("credits-refuse", "early-refuse")
                 relay.lock = Lock()
                 relay.release_stop = Event()
-                relay.receipt = {"intros": [], "transport": []}
+                relay.watched_viewers = watched_viewers
+                relay.refuses_watched = options.case == "watched-refuse"
+                relay.release_watched = Event()
+                relay.receipt = {"intros": [], "transport": [], "watchedReadbacks": []}
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 try:
@@ -235,7 +307,8 @@ def main():
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--case", choices=("activate", "cancel", "credits-activate", "credits-cancel",
                                              "credits-next", "credits-refuse", "early-next", "early-refuse",
-                                             "early-back", "early-no-next", "early-settings"), default="activate")
+                                             "early-back", "early-no-next", "early-settings",
+                                             "watched-activate", "watched-cancel", "watched-refuse"), default="activate")
     parser.add_argument("--receipt", type=Path, required=True)
     options = parser.parse_args()
     if options.simulator and (options.result_bundle is None or options.derived_data is None):
@@ -252,6 +325,9 @@ def main():
         "early-back": "testStockJellyfinEarlyNextUpBackKeepsTheOriginalSourceOnAppleTV",
         "early-no-next": "testStockJellyfinCreditsRemainWhenEarlyNextUpHasNoSuccessorOnAppleTV",
         "early-settings": "testStockJellyfinEarlyNextUpPersistsThroughAppleTVSettings",
+        "watched-activate": "testStockJellyfinExplicitCreditsMarkOnlyTheCurrentViewerEpisodeWatchedOnAppleTV",
+        "watched-cancel": "testStockJellyfinCreditsBackLeavesBothViewersUnwatchedOnAppleTV",
+        "watched-refuse": "testStockJellyfinRefusedWatchedUpdateDoesNotBlockExplicitCreditsSeekOnAppleTV",
     }[options.case]
     with server(options) as (relay, password):
         print(json.dumps(relay.stock), flush=True)

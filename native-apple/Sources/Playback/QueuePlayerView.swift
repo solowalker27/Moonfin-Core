@@ -75,7 +75,7 @@ struct QueuePlayerView: View {
     let onPosition: (PlaybackRequest, Int64) -> Void
     let onClose: (() -> Void)?
     let remoteSignal: RemotePlaybackSignal?
-    let screensaverCatalog: CatalogModel?
+    let catalog: CatalogModel?
     let liveTVSession: ServerSession?
     let loadCinemaPrerolls: (@MainActor () async -> [PlaybackRequest])?
     let episodeBrowserProfile: ServerSession?
@@ -96,7 +96,7 @@ struct QueuePlayerView: View {
         onPosition: @escaping (PlaybackRequest, Int64) -> Void,
         onClose: (() -> Void)? = nil,
         remoteSignal: RemotePlaybackSignal? = nil,
-        screensaverCatalog: CatalogModel? = nil,
+        catalog: CatalogModel? = nil,
         liveTVSession: ServerSession? = nil,
         loadCinemaPrerolls: (@MainActor () async -> [PlaybackRequest])? = nil,
         episodeBrowserProfile: ServerSession? = nil,
@@ -116,7 +116,7 @@ struct QueuePlayerView: View {
         self.onPosition = onPosition
         self.onClose = onClose
         self.remoteSignal = remoteSignal
-        self.screensaverCatalog = screensaverCatalog
+        self.catalog = catalog
         self.liveTVSession = liveTVSession
         self.loadCinemaPrerolls = loadCinemaPrerolls
         self.episodeBrowserProfile = episodeBrowserProfile
@@ -128,9 +128,9 @@ struct QueuePlayerView: View {
         let context: ScreensaverContext = queue.current.isAudio ? .audio : .video
         if preparingCinema {
             cinemaPreparation
-        } else if let screensaverCatalog, context.isEligible(allowDuringAudio: showsScreensaverDuringAudio,
+        } else if let catalog, context.isEligible(allowDuringAudio: showsScreensaverDuringAudio,
                                                       kidsMode: kidsModePolicy.enabled) {
-            ScreensaverHost(catalog: screensaverCatalog, available: true, previewRequest: nil) {
+            ScreensaverHost(catalog: catalog, available: true, previewRequest: nil) {
                 playerSurface
             }
         } else {
@@ -216,6 +216,7 @@ struct QueuePlayerView: View {
         }, onActivity: {
             if queue.playbackID == playbackID { stillWatching.noteActivity() }
         }, onClose: close, onDismissPlaybackPrompt: dismissAppleTVNextUp,
+           onExplicitCreditsSkip: { markCreditsWatched(for: request, playbackID: playbackID) },
            remoteSignal: transportPlayerID == playbackID ? transportSignal : nil,
            liveTVSession: request.isLive && authorizesLiveChannelSelection() ? liveTVSession : nil,
            authorizesLiveChannelSelection: authorizesLiveChannelSelection,
@@ -580,6 +581,22 @@ struct QueuePlayerView: View {
 
     private var showsTimedNextUp: Bool {
         !queue.current.isAudio && !bypassesVideoPrompt && automation.timeout != .off
+    }
+
+    private func markCreditsWatched(for request: PlaybackRequest, playbackID: UUID) {
+        #if os(tvOS)
+        guard queue.playbackID == playbackID, authorizesAutomation(), kidsModePolicy.allows(.markWatched),
+              request.supportsTimedNextUpPreview, request.activeRecording == nil, !request.itemID.isEmpty,
+              let catalog, let server = catalog.server, request.matchesServerSession(server.session) else { return }
+        let itemID = request.itemID
+        guard let mutation = try? server.request(for: .played(itemID, enabled: true)) else { return }
+        Task {
+            guard queue.playbackID == playbackID, authorizesAutomation() else { return }
+            guard (try? await server.send(mutation)) != nil, queue.playbackID == playbackID,
+                  !isClosing, authorizesAutomation() else { return }
+            catalog.updateLocalProgress(itemID: itemID, ticks: 0, finished: true)
+        }
+        #endif
     }
 
     private var allowsCreditsNextUp: Bool {

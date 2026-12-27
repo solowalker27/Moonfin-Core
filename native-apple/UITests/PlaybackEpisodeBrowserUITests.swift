@@ -4503,6 +4503,14 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let runtime: Int64
         let next: String?
         let nextSource: String?
+        let watchedViewer: String?
+        let watchedThreshold: Int64?
+    }
+
+    private struct CreditsWatchedState: Decodable, Equatable {
+        let current: Bool
+        let successor: Bool
+        let otherViewerCurrent: Bool
     }
 
     private struct IntroReceipt: Decodable {
@@ -4515,6 +4523,8 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             let paused: Bool?
             let status: Int?
             let method: String?
+            let viewer: String?
+            let verb: String?
         }
 
         let transport: [Event]
@@ -4608,6 +4618,10 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
             $0.kind == "progress" && $0.session == session && $0.paused == false
         })
         try await exitStockIntro(stock, session: session, at: address, in: app)
+        if scenario == "activate" {
+            let intro = try await introReceipt(at: address)
+            XCTAssertFalse(intro.transport.contains { $0.kind == "watched" })
+        }
     }
 
     // Nouveau's first Back hides the visible offer for that Intro without a seek or Stop.
@@ -4777,7 +4791,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(pause.source, stock.source)
         XCTAssertGreaterThanOrEqual(position, stock.edlStart)
         XCTAssertLessThan(position, stock.introEnd)
-        XCTAssertFalse(paused.transport.contains { $0.kind.hasPrefix("stop") || $0.item == successor })
+        XCTAssertFalse(paused.transport.contains { $0.kind == "watched" || $0.kind.hasPrefix("stop") || $0.item == successor })
         XCTAssertTrue(hasRemoteFocus(next, in: app), app.debugDescription)
         remote.press(.select)
         let waiting = try await introReceipt(at: address) {
@@ -4790,7 +4804,7 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual(pending.first?.ticks, stock.runtime, "Deliberate Next Up records the original as finished.")
         try await Task.sleep(for: .milliseconds(350))
         let held = try await introReceipt(at: address)
-        XCTAssertFalse(held.transport.contains { $0.kind == "stop" || $0.item == successor })
+        XCTAssertFalse(held.transport.contains { $0.kind == "watched" || $0.kind == "stop" || $0.item == successor })
 
         var release = URLRequest(url: address.appending(path: "fixture/release-marker-stop"))
         release.httpMethod = "POST"
@@ -4917,6 +4931,100 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         return next
     }
 
+    // AppleTvPlaybackPromptController marks the current title even when an Outro lands below the server threshold.
+    func testStockJellyfinExplicitCreditsMarkOnlyTheCurrentViewerEpisodeWatchedOnAppleTV() async throws {
+        try await verifyStockCreditsWatched(scenario: "watched-activate")
+    }
+
+    func testStockJellyfinCreditsBackLeavesBothViewersUnwatchedOnAppleTV() async throws {
+        try await verifyStockCreditsWatched(scenario: "watched-cancel")
+    }
+
+    func testStockJellyfinRefusedWatchedUpdateDoesNotBlockExplicitCreditsSeekOnAppleTV() async throws {
+        try await verifyStockCreditsWatched(scenario: "watched-refuse")
+    }
+
+    private func verifyStockCreditsWatched(scenario: String) async throws {
+        let activatesCredits = scenario != "watched-cancel"
+        let refusesWatched = scenario == "watched-refuse"
+        let expectsWatched = activatesCredits && !refusesWatched
+        let (address, stock) = try await stockIntro(scenario: scenario)
+        let viewer = try XCTUnwrap(stock.watchedViewer)
+        let successor = try XCTUnwrap(stock.next)
+        let threshold = stock.runtime * (try XCTUnwrap(stock.watchedThreshold)) / 100
+        XCTAssertLessThan(stock.introEnd, threshold)
+        let initial = try await stockCreditsWatchedState(at: address)
+        XCTAssertEqual(initial, CreditsWatchedState(current: false, successor: false, otherViewerCurrent: false))
+        let app = launchStockIntro()
+        defer { app.terminate() }
+        let session = try await openStockIntro(stock, at: address, in: app)
+        let skip = stockMarkerOffer(stock, in: app)
+        XCTAssertTrue(skip.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(element("playback.next-up.play", in: app).exists)
+        remote.press(.playPause)
+        let paused = try await introReceipt(at: address) {
+            $0.transport.contains { $0.kind == "progress" && $0.session == session && $0.paused == true }
+        }
+        let pause = try XCTUnwrap(paused.transport.last { $0.kind == "progress" && $0.session == session && $0.paused == true })
+        let pausedAt = try XCTUnwrap(pause.ticks)
+        XCTAssertGreaterThanOrEqual(pausedAt, stock.edlStart)
+        XCTAssertLessThan(pausedAt, stock.introEnd)
+        XCTAssertFalse(paused.transport.contains { $0.kind == "watched" })
+
+        remote.press(activatesCredits ? .select : .menu)
+        XCTAssertTrue(skip.waitForNonExistence(timeout: 5), app.debugDescription)
+        if activatesCredits {
+            let sought = try await introReceipt(at: address) {
+                $0.transport.contains { $0.kind == "progress" && $0.session == session && $0.ticks == stock.introEnd && $0.paused == true }
+                    && $0.transport.contains { $0.kind == (refusesWatched ? "watched-request" : "watched") }
+            }
+            let seek = try XCTUnwrap(sought.transport.dropFirst(paused.transport.count).first {
+                $0.kind == "progress" && $0.session == session && $0.ticks == stock.introEnd
+            })
+            XCTAssertEqual(seek.source, stock.source)
+            XCTAssertEqual(seek.paused, true)
+            XCTAssertFalse(sought.transport.contains { $0.kind == "stop" || $0.item == successor })
+            let whilePaused = try await stockCreditsWatchedState(at: address)
+            XCTAssertEqual(whilePaused, CreditsWatchedState(current: expectsWatched, successor: false, otherViewerCurrent: false))
+            if refusesWatched {
+                let pending = sought.transport.filter { $0.kind == "watched-request" }
+                XCTAssertEqual(pending.map(\.item), [stock.episode])
+                XCTAssertEqual(pending.compactMap(\.viewer), [viewer])
+                XCTAssertFalse(sought.transport.contains { $0.kind == "watched" })
+                var release = URLRequest(url: address.appending(path: "fixture/release-credits-watched"))
+                release.httpMethod = "POST"
+                let (_, response) = try await URLSession.shared.data(for: release)
+                XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+                let refused = try await introReceipt(at: address) { $0.transport.contains { $0.kind == "watched" } }
+                XCTAssertEqual(refused.transport.first { $0.kind == "watched" }?.status, 401)
+            }
+        } else {
+            XCTAssertTrue(element("playback-screen", in: app).exists)
+            let dismissed = try await introReceipt(at: address)
+            XCTAssertFalse(dismissed.transport.contains { $0.kind == "watched" || $0.kind == "stop" || $0.item == successor })
+        }
+        try await exitStockIntro(stock, session: session, at: address, in: app, before: activatesCredits ? threshold : stock.introEnd)
+        let final = try await introReceipt(at: address)
+        let acceptedStop = try XCTUnwrap(final.transport.first { $0.kind == "stop" && $0.session == session })
+        XCTAssertEqual(acceptedStop.ticks, activatesCredits ? stock.introEnd : pausedAt)
+        XCTAssertEqual(acceptedStop.source, stock.source)
+        XCTAssertEqual(final.transport.filter { $0.kind == "start" }.map(\.session), [session])
+        XCTAssertFalse(final.transport.contains { $0.item == successor })
+        let mutations = final.transport.filter { $0.kind == "watched" }
+        XCTAssertEqual(mutations.map(\.item), activatesCredits ? [stock.episode] : [])
+        XCTAssertEqual(mutations.compactMap(\.viewer), activatesCredits ? [viewer] : [])
+        XCTAssertEqual(mutations.compactMap(\.verb), activatesCredits ? ["POST"] : [])
+        if expectsWatched { XCTAssertTrue((200..<300).contains(try XCTUnwrap(mutations.first?.status))) }
+        let readback = try await stockCreditsWatchedState(at: address)
+        XCTAssertEqual(readback, CreditsWatchedState(current: expectsWatched, successor: false, otherViewerCurrent: false))
+    }
+
+    private func stockCreditsWatchedState(at address: URL) async throws -> CreditsWatchedState {
+        let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/credits-watched"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return try JSONDecoder().decode(CreditsWatchedState.self, from: data)
+    }
+
     private func stockIntro(scenario: String) async throws -> (URL, StockIntro) {
         let address = try fixture("MOONFIN_TV_INTRO_URL")
         if let configured = ProcessInfo.processInfo.environment["MOONFIN_TV_INTRO_CASE"], configured != scenario {
@@ -4926,7 +5034,8 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         let stock = try JSONDecoder().decode(StockIntro.self, from: data)
         XCTAssertTrue(stock.version.hasPrefix("12.4"))
-        XCTAssertEqual(stock.markerType, (scenario.hasPrefix("credits-") || scenario.hasPrefix("early-")) ? "Outro" : "Intro")
+        let credits = ["credits-", "early-", "watched-"].contains { scenario.hasPrefix($0) }
+        XCTAssertEqual(stock.markerType, credits ? "Outro" : "Intro")
         XCTAssertLessThan(stock.introStart, stock.edlStart)
         XCTAssertLessThan(stock.edlStart, stock.introEnd)
         return (address, stock)
