@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record and play a completed stock Jellyfin recording from the Apple TV live Guide."""
+"""Play a completed or growing stock Jellyfin recording from the Apple TV live Guide."""
 
 import argparse
 from contextlib import ExitStack, closing
@@ -8,7 +8,7 @@ from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import runpy
 import secrets
 import subprocess
@@ -77,6 +77,25 @@ def completed_recording(administrator, admin_id, viewer, viewer_id):
     return recording, program["ChannelId"]
 
 
+class GrowingRecording:
+    def __init__(self, root, viewer, user, item):
+        self.viewer = viewer
+        self.query = urlencode({"UserId": user})
+        self.timer_id = item["TimerId"]
+        self.detail = viewer.request(f"/LiveTv/Recordings/{item['Id']}?{self.query}")
+        self.source = ACTIVE["growing_source"](viewer, user, item)
+        recorded_path = PurePosixPath(self.detail["Path"])
+        relative_path = recorded_path.relative_to("/config")
+        self.file = root / "config" / relative_path
+        if not self.file.is_file():
+            raise RuntimeError("The authorized recording does not have a growing stock media file.")
+
+    def snapshot(self):
+        timer = self.viewer.request(f"/LiveTv/Timers/{self.timer_id}?{self.query}")
+        return {"id": timer["Id"], "status": timer["Status"], "channel": timer["ChannelId"],
+                "bytes": self.file.stat().st_size}
+
+
 class WatchRelay(REWIND["RewindRelay"]):
     def authorized(self, query):
         authorization = self.headers.get("Authorization", "")
@@ -91,8 +110,11 @@ class WatchRelay(REWIND["RewindRelay"]):
         route = urlsplit(self.path)
         if route.path == "/fixture/state" and self.headers.get("X-Moonfin-Fixture-Key") == self.server.fixture_key:
             opens = ACTIVE["docker"]("logs", self.server.tuner_container).count("Opened tuner channel")
+            timer = self.server.growing.snapshot() if self.server.growing else None
             with self.server.lock:
                 self.server.receipt["tunerOpens"] = opens
+                if timer:
+                    self.server.receipt["recordingTimer"] = timer
         if self.command == "POST" and route.path == "/Sessions/Playing/Stopped":
             return self.stop_playback(route)
         return super().exchange()
@@ -129,6 +151,7 @@ class WatchRelay(REWIND["RewindRelay"]):
         if len(parts) == 3 and parts[0] == "Items" and parts[2] == "PlaybackInfo" and status == 200:
             data = json.loads(body)
             self.append({"phase": "negotiate", "item": parts[1], "session": data.get("PlaySessionId"),
+                         "source": query.get("mediasourceid"), "errorCode": data.get("ErrorCode"),
                          "status": status, "authorized": self.authorized(query)})
         elif len(parts) == 3 and parts[0].lower() == "livetv" and parts[1].lower() == "recordings":
             self.append({"phase": "recording", "item": parts[2], "viewer": query.get("userid"),
@@ -152,20 +175,36 @@ def main():
     parser.add_argument("--xctestrun-dir", type=Path, help="Wait for a signed build-for-testing in this directory.")
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--receipt", type=Path, required=True)
-    parser.add_argument("--case", choices=("accept", "refuse", "close"), default="accept")
+    parser.add_argument("--case", choices=("accept", "refuse", "close", "retune"), default="accept")
+    parser.add_argument("--active", action="store_true", help="Keep the exact tuner recording in progress.")
     options = parser.parse_args()
+    if options.active and options.case == "close":
+        parser.error("--case close uses the completed recording")
+    if not options.active and options.case == "retune":
+        parser.error("--case retune requires --active")
     if options.device and ((options.derived_data is None and options.xctestrun_dir is None) or options.result_bundle is None):
         parser.error("--device requires --result-bundle and --derived-data or --xctestrun-dir")
 
     with ExitStack() as cleanup:
-        root, tuner, address = ACTIVE["stock_dvr_server"](cleanup, prepare_media)
+        prepare = ACTIVE["prepare_media"] if options.active else prepare_media
+        root, tuner, address = ACTIVE["stock_dvr_server"](cleanup, prepare)
         administrator = DVR["Jellyfin"](address)
         admin_id = DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
         viewer, user, _, token = ACTIVE["authorize_viewer"](administrator, address)
-        recording, channel = completed_recording(administrator, admin_id, viewer, user)
+        growing = None
+        if options.active:
+            item = ACTIVE["start_recording"](administrator, admin_id)
+            growing = GrowingRecording(root, viewer, user, item)
+            recording = growing.detail
+            timer = growing.snapshot()
+            channel = timer["channel"]
+        else:
+            recording, channel = completed_recording(administrator, admin_id, viewer, user)
         stock = {"version": administrator.request("/System/Info/Public")["Version"], "channel": channel,
                  "recording": recording["Id"], "recordingTitle": recording["Name"], "viewer": user,
-                 "runtime": recording["RunTimeTicks"], "recordedTunerOpens": ACTIVE["docker"]("logs", tuner).count("Opened tuner channel")}
+                 "runtime": recording.get("RunTimeTicks"), "recordedTunerOpens": ACTIVE["docker"]("logs", tuner).count("Opened tuner channel")}
+        if growing:
+            stock.update(growingSource=growing.source, initialTimer=timer, recordingTimer=timer)
         print(json.dumps(stock), flush=True)
         if not options.device:
             options.receipt.write_text(json.dumps(stock, indent=2) + "\n")
@@ -180,23 +219,28 @@ def main():
         relay.playback_info = True
         relay.refuse = options.case == "refuse"
         relay.tuner_container = tuner
+        relay.growing = growing
         relay.receipt = {**stock, "events": [], "sources": [], "requests": [], "windowSeconds": 0,
                          "sawShortWindow": False, "recordingWrites": 0, "tunerOpens": stock["recordedTunerOpens"]}
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
         cleanup.callback(REWIND["stop_relay"], relay, thread)
+        scenario = ("active-" if growing else "") + options.case
         env = dict(os.environ, **{
             "TEST_RUNNER_MOONFIN_ACTIVE_DVR_URL": f"http://127.0.0.1:{relay.server_port}",
             "TEST_RUNNER_MOONFIN_ACTIVE_DVR_USER_ID": user,
             "TEST_RUNNER_MOONFIN_ACTIVE_DVR_TOKEN": token,
             "TEST_RUNNER_MOONFIN_STOCK_GUIDE_WATCH_KEY": relay.fixture_key,
-            "TEST_RUNNER_MOONFIN_STOCK_GUIDE_WATCH_CASE": options.case,
+            "TEST_RUNNER_MOONFIN_STOCK_GUIDE_WATCH_CASE": scenario,
         })
-        test = {
+        tests = {
             "accept": "testAppleTVGuideWatchesTheExactCompletedStockRecordingAfterStop",
             "refuse": "testAppleTVGuideWatchKeepsTheOriginalStockTunerOnRefusedStop",
             "close": "testAppleTVGuideWatchReleasesTheStockTunerOnceWhenClosedDuringStop",
-        }[options.case]
+            "active-accept": "testAppleTVGuideWatchesTheExactGrowingStockRecordingAfterStop",
+            "active-refuse": "testAppleTVGuideKeepsTheGrowingStockRecordingOnRefusedStop",
+            "active-retune": "testAppleTVGuideDeliberatelyRetunesTheSameStockChannelAfterWatch",
+        }
         command = ["xcodebuild"]
         if options.xctestrun_dir:
             run_file = ACTIVE["wait_for"](lambda: next(iter(options.xctestrun_dir.glob("MoonfinNativeTV*.xctestrun")), None),
@@ -211,9 +255,11 @@ def main():
                 "-destination", "id=" + options.device, "-resultBundlePath", str(options.result_bundle),
                 "-parallel-testing-enabled", "NO",
                 "-only-testing:" + ACTIVE["TV_SEED"],
-                "-only-testing:MoonfinNativeTVUITests/LiveTVChannelPickerUITests/" + test,
+                "-only-testing:MoonfinNativeTVUITests/LiveTVChannelPickerUITests/" + tests[scenario],
             ], env=env).returncode
         finally:
+            if growing:
+                relay.receipt["finalTimer"] = growing.snapshot()
             options.receipt.write_text(json.dumps(relay.receipt, indent=2) + "\n")
 
 

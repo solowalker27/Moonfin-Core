@@ -6656,9 +6656,17 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             let session: String?
             let viewer: String?
             let status: Int?
+            let errorCode: String?
             let authorized: Bool?
             let paused: Bool?
             let ticks: Int64?
+        }
+
+        struct RecordingTimer: Decodable {
+            let id: String
+            let status: String
+            let channel: String
+            let bytes: Int64
         }
 
         let version: String
@@ -6666,7 +6674,10 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let recording: String
         let recordingTitle: String
         let viewer: String
-        let runtime: Int64
+        let runtime: Int64?
+        let growingSource: String?
+        let initialTimer: RecordingTimer?
+        let recordingTimer: RecordingTimer?
         let tunerOpens: Int
         let recordedTunerOpens: Int
         let recordingWrites: Int
@@ -6674,26 +6685,45 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let events: [Entry]
     }
 
+    private enum StockGuideWatchScenario: String {
+        case accept, refuse, close
+        case activeAccept = "active-accept"
+        case activeRefuse = "active-refuse"
+        case activeRetune = "active-retune"
+    }
+
     func testAppleTVGuideWatchesTheExactCompletedStockRecordingAfterStop() async throws {
-        try await verifyStockGuideRecordingWatch(refusesStop: false)
+        try await verifyStockGuideRecordingWatch(.accept)
     }
 
     func testAppleTVGuideWatchKeepsTheOriginalStockTunerOnRefusedStop() async throws {
-        try await verifyStockGuideRecordingWatch(refusesStop: true)
+        try await verifyStockGuideRecordingWatch(.refuse)
     }
 
     func testAppleTVGuideWatchReleasesTheStockTunerOnceWhenClosedDuringStop() async throws {
-        try await verifyStockGuideRecordingWatch(refusesStop: false, closesWhileHeld: true)
+        try await verifyStockGuideRecordingWatch(.close)
     }
 
-    private func verifyStockGuideRecordingWatch(refusesStop: Bool, closesWhileHeld: Bool = false) async throws {
+    func testAppleTVGuideWatchesTheExactGrowingStockRecordingAfterStop() async throws {
+        try await verifyStockGuideRecordingWatch(.activeAccept)
+    }
+
+    func testAppleTVGuideKeepsTheGrowingStockRecordingOnRefusedStop() async throws {
+        try await verifyStockGuideRecordingWatch(.activeRefuse)
+    }
+
+    func testAppleTVGuideDeliberatelyRetunesTheSameStockChannelAfterWatch() async throws {
+        try await verifyStockGuideRecordingWatch(.activeRetune)
+    }
+
+    private func verifyStockGuideRecordingWatch(_ scenario: StockGuideWatchScenario) async throws {
         let environment = ProcessInfo.processInfo.environment
-        let scenario = closesWhileHeld ? "close" : refusesStop ? "refuse" : "accept"
-        guard let url = environment["MOONFIN_ACTIVE_DVR_URL"].flatMap(URL.init(string:)),
+        guard let url = environment["MOONFIN_ACTIVE_DVR_URL"].flatMap(URL.init(string:)), url.host() == "127.0.0.1",
               let key = environment["MOONFIN_STOCK_GUIDE_WATCH_KEY"],
-              environment["MOONFIN_STOCK_GUIDE_WATCH_CASE"] == scenario else {
+              environment["MOONFIN_STOCK_GUIDE_WATCH_CASE"] == scenario.rawValue else {
             throw XCTSkip("Run the isolated stock Apple TV Guide recording fixture.")
         }
+        let watchesGrowingRecording = [.activeAccept, .activeRefuse, .activeRetune].contains(scenario)
         continueAfterFailure = false
         func load(_ path: String = "fixture/state", post: Bool = false) async throws -> StockGuideWatchReceipt {
             var request = URLRequest(url: url.appending(path: path))
@@ -6703,20 +6733,40 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
             return try JSONDecoder().decode(StockGuideWatchReceipt.self, from: data)
         }
-        func until(_ predicate: (StockGuideWatchReceipt) -> Bool) async throws -> StockGuideWatchReceipt {
-            let deadline = ContinuousClock.now + .seconds(18)
+        func until(timeout: Duration = .seconds(18), file: StaticString = #filePath, line: UInt = #line,
+                   _ predicate: (StockGuideWatchReceipt) -> Bool) async throws -> StockGuideWatchReceipt {
+            let deadline = ContinuousClock.now + timeout
             var value = try await load()
             while !predicate(value), ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(175))
                 value = try await load()
             }
-            XCTAssertTrue(predicate(value), "Stock Jellyfin did not report the expected recording handoff.")
+            XCTAssertTrue(predicate(value), "Stock Jellyfin did not report the expected recording handoff.",
+                          file: file, line: line)
             return value
         }
         let stock = try await load()
         XCTAssertTrue(stock.version.hasPrefix("12.4"))
-        XCTAssertGreaterThan(stock.runtime, 100_000_000)
+        XCTAssertEqual(stock.growingSource != nil, watchesGrowingRecording)
+        if let initial = stock.initialTimer {
+            XCTAssertEqual(initial.channel, stock.channel)
+            XCTAssertEqual(initial.status, "InProgress")
+            XCTAssertGreaterThan(initial.bytes, 0)
+            XCTAssertNotEqual(stock.growingSource, stock.recording)
+        } else {
+            XCTAssertGreaterThan(stock.runtime ?? 0, 100_000_000)
+        }
         XCTAssertGreaterThanOrEqual(stock.recordedTunerOpens, 1)
+        func assertRecordingStillGrowing(_ receipt: StockGuideWatchReceipt, beyond bytes: Int64,
+                                         file: StaticString = #filePath, line: UInt = #line) throws {
+            guard watchesGrowingRecording else { return }
+            let timer = try XCTUnwrap(receipt.recordingTimer, file: file, line: line)
+            XCTAssertEqual(timer.id, stock.initialTimer?.id, file: file, line: line)
+            XCTAssertEqual(timer.status, "InProgress", file: file, line: line)
+            XCTAssertEqual(timer.channel, stock.channel, file: file, line: line)
+            XCTAssertGreaterThan(timer.bytes, bytes, file: file, line: line)
+            XCTAssertEqual(receipt.recordingWrites, 0, file: file, line: line)
+        }
         let app = XCUIApplication()
         let remote = XCUIRemote.shared
         app.launch()
@@ -6740,7 +6790,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let liveTuner = try XCTUnwrap(original.tuner)
         XCTAssertEqual(original.status, 204)
         XCTAssertEqual(original.authorized, true)
-        XCTAssertEqual(starting.tunerOpens, stock.recordedTunerOpens + 1)
+        XCTAssertEqual(starting.tunerOpens, stock.recordedTunerOpens + (watchesGrowingRecording ? 0 : 1))
         openProgramGuide(in: app, with: remote)
 
         let preview = app.buttons["playback.guide.preview"]
@@ -6797,9 +6847,11 @@ final class LiveTVChannelPickerUITests: XCTestCase {
                 && $0.status == 200 && $0.authorized == true
         })
 
+        try assertRecordingStillGrowing(canceled, beyond: stock.initialTimer?.bytes ?? 0)
+
         openRecording()
         let play = app.buttons["dvr.recording.play"].firstMatch
-        XCTAssertTrue(play.waitForExistence(timeout: 6), "The stock completed recording should offer Watch from the in-player Guide.")
+        XCTAssertTrue(play.waitForExistence(timeout: 6), "The authorized stock recording should offer Watch from the in-player Guide.")
         func recordingPlayHasFocus() -> Bool {
             hasFocus(play) || app.cells.containing(.button, identifier: "dvr.recording.play")
                 .allElementsBoundByIndex.contains(where: \.hasFocus)
@@ -6815,7 +6867,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertFalse(pending.events.contains { $0.phase == "close" || ($0.phase == "negotiate" && $0.item == stock.recording) })
         XCTAssertFalse(pending.events.contains { $0.phase == "recordingMedia" })
         XCTAssertGreaterThanOrEqual(pending.events.filter { $0.phase == "recording" && $0.status == 200 }.count, 3)
-        if closesWhileHeld {
+        if scenario == .close {
             backToGuide()
             remote.press(.menu)
             XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
@@ -6837,7 +6889,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         }
         _ = try await load("fixture/release", post: true)
 
-        if refusesStop {
+        if scenario == .refuse || scenario == .activeRefuse {
             let dialog = app.alerts["Recordings"]
             XCTAssertTrue(dialog.waitForExistence(timeout: 10), app.debugDescription)
             remote.press(.select)
@@ -6857,29 +6909,43 @@ final class LiveTVChannelPickerUITests: XCTestCase {
                 $0.phase == "close" || $0.phase == "recordingMedia" || ($0.phase == "negotiate" && $0.item == stock.recording)
             })
             XCTAssertEqual(resumed.recordingWrites, 0)
+            try assertRecordingStillGrowing(resumed, beyond: pending.recordingTimer?.bytes ?? 0)
             return
         }
 
-        let played = try await until { receipt in
+        let played = try await until(timeout: watchesGrowingRecording ? .seconds(35) : .seconds(18)) { receipt in
             guard let progress = receipt.events.first(where: {
                 $0.phase == "progress" && $0.item == stock.recording && ($0.ticks ?? 0) > 0
+                    && (!watchesGrowingRecording || $0.source == stock.growingSource)
             }) else { return false }
             return receipt.requests.contains {
                 $0["mediasourceid"] == progress.source && $0["playsessionid"] == progress.session
             } || receipt.events.contains {
                 $0.phase == "recordingMedia" && $0.item == stock.recording && $0.authorized == true
+                    && $0.source == progress.source && $0.session == progress.session
             }
         }
         let events = played.events
         let oldStop = try XCTUnwrap(events.firstIndex { $0.phase == "stop" && $0.session == liveSession })
         let closedTuner = try XCTUnwrap(events.firstIndex { $0.phase == "close" && $0.tuner == liveTuner })
-        let negotiate = try XCTUnwrap(events.firstIndex { $0.phase == "negotiate" && $0.item == stock.recording })
+        let probes = events.indices.filter { events[$0].phase == "negotiate" && events[$0].item == stock.recording }
+        let firstProbe = try XCTUnwrap(probes.first)
+        let negotiate = try XCTUnwrap(probes.last)
         let started = try XCTUnwrap(events.firstIndex { $0.phase == "start" && $0.item == stock.recording })
         XCTAssertEqual(events[oldStop].status, 204)
         XCTAssertEqual(events[closedTuner].status, 204)
-        XCTAssertTrue(oldStop < closedTuner && closedTuner < negotiate && negotiate < started)
+        XCTAssertTrue(oldStop < closedTuner && closedTuner < firstProbe && negotiate < started)
+        XCTAssertTrue(probes.allSatisfy { events[$0].status == 200 && events[$0].authorized == true })
+        if watchesGrowingRecording {
+            XCTAssertEqual(probes.count, 2)
+            XCTAssertEqual(events[firstProbe].source, stock.recording)
+            XCTAssertEqual(events[firstProbe].errorCode, "NoCompatibleStream")
+            XCTAssertNil(events[firstProbe].session)
+            XCTAssertNil(events[negotiate].source)
+        }
+        XCTAssertNil(events[negotiate].errorCode)
         XCTAssertEqual(events[started].session, events[negotiate].session)
-        XCTAssertEqual(events[started].source, stock.recording)
+        XCTAssertEqual(events[started].source, stock.growingSource ?? stock.recording)
         XCTAssertNotEqual(events[started].session, liveSession)
         XCTAssertEqual(events[started].authorized, true)
         XCTAssertNil(events[started].tuner)
@@ -6888,6 +6954,20 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(events.filter { $0.phase == "close" }.map(\.tuner), [liveTuner])
         XCTAssertEqual(played.tunerOpens, starting.tunerOpens)
         XCTAssertEqual(played.recordingWrites, 0)
+        try assertRecordingStillGrowing(played, beyond: pending.recordingTimer?.bytes ?? 0)
+        if watchesGrowingRecording {
+            let recordingSession = try XCTUnwrap(events[started].session)
+            let first = try XCTUnwrap(events.first {
+                $0.phase == "progress" && $0.item == stock.recording && $0.session == recordingSession
+            }?.ticks)
+            let advanced = try await until { receipt in
+                receipt.events.contains {
+                    $0.phase == "progress" && $0.item == stock.recording && $0.session == recordingSession
+                        && $0.source == stock.growingSource && ($0.ticks ?? 0) > first + 10_000_000
+                }
+            }
+            try assertRecordingStillGrowing(advanced, beyond: played.recordingTimer?.bytes ?? 0)
+        }
 
         remote.press(.menu)
         XCTAssertTrue(detail.waitForExistence(timeout: 8), app.debugDescription)
@@ -6905,6 +6985,34 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(oldGuide.events.filter { $0.phase == "start" }.map(\.session), [liveSession, recordingSession])
         XCTAssertEqual(oldGuide.events.filter { $0.phase == "close" }.map(\.tuner), [liveTuner])
         XCTAssertEqual(oldGuide.tunerOpens, starting.tunerOpens)
+        try assertRecordingStillGrowing(oldGuide, beyond: played.recordingTimer?.bytes ?? 0)
+
+        if scenario == .activeRetune {
+            let channelRow = grid.buttons["liveGuide.channel." + stock.channel]
+            XCTAssertTrue(channelRow.waitForExistence(timeout: 8), app.debugDescription)
+            focusGuideChannel(channelRow, in: app, with: remote)
+            let beforeSelect = try await load()
+            XCTAssertEqual(beforeSelect.events.filter { $0.phase == "start" }.map(\.session), [liveSession, recordingSession])
+            remote.press(.select)
+            XCTAssertTrue(grid.waitForNonExistence(timeout: 8), app.debugDescription)
+            let retuned = try await until { receipt in
+                receipt.events.contains { $0.phase == "progress" && $0.item == stock.channel
+                    && $0.session != liveSession && $0.paused == false }
+            }
+            let newStart = try XCTUnwrap(retuned.events.last { $0.phase == "start" && $0.item == stock.channel })
+            let newSession = try XCTUnwrap(newStart.session)
+            XCTAssertNotEqual(newSession, liveSession)
+            XCTAssertNotEqual(newSession, recordingSession)
+            XCTAssertEqual(newStart.authorized, true)
+            XCTAssertEqual(newStart.status, 204)
+            XCTAssertNotNil(newStart.tuner)
+            XCTAssertEqual(retuned.events.filter { $0.phase == "start" }.map(\.session),
+                           [liveSession, recordingSession, newSession])
+            XCTAssertEqual(retuned.events.filter { $0.phase == "stop" }.map(\.session), [liveSession, recordingSession])
+            XCTAssertEqual(retuned.events.filter { $0.phase == "close" }.map(\.tuner), [liveTuner])
+            XCTAssertEqual(retuned.tunerOpens, starting.tunerOpens)
+            try assertRecordingStillGrowing(retuned, beyond: beforeSelect.recordingTimer?.bytes ?? 0)
+        }
     }
 
     func testSiriRemoteInPlayerGuideBrowsesRecordingsWithoutChangingTheLiveTuner() async throws {
