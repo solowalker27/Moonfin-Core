@@ -766,6 +766,24 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVStockJellyfinIntroViewer() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_TV_INTRO_SEED"] == "1",
+              let address = environment["MOONFIN_TV_INTRO_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", address.port != nil,
+              let password = environment["MOONFIN_TV_INTRO_PASSWORD"] else {
+            throw XCTSkip("Seed only the disposable stock Jellyfin Intro fixture.")
+        }
+        let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: "viewer",
+                                                  password: password, deviceID: "fixture-stock-intro-tv")
+        try seedAccount(viewer)
+        let defaults = UserDefaults.standard
+        var cinema = CinemaModePreferences(data: defaults.data(forKey: CinemaModePreferences.storageKey) ?? Data())
+        cinema.set(CinemaModeOptions(enabled: false), for: viewer.accountID)
+        defaults.set(cinema.data, forKey: CinemaModePreferences.storageKey)
+    }
+
+    @MainActor
     func testSeedAppleTVCinemaViewer() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["MOONFIN_TV_CINEMA_SEED"] == "1",

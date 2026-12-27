@@ -99,6 +99,21 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-cine
 
 The runner provisions one disposable stock server with synthetic local video and an ordinary viewer. It checks both authenticated intro routes, the exact selected edition’s EDL, and the default edition’s 404. The relay forwards playback to stock Jellyfin and holds the preroll Stop until the signed remote test releases it. The receipt records the accepted Stop, fresh Direct Play session, six-second source start, and exact feature edition. Omit the simulator and Xcode options to run only the server-side probes.
 
+## Apple TV Intro markers
+
+Use the [official Chapter Segments Provider 5.0.0.0 archive](https://repo.jellyfin.org/files/plugin/chapter-segments-provider/chapter-segments-provider_5.0.0.0.zip) and a locally built Jellyfin 12 EDL plugin.
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-intro.py \
+  --edl-plugin /path/to/Jellyfin.Plugin.Edl.dll \
+  --chapter-segments /path/to/chapter-segments-provider_5.0.0.0.zip \
+  --simulator SIMULATOR_ID --derived-data /private/tmp/MoonfinStockIntroDerived \
+  --result-bundle /private/tmp/MoonfinStockIntro.xcresult \
+  --receipt /private/tmp/MoonfinStockIntro.json
+```
+
+The runner creates one synthetic episode on disposable stock Jellyfin 12.4. The official segment provider derives its four-to-36-second Intro from embedded chapters, and the real EDL plugin opens the original at source second six. The signed test pauses that same source, uses Siri Remote Select to seek to the exact Intro end, resumes and returns to Episode Details. Run independently with `--case cancel` and new result and receipt paths to check that first Back dismisses the offer for the same Intro without seeking or stopping the episode. Omit the simulator and Xcode options to probe the real providers without running the app.
+
 ## Live Plex playback
 
 Use a disposable, unclaimed Plex Media Server with a local Movies library named `Moonfin Plex Fixtures`. Put a generated H.264/AAC MP4 three minutes long in that library, titled `Moonfin Plex Fixture`. The test uses a loopback URL and reads the server without an account token. A fresh server may need to download its official codecs before it can produce HLS.

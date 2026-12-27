@@ -4491,6 +4491,239 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         }
     }
 
+    private struct StockIntro: Decodable {
+        let version: String
+        let season: String
+        let episode: String
+        let source: String
+        let introStart: Int64
+        let introEnd: Int64
+        let edlStart: Int64
+    }
+
+    private struct IntroReceipt: Decodable {
+        struct Event: Decodable {
+            let kind: String
+            let item: String
+            let source: String
+            let session: String?
+            let ticks: Int64?
+            let paused: Bool?
+            let status: Int
+            let method: String?
+        }
+
+        let transport: [Event]
+    }
+
+    // Nouveau gives an offered Intro the Select action while the original episode plays.
+    func testStockJellyfinIntroSelectSeeksToItsOriginalEndOnAppleTV() async throws {
+        let (address, stock) = try await stockIntro()
+        let app = launchStockIntro()
+        defer { app.terminate() }
+        let session = try await openStockIntro(stock, at: address, in: app)
+        let skip = introOffer(in: app)
+        XCTAssertTrue(skip.waitForExistence(timeout: 8), app.debugDescription)
+
+        remote.press(.playPause)
+        let paused = try await introReceipt(at: address) {
+            $0.transport.contains { $0.kind == "progress" && $0.session == session && $0.paused == true }
+        }
+        let pause = try XCTUnwrap(paused.transport.last { $0.kind == "progress" && $0.paused == true })
+        XCTAssertLessThan(try XCTUnwrap(pause.ticks), stock.introEnd, "Pause must leave the current Intro unskipped.")
+        XCTAssertTrue(skip.exists)
+        remote.press(.select)
+
+        let sought = try await introReceipt(at: address) {
+            $0.transport.dropFirst(paused.transport.count).contains {
+                $0.kind == "progress" && $0.session == session && $0.ticks == stock.introEnd && $0.paused == true
+            }
+        }
+        XCTAssertTrue(sought.transport.dropFirst(paused.transport.count).contains {
+            $0.kind == "progress" && $0.ticks == stock.introEnd && $0.source == stock.source && $0.paused == true
+        }, "Select must seek the paused original to its exact Intro end.")
+        XCTAssertTrue(skip.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(sought.transport.filter { $0.kind == "negotiate" }.count, 1)
+        XCTAssertEqual(sought.transport.filter { $0.kind == "start" }.map(\.session), [session])
+        XCTAssertFalse(sought.transport.contains { $0.kind == "stop" })
+        remote.press(.playPause)
+        let resumed = try await introReceipt(at: address) {
+            $0.transport.dropFirst(sought.transport.count).contains {
+                $0.kind == "progress" && $0.session == session && $0.paused == false
+            }
+        }
+        XCTAssertTrue(resumed.transport.dropFirst(sought.transport.count).contains {
+            $0.kind == "progress" && $0.session == session && $0.paused == false
+        }, app.debugDescription)
+        let availableMenus = ["Episodes", "Playback Options", "Playback Speed", "Playback Info",
+                              "AVAudibleSettings", "AVLegibleSettings", "Quality"]
+            .map { app.cells[$0].firstMatch }
+        for _ in 0..<4 where !availableMenus.contains(where: { $0.exists && $0.hasFocus }) {
+            remote.press(.up)
+        }
+        XCTAssertTrue(availableMenus.contains { $0.exists && $0.hasFocus }, app.debugDescription)
+        let speedMenu = app.cells["Playback Speed"].firstMatch
+        XCTAssertTrue(speedMenu.waitForExistence(timeout: 5), app.debugDescription)
+        for direction in [XCUIRemote.Button.right, .right, .right, .right, .left, .left, .left, .left]
+        where !(speedMenu.exists && speedMenu.hasFocus) {
+            remote.press(direction)
+        }
+        XCTAssertTrue(speedMenu.exists && speedMenu.hasFocus, app.debugDescription)
+        remote.press(.select)
+        let speedOptions = app.cells["0.5×"].firstMatch
+        XCTAssertTrue(speedOptions.waitForExistence(timeout: 5), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(speedOptions.waitForNonExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(element("playback-screen", in: app).exists)
+
+        remote.press(.playPause)
+        let pausedAgain = try await introReceipt(at: address) {
+            $0.transport.dropFirst(resumed.transport.count).contains {
+                $0.kind == "progress" && $0.session == session && $0.paused == true
+            }
+        }
+        XCTAssertTrue(pausedAgain.transport.dropFirst(resumed.transport.count).contains {
+            $0.kind == "progress" && $0.session == session && $0.paused == true
+        }, "After reopening the AVKit transport, Play/Pause must still pause the same episode.")
+        remote.press(.playPause)
+        let resumedAgain = try await introReceipt(at: address) {
+            $0.transport.dropFirst(pausedAgain.transport.count).contains {
+                $0.kind == "progress" && $0.session == session && $0.paused == false
+            }
+        }
+        XCTAssertTrue(resumedAgain.transport.dropFirst(pausedAgain.transport.count).contains {
+            $0.kind == "progress" && $0.session == session && $0.paused == false
+        })
+        try await exitStockIntro(stock, session: session, at: address, in: app)
+    }
+
+    // Nouveau's first Back hides the visible offer for that Intro without a seek or Stop.
+    func testStockJellyfinIntroBackHidesTheExactOfferWithoutSeekingOnAppleTV() async throws {
+        let (address, stock) = try await stockIntro()
+        let app = launchStockIntro()
+        defer { app.terminate() }
+        let session = try await openStockIntro(stock, at: address, in: app)
+        let skip = introOffer(in: app)
+        XCTAssertTrue(skip.waitForExistence(timeout: 8), app.debugDescription)
+
+        remote.press(.playPause)
+        let paused = try await introReceipt(at: address) {
+            $0.transport.contains { $0.kind == "progress" && $0.session == session && $0.paused == true }
+        }
+        let pause = try XCTUnwrap(paused.transport.last { $0.kind == "progress" && $0.paused == true }?.ticks)
+        XCTAssertGreaterThanOrEqual(pause, stock.edlStart)
+        XCTAssertLessThan(pause, stock.introEnd)
+        remote.press(.menu)
+        XCTAssertTrue(skip.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(element("playback-screen", in: app).exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["detail.play"].firstMatch.isEnabled, app.debugDescription)
+        let dismissed = try await introReceipt(at: address)
+        XCTAssertFalse(dismissed.transport.contains { $0.kind == "stop" || ($0.session == session && ($0.ticks ?? 0) >= stock.introEnd) })
+
+        remote.press(.playPause)
+        let resumed = try await introReceipt(at: address) {
+            $0.transport.dropFirst(dismissed.transport.count).contains {
+                $0.kind == "progress" && $0.session == session && $0.paused == false
+            }
+        }
+        XCTAssertTrue(resumed.transport.dropFirst(dismissed.transport.count).contains {
+            $0.kind == "progress" && $0.session == session && $0.paused == false
+                && ($0.ticks ?? stock.introEnd) < stock.introEnd
+        }, app.debugDescription)
+        XCTAssertFalse(skip.exists, "The dismissed offer must stay hidden while the original remains in the same Intro.")
+        try await exitStockIntro(stock, session: session, at: address, in: app, before: stock.introEnd)
+    }
+
+    private func stockIntro() async throws -> (URL, StockIntro) {
+        let address = try fixture("MOONFIN_TV_INTRO_URL")
+        let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/intro-episode"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let stock = try JSONDecoder().decode(StockIntro.self, from: data)
+        XCTAssertTrue(stock.version.hasPrefix("12.4"))
+        XCTAssertLessThan(stock.introStart, stock.edlStart)
+        XCTAssertLessThan(stock.edlStart, stock.introEnd)
+        return (address, stock)
+    }
+
+    private func launchStockIntro() -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-resumePlayback", "YES", "-applyEDL", "YES",
+                               "-siloMediaSegmentActions", "intro:askToSkip"]
+        app.launch()
+        return app
+    }
+
+    private func openStockIntro(_ stock: StockIntro, at address: URL, in app: XCUIApplication) async throws -> String {
+        let featured = element("catalog.featured", in: app)
+        XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
+        focus(featured, in: app, direction: .down)
+        remote.press(.select)
+        let episode = app.buttons["catalog.item." + stock.episode].firstMatch
+        if !episode.waitForExistence(timeout: 2) {
+            let season = app.buttons["catalog.item." + stock.season].firstMatch
+            XCTAssertTrue(season.waitForExistence(timeout: 8), app.debugDescription)
+            focus(season, in: app, direction: .down)
+            remote.press(.select)
+        }
+        XCTAssertTrue(episode.waitForExistence(timeout: 8), app.debugDescription)
+        focus(episode, in: app, direction: .down)
+        remote.press(.select)
+        let play = app.buttons["detail.play"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        if !play.hasFocus { remote.press(.down) }
+        focus(play, in: app, direction: .left)
+        remote.press(.select)
+        let current = try await introReceipt(at: address) {
+            $0.transport.contains { $0.kind == "start" } && $0.transport.contains { $0.kind == "segments" }
+        }
+        let start = try XCTUnwrap(current.transport.first { $0.kind == "start" })
+        XCTAssertEqual(start.item, stock.episode)
+        XCTAssertEqual(start.source, stock.source)
+        XCTAssertEqual(start.ticks, stock.edlStart)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.status, 204)
+        XCTAssertTrue(current.transport.contains { $0.kind == "segments" && $0.item == stock.episode && $0.status == 200 })
+        XCTAssertTrue(current.transport.contains { $0.kind == "edl" && $0.source == stock.source && $0.status == 200 })
+        XCTAssertTrue(current.transport.contains { $0.kind == "media" && $0.source == stock.source && $0.status == 206 })
+        return try XCTUnwrap(start.session)
+    }
+
+    private func introOffer(in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                                        "playback.marker.intro", "Skip Intro")).firstMatch
+    }
+
+    private func introReceipt(at address: URL, until predicate: (IntroReceipt) -> Bool = { _ in true }) async throws -> IntroReceipt {
+        let deadline = ContinuousClock.now + .seconds(10)
+        var receipt: IntroReceipt
+        repeat {
+            let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/intro-transport"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            receipt = try JSONDecoder().decode(IntroReceipt.self, from: data)
+            if predicate(receipt) { return receipt }
+            try await Task.sleep(for: .milliseconds(125))
+        } while ContinuousClock.now < deadline
+        return receipt
+    }
+
+    private func exitStockIntro(_ stock: StockIntro, session: String, at address: URL, in app: XCUIApplication,
+                                before cutoff: Int64? = nil) async throws {
+        let play = app.buttons["detail.play"].firstMatch
+        remote.press(.menu)
+        if !play.wait(for: \.isEnabled, toEqual: true, timeout: 2) { remote.press(.menu) }
+        XCTAssertTrue(play.wait(for: \.isEnabled, toEqual: true, timeout: 6), app.debugDescription)
+        let exited = try await introReceipt(at: address) { $0.transport.contains { $0.kind == "stop" } }
+        let stops = exited.transport.filter { $0.kind == "stop" }
+        XCTAssertEqual(stops.map(\.session), [session])
+        let stop = try XCTUnwrap(stops.first)
+        XCTAssertEqual(stop.item, stock.episode)
+        XCTAssertEqual(stop.source, stock.source)
+        XCTAssertEqual(stop.status, 204)
+        if let cutoff { XCTAssertLessThan(try XCTUnwrap(stop.ticks), cutoff) }
+    }
+
     private let firstID = "11111111111111111111111111111111"
     private let nextID = "22222222222222222222222222222222"
     private let remote = XCUIRemote.shared
