@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV merged Home activity playback | Extend the pinned context action to authorized linked Jellyfin results | Verify exact target account and edition, original resume clock and dual-level Back. |
+| Jellyfin Apple TV Hide from Continue Watching | Verify the pinned ordinary viewer action and return focus | Check the exact bookmark and watched state, pure Cancel, and focus on a surviving card. |
 | Jellyfin iPhone external PGS captions | Reuse the native exact-edition bitmap path for online Direct Play VOD | Verify real stock bitmap, Off, independent text, exact EDL source and normal native Back. |
 | Jellyfin Apple TV external PGS across episodes | Reuse exact authorized series subtitle selection on an eligible successor | Verify matching bitmap language and forced status, accepted Stop, original edited clock, Off and isolation. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV merged Home episode entry, `861624b14`. Eight signed stock checks verified two linked ordinary servers with colliding item IDs, exact owner Resume, Next Up and Details, pure Cancel, correct edited clock and one accepted Stop, and local Resume regression. Dedicated resources were retired.
 
 - iPhone native controls after Playback Info, `346f1063b`. Signed stock moving and paused tests verified optical native controls, single-tap reveal, Pause and Play, and actual native Close with exact title Back and one accepted Stop. Four local checks and signed Apple TV build passed. Dedicated resources were retired.
 
