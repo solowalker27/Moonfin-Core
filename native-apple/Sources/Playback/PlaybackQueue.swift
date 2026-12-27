@@ -27,9 +27,11 @@ struct PlaybackNextUpTimeout: RawRepresentable, Hashable, Identifiable {
     }
 
     @MainActor
-    func countDown(onTick: (Int) -> Void) async throws {
+    func countDown(onStart: (ContinuousClock.Instant) -> Void = { _ in }, onTick: (Int) -> Void) async throws {
         guard seconds > 0 else { return }
+        try Task.checkCancellation()
         let deadline = ContinuousClock.now + .seconds(seconds)
+        onStart(deadline)
         for remaining in stride(from: seconds, through: 1, by: -1) {
             try Task.checkCancellation()
             onTick(remaining)

@@ -265,8 +265,9 @@ def server(options):
         credits = options.case.startswith(("credits-", "early-")) or tracks_watched_state
         terminal = options.case in ("credits-next", "credits-refuse")
         has_next = credits and options.case != "early-no-next"
-        holds_stop = terminal or options.case in ("early-next", "early-refuse", "early-iphone-countdown")
-        countdown_edit = options.case == "countdown-edit"
+        holds_stop = terminal or options.case in ("early-next", "early-refuse", "early-iphone-countdown",
+                                                   "early-style-default", "early-style-timer", "early-style-none", "early-style-off")
+        countdown_edit = options.case in ("countdown-edit", "early-style-default")
         media(library, credits, terminal, has_next, countdown_edit=countdown_edit)
         container = RUN("docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
                         "--label", "org.moonfin.fixture=stock-tvos-intro",
@@ -300,7 +301,7 @@ def server(options):
                 relay.stock = stock
                 relay.administrator = admin
                 relay.viewer_id = viewer_id
-                relay.refuses_stop = options.case in ("credits-refuse", "early-refuse")
+                relay.refuses_stop = options.case in ("credits-refuse", "early-refuse", "early-style-timer")
                 relay.lock = Lock()
                 relay.release_stop = Event()
                 relay.watched_viewers = watched_viewers
@@ -336,12 +337,15 @@ def main():
                                              "watched-activate", "watched-cancel", "watched-refuse",
                                              "watched-auto", "watched-auto-refuse", "watched-auto-off",
                                              "watched-auto-stale", "countdown-default", "credits-countdown-progress",
-                                             "credits-countdown-none", "countdown-settings", "countdown-edit"), default="activate")
+                                             "credits-countdown-none", "countdown-settings", "countdown-edit",
+                                             "early-style-default", "early-style-timer", "early-style-progress",
+                                             "early-style-none", "early-style-off", "early-style-disabled"), default="activate")
     parser.add_argument("--receipt", type=Path, required=True)
     options = parser.parse_args()
     if options.simulator and (options.result_bundle is None or (options.derived_data is None and options.xctestrun is None)):
         parser.error("--simulator requires --result-bundle and --derived-data or --xctestrun")
-    if options.platform == "iphone" and not (options.case == "activate" or options.case.startswith(("early-", "watched-"))):
+    if options.platform == "iphone" and (options.case.startswith("early-style-")
+                                        or not (options.case == "activate" or options.case.startswith(("early-", "watched-")))):
         parser.error("The iPhone workflow supports the stock Intro, Credits watched, and early Next Up cases.")
     test = {
         "activate": "testStockJellyfinIntroSelectSeeksToItsOriginalEndOnAppleTV",
@@ -367,6 +371,12 @@ def main():
         "credits-countdown-none": "testStockJellyfinCreditsCanHideTheCountdownOnAppleTV",
         "countdown-settings": "testStockJellyfinCountdownChoicesPersistThroughAppleTVSettings",
         "countdown-edit": "testStockJellyfinIntroCountdownJumpsAcrossAnEditOnAppleTV",
+        "early-style-default": "testStockJellyfinNextUpDefaultCountdownKeepsItsDeadlineWhilePausedOnAppleTV",
+        "early-style-timer": "testStockJellyfinNextUpUsesTheSavedTimerInMinimalViewAndRefusesStopOnAppleTV",
+        "early-style-progress": "testStockJellyfinNextUpProgressOnlyCanBeDismissedOnAppleTV",
+        "early-style-none": "testStockJellyfinNextUpStyleNoneLeavesAutoplayTimingOnAppleTV",
+        "early-style-off": "testStockJellyfinNextUpTimeoutOffKeepsTheManualCardOnAppleTV",
+        "early-style-disabled": "testStockJellyfinNextUpDisabledLeavesTheCreditsOfferOnAppleTV",
     }.get(options.case)
     if options.platform == "appletv" and test is None:
         parser.error("This early Next Up case uses the iPhone workflow.")

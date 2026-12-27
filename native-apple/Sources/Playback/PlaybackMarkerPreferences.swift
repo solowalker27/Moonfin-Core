@@ -119,6 +119,15 @@ enum PlaybackMarkerCountdownStyle: String, CaseIterable, Identifiable {
     static let storageKey = "playback.mediaSegmentCountdown"
     static let defaultValue = Self.both
     var id: String { rawValue }
+    var showsProgress: Bool { self == .progressBar || self == .both }
+    var showsTimer: Bool { self == .timer || self == .both }
+
+    static func timerText(seconds remainingSeconds: Int) -> String {
+        let seconds = (remainingSeconds % 60).formatted(.number.precision(.integerLength(2)))
+        let minutes = (remainingSeconds / 60).formatted(.number.grouping(.never))
+        let time = remainingSeconds >= 60 ? "\(minutes):\(seconds)" : ":\(seconds)"
+        return String(localized: "Ends in \(time)")
+    }
 
     var title: LocalizedStringResource {
         switch self {
@@ -145,16 +154,10 @@ struct PlaybackMarkerCountdown {
         remainingFraction = remaining / duration
     }
 
-    var showsProgress: Bool { style == .progressBar || style == .both }
+    var showsProgress: Bool { style.showsProgress }
     var showsRingNumber: Bool { style == .both && remainingSeconds < 60 }
-    var showsInlineTimer: Bool { style == .timer || (style == .both && !showsRingNumber) }
-
-    var timerText: String {
-        let seconds = (remainingSeconds % 60).formatted(.number.precision(.integerLength(2)))
-        let minutes = (remainingSeconds / 60).formatted(.number.grouping(.never))
-        let time = remainingSeconds >= 60 ? "\(minutes):\(seconds)" : ":\(seconds)"
-        return String(localized: "Ends in \(time)")
-    }
+    var showsInlineTimer: Bool { style.showsTimer && !showsRingNumber }
+    var timerText: String { PlaybackMarkerCountdownStyle.timerText(seconds: remainingSeconds) }
 
     var accessibilityValue: String {
         showsInlineTimer || showsRingNumber ? timerText : remainingFraction.formatted(.percent.precision(.fractionLength(0)))

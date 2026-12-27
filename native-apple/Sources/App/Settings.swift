@@ -1164,7 +1164,9 @@ struct MoonfinSettingsView: View {
             PlaybackMarkerPreferencePickers(kinds: [.intro, .credits], identifierPrefix: "playback.marker-settings")
             #if os(tvOS)
             let preferences = PlaybackMarkerPreferences(raw: mediaSegmentActions)
-            if accounts.active?.kind == .jellyfin && (preferences[.intro] == .prompt || preferences[.credits] == .prompt) {
+            let promptsForSegment = preferences[.intro] == .prompt || preferences[.credits] == .prompt
+            let showsNextUp = automationPreference(\.display, edit: PlaybackAutomationEdit.display).wrappedValue != .disabled
+            if accounts.active?.kind == .jellyfin && (promptsForSegment || showsNextUp) {
                 NavigationLink {
                     TVMarkerCountdownSettings(selection: $markerCountdownStyle)
                 } label: {
