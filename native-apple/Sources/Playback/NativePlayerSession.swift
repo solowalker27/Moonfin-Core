@@ -2907,6 +2907,17 @@ final class NativePlayerSession {
 
     private func changeLiveStreamingQuality(_ choice: StreamingQuality, previous: PlaybackServer.Stream,
                                             server: PlaybackServer) async throws {
+        let staged: (stream: PlaybackServer.Stream, item: PreparedItem)?
+        #if os(tvOS)
+        if request.serverKind == .jellyfin {
+            staged = try await stageJellyfinLiveStreamingQuality(choice, previous: previous, server: server)
+        } else {
+            staged = nil
+        }
+        #else
+        staged = nil
+        #endif
+
         let autoplay = player.timeControlStatus != .paused
         stop()
         let attempt = generation
@@ -2919,19 +2930,20 @@ final class NativePlayerSession {
             }
         }
 
-        try await awaitLiveTunerRelease(at: attempt)
-        let replacement = try await server.resolveLiveQuality(choice, replacing: previous)
-        let prepared: PreparedItem
         do {
-            guard generation == attempt, !Task.isCancelled else { throw CancellationError() }
-            prepared = try await prepareItem(for: replacement)
-            guard try await prepared.playerItem.asset.load(.isPlayable) else {
-                throw PlaybackFailure("The server could not play the live channel at the selected bitrate.")
-            }
-            guard generation == attempt, !Task.isCancelled else { throw CancellationError() }
+            try await awaitLiveTunerRelease(at: attempt)
         } catch {
-            release(stream: replacement, from: server)
+            if let staged { release(stream: staged.stream, from: server) }
             throw error
+        }
+        let replacement: PlaybackServer.Stream
+        let prepared: PreparedItem
+        if let staged {
+            replacement = staged.stream
+            prepared = staged.item
+        } else {
+            (replacement, prepared) = try await prepareLiveStreamingQuality(choice, previous: previous, server: server,
+                                                                           attempt: attempt)
         }
 
         self.server = server
@@ -2941,6 +2953,43 @@ final class NativePlayerSession {
         forceTranscoding = choice != .automatic
         await install(stream: replacement, policy: nil, initialTime: 0, attempt: attempt,
                       preparedItem: prepared, autoplay: autoplay)
+    }
+
+    #if os(tvOS)
+    private func stageJellyfinLiveStreamingQuality(_ choice: StreamingQuality, previous: PlaybackServer.Stream,
+                                                  server: PlaybackServer) async throws -> (PlaybackServer.Stream, PreparedItem) {
+        let attempt = generation
+        let item = player.currentItem
+        isChangingStreamingQuality = true
+        defer { if generation == attempt { isChangingStreamingQuality = false } }
+        let (replacement, prepared) = try await prepareLiveStreamingQuality(choice, previous: previous, server: server,
+                                                                             attempt: attempt, keepsOriginalOpen: true)
+        guard player.currentItem === item, canSwitchLiveChannel, !seeking else {
+            release(stream: replacement, from: server)
+            throw CancellationError()
+        }
+        return (replacement, prepared)
+    }
+    #endif
+
+    private func prepareLiveStreamingQuality(_ choice: StreamingQuality, previous: PlaybackServer.Stream,
+                                             server: PlaybackServer, attempt: Int,
+                                             keepsOriginalOpen: Bool = false) async throws -> (PlaybackServer.Stream, PreparedItem) {
+        let replacement = try await server.resolveLiveQuality(choice, replacing: previous, keepingOriginalOpen: keepsOriginalOpen)
+        do {
+            guard generation == attempt, !Task.isCancelled else { throw CancellationError() }
+            if keepsOriginalOpen { try await server.verifyJellyfinLiveQualityPlaylist(replacement) }
+            guard generation == attempt, !Task.isCancelled else { throw CancellationError() }
+            let prepared = try await prepareItem(for: replacement)
+            guard try await prepared.playerItem.asset.load(.isPlayable) else {
+                throw PlaybackFailure("The server could not play the live channel at the selected bitrate.")
+            }
+            guard generation == attempt, !Task.isCancelled else { throw CancellationError() }
+            return (replacement, prepared)
+        } catch {
+            release(stream: replacement, from: server)
+            throw error
+        }
     }
 
     private func matchingPlexSubtitle(_ track: PlaybackSubtitleTrack) -> PlaybackSubtitleTrack? {

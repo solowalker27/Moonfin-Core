@@ -128,6 +128,35 @@ final class LiveStreamingQualityTests: XCTestCase {
         XCTAssertNil(session.player.currentItem)
     }
 
+    #if os(tvOS)
+    @MainActor
+    func testStoppingStagedJellyfinQualityReleasesTheSharedTunerReferencesOnce() async throws {
+        let trace = Trace(holdReplacement: true, sharesTuner: true)
+        let session = try makeSession(trace, kind: .jellyfin)
+        await session.start()
+        try await wait { session.player.currentItem?.status == .readyToPlay && session.player.rate > 0 }
+        let playingItem = try XCTUnwrap(session.player.currentItem)
+        let changing = Task { try await session.changeStreamingQuality(.mbps2) }
+        try await wait { await trace.events.last == "resolve:2" }
+        let awaitingReplacement = await trace.events
+        XCTAssertEqual(awaitingReplacement, ["resolve:1", "start:session-1", "resolve:2"])
+        XCTAssertTrue(session.player.currentItem === playingItem)
+
+        session.stop()
+        try await wait { await trace.events.last == "close:tuner-shared" }
+        await trace.resumeReplacement()
+        do {
+            try await changing.value
+            XCTFail("A late candidate must not replace a closed player.")
+        } catch is CancellationError { }
+        try await wait { await trace.encoderStops == ["session-2"] }
+        let events = await trace.events
+        XCTAssertEqual(events, ["resolve:1", "start:session-1", "resolve:2", "stop:session-1",
+                                "close:tuner-shared", "close:tuner-shared"])
+        XCTAssertNil(session.player.currentItem)
+    }
+    #endif
+
     @MainActor
     func testLiveJellyfinPlaysNewCappedAndAutomaticHLSSessions() async throws {
         let environment = ProcessInfo.processInfo.environment
@@ -200,20 +229,20 @@ final class LiveStreamingQualityTests: XCTestCase {
     }
 
     @MainActor
-    private func makeSession(_ trace: Trace) throws -> NativePlayerSession {
+    private func makeSession(_ trace: Trace, kind: ServerKind = .emby) throws -> NativePlayerSession {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_LIVE_HLS_FIXTURE_URL"],
               let address = URL(string: value), address.host() == "127.0.0.1" else {
             throw XCTSkip("Run with the synthetic rolling HLS fixture.")
         }
-        let server = client(baseURL: address, using: trace)
+        let server = client(baseURL: address, using: trace, kind: kind)
         return NativePlayerSession(request: server.request, serverFactory: { _, _ in server })
     }
 
-    private func client(baseURL: URL, using trace: Trace) -> PlaybackServer {
+    private func client(baseURL: URL, using trace: Trace, kind: ServerKind = .emby) -> PlaybackServer {
         let request = PlaybackRequest(title: "Fixture", itemID: "channel", serverURL: baseURL, userID: "viewer",
                                       authorization: "Emby Token=fixture-token", accessToken: "fixture-token",
                                       usesJellyfinEDL: false, isLive: true, deviceID: "device",
-                                      maxStreamingBitrate: 8_000_000, serverKind: .emby)
+                                      maxStreamingBitrate: 8_000_000, serverKind: kind)
         return PlaybackServer(request: request, baseURL: baseURL, transport: { try await trace.respond(to: $0) })
     }
 
@@ -243,6 +272,7 @@ final class LiveStreamingQualityTests: XCTestCase {
         let invalidReplacement: Bool
         let directOnlyReplacement: Bool
         let emptySessionReplacement: Bool
+        let sharesTuner: Bool
         private var held: CheckedContinuation<Void, Never>?
         private(set) var events: [String] = []
         private(set) var plans: [Plan] = []
@@ -250,12 +280,13 @@ final class LiveStreamingQualityTests: XCTestCase {
         private(set) var encoderStops: [String] = []
 
         init(refuseTunerClose: Bool = false, holdReplacement: Bool = false, invalidReplacement: Bool = false,
-             directOnlyReplacement: Bool = false, emptySessionReplacement: Bool = false) {
+             directOnlyReplacement: Bool = false, emptySessionReplacement: Bool = false, sharesTuner: Bool = false) {
             self.refuseTunerClose = refuseTunerClose
             self.holdReplacement = holdReplacement
             self.invalidReplacement = invalidReplacement
             self.directOnlyReplacement = directOnlyReplacement
             self.emptySessionReplacement = emptySessionReplacement
+            self.sharesTuner = sharesTuner
         }
 
         func resumeReplacement() {
@@ -283,13 +314,16 @@ final class LiveStreamingQualityTests: XCTestCase {
                 let number = plans.count
                 events.append("resolve:\(number)")
                 if number == 2, holdReplacement { await withCheckedContinuation { held = $0 } }
-                let path = invalidReplacement && number == 2 ? "/dvr/fixture.mp4" : "/dvr/index.m3u8"
+                let path = if sharesTuner && number == 2 { "/Videos/channel/master.m3u8" }
+                    else if invalidReplacement && number == 2 { "/dvr/fixture.mp4" }
+                    else { "/dvr/index.m3u8" }
                 let transcode = plan.directStream == false && !(directOnlyReplacement && number == 2)
                 let route = transcode ? "TranscodingUrl" : "DirectStreamUrl"
                 let sessionID = emptySessionReplacement && number == 2 ? "" : "session-\(number)"
+                let tunerID = sharesTuner ? "tuner-shared" : "tuner-\(number)"
                 data = try JSONSerialization.data(withJSONObject: [
                     "PlaySessionId": sessionID, "MediaSources": [
-                        ["Id": "source", "LiveStreamId": "tuner-\(number)", route: path + "?StartTimeTicks=900000000"],
+                        ["Id": "source", "LiveStreamId": tunerID, route: path + "?StartTimeTicks=900000000"],
                     ],
                 ])
                 status = 200

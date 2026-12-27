@@ -1177,7 +1177,7 @@ struct NativePlayerView: View {
     private var tvStreamingQualityPicker: some View {
         NavigationStack {
             List {
-                if let tvStreamingQualityError {
+                if !session.request.isLive, let tvStreamingQualityError {
                     Text(tvStreamingQualityError).foregroundStyle(.secondary)
                 }
                 if isApplyingTVStreamingQuality {
@@ -1197,6 +1197,17 @@ struct NativePlayerView: View {
                     .accessibilityAddTraits(quality == session.streamingQuality ? .isSelected : [])
                 }
             }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if session.request.isLive, let tvStreamingQualityError {
+                    Text(tvStreamingQualityError)
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 8)
+                        .accessibilityIdentifier("playback.quality.error")
+                }
+            }
             .navigationTitle("Quality")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1210,7 +1221,7 @@ struct NativePlayerView: View {
     }
 
     private func applyTVStreamingQuality(_ choice: StreamingQuality) {
-        guard !isApplyingTVStreamingQuality else { return }
+        guard !isApplyingTVStreamingQuality, !session.request.isLive || usesTVNativeStreamingQuality else { return }
         tvStreamingQualityError = nil
         isApplyingTVStreamingQuality = true
         Task {
@@ -1323,7 +1334,7 @@ struct NativePlayerView: View {
                                       onOpenPlaybackInformation: usesTVNativePlaybackInformation
                                         ? openTVNativePlaybackInformation : nil,
                                       onOpenStreamingQuality: usesTVNativeStreamingQuality && !session.isChangingStreamingQuality
-                                        ? { showsTVStreamingQuality = true } : nil,
+                                        ? openTVNativeStreamingQuality : nil,
                                       liveChannels: liveChannels,
                                       onOpenLiveChannels: liveChannels != nil && session.canSwitchLiveChannel && channelSwitch == nil
                                         ? { showsLiveChannels = true } : nil,
@@ -1342,12 +1353,7 @@ struct NativePlayerView: View {
 
     private var usesTVNativePlaybackInformation: Bool {
         #if os(tvOS)
-        guard session.playbackInformation != nil else { return false }
-        if offersTVJellyfinPlaybackActions { return true }
-        guard let liveChannels = tvLiveChannels, liveChannels.session.kind == .jellyfin,
-              session.request.matchesServerSession(liveChannels.session), !hasCompatibilityPlayback,
-              !session.isLoading, !session.isFinished, session.prompt == nil, channelSwitch == nil else { return false }
-        return authorizesLiveChannelSelection()
+        session.playbackInformation != nil && (offersTVJellyfinPlaybackActions || offersTVJellyfinLivePlaybackActions)
         #else
         false
         #endif
@@ -1355,7 +1361,7 @@ struct NativePlayerView: View {
 
     private var usesTVNativeStreamingQuality: Bool {
         #if os(tvOS)
-        offersTVJellyfinPlaybackActions && session.offersStreamingQuality
+        session.offersStreamingQuality && (offersTVJellyfinPlaybackActions || offersTVJellyfinLivePlaybackActions)
         #else
         false
         #endif
@@ -1367,6 +1373,11 @@ struct NativePlayerView: View {
         showsPlaybackInformation = true
     }
 
+    private func openTVNativeStreamingQuality() {
+        guard usesTVNativeStreamingQuality, !session.isChangingStreamingQuality else { return }
+        showsTVStreamingQuality = true
+    }
+
     private var usesTVCinemaControls: Bool {
         guard session.request.serverKind == .jellyfin, !synchronized, !session.isFinished, session.prompt == nil else { return false }
         let duration = session.navigationDuration ?? session.request.runtimeTicks.map { Double($0) / 10_000_000 }
@@ -1376,6 +1387,13 @@ struct NativePlayerView: View {
     private var offersTVJellyfinPlaybackActions: Bool {
         isStandaloneJellyfinVideo && !hasCompatibilityPlayback && !session.isLoading && !session.isFinished
             && !isPresentingNextUp && session.prompt == nil && session.request.cinemaPreroll == nil
+    }
+
+    private var offersTVJellyfinLivePlaybackActions: Bool {
+        guard let liveChannels = tvLiveChannels, liveChannels.session.kind == .jellyfin,
+              session.request.matchesServerSession(liveChannels.session), !hasCompatibilityPlayback,
+              !session.isLoading, !session.isFinished, session.prompt == nil, channelSwitch == nil else { return false }
+        return authorizesLiveChannelSelection()
     }
     #endif
 

@@ -4402,6 +4402,261 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(returned.invalidRequests, 0)
     }
 
+    func testSiriRemoteChangesStockJellyfinLiveQualityWithoutLosingTheChannel() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let url = fixture["MOONFIN_STOCK_LIVE_REWIND_URL"].flatMap(URL.init(string:)),
+              url.host == "127.0.0.1", let item = fixture["MOONFIN_STOCK_LIVE_REWIND_ITEM"],
+              let viewer = fixture["MOONFIN_STOCK_LIVE_REWIND_USER"],
+              let key = fixture["MOONFIN_STOCK_LIVE_REWIND_KEY"], !key.isEmpty,
+              let mode = fixture["MOONFIN_STOCK_LIVE_QUALITY"], ["accepted", "refused"].contains(mode) else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV live Quality fixture.")
+        }
+        continueAfterFailure = false
+        struct Source: Decodable {
+            let source: String?
+            let tuner: String?
+        }
+        struct Event: Decodable {
+            let phase: String
+            let status: Int
+            let item: String?
+            let viewer: String?
+            let session: String?
+            let source: String?
+            let tuner: String?
+            let sources: [Source]?
+            let ticks: Int64?
+            let paused: Bool?
+            let method: String?
+            let cap: Int?
+            let queryCap: String?
+            let profileCap: Int?
+            let videoCopy: Bool?
+            let openTuner: Bool?
+            let error: String?
+            let device: String?
+            let authorized: Bool
+        }
+        struct Manifest: Decodable {
+            let session: String?
+            let source: String?
+            let tuner: String?
+            let videoBitrate: String?
+            let allowVideoCopy: String?
+            let status: Int
+            let variants: [String]
+        }
+        struct Receipt: Decodable {
+            let events: [Event]
+            let qualityManifests: [Manifest]
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func until(timeout: Duration = .seconds(28), _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + timeout
+            var value = try await receipt()
+            while !predicate(value), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(180))
+                value = try await receipt()
+            }
+            XCTAssertTrue(predicate(value), "Jellyfin did not reach the expected Quality state. \(value.events)")
+            return value
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        openLiveTVLibrary(in: app, with: remote)
+        let channel = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", "DVR Channel")).firstMatch
+        XCTAssertTrue(channel.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<8 where !hasFocus(channel) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(channel), app.debugDescription)
+        remote.press(.select)
+        let watch = app.cells["Watch Live"].firstMatch
+        XCTAssertTrue(watch.waitForExistence(timeout: 12), app.debugDescription)
+        for direction in [XCUIRemote.Button.up, .up, .up, .down] where !hasFocus(watch) { remote.press(direction) }
+        XCTAssertTrue(hasFocus(watch), app.debugDescription)
+        remote.press(.select)
+        let close = element("playback-close", in: app)
+        XCTAssertTrue(close.waitForExistence(timeout: 16), app.debugDescription)
+
+        let quality = app.cells["Quality"].firstMatch
+        let info = app.cells["Playback Info"].firstMatch
+        let guide = app.cells["Program Guide"].firstMatch
+        let more = app.cells["Show more options."].firstMatch
+        let controls = [quality, info, guide, more, app.cells["Channels"].firstMatch,
+                        app.cells["Favorite Channel"].firstMatch, app.cells["Live TV Timeline"].firstMatch,
+                        app.cells["Audio"].firstMatch, app.cells["Subtitles"].firstMatch]
+        func selectInTransport(_ target: XCUIElement, missing message: String = "The live transport action is unavailable.") {
+            for direction in [XCUIRemote.Button.up, .up, .down, .up] where !controls.contains(where: hasFocus) {
+                remote.press(direction)
+            }
+            XCTAssertTrue(target.waitForExistence(timeout: 8), "\(message) \(app.debugDescription)")
+            for _ in 0..<10 where !hasFocus(target) {
+                let current = controls.first(where: hasFocus)
+                remote.press((current?.frame.midX ?? 0) > target.frame.midX ? .left : .right)
+            }
+            XCTAssertTrue(hasFocus(target), app.debugDescription)
+            remote.press(.select)
+        }
+        let limited = app.buttons["2 Mbps"].firstMatch
+        let automatic = app.buttons["Automatic"].firstMatch
+        let cancel = app.buttons["Cancel"].firstMatch
+        func showQuality() {
+            selectInTransport(quality, missing: "A ready stock Jellyfin live tuner needs Quality in the Siri Remote transport.")
+            XCTAssertTrue(automatic.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(limited.exists, app.debugDescription)
+        }
+        func selectRow(_ target: XCUIElement, moving direction: XCUIRemote.Button) {
+            XCTAssertTrue(target.waitForExistence(timeout: 6), app.debugDescription)
+            let row = app.cells[target.label].firstMatch
+            let targets = [target, row]
+            for _ in 0..<10 where !targets.contains(where: hasFocus) { remote.press(direction) }
+            XCTAssertTrue(targets.contains(where: hasFocus), app.debugDescription)
+            remote.press(.select)
+        }
+        func capture(_ name: String) {
+            let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        let opened = try await until { $0.events.contains { $0.phase == "start" && $0.status == 204 } }
+        let start = try XCTUnwrap(opened.events.first { $0.phase == "start" })
+        let initialSession = try XCTUnwrap(start.session)
+        let source = try XCTUnwrap(start.source)
+        let firstTuner = try XCTUnwrap(start.tuner)
+        XCTAssertEqual(start.item, item)
+        XCTAssertTrue(start.authorized)
+
+        showQuality()
+        XCTAssertTrue(automatic.isSelected, app.debugDescription)
+        capture("Native stock Live TV quality chooser with Automatic selected")
+        selectRow(cancel, moving: .up)
+        XCTAssertTrue(automatic.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(close.exists, "Cancel must keep the original live player.")
+        let cancelled = try await receipt()
+        XCTAssertEqual(cancelled.events.filter { $0.phase == "prepare" }.count, 1)
+        XCTAssertEqual(cancelled.events.filter { $0.phase == "start" }.count, 1)
+        XCTAssertFalse(cancelled.events.contains { ["stop", "close", "encoderStop"].contains($0.phase) })
+        let originalProgress = try await until { $0.events.contains { $0.phase == "progress" && $0.session == initialSession } }
+        let originalPosition = try XCTUnwrap(originalProgress.events.last { $0.phase == "progress" }?.ticks)
+
+        showQuality()
+        selectRow(limited, moving: .down)
+        let negotiated = try await until { $0.events.contains { $0.phase == "candidate" && $0.queryCap == "2000000" } }
+        let plan = try XCTUnwrap(negotiated.events.last { $0.phase == "prepare" })
+        XCTAssertEqual(plan.item, item)
+        XCTAssertEqual(plan.viewer, viewer)
+        XCTAssertEqual(plan.cap, 2_000_000)
+        XCTAssertEqual(plan.profileCap, 2_000_000)
+        XCTAssertEqual(plan.videoCopy, false)
+        XCTAssertEqual(plan.openTuner, true)
+        XCTAssertTrue(plan.authorized)
+        let candidate = try XCTUnwrap(negotiated.events.last { $0.phase == "candidate" })
+        let hadCandidate = try XCTUnwrap(negotiated.events.firstIndex { $0.phase == "candidate" && $0.queryCap == "2000000" })
+        let candidateSession = try XCTUnwrap(candidate.session)
+        let candidateTuner = try XCTUnwrap(candidate.sources?.first { $0.source == source }?.tuner)
+        XCTAssertNotEqual(candidateSession, initialSession)
+        XCTAssertNil(candidate.error)
+        XCTAssertEqual(candidate.status, 200)
+
+        if mode == "refused" {
+            let refusal = try await until {
+                $0.qualityManifests.contains { $0.session == candidateSession && $0.status == 409 }
+                    && $0.events.contains { $0.phase == "encoderStop" && $0.session == candidateSession }
+            }
+            let failedManifest = try XCTUnwrap(refusal.qualityManifests.first { $0.session == candidateSession })
+            XCTAssertEqual(failedManifest.source, source)
+            XCTAssertEqual(failedManifest.tuner, candidateTuner)
+            XCTAssertEqual(refusal.events.filter { $0.phase == "close" }.map(\.tuner), [candidateTuner])
+            let error = element("playback.quality.error", in: app)
+            XCTAssertTrue(error.wait(for: \.isHittable, toEqual: true, timeout: 12), app.debugDescription)
+            XCTAssertTrue(automatic.isSelected, app.debugDescription)
+            capture("Refused candidate stream with original Automatic quality retained")
+            selectRow(cancel, moving: .up)
+            XCTAssertTrue(automatic.waitForNonExistence(timeout: 8), app.debugDescription)
+            let continuing = try await until {
+                $0.events.dropFirst(hadCandidate + 1).contains {
+                    $0.phase == "progress" && $0.session == initialSession && $0.paused == false
+                        && ($0.ticks ?? 0) > originalPosition
+                }
+            }
+            XCTAssertEqual(continuing.events.filter { $0.phase == "start" }.count, 1)
+            XCTAssertFalse(continuing.events.contains { $0.phase == "stop" && $0.session == initialSession })
+            XCTAssertFalse(continuing.events.contains { $0.phase == "encoderStop" && $0.session == initialSession })
+        } else {
+            let changed = try await until(timeout: .seconds(50)) { $0.events.filter { $0.phase == "start" }.count == 2 }
+            XCTAssertTrue(automatic.waitForNonExistence(timeout: 8), app.debugDescription)
+            let replacement = try XCTUnwrap(changed.events.last { $0.phase == "start" })
+            let replacementSession = try XCTUnwrap(replacement.session)
+            XCTAssertNotEqual(replacementSession, initialSession)
+            XCTAssertEqual(replacementSession, candidate.session)
+            XCTAssertEqual(replacement.item, item)
+            XCTAssertEqual(replacement.source, source)
+            XCTAssertEqual(replacement.method, "Transcode")
+            XCTAssertEqual(replacement.paused, false)
+            XCTAssertTrue(candidate.sources?.contains { $0.source == source && $0.tuner == replacement.tuner } == true)
+            let oldStop = try XCTUnwrap(changed.events.firstIndex { $0.phase == "stop" && $0.session == initialSession })
+            let newStart = try XCTUnwrap(changed.events.firstIndex { $0.phase == "start" && $0.session == replacementSession })
+            let manifest = try XCTUnwrap(changed.events.firstIndex {
+                $0.phase == "manifest" && $0.session == replacementSession && $0.status == 200
+            })
+            XCTAssertLessThan(hadCandidate, manifest)
+            XCTAssertLessThan(manifest, oldStop, "Jellyfin must serve the replacement manifest before retiring the original session.")
+            XCTAssertLessThan(oldStop, newStart)
+            let delivery = try XCTUnwrap(changed.qualityManifests.first { $0.session == replacementSession })
+            XCTAssertEqual(delivery.source, source)
+            XCTAssertEqual(delivery.tuner, replacement.tuner)
+            XCTAssertEqual(delivery.status, 200)
+            XCTAssertEqual(delivery.allowVideoCopy?.lowercased(), "false")
+            XCTAssertLessThanOrEqual(try XCTUnwrap(delivery.videoBitrate.flatMap(Int.init)), 2_000_000)
+            XCTAssertFalse(delivery.variants.isEmpty)
+            showQuality()
+            XCTAssertTrue(limited.isSelected, app.debugDescription)
+            capture("Stock Jellyfin accepted 2 Mbps for the same live channel")
+            remote.press(.menu)
+            XCTAssertTrue(automatic.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+
+        selectInTransport(info)
+        let method = element("playback.information.method", in: app)
+        XCTAssertTrue(method.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(element("playback.information.videoCodec", in: app).value as? String, "H.264")
+        XCTAssertFalse(element("playback.information.observedVideoCodec", in: app).exists)
+        remote.press(.menu)
+        XCTAssertTrue(method.waitForNonExistence(timeout: 8), app.debugDescription)
+        selectInTransport(guide)
+        let preview = app.buttons["playback.guide.preview"].firstMatch
+        XCTAssertTrue(preview.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        try await assertMovingPreview(preview, in: app, name: "Stock tuner still playing the original channel after Quality")
+        remote.press(.menu)
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+
+        let expectedCount = mode == "accepted" ? 2 : 1
+        let ended = try await until { $0.events.filter { $0.phase == "encoderStop" }.count == 2 }
+        let starts = ended.events.filter { $0.phase == "start" }
+        let stops = ended.events.filter { $0.phase == "stop" }
+        let releases = ended.events.filter { $0.phase == "close" }
+        let encoderStops = ended.events.filter { $0.phase == "encoderStop" }
+        XCTAssertEqual(starts.count, expectedCount)
+        XCTAssertEqual(stops.map(\.session), starts.map(\.session))
+        XCTAssertEqual(releases.map(\.tuner), mode == "accepted" ? [firstTuner, candidateTuner] : [candidateTuner, firstTuner])
+        XCTAssertEqual(encoderStops.map(\.session), mode == "accepted" ? [initialSession, candidateSession] : [candidateSession, initialSession])
+        XCTAssertTrue(encoderStops.allSatisfy { $0.device == "moonfin-stock-rewind-tv" })
+        XCTAssertTrue(ended.events.allSatisfy { $0.authorized && ($0.item == nil || $0.item == item) })
+        XCTAssertTrue((starts + stops + releases).allSatisfy { (200..<300).contains($0.status) })
+    }
+
     func testSiriRemoteOpensStockJellyfinLivePlaybackInformationWithoutRetuning() async throws {
         let fixture = ProcessInfo.processInfo.environment
         guard let url = fixture["MOONFIN_STOCK_LIVE_REWIND_URL"].flatMap(URL.init(string:)),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify native rewind and playback information for a retained stock Jellyfin tuner."""
+"""Verify native rewind, playback information and quality for a stock Jellyfin tuner."""
 
 import argparse
 from contextlib import ExitStack
@@ -29,6 +29,8 @@ TV_INFO_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
                 "testSiriRemoteOpensStockJellyfinLivePlaybackInformationWithoutRetuning")
 TV_INFO_SOURCE_TEST = ("MoonfinNativeTVTests/PlaybackInformationTests/"
                        "testStockJellyfinLiveSourceShowsUnindexedAudioAndVideoAsSourceMetadata")
+TV_QUALITY_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
+                   "testSiriRemoteChangesStockJellyfinLiveQualityWithoutLosingTheChannel")
 LIBRARY = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-browse-search.py"))
 
 
@@ -90,6 +92,103 @@ class RewindRelay(LIBRARY["LibraryRelay"]):
     do_DELETE = LIBRARY["LibraryRelay"].exchange
 
 
+class QualityRelay(RewindRelay):
+    @property
+    def playback_path(self):
+        return f"/Items/{self.server.channel_id}/PlaybackInfo"
+
+    def authorized(self):
+        authorization = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+        return authorization is not None and authorization[1] in self.server.tokens
+
+    def catalog_rejection(self, path, query):
+        parts = path.lower().split("/")
+        if (self.server.quality == "refused" and self.command in {"GET", "HEAD"}
+                and len(parts) == 4 and parts[1] == "videos" and parts[-1] == "master.m3u8"
+                and parts[2].replace("-", "") == self.server.channel_id.lower().replace("-", "")
+                and (self.authorized() or query.get("api_key") in self.server.tokens)):
+            scope = (query.get("playsessionid"), query.get("mediasourceid"), query.get("livestreamid"))
+            with self.server.lock:
+                if self.server.capped_scope is not None and scope == self.server.capped_scope:
+                    return 409
+        return None
+
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        if path == self.playback_path and self.command == "POST":
+            plan = json.loads(body)
+            event = {"phase": "prepare", "item": self.server.channel_id, "viewer": plan.get("UserId"),
+                     "cap": plan.get("MaxStreamingBitrate"), "queryCap": query.get("maxstreamingbitrate"),
+                     "profileCap": plan.get("DeviceProfile", {}).get("MaxStreamingBitrate"),
+                     "videoCopy": plan.get("AllowVideoStreamCopy"), "openTuner": plan.get("AutoOpenLiveStream"),
+                     "status": status, "authorized": self.authorized()}
+        elif path == "/Videos/ActiveEncodings" and self.command == "DELETE":
+            event = {"phase": "encoderStop", "session": query.get("playsessionid"),
+                     "device": query.get("deviceid"), "status": status, "authorized": self.authorized()}
+        else:
+            return
+        with self.server.lock:
+            self.server.receipt["events"].append(event)
+
+    def reply(self, status, body=b"", content_type="application/json", headers=None):
+        route = urlsplit(self.path)
+        query = {key.lower(): values[0] for key, values in parse_qs(route.query).items()}
+        if route.path == self.playback_path and self.command == "POST":
+            result = json.loads(body) if body and "json" in content_type else {}
+            sources = [{"source": row.get("Id"), "tuner": row.get("LiveStreamId")}
+                       for row in result.get("MediaSources", [])]
+            with self.server.lock:
+                if (status == 200 and query.get("maxstreamingbitrate") == "2000000" and self.authorized()
+                        and len(sources) == 1 and all(sources[0].values()) and result.get("PlaySessionId")):
+                    self.server.capped_scope = (result["PlaySessionId"], sources[0]["source"], sources[0]["tuner"])
+                self.server.receipt["events"].append({
+                    "phase": "candidate", "status": status, "item": self.server.channel_id,
+                    "session": result.get("PlaySessionId"), "queryCap": query.get("maxstreamingbitrate"),
+                    "error": result.get("ErrorCode"), "sources": sources, "authorized": self.authorized(),
+                })
+        if route.path.endswith("/master.m3u8"):
+            variants = [line for line in body.decode().splitlines() if line.startswith("#EXT-X-STREAM-INF:")]
+            output = {"session": query.get("playsessionid"), "source": query.get("mediasourceid"),
+                      "tuner": query.get("livestreamid"), "videoBitrate": query.get("videobitrate"),
+                      "allowVideoCopy": query.get("allowvideostreamcopy"), "status": status, "variants": variants,
+                      "endpoint": route.path}
+            with self.server.lock:
+                if output not in self.server.receipt["qualityManifests"]:
+                    self.server.receipt["qualityManifests"].append(output)
+                    self.server.receipt["events"].append({
+                        "phase": "manifest", "status": status, "session": output["session"], "source": output["source"],
+                        "tuner": output["tuner"], "authorized": self.authorized() or query.get("api_key") in self.server.tokens,
+                    })
+        return super().reply(status, body, content_type, headers)
+
+
+def high_bitrate_tuner_media(media):
+    subprocess.run([
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=25",
+        "-f", "lavfi", "-i", "sine=frequency=400:sample_rate=48000", "-t", "180",
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-b:v", "3500k", "-minrate", "3500k",
+        "-maxrate", "3500k", "-bufsize", "7000k", "-x264-params", "nal-hrd=cbr", "-g", "50",
+        "-c:a", "aac", "-b:a", "64k", "-muxrate", "3800k", "-f", "mpegts", str(media / "channel.ts"),
+    ], check=True)
+
+
+def measured_media(path):
+    return json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height:format=bit_rate,duration",
+        "-of", "json", str(path),
+    ]))
+
+
+def rendered_video_codecs(config):
+    codecs = []
+    for path in sorted((config / "log").glob("FFmpeg*.log"), key=lambda log: log.stat().st_mtime):
+        log = path.read_text(errors="replace")
+        codec = re.search(r"-codec:v:0 ([A-Za-z_0-9]+)", log)
+        if codec and re.search(r"frame=\s*[1-9]\d*", log):
+            codecs.append(codec[1])
+    return codecs
+
+
 def stop_relay(server, thread):
     server.shutdown()
     thread.join()
@@ -101,10 +200,13 @@ def main():
     parser.add_argument("--result-bundle", required=True, type=Path)
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--appletv", action="store_true", help="Verify the Apple TV Siri Remote transport.")
-    parser.add_argument("--playback-info", action="store_true", help="Verify the Apple TV live playback information action.")
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--playback-info", action="store_true", help="Verify the Apple TV live playback information action.")
+    scenario.add_argument("--live-quality", choices=("accepted", "refused"),
+                          help="Verify Apple TV live quality, optionally refusing only the replacement HLS manifest.")
     options = parser.parse_args()
-    if options.playback_info and not options.appletv:
-        parser.error("--playback-info requires --appletv.")
+    if (options.playback_info or options.live_quality) and not options.appletv:
+        parser.error("Apple TV playback information and quality scenarios require --appletv.")
     result = options.result_bundle.resolve()
     if result.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
@@ -115,11 +217,18 @@ def main():
         for folder in ("media", "config", "cache"):
             (root / folder).mkdir()
         FIXTURE["prepare_media"](root / "media")
+        tuner_source = FIXTURE["TUNER"]
+        if options.live_quality:
+            high_bitrate_tuner_media(root / "media")
+            source_media = measured_media(root / "media/channel.ts")
+            if int(source_media["format"]["bit_rate"]) <= 2_000_000:
+                raise RuntimeError("The synthetic channel must start above the user-selected bitrate cap.")
+            tuner_source = tuner_source.replace("430_000", "3_800_000")
         docker("network", "create", network)
         cleanup.callback(docker, "network", "rm", network)
         tuner = docker("run", "--detach", "--rm", "--network", network, "--network-alias", "tuner",
                        "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",
-                       "python:3.11-slim", "python", "-c", FIXTURE["TUNER"])
+                       "python:3.11-slim", "python", "-c", tuner_source)
         cleanup.callback(docker, "stop", tuner)
         jellyfin = docker("run", "--detach", "--rm", "--network", network, "--publish", "127.0.0.1::8096",
                           "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",
@@ -158,20 +267,29 @@ def main():
             raise RuntimeError("The native playback credentials did not belong to the exact viewer.")
         if options.playback_info:
             tests = [TV_SEED, TV_INFO_SOURCE_TEST, TV_INFO_TEST]
+        elif options.live_quality:
+            tests = [TV_SEED, TV_QUALITY_TEST]
         else:
             tests = [TV_SEED, TV_TEST] if options.appletv else [TEST]
         relay = None
         if options.appletv:
-            relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), RewindRelay))
+            handler = QualityRelay if options.live_quality else RewindRelay
+            relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
             relay.upstream = urlsplit(address)
             relay.fixture_key = secrets.token_urlsafe(24)
             relay.lock = Lock()
             relay.released = Event()
             relay.tokens = {login["AccessToken"]}
-            relay.playback_info = options.playback_info
+            relay.viewer_id = user
+            relay.playback_info = options.playback_info or options.live_quality is not None
             relay.receipt = {"windowSeconds": 0, "sawShortWindow": False, "events": []}
-            if options.playback_info:
+            if relay.playback_info:
                 relay.receipt.update(sources=[], requests=[], recordingWrites=0)
+            if options.live_quality:
+                relay.quality = options.live_quality
+                relay.channel_id = channel["Id"]
+                relay.capped_scope = None
+                relay.receipt.update(qualityManifests=[], measuredSource=source_media)
             thread = Thread(target=relay.serve_forever, daemon=True)
             thread.start()
             cleanup.callback(stop_relay, relay, thread)
@@ -183,6 +301,7 @@ def main():
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_REWIND_TOKEN": login["AccessToken"],
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_REWIND_KEY": relay.fixture_key if relay else "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_PROGRAM": FIXTURE["TITLE"] if options.playback_info else "",
+            "TEST_RUNNER_MOONFIN_STOCK_LIVE_QUALITY": options.live_quality or "",
         })
         try:
             subprocess.run([
@@ -196,14 +315,20 @@ def main():
                 "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result),
             ]))
             assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
-            if relay and docker("logs", tuner).splitlines().count("Opened tuner channel") != 1:
+            if options.live_quality == "accepted" and not any(
+                    codec != "copy" for codec in rendered_video_codecs(root / "config")):
+                raise RuntimeError("Stock Jellyfin did not render the changed quality with a video encoder.")
+            if relay and not options.live_quality and docker("logs", tuner).splitlines().count("Opened tuner channel") != 1:
                 raise RuntimeError("The stock tuner must be opened exactly once.")
         finally:
             if relay:
                 with relay.lock:
+                    if options.live_quality:
+                        relay.receipt["renderedVideoCodecs"] = rendered_video_codecs(root / "config")
                     print(json.dumps(relay.receipt, sort_keys=True), flush=True)
                 print(json.dumps({"tunerOpens": docker("logs", tuner).splitlines().count("Opened tuner channel")}), flush=True)
-    print(f"Stock Jellyfin {'live Playback Info' if options.playback_info else 'rewind'} test result: {result}")
+    feature = "live Playback Info" if options.playback_info else "live Quality" if options.live_quality else "rewind"
+    print(f"Stock Jellyfin {feature} test result: {result}")
 
 
 if __name__ == "__main__":

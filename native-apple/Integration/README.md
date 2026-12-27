@@ -255,6 +255,8 @@ For the iPhone Timeline buttons, run `run-live-player-dvr-fixture.py jellyfin` a
 
 Add `--appletv --playback-info` to verify Live TV Playback Info with the Siri Remote. The signed case opens and scrolls the exact live tuner's source and requested HLS diagnostics, returns to the same source with Back, and checks Record, Timeline and the moving Guide. Stock Jellyfin reports one tuner opening, one Stop and one release.
 
+Use `--appletv --live-quality accepted` for the signed stock 2 Mbps path, or `--appletv --live-quality refused` for a fresh run whose relay refuses only the authorized replacement manifest. The signed remote verifies Cancel, exact session and reference release, the original channel on refusal, and moving video in Guide. Stock FFmpeg logs verify video encoding on the accepted path.
+
 Run `MoonfinNativeTests/LiveHLSRecoveryTests` with the same fixture to exercise 503 segment failures, retained DVR delay after retuning, and tuner release when the retry budget runs out or the viewer closes playback. The player waits for a live stream to advance, tries to resume inside the existing window, then retunes with fresh provider sessions as needed.
 
 ## Episodes during playback

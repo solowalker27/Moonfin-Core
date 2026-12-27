@@ -122,7 +122,8 @@ struct PlaybackServer {
                  allowsMatroska: Bool = false, sourceID: String? = nil, quality: StreamingQuality? = nil,
                  timeout: TimeInterval = 180, googleCast: Bool = false,
                  jellyfinBitmapSelection: PlaybackSubtitleChoice? = nil,
-                 preferringNativeJellyfinSubtitle: Bool = false) async throws -> Stream {
+                 preferringNativeJellyfinSubtitle: Bool = false,
+                 keepingOriginalLiveStream original: Stream? = nil) async throws -> Stream {
         if let recording = request.activeRecording {
             guard !googleCast, sourceID == nil, quality == nil, jellyfinBitmapSelection == nil else {
                 throw PlaybackFailure("The active recording cannot change streams.")
@@ -218,6 +219,9 @@ struct PlaybackServer {
 
         let info = try JSONDecoder().decode(PlaybackInfo.self, from: data)
         guard info.errorCode == nil else {
+            if original != nil, info.sources.count == 1, let source = info.sources.first, info.sessionID?.isEmpty == false {
+                await releaseRejectedLiveQualitySource(source, sessionID: info.sessionID, quality: quality, preserving: original)
+            }
             if selectedTracks != nil { throw Self.selectedTrackFailure }
             throw PlaybackFailure("The server could not prepare a compatible stream.")
         }
@@ -250,19 +254,24 @@ struct PlaybackServer {
                 throw PlaybackFailure("The server did not provide a stream compatible with the native player.")
             }
         } catch {
-            await releaseRejectedLiveQualitySource(source, sessionID: info.sessionID, quality: quality)
+            await releaseRejectedLiveQualitySource(source, sessionID: info.sessionID, quality: quality, preserving: original)
             throw error
         }
 
         guard var streamURL = URLComponents(url: urlAndMethod.0, resolvingAgainstBaseURL: false),
               PlaybackHTTP.sameOrigin(baseURL, urlAndMethod.0) else {
-            await releaseRejectedLiveQualitySource(source, sessionID: info.sessionID, quality: quality)
+            await releaseRejectedLiveQualitySource(source, sessionID: info.sessionID, quality: quality, preserving: original)
             throw PlaybackFailure("The server returned a stream on a different address.")
         }
 
         var query = streamURL.queryItems ?? []
         // Keep the player timeline aligned with the media. AVPlayer resumes by seeking.
         query.removeAll { $0.name.caseInsensitiveCompare("StartTimeTicks") == .orderedSame }
+        if original != nil, forceTranscoding, urlAndMethod.0.pathExtension.lowercased() == "m3u8" {
+            // Stock Jellyfin can omit the no-copy constraint from the returned HLS URL.
+            query.removeAll { $0.name.caseInsensitiveCompare("AllowVideoStreamCopy") == .orderedSame }
+            query.append(URLQueryItem(name: "AllowVideoStreamCopy", value: "false"))
+        }
         if let selectedTracks, !googleCast || requiresTranscoding {
             try Self.apply(selectedTracks, source: source.id, to: &query)
         }
@@ -493,13 +502,16 @@ struct PlaybackServer {
         return (values("SubtitleStreamIndex"), values("SubtitleMethod").map { $0.lowercased() })
     }
 
-    func resolveLiveQuality(_ choice: StreamingQuality, replacing stream: Stream) async throws -> Stream {
+    func resolveLiveQuality(_ choice: StreamingQuality, replacing stream: Stream,
+                            keepingOriginalOpen: Bool = false) async throws -> Stream {
         guard request.isLive, request.serverKind == .jellyfin || request.serverKind == .emby,
               let previousSessionID = stream.sessionID, !previousSessionID.isEmpty,
               stream.liveStreamID?.isEmpty == false else {
             throw PlaybackFailure("The current tuner cannot change streaming quality.")
         }
-        let replacement = try await resolve(forceTranscoding: choice != .automatic, initialTime: 0, quality: choice, timeout: 30)
+        let original = keepingOriginalOpen ? stream : nil
+        let replacement = try await resolve(forceTranscoding: choice != .automatic, initialTime: 0, quality: choice,
+                                            timeout: 30, keepingOriginalLiveStream: original)
         let query = URLComponents(url: replacement.url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func value(_ name: String) -> String? {
             query.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
@@ -509,17 +521,53 @@ struct PlaybackServer {
               let tunerID = replacement.liveStreamID, !tunerID.isEmpty, value("LiveStreamId") == tunerID,
               value("PlaySessionId") == sessionID, value("MediaSourceId")?.caseInsensitiveCompare(sourceID) == .orderedSame,
               replacement.url.pathExtension.lowercased() == "m3u8",
+              !keepingOriginalOpen || isJellyfinChannelHLS(replacement.url),
               replacement.method == "Transcode" || (choice == .automatic && replacement.method == "DirectStream") else {
-            await release(replacement)
+            await releaseRejectedLiveQualityStream(replacement, preserving: original)
             throw PlaybackFailure("The server did not provide a new live HLS session at the selected bitrate.")
         }
         return replacement
     }
 
-    private func releaseRejectedLiveQualitySource(_ source: Source, sessionID: String?, quality: StreamingQuality?) async {
+    func verifyJellyfinLiveQualityPlaylist(_ stream: Stream) async throws {
+        let failure = PlaybackFailure("The server could not play the live channel at the selected bitrate.")
+        guard isJellyfinChannelHLS(stream.url) else { throw failure }
+        var playlistRequest = URLRequest(url: stream.url, timeoutInterval: 15)
+        playlistRequest.setValue(request.authorization, forHTTPHeaderField: "Authorization")
+        playlistRequest.setValue("application/vnd.apple.mpegurl, application/x-mpegurl", forHTTPHeaderField: "Accept")
+        let (data, response) = try await transport(playlistRequest)
+        guard response.statusCode == 200, response.url == stream.url, data.count <= ProtectedHLSPlaylist.maximumSize,
+              let source = String(data: data, encoding: .utf8) else { throw failure }
+        let lines = source.split(whereSeparator: \.isNewline)
+        guard lines.first == "#EXTM3U", lines.contains(where: { !$0.hasPrefix("#") }),
+              lines.contains(where: { $0.hasPrefix("#EXT-X-STREAM-INF:") || $0.hasPrefix("#EXTINF:") }) else { throw failure }
+    }
+
+    private func isJellyfinChannelHLS(_ url: URL) -> Bool {
+        let prefix = baseURL.appending(component: "Videos").deletingLastPathComponent().pathComponents
+        let parts = url.pathComponents
+        return parts.count == prefix.count + 3 && Array(parts.dropLast(3)) == prefix
+            && parts[parts.count - 3].lowercased() == "videos"
+            && JellyfinActiveRecording.sameID(parts[parts.count - 2], request.itemID)
+    }
+
+    private func releaseRejectedLiveQualitySource(_ source: Source, sessionID: String?, quality: StreamingQuality?,
+                                                  preserving original: Stream?) async {
         guard request.isLive, quality != nil, let tunerID = source.liveStreamID, !tunerID.isEmpty else { return }
-        await release(Stream(url: baseURL, sourceID: source.id, sessionID: sessionID, liveStreamID: tunerID,
-                             runtime: nil, method: source.transcodingURL == nil ? "DirectStream" : "Transcode"))
+        let rejected = Stream(url: baseURL, sourceID: source.id, sessionID: sessionID, liveStreamID: tunerID,
+                              runtime: nil, method: source.transcodingURL == nil ? "DirectStream" : "Transcode")
+        await releaseRejectedLiveQualityStream(rejected, preserving: original)
+    }
+
+    private func releaseRejectedLiveQualityStream(_ rejected: Stream, preserving original: Stream?) async {
+        if let original, rejected.sessionID == original.sessionID {
+            guard rejected.liveStreamID != original.liveStreamID else { return }
+            let tunerOnly = Stream(url: rejected.url, sourceID: rejected.sourceID, sessionID: nil,
+                                   liveStreamID: rejected.liveStreamID, runtime: nil, method: rejected.method)
+            await release(tunerOnly)
+        } else {
+            await release(rejected)
+        }
     }
 
     func resolvePart(_ index: Int, of stream: Stream) async throws -> Stream {
