@@ -113,6 +113,33 @@ class QualityRelay(RewindRelay):
                     return 409
         return None
 
+    def request_rejection(self, path, query, body):
+        if (self.server.quality not in {"stop-refused", "stop-held-close", "stop-held-refused-close"}
+                or path != "/Sessions/Playing/Stopped" or self.command != "POST"
+                or not self.authorized() or not body):
+            return None
+        report = json.loads(body)
+        with self.server.lock:
+            original = next((row for row in self.server.receipt["events"] if row["phase"] == "start"), None)
+            candidate = self.server.capped_scope
+            if (self.server.stop_intercepted or not original or not candidate
+                    or not any(row["session"] == candidate[0] and row["status"] == 200
+                               for row in self.server.receipt["qualityManifests"])
+                    or report.get("ItemId") != self.server.channel_id or report.get("PlaySessionId") != original["session"]
+                    or report.get("MediaSourceId") != original["source"] or report.get("LiveStreamId") is not None):
+                return None
+            self.server.stop_intercepted = True
+            self.server.receipt["events"].append(dict(original, phase="stopPending", ticks=report.get("PositionTicks"),
+                                                      paused=report.get("IsPaused")))
+        if self.server.quality.startswith("stop-held"):
+            if not self.server.released.wait(timeout=45):
+                self.observe_response(path, query, body, 504)
+                return 504
+            if self.server.quality == "stop-held-close":
+                return None
+        self.observe_response(path, query, body, 409)
+        return 409
+
     def observe_response(self, path, query, body, status):
         super().observe_response(path, query, body, status)
         if path == self.playback_path and self.command == "POST":
@@ -202,8 +229,9 @@ def main():
     parser.add_argument("--appletv", action="store_true", help="Verify the Apple TV Siri Remote transport.")
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--playback-info", action="store_true", help="Verify the Apple TV live playback information action.")
-    scenario.add_argument("--live-quality", choices=("accepted", "refused"),
-                          help="Verify Apple TV live quality, optionally refusing only the replacement HLS manifest.")
+    scenario.add_argument("--live-quality", choices=("accepted", "refused", "stop-refused", "stop-held-close",
+                                                     "stop-held-refused-close"),
+                          help="Verify Apple TV live quality with a stock manifest and controlled request outcomes.")
     options = parser.parse_args()
     if (options.playback_info or options.live_quality) and not options.appletv:
         parser.error("Apple TV playback information and quality scenarios require --appletv.")
@@ -289,6 +317,7 @@ def main():
                 relay.quality = options.live_quality
                 relay.channel_id = channel["Id"]
                 relay.capped_scope = None
+                relay.stop_intercepted = False
                 relay.receipt.update(qualityManifests=[], measuredSource=source_media)
             thread = Thread(target=relay.serve_forever, daemon=True)
             thread.start()
@@ -318,7 +347,8 @@ def main():
             if options.live_quality == "accepted" and not any(
                     codec != "copy" for codec in rendered_video_codecs(root / "config")):
                 raise RuntimeError("Stock Jellyfin did not render the changed quality with a video encoder.")
-            if relay and not options.live_quality and docker("logs", tuner).splitlines().count("Opened tuner channel") != 1:
+            if relay and (not options.live_quality or options.live_quality.startswith("stop-")) and (
+                    docker("logs", tuner).splitlines().count("Opened tuner channel") != 1):
                 raise RuntimeError("The stock tuner must be opened exactly once.")
         finally:
             if relay:

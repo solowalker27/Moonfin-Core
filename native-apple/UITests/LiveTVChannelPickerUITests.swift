@@ -4408,7 +4408,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
               url.host == "127.0.0.1", let item = fixture["MOONFIN_STOCK_LIVE_REWIND_ITEM"],
               let viewer = fixture["MOONFIN_STOCK_LIVE_REWIND_USER"],
               let key = fixture["MOONFIN_STOCK_LIVE_REWIND_KEY"], !key.isEmpty,
-              let mode = fixture["MOONFIN_STOCK_LIVE_QUALITY"], ["accepted", "refused"].contains(mode) else {
+              let mode = fixture["MOONFIN_STOCK_LIVE_QUALITY"],
+              ["accepted", "refused", "stop-refused", "stop-held-close", "stop-held-refused-close"].contains(mode) else {
             throw XCTSkip("Run with the disposable stock Jellyfin Apple TV live Quality fixture.")
         }
         continueAfterFailure = false
@@ -4450,9 +4451,11 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             let events: [Event]
             let qualityManifests: [Manifest]
         }
-        func receipt() async throws -> Receipt {
-            var request = URLRequest(url: url.appending(path: "fixture/state"))
+        func receipt(releasingStop: Bool = false) async throws -> Receipt {
+            let action = releasingStop ? "release" : "state"
+            var request = URLRequest(url: url.appending(path: "fixture/\(action)"))
             request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            if releasingStop { request.httpMethod = "POST" }
             let (data, response) = try await URLSession.shared.data(for: request)
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
             return try JSONDecoder().decode(Receipt.self, from: data)
@@ -4565,32 +4568,66 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let candidateSession = try XCTUnwrap(candidate.session)
         let candidateTuner = try XCTUnwrap(candidate.sources?.first { $0.source == source }?.tuner)
         XCTAssertNotEqual(candidateSession, initialSession)
+        XCTAssertEqual(candidateTuner, firstTuner, "Stock keeps one shared tuner while both logical references are open.")
         XCTAssertNil(candidate.error)
         XCTAssertEqual(candidate.status, 200)
 
-        if mode == "refused" {
-            let refusal = try await until {
-                $0.qualityManifests.contains { $0.session == candidateSession && $0.status == 409 }
-                    && $0.events.contains { $0.phase == "encoderStop" && $0.session == candidateSession }
+        let closesWhileStopPending = mode.hasPrefix("stop-held")
+        if closesWhileStopPending || mode == "stop-refused" {
+            let pending = try await until { $0.events.contains { $0.phase == "stopPending" && $0.session == initialSession } }
+            let manifest = try XCTUnwrap(pending.events.firstIndex {
+                $0.phase == "manifest" && $0.session == candidateSession && $0.status == 200
+            })
+            let stop = try XCTUnwrap(pending.events.firstIndex { $0.phase == "stopPending" && $0.session == initialSession })
+            XCTAssertLessThan(hadCandidate, manifest)
+            XCTAssertLessThan(manifest, stop)
+        }
+
+        if closesWhileStopPending {
+            let preparing = element("playback.quality.preparing", in: app)
+            XCTAssertTrue(preparing.wait(for: \.isHittable, toEqual: true, timeout: 8), app.debugDescription)
+            if mode == "stop-held-close" {
+                remote.press(.menu)
+            } else {
+                capture("Close Player while the original live Stop is held")
+                selectRow(app.navigationBars["Quality"].buttons["Close Player"].firstMatch, moving: .up)
             }
-            let failedManifest = try XCTUnwrap(refusal.qualityManifests.first { $0.session == candidateSession })
-            XCTAssertEqual(failedManifest.source, source)
-            XCTAssertEqual(failedManifest.tuner, candidateTuner)
+            XCTAssertTrue(close.waitForNonExistence(timeout: 8), "The remote must be able to leave the player while Stop is held.")
+            XCTAssertTrue(automatic.waitForNonExistence(timeout: 8), app.debugDescription)
+            let leaving = try await receipt()
+            XCTAssertEqual(leaving.events.filter { $0.phase == "start" }.map(\.session), [initialSession])
+            XCTAssertFalse(leaving.events.contains { ["close", "encoderStop"].contains($0.phase) })
+            _ = try await receipt(releasingStop: true)
+        } else if mode == "refused" || mode == "stop-refused" {
+            let refusal = try await until {
+                let refusedRequest = mode == "refused"
+                    ? $0.qualityManifests.contains { $0.session == candidateSession && $0.status == 409 }
+                    : $0.events.contains { $0.phase == "stop" && $0.session == initialSession && $0.status == 409 }
+                return refusedRequest && $0.events.contains { $0.phase == "encoderStop" && $0.session == candidateSession }
+            }
+            let candidateManifest = try XCTUnwrap(refusal.qualityManifests.first { $0.session == candidateSession })
+            XCTAssertEqual(candidateManifest.source, source)
+            XCTAssertEqual(candidateManifest.tuner, candidateTuner)
+            XCTAssertEqual(candidateManifest.status, mode == "refused" ? 409 : 200)
             XCTAssertEqual(refusal.events.filter { $0.phase == "close" }.map(\.tuner), [candidateTuner])
             let error = element("playback.quality.error", in: app)
             XCTAssertTrue(error.wait(for: \.isHittable, toEqual: true, timeout: 12), app.debugDescription)
             XCTAssertTrue(automatic.isSelected, app.debugDescription)
-            capture("Refused candidate stream with original Automatic quality retained")
+            capture(mode == "refused" ? "Refused candidate stream with original Automatic quality retained"
+                    : "Refused original Stop with Automatic quality retained")
             selectRow(cancel, moving: .up)
             XCTAssertTrue(automatic.waitForNonExistence(timeout: 8), app.debugDescription)
+            let refusalIndex = try XCTUnwrap(refusal.events.firstIndex {
+                $0.status == 409 && ($0.phase == "manifest" || $0.phase == "stop")
+            })
             let continuing = try await until {
-                $0.events.dropFirst(hadCandidate + 1).contains {
+                $0.events.dropFirst(refusalIndex + 1).contains {
                     $0.phase == "progress" && $0.session == initialSession && $0.paused == false
                         && ($0.ticks ?? 0) > originalPosition
                 }
             }
             XCTAssertEqual(continuing.events.filter { $0.phase == "start" }.count, 1)
-            XCTAssertFalse(continuing.events.contains { $0.phase == "stop" && $0.session == initialSession })
+            XCTAssertFalse(continuing.events.contains { $0.phase == "stop" && $0.session == initialSession && $0.status == 204 })
             XCTAssertFalse(continuing.events.contains { $0.phase == "encoderStop" && $0.session == initialSession })
         } else {
             let changed = try await until(timeout: .seconds(50)) { $0.events.filter { $0.phase == "start" }.count == 2 }
@@ -4626,32 +4663,41 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             XCTAssertTrue(automatic.waitForNonExistence(timeout: 8), app.debugDescription)
         }
 
-        selectInTransport(info)
-        let method = element("playback.information.method", in: app)
-        XCTAssertTrue(method.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertEqual(element("playback.information.videoCodec", in: app).value as? String, "H.264")
-        XCTAssertFalse(element("playback.information.observedVideoCodec", in: app).exists)
-        remote.press(.menu)
-        XCTAssertTrue(method.waitForNonExistence(timeout: 8), app.debugDescription)
-        selectInTransport(guide)
-        let preview = app.buttons["playback.guide.preview"].firstMatch
-        XCTAssertTrue(preview.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
-        try await assertMovingPreview(preview, in: app, name: "Stock tuner still playing the original channel after Quality")
-        remote.press(.menu)
-        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
-        remote.press(.menu)
-        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        if !closesWhileStopPending {
+            selectInTransport(info)
+            let method = element("playback.information.method", in: app)
+            XCTAssertTrue(method.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(element("playback.information.videoCodec", in: app).value as? String, "H.264")
+            XCTAssertFalse(element("playback.information.observedVideoCodec", in: app).exists)
+            remote.press(.menu)
+            XCTAssertTrue(method.waitForNonExistence(timeout: 8), app.debugDescription)
+            selectInTransport(guide)
+            let preview = app.buttons["playback.guide.preview"].firstMatch
+            XCTAssertTrue(preview.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+            try await assertMovingPreview(preview, in: app, name: "Stock tuner still playing the original channel after Quality")
+            remote.press(.menu)
+            XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
 
         let expectedCount = mode == "accepted" ? 2 : 1
-        let ended = try await until { $0.events.filter { $0.phase == "encoderStop" }.count == 2 }
+        _ = try await until { $0.events.filter { $0.phase == "encoderStop" }.count >= 2 }
+        if closesWhileStopPending { try await Task.sleep(for: .seconds(1)) }
+        let ended = try await receipt()
         let starts = ended.events.filter { $0.phase == "start" }
-        let stops = ended.events.filter { $0.phase == "stop" }
+        let stops = ended.events.filter { $0.phase == "stop" && $0.status == 204 }
+        let refusedStops = ended.events.filter { $0.phase == "stop" && $0.status != 204 }
         let releases = ended.events.filter { $0.phase == "close" }
         let encoderStops = ended.events.filter { $0.phase == "encoderStop" }
         XCTAssertEqual(starts.count, expectedCount)
         XCTAssertEqual(stops.map(\.session), starts.map(\.session))
-        XCTAssertEqual(releases.map(\.tuner), mode == "accepted" ? [firstTuner, candidateTuner] : [candidateTuner, firstTuner])
-        XCTAssertEqual(encoderStops.map(\.session), mode == "accepted" ? [initialSession, candidateSession] : [candidateSession, initialSession])
+        let expectsRefusedStop = mode == "stop-refused" || mode == "stop-held-refused-close"
+        XCTAssertEqual(refusedStops.map(\.session), expectsRefusedStop ? [initialSession] : [])
+        XCTAssertTrue(refusedStops.allSatisfy { $0.status == 409 })
+        XCTAssertEqual(releases.map(\.tuner), [firstTuner, candidateTuner])
+        XCTAssertEqual(encoderStops.map(\.session), mode == "accepted" || closesWhileStopPending
+                       ? [initialSession, candidateSession] : [candidateSession, initialSession])
         XCTAssertTrue(encoderStops.allSatisfy { $0.device == "moonfin-stock-rewind-tv" })
         XCTAssertTrue(ended.events.allSatisfy { $0.authorized && ($0.item == nil || $0.item == item) })
         XCTAssertTrue((starts + stops + releases).allSatisfy { (200..<300).contains($0.status) })

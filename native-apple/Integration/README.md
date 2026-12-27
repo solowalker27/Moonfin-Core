@@ -259,6 +259,8 @@ Add `--appletv --playback-info` to verify Live TV Playback Info with the Siri Re
 
 Use `--appletv --live-quality accepted` for the signed stock 2 Mbps path, or `--appletv --live-quality refused` for a fresh run whose relay refuses only the authorized replacement manifest. The signed remote verifies Cancel, exact session and reference release, the original channel on refusal, and moving video in Guide. Stock FFmpeg logs verify video encoding on the accepted path.
 
+Use `--live-quality stop-refused`, `stop-held-close` or `stop-held-refused-close` with `--appletv` to test original Stop after an accepted candidate playlist. The signed cases verify same-session playback on refusal, Back or Close Player during a held response, and one release per logical reference on the shared tuner.
+
 Run `MoonfinNativeTests/LiveHLSRecoveryTests` with the same fixture to exercise 503 segment failures, retained DVR delay after retuning, and tuner release when the retry budget runs out or the viewer closes playback. The player waits for a live stream to advance, tries to resume inside the existing window, then retunes with fresh provider sessions as needed.
 
 ## Episodes during playback

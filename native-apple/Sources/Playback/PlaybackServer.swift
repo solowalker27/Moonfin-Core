@@ -607,7 +607,7 @@ struct PlaybackServer {
     @discardableResult
     func report(_ event: PlaybackEvent, stream: Stream, seconds: Double, paused: Bool, muted: Bool,
                 volume: Int? = nil, canSeek: Bool? = nil, confirmsPlexEncoderRelease: Bool = false,
-                requiresAcceptedJellyfinStop: Bool = false) async -> Bool {
+                requiresAcceptedJellyfinStop: Bool = false, releaseAfterStop: Bool = true) async -> Bool {
         if let plex {
             return await plex.report(event, playback: request, stream: stream, seconds: seconds, paused: paused,
                                      confirmsEncoderRelease: confirmsPlexEncoderRelease)
@@ -633,7 +633,7 @@ struct PlaybackServer {
         // Jellyfin also releases a tuner when a stop report includes its ID.
         // Leave that release to the explicit close so shared viewers stay connected.
         let reported = (try? await send(baseURL.appending(path: event.rawValue), method: "POST", body: payload)) != nil
-        guard event == .stop else { return reported }
+        guard event == .stop, releaseAfterStop else { return reported }
         if requiresAcceptedJellyfinStop && !reported { return false }
         let released = await release(stream)
         return reported && released

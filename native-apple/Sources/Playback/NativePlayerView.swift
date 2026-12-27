@@ -874,7 +874,13 @@ struct NativePlayerView: View {
             if earlyCreditsPlayerItem.map(ObjectIdentifier.init) != itemID { earlyCreditsPlayerItem = nil }
         }
         .sheet(isPresented: $showsTVStreamingQuality, onDismiss: { tvStreamingQualityError = nil }) {
-            tvStreamingQualityPicker
+            if isTVJellyfinLiveQuality {
+                tvStreamingQualityPicker
+                    .frame(idealWidth: 980, idealHeight: 820)
+                    .presentationSizing(.fitted)
+            } else {
+                tvStreamingQualityPicker.presentationSizing(.page)
+            }
         }
         .sheet(isPresented: $showsTVExternalSubtitles) {
             TVExternalSubtitleControls(session: session, downloadTarget: canDownloadSubtitles ? subtitleSource : nil,
@@ -1181,13 +1187,21 @@ struct NativePlayerView: View {
     }
 
     #if os(tvOS)
+    private var isTVJellyfinLiveQuality: Bool {
+        session.request.isLive && session.request.serverKind == .jellyfin
+    }
+
+    private var canCloseLiveQualityPlayback: Bool {
+        isApplyingTVStreamingQuality && isTVJellyfinLiveQuality
+    }
+
     private var tvStreamingQualityPicker: some View {
         NavigationStack {
             List {
                 if !session.request.isLive, let tvStreamingQualityError {
                     Text(tvStreamingQualityError).foregroundStyle(.secondary)
                 }
-                if isApplyingTVStreamingQuality {
+                if isApplyingTVStreamingQuality && !isTVJellyfinLiveQuality {
                     ProgressView("Preparing Playback")
                 }
                 ForEach(StreamingQuality.allCases) { quality in
@@ -1205,7 +1219,13 @@ struct NativePlayerView: View {
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if session.request.isLive, let tvStreamingQualityError {
+                if canCloseLiveQualityPlayback {
+                    ProgressView("Preparing Playback")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 8)
+                        .accessibilityIdentifier("playback.quality.preparing")
+                } else if session.request.isLive, let tvStreamingQualityError {
                     Text(tvStreamingQualityError)
                         .font(.callout)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1218,13 +1238,17 @@ struct NativePlayerView: View {
             .navigationTitle("Quality")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showsTVStreamingQuality = false }
-                        .disabled(isApplyingTVStreamingQuality)
+                    if canCloseLiveQualityPlayback {
+                        Button("Close Player", action: close)
+                    } else {
+                        Button("Cancel") { showsTVStreamingQuality = false }
+                            .disabled(isApplyingTVStreamingQuality)
+                    }
                 }
             }
         }
+        .onExitCommand(perform: canCloseLiveQualityPlayback ? close : nil)
         .interactiveDismissDisabled(isApplyingTVStreamingQuality)
-        .presentationSizing(.page)
     }
 
     private func applyTVStreamingQuality(_ choice: StreamingQuality) {

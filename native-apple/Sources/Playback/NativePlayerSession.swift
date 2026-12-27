@@ -2919,7 +2919,20 @@ final class NativePlayerSession {
         #endif
 
         let autoplay = player.timeControlStatus != .paused
+        #if os(tvOS)
+        if let staged {
+            do {
+                try await confirmJellyfinLiveQualityStop(previous, server: server)
+            } catch {
+                release(stream: staged.stream, from: server)
+                throw error
+            }
+        } else {
+            stop()
+        }
+        #else
         stop()
+        #endif
         let attempt = generation
         isChangingStreamingQuality = true
         isLoading = true
@@ -2956,6 +2969,58 @@ final class NativePlayerSession {
     }
 
     #if os(tvOS)
+    private func confirmJellyfinLiveQualityStop(_ original: PlaybackServer.Stream, server: PlaybackServer) async throws {
+        guard canSwitchLiveChannel, !seeking, stream?.sessionID == original.sessionID,
+              let item = player.currentItem, !Task.isCancelled else { throw CancellationError() }
+        guard startedReporting else {
+            stop()
+            return
+        }
+        let attempt = generation
+        let position = currentMediaTime
+        let wasPlaying = !isPaused
+        let rate = player.rate > 0 ? player.rate : player.defaultRate
+        let canSeek = liveTVTimeShift != nil
+        let muted = player.isMuted
+        let volume = Int((player.volume * 100).rounded())
+        let wantsLiveRecovery = liveRecovery.wantsPlayback
+        isChangingStreamingQuality = true
+        defer { if generation == attempt { isChangingStreamingQuality = false } }
+        seeking = true
+        liveRecovery.wantsPlayback = false
+        cancelLiveRecoveryWatch()
+        player.pause()
+        reportProgress(.stop, at: position, releaseAfterStop: false)
+        startedReporting = false
+        // This operation owns the original reference until the Stop settles, including during player dismissal.
+        stream = nil
+        let accepted = await reportTask?.value == true
+        guard generation == attempt, player.currentItem === item, !isFinished else {
+            if accepted {
+                release(stream: original, from: server)
+            } else {
+                let pending = reportTask
+                reportTask = Task {
+                    _ = await pending?.value
+                    return await server.report(.stop, stream: original, seconds: position, paused: true, muted: muted,
+                                               volume: volume, canSeek: canSeek)
+                }
+            }
+            throw CancellationError()
+        }
+        guard accepted else {
+            stream = original
+            seeking = false
+            startedReporting = true
+            liveRecovery.wantsPlayback = wantsLiveRecovery
+            if wasPlaying { player.playImmediately(atRate: rate) }
+            updateLivePlaybackIntent()
+            throw PlaybackFailure("Jellyfin did not confirm the previous playback session ended.")
+        }
+        release(stream: original, from: server)
+        stop()
+    }
+
     private func stageJellyfinLiveStreamingQuality(_ choice: StreamingQuality, previous: PlaybackServer.Stream,
                                                   server: PlaybackServer) async throws -> (PlaybackServer.Stream, PreparedItem) {
         let attempt = generation
@@ -3802,7 +3867,8 @@ final class NativePlayerSession {
     }
 
     private func reportProgress(_ event: PlaybackServer.PlaybackEvent = .progress, at time: Double? = nil,
-                                confirmsPlexEncoderRelease: Bool = false, requiresAcceptedJellyfinStop: Bool = false) {
+                                confirmsPlexEncoderRelease: Bool = false, requiresAcceptedJellyfinStop: Bool = false,
+                                releaseAfterStop: Bool = true) {
         guard let server, let stream else { return }
         let position = time ?? currentMediaTime
         let paused = isPaused
@@ -3816,7 +3882,7 @@ final class NativePlayerSession {
             _ = await previous?.value
             return await server.report(event, stream: stream, seconds: position, paused: paused, muted: muted,
                                        volume: gain, canSeek: canSeek, confirmsPlexEncoderRelease: confirmsPlexEncoderRelease,
-                                       requiresAcceptedJellyfinStop: requiresAcceptedJellyfinStop)
+                                       requiresAcceptedJellyfinStop: requiresAcceptedJellyfinStop, releaseAfterStop: releaseAfterStop)
         }
     }
 

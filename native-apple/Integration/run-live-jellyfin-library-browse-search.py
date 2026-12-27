@@ -549,6 +549,9 @@ class LibraryRelay(BaseHTTPRequestHandler):
         connection = HTTPConnection(server.upstream.hostname, server.upstream.port, timeout=20)
         try:
             request_body = self.rfile.read(length) if length else None
+            rejection = self.request_rejection(route.path, query, request_body)
+            if rejection is not None:
+                return self.reply(rejection)
             connection.request(self.command, self.path, request_body, headers)
             response = connection.getresponse()
             body = response.read()
@@ -568,6 +571,9 @@ class LibraryRelay(BaseHTTPRequestHandler):
 
     def observe_response(self, path, query, body, status):
         pass
+
+    def request_rejection(self, path, query, body):
+        return None
 
     def is_viewer(self, path):
         token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))

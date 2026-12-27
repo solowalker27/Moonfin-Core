@@ -130,6 +130,38 @@ final class LiveStreamingQualityTests: XCTestCase {
 
     #if os(tvOS)
     @MainActor
+    func testRefusedJellyfinQualityStopPreservesThePausedOriginalItem() async throws {
+        let trace = Trace(sharesTuner: true, refusesFirstStop: true)
+        let session = try makeSession(trace, kind: .jellyfin)
+        defer { session.stop() }
+        await session.start()
+        try await wait { session.player.timeControlStatus == .playing }
+        session.player.pause()
+        try await wait { session.player.timeControlStatus == .paused }
+        let original = try XCTUnwrap(session.player.currentItem)
+        let position = session.navigationPosition
+
+        do {
+            try await session.changeStreamingQuality(.mbps2)
+            XCTFail("A refused Stop must leave Jellyfin Live TV at its original quality.")
+        } catch is PlaybackFailure { }
+        try await wait { await trace.encoderStops == ["session-2"] }
+        XCTAssertEqual(session.resolvedPlaySessionID, "session-1")
+        XCTAssertEqual(session.streamingQuality, .automatic)
+        XCTAssertTrue(session.player.currentItem === original)
+        XCTAssertEqual(session.player.timeControlStatus, .paused)
+        XCTAssertEqual(session.navigationPosition, position, accuracy: 0.25)
+        let retained = await trace.events
+        XCTAssertEqual(retained, ["resolve:1", "start:session-1", "resolve:2", "manifest:session-2",
+                                  "stop-refused:session-1", "close:tuner-shared"])
+
+        session.stop()
+        try await wait { await trace.events.filter { $0 == "close:tuner-shared" }.count == 2 }
+        let stopped = await trace.events
+        XCTAssertEqual(Array(stopped.suffix(2)), ["stop:session-1", "close:tuner-shared"])
+    }
+
+    @MainActor
     func testStoppingStagedJellyfinQualityReleasesTheSharedTunerReferencesOnce() async throws {
         let trace = Trace(holdReplacement: true, sharesTuner: true)
         let session = try makeSession(trace, kind: .jellyfin)
@@ -273,6 +305,7 @@ final class LiveStreamingQualityTests: XCTestCase {
         let directOnlyReplacement: Bool
         let emptySessionReplacement: Bool
         let sharesTuner: Bool
+        let refusesFirstStop: Bool
         private var held: CheckedContinuation<Void, Never>?
         private(set) var events: [String] = []
         private(set) var plans: [Plan] = []
@@ -280,13 +313,15 @@ final class LiveStreamingQualityTests: XCTestCase {
         private(set) var encoderStops: [String] = []
 
         init(refuseTunerClose: Bool = false, holdReplacement: Bool = false, invalidReplacement: Bool = false,
-             directOnlyReplacement: Bool = false, emptySessionReplacement: Bool = false, sharesTuner: Bool = false) {
+             directOnlyReplacement: Bool = false, emptySessionReplacement: Bool = false, sharesTuner: Bool = false,
+             refusesFirstStop: Bool = false) {
             self.refuseTunerClose = refuseTunerClose
             self.holdReplacement = holdReplacement
             self.invalidReplacement = invalidReplacement
             self.directOnlyReplacement = directOnlyReplacement
             self.emptySessionReplacement = emptySessionReplacement
             self.sharesTuner = sharesTuner
+            self.refusesFirstStop = refusesFirstStop
         }
 
         func resumeReplacement() {
@@ -327,6 +362,11 @@ final class LiveStreamingQualityTests: XCTestCase {
                     ],
                 ])
                 status = 200
+            } else if url.path == "/Videos/channel/master.m3u8" {
+                let session = try XCTUnwrap(query.first { $0.name == "PlaySessionId" }?.value)
+                events.append("manifest:" + session)
+                data = Data("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\n/dvr/index.m3u8\n".utf8)
+                status = 200
             } else if url.path.hasSuffix("/LiveStreams/Close"), let tuner = query.first(where: { $0.name == "LiveStreamId" })?.value {
                 if refuseTunerClose {
                     events.append("close-refused:" + tuner)
@@ -343,7 +383,12 @@ final class LiveStreamingQualityTests: XCTestCase {
                     events.append("start:" + session)
                 } else if url.path.hasSuffix("/Sessions/Playing/Stopped") {
                     XCTAssertNil(payload?["LiveStreamId"])
-                    events.append("stop:" + session)
+                    if refusesFirstStop && !events.contains("stop-refused:" + session) {
+                        events.append("stop-refused:" + session)
+                        status = 409
+                    } else {
+                        events.append("stop:" + session)
+                    }
                 }
             }
             return (data, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)))
