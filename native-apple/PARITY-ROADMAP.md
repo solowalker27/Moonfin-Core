@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Follow Scrub Position | Checking pinned horizontal preview tracking and the native Timeline controls | Verify viewer-specific centered or time-tracking compact preview, real exact-source frames and unchanged Back and Jump. |
+| Jellyfin Apple TV Live TV rewind and Go Live | Checking the pinned remote controls and the existing native time-shift path | Verify a real retained stock tuner window, exact rewind and live edge, one Back and a single tuner release. |
 | Jellyfin iPhone inline Pause While Scrubbing | Checking the pinned preview-dependent hold on the native inline Timeline | Verify moving playback holds only when enabled and a preview is available, release resumes the original intent, and the exact selected edition and EDL clock stay intact. |
 | Jellyfin Apple TV Cinema Mode stock acceptance | Signed authenticated preroll and feature controls passed | Verify the proven remote flow with stock Jellyfin and an authorized local pre-roll, including an exact accepted Stop and feature EDL. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Follow Scrub Position, `30532f922`. Twelve signed stock checks covered centered and tracking Single Thumbnail and Filmstrip, clamped endpoints, exact-edition pixels, Back without seek, Jump and Stop on the original clock, and the combined iPhone preview integration. Dedicated resources were retired.
 
 - Jellyfin iPhone inline Timeline seek preview, `9b4c23c43`. Signed stock Jellyfin verified real selected-edition preview pixels during a held drag and exact EDL-adjusted source second 31 on release, with one same-session Stop and Close restoring the edition. Twenty-four signed navigation cases and a signed tvOS build passed. Dedicated resources were retired.
 
