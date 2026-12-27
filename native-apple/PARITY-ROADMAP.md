@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Hide from Continue Watching | Verify the pinned ordinary viewer action and return focus | Check the exact bookmark and watched state, pure Cancel, and focus on a surviving card. |
+| Jellyfin Apple TV Hide from Next Up | Match pinned viewer-scoped series suppression | Verify exact series and viewer, ordinary Cancel, surviving focus and authorized provider fallback. |
 | Jellyfin iPhone external PGS captions | Reuse the native exact-edition bitmap path for online Direct Play VOD | Verify real stock bitmap, Off, independent text, exact EDL source and normal native Back. |
 | Jellyfin Apple TV external PGS in Next Up | Verify the independent automatic and deliberate successor path | Check exact bitmap and audio identity, accepted Stop, original edited clock, Off and refusal. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Hide from Continue Watching, `52600af28`. Signed stock verified exact selected bookmark reset, sibling and other-viewer isolation, cancel, surviving Resume and ordinary Next Up Play. Native focus already returned to the correct card. Dedicated resources were retired.
 
 - Jellyfin Apple TV manual Episodes external PGS, `49667ca2a`. Eight signed stock checks verified the unique reordered full bitmap and Japanese audio on the exact nine-second EDL successor after accepted Stop. Refusal, explicit Off and an ambiguous bitmap case preserved the expected scope. The signed iPhone build passed. Dedicated resources were retired.
 
