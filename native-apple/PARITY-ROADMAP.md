@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV transport after player sheets | Restore immediate native Play/Pause after Remote Back | Verify External Subtitles and Timeline on the same paused and moving source, repeated Play/Pause, and no extra seek or session. |
-| Jellyfin iPhone Credits watched state | Match the pinned deliberate and Automatic Outro behavior | Verify exact viewer and title, one watched update, original EDL seek, Back and Off, and unchanged playback after refusal. |
+| Jellyfin iPhone Next Up during Credits | Verify the pinned opt-in replacement and current player behavior | Check eligible episode, default and last-episode fallback, same-source Back, and acceptance or refusal of the original Stop. |
 | Jellyfin Apple TV Skip countdown display | Translate the pinned timer and progress choices into native controls | Verify exact source-time progress, saved display, accessible rendering and ordinary Skip and Back. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone Credits watched state, `573c01992`. Eight signed stock cases verified deliberate and automatic Credits, one exact watched update and original source second 36, held refusals, Back, Off, Intro and a late old marker. Fifty-seven focused signed cases and a signed Apple TV build passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Guide in-progress Watch and deliberate retune, `5e7f0f414`. Four signed stock cases verified an exact growing recording while the same timer and file continued, refusal preserving the original, deliberate same-channel return to live on one physical tuner, and completed Watch. No production change was needed. Dedicated resources were retired.
 
