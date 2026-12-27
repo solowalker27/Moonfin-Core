@@ -46,6 +46,15 @@ Pass `--aether-compatibility` to prepare the opt-in signed iPhone build and add 
 
 Pass `--remote-subtitles` to install a synthetic subtitle provider alongside the EDL plugin. Its signed iPhone test asks stock Jellyfin to save the caption, waits for the chosen source to publish its track, then confirms the edited AVPlayer item renders it without replacement.
 
+To verify the iPhone inline Video Timeline, start with a simulator that has no saved Moonfin account. The runner enables Show Video Timeline in Settings, selects an edition in Details, and captures its authenticated Trick Play tile while the slider is held. Releasing inside the EDL cut must land at the cut boundary on the original source clock. The same edition must remain selected after closing playback.
+
+```sh
+python3 native-apple/Integration/run-live-jellyfin-tvos-playback-info.py SIMULATOR_ID \
+  --iphone-inline-preview --plugin-build /path/to/compiled/edl \
+  --derived-data /private/tmp/MoonfinInlinePreviewBuild \
+  --result-bundle /private/tmp/MoonfinInlinePreview.xcresult
+```
+
 The standard test scheme skips the live suites unless the environment is configured. The runner passes the generated credentials to a separate test launch and prints the XCTest result bundle path.
 
 ## Simulator background services

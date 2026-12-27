@@ -4,6 +4,13 @@ import ImageIO
 import UniformTypeIdentifiers
 
 enum PlaybackNavigationImages {
+    static func crop(_ image: CGImage, to rect: CGRect?) -> CGImage? {
+        guard let rect else { return image }
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        guard bounds.contains(rect) else { return nil }
+        return image.cropping(to: rect)
+    }
+
     static func remote(_ request: URLRequest) async -> CGImage? {
         guard let (data, response) = try? await PlaybackHTTP.data(for: request),
               response.statusCode == 200, data.count <= 8 * 1_048_576 else { return nil }

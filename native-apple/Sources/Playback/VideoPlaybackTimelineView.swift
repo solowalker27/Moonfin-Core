@@ -45,6 +45,7 @@ struct VideoTimelineStoryboardSource {
     let thumbnail: (Double) async -> CGImage?
     let filmstrip: ([Double]) async -> [Double: CGImage]
     var scrubActions: VideoTimelineScrubActions? = nil
+    var compactThumbnailOnly = false
 }
 
 struct VideoTimelineFullStoryboardFrame {
@@ -75,8 +76,15 @@ struct VideoPlaybackTimelineOverlay: View {
     var fullStoryboard: Binding<VideoTimelineFullStoryboardFrame?>? = nil
     let onInteraction: (PlaybackSurfaceInteraction) -> Void
 
+    private var layout: VideoPlaybackTimeLayout {
+        var layout = VideoPlaybackTimePreferences(data: data).layout(for: accountID)
+        if storyboard?.compactThumbnailOnly == true, layout.storyboard.mode.showsPreview {
+            layout.storyboard.mode = .single
+        }
+        return layout
+    }
+
     var body: some View {
-        let layout = VideoPlaybackTimePreferences(data: data).layout(for: accountID)
         let previewsEnabled = layout.storyboard.mode.showsPreview
         if (layout.isEnabled || presentsDefaultTimeline), isVisible {
             GeometryReader { geometry in

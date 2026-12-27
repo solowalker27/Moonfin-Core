@@ -669,7 +669,7 @@ struct NativePlayerView: View {
         }
         #if os(iOS)
         .overlayPreferenceValue(NativePlayerActionBounds.self) { actionBounds in
-            let storyboard = plexTimelineStoryboard
+            let storyboard = iPhoneJellyfinTimelineStoryboard ?? plexTimelineStoryboard
             VideoPlaybackTimelineOverlay(accountID: session.request.accountID, isVisible: showsVideoTimeline,
                                          presentsDefaultTimeline: controlsLock.ownsTransport || showsDownloadedCompatibilityTimeline,
                                          actionBounds: actionBounds, sample: videoTimelineSample,
@@ -1535,6 +1535,16 @@ struct NativePlayerView: View {
         guard let duration = session.navigationDuration else { return nil }
         return VideoPlaybackTimelineSample(position: session.navigationPosition, duration: duration,
                                            seekRange: 0...duration, rate: Double(session.videoPlaybackSpeed.rawValue))
+    }
+
+    private var iPhoneJellyfinTimelineStoryboard: VideoTimelineStoryboardSource? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, usesPictureInPictureSurface,
+              let accounts, let active = accounts.active, active.kind == .jellyfin,
+              session.request.matchesServerSession(active) else { return nil }
+        let revision = accounts.activeProfileRevision
+        return session.jellyfinTimelineStoryboard {
+            accounts.activeProfileRevision == revision && accounts.active.map(session.request.matchesServerSession) == true
+        }
     }
 
     private var plexTimelineStoryboard: VideoTimelineStoryboardSource? {

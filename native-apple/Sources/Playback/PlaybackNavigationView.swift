@@ -163,7 +163,7 @@ struct PlaybackNavigationView: View {
             }
             #if os(tvOS)
             .onChange(of: fullPreview) { _, loaded in
-                onFullScreenPreview?(loaded.flatMap { crop($0.sheet, to: $0.frame.sourceRect) })
+                onFullScreenPreview?(loaded.flatMap { PlaybackNavigationImages.crop($0.sheet, to: $0.frame.sourceRect) })
             }
             #endif
         }
@@ -317,7 +317,7 @@ struct PlaybackNavigationView: View {
 
     @ViewBuilder
     private func previewImage(for slot: PreviewSlot, images: [ImageKey: CGImage], maximumHeight: CGFloat = 180) -> some View {
-        if let frame = slot.frame, let image = images[frame.key], let result = crop(image, to: frame.sourceRect) {
+        if let frame = slot.frame, let image = images[frame.key], let result = PlaybackNavigationImages.crop(image, to: frame.sourceRect) {
             Image(result, scale: 1, label: Text("Seek Preview"))
                 .resizable()
                 .scaledToFit()
@@ -328,13 +328,6 @@ struct PlaybackNavigationView: View {
                 .frame(height: min(130, maximumHeight))
                 .accessibilityHidden(true)
         }
-    }
-
-    private func crop(_ image: CGImage, to rect: CGRect?) -> CGImage? {
-        guard let rect else { return image }
-        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-        guard bounds.contains(rect) else { return nil }
-        return image.cropping(to: rect)
     }
 
     private func loadImage(for key: ImageKey) async -> CGImage? {

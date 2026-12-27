@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise signed Apple TV playback diagnostics with disposable stock Jellyfin and real EDL."""
+"""Exercise signed Apple TV playback diagnostics and iPhone Trick Play on stock Jellyfin with real EDL."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -29,11 +29,25 @@ EDL = "0 4 0\n"
 TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinPlaybackInformationKeepsThePausedSource"
 QUALITY_TEST = "MoonfinNativeTVUITests/StreamingQualityUITests/testStockJellyfinQualityResolvesOnlyThePlayingEdition"
 PREVIEW_TEST = "MoonfinNativeTVUITests/MoonfinUITests/testAppleTVStockJellyfinTimelinePreviewsEarlierWithoutSeeking"
+IPHONE_PREVIEW_TEST = ("MoonfinNativeUITests/NativeMediaTrackUITests/"
+                       "testStockJellyfinIPhoneTimelinePreviewsTheSelectedEditionBeforeSeeking")
 PREVIEW_EDL = "0 12 0\n"
+IPHONE_PREVIEW_EDL = PREVIEW_EDL + "24 31 0\n"
 
 
 class DiagnosticRelay(LIBRARY["LibraryRelay"]):
     do_DELETE = LIBRARY["LibraryRelay"].exchange
+
+    def exchange(self):
+        if urlsplit(self.path).path == "/fixture/inline-preview-capture":
+            if (not self.server.inline_capture or self.command != "GET"
+                    or self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key
+                    or not self.server.inline_capture.is_file()):
+                return self.reply(404)
+            return self.reply(200, self.server.inline_capture.read_bytes(), "image/png")
+        return super().exchange()
+
+    do_GET = exchange
 
     def reply(self, status, body=b"", content_type="application/json", headers=None):
         fields = urlsplit(self.path).path.strip("/").split("/")
@@ -107,6 +121,14 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
                 "videoStreamCopy": query.get("allowvideostreamcopy") if event == "hls" else None,
                 "authorized": token_value in self.server.tokens,
             })
+            if (self.server.inline_capture and event == "preview" and status == 200
+                    and token_value in self.server.tokens and self.server.capture_thread is None):
+                def capture_held_preview():
+                    sleep(0.9)
+                    subprocess.run(["xcrun", "simctl", "io", self.server.inline_device, "screenshot",
+                                    str(self.server.inline_capture)], stdout=subprocess.DEVNULL, check=True)
+                self.server.capture_thread = Thread(target=capture_held_preview)
+                self.server.capture_thread.start()
 
 
 def write_movie(output, codec, size, high_bitrate=False, duration=48, color=None, preview_bands=False, motion_marker=False):
@@ -134,7 +156,8 @@ def write_movie(output, codec, size, high_bitrate=False, duration=48, color=None
     subprocess.run([*arguments, str(output)], check=True)
 
 
-def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_pause=False, fullscreen=False):
+def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_pause=False, fullscreen=False,
+                  preview_edl=PREVIEW_EDL):
     for name in (TITLE, DECOY):
         folder = media / f"{name} (2025)"
         folder.mkdir(parents=True)
@@ -159,7 +182,7 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
         if name == TITLE:
             sidecar = folder / "edl"
             sidecar.mkdir()
-            (sidecar / f"{stem}.edl").write_text(PREVIEW_EDL if seek_preview else EDL)
+            (sidecar / f"{stem}.edl").write_text(preview_edl if seek_preview else EDL)
             (folder / f"{stem}.en.srt").write_text("1\n00:00:05,000 --> 00:00:12,000\nKnown source\n")
 
 
@@ -220,7 +243,8 @@ def assert_stock_previews(administrator, viewer, user_id, item, selected, altern
                                            "selected45": later, "alternate25": other}}), flush=True)
 
 
-def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstrip=False, fullscreen=False):
+def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstrip=False, fullscreen=False,
+                   preview_edl=PREVIEW_EDL):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     if seek_preview:
@@ -275,7 +299,7 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
     assert video["Codec"] == ("mpeg4" if mode == "encode" else "h264")
     assert source["Container"] == ("mp4" if mode == "direct" else "mkv")
     export = viewer.request(f"/Plugins/Edl/ByItem/{item_id}?" + urlencode({"mediaSourceId": source_id}))
-    expected_edl = PREVIEW_EDL if seek_preview else EDL
+    expected_edl = preview_edl if seek_preview else EDL
     assert export.decode().splitlines() == expected_edl.splitlines()
     if seek_preview:
         alternate, = [entry["Id"] for entry in sources if OTHER_CUT in entry["Name"]]
@@ -308,6 +332,8 @@ def main():
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--quality-stop", choices=("held", "refused"),
                           help="Exercise a quality replan holding or refusing the original exact Stop.")
+    scenario.add_argument("--iphone-inline-preview", action="store_true",
+                          help="Verify iPhone SwiftUI timeline previews from the selected edition before touch release.")
     scenario.add_argument("--seek-preview", action="store_true",
                           help="Exercise staged backward Trickplay and source-time commit for the selected edition.")
     scenario.add_argument("--seek-filmstrip", action="store_true",
@@ -332,7 +358,7 @@ def main():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
     compact_mode = arguments.preview_size or arguments.preview_distance
     seek_preview = any((arguments.seek_preview, arguments.seek_filmstrip, arguments.seek_fullscreen, compact_mode,
-                        arguments.seek_preview_disabled, arguments.scrub_pause))
+                        arguments.seek_preview_disabled, arguments.scrub_pause, arguments.iphone_inline_preview))
     filmstrip = arguments.seek_filmstrip or compact_mode == "filmstrip"
     if (arguments.quality_stop or seek_preview) and arguments.mode != "direct":
         parser.error("This workflow starts with the exact eligible Direct Play edition.")
@@ -341,8 +367,9 @@ def main():
 
     with TemporaryDirectory(prefix="moonfin-tv-playback-info-") as temporary:
         root = Path(temporary)
+        preview_edl = IPHONE_PREVIEW_EDL if arguments.iphone_inline_preview else PREVIEW_EDL
         arrange_media(root / "media", arguments.mode, arguments.quality_stop, seek_preview,
-                      bool(arguments.scrub_pause), arguments.seek_fullscreen)
+                      bool(arguments.scrub_pause), arguments.seek_fullscreen, preview_edl)
         shutil.copytree(arguments.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -357,7 +384,7 @@ def main():
             address = "http://" + port
             password, viewer, library, item, source, cut = arrange_viewer(
                 address, arguments.mode, arguments.quality_stop, seek_preview, filmstrip,
-                arguments.seek_fullscreen)
+                arguments.seek_fullscreen, preview_edl)
             if arguments.preview_size:
                 print(json.dumps({"compactPreviewFixture": {"viewer": viewer, "mode": arguments.preview_size,
                                                             "percent": arguments.preview_size_percent}}), flush=True)
@@ -371,6 +398,9 @@ def main():
                 relay.fixture_item = item
                 relay.quality_stop = arguments.quality_stop
                 relay.intercepted_stop = False
+                relay.inline_capture = root / "iphone-held-preview.png" if arguments.iphone_inline_preview else None
+                relay.inline_device = arguments.device
+                relay.capture_thread = None
                 relay.released = Event()
                 relay.lock = Lock()
                 relay.tokens = set()
@@ -388,6 +418,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_CUT": cut,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
                     "TEST_RUNNER_MOONFIN_TV_QUALITY_STOP": arguments.quality_stop or "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_INLINE_PREVIEW": "1" if arguments.iphone_inline_preview else "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW": "1" if seek_preview else "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_FILMSTRIP": "1" if filmstrip else "",
                     "TEST_RUNNER_MOONFIN_TV_PREVIEW_SIZE": str(arguments.preview_size_percent) if arguments.preview_size else "",
@@ -396,23 +427,28 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW_DISABLED": "1" if arguments.seek_preview_disabled else "",
                     "TEST_RUNNER_MOONFIN_TV_SCRUB_PAUSE": arguments.scrub_pause or "",
                 })
+                scheme = "MoonfinNative" if arguments.iphone_inline_preview else "MoonfinNativeTV"
+                tests = ([IPHONE_PREVIEW_TEST] if arguments.iphone_inline_preview else
+                         [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"],
+                          QUALITY_TEST if arguments.quality_stop else PREVIEW_TEST if seek_preview else TEST])
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                        "-scheme", "MoonfinNativeTV", "-destination", f"id={arguments.device}",
+                        "-scheme", scheme, "-destination", f"id={arguments.device}",
                         "-derivedDataPath", str(arguments.derived_data), "-resultBundlePath", str(arguments.result_bundle),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-",
-                        "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"],
-                        "-only-testing:" + (QUALITY_TEST if arguments.quality_stop else PREVIEW_TEST if seek_preview else TEST),
+                        "COMPILER_INDEX_STORE_ENABLE=NO", *("-only-testing:" + test for test in tests),
                     ], env=env, check=True)
                     result = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(arguments.result_bundle),
                     ]))
-                    assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (2, 0, 0)
+                    assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (len(tests), 0, 0)
                 finally:
                     relay.released.set()
                     relay.shutdown()
                     thread.join()
+                    if relay.capture_thread:
+                        relay.capture_thread.join()
                     print(json.dumps(relay.receipt, sort_keys=True), flush=True)
                     codecs = video_processing(root / "config")
                     print(json.dumps({"stockHLSVideoProcessing": codecs}), flush=True)

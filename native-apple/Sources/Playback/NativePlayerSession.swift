@@ -392,6 +392,8 @@ final class NativePlayerSession {
         let rate: Float
     }
     @ObservationIgnored private var plexTimelineScrub: PlexTimelineScrub?
+    @ObservationIgnored private var jellyfinTimelineScope: UUID?
+    @ObservationIgnored private var jellyfinTimelineSheet: (key: PlaybackPreviewImage, image: CGImage)?
     #endif
 
     private var hasTemporaryNavigationPause: Bool {
@@ -1617,6 +1619,32 @@ final class NativePlayerSession {
     }
 
     #if os(iOS)
+    func jellyfinTimelineStoryboard(isCurrentProfile: @escaping () -> Bool) -> VideoTimelineStoryboardSource? {
+        guard request.serverKind == .jellyfin, request.localURL == nil, !request.isAudio, !request.isLive,
+              request.cinemaPreroll == nil, !isLoading, !isFinished, prompt == nil,
+              let scope = jellyfinTimelineScope, let duration = navigationDuration,
+              let sourceID = stream?.sourceID, !sourceID.isEmpty,
+              let client = navigationClient, client.sourceID == sourceID, isCurrentProfile() else { return nil }
+        return VideoTimelineStoryboardSource(
+            scope: scope, sourceDuration: duration,
+            thumbnail: { [weak self] position in
+                guard let self, !Task.isCancelled, jellyfinTimelineScope == scope, isCurrentProfile(),
+                      let preview = navigation.preview(at: position) else { return nil }
+                let sheet: CGImage
+                if let cached = jellyfinTimelineSheet, cached.key == preview.image {
+                    sheet = cached.image
+                } else {
+                    guard let request = client.previewRequest(preview.image),
+                          let loaded = await PlaybackNavigationImages.remote(request),
+                          !Task.isCancelled, jellyfinTimelineScope == scope, isCurrentProfile() else { return nil }
+                    jellyfinTimelineSheet = (preview.image, loaded)
+                    sheet = loaded
+                }
+                return PlaybackNavigationImages.crop(sheet, to: preview.sourceRect)
+            }, filmstrip: { _ in [:] }, compactThumbnailOnly: true
+        )
+    }
+
     func plexTimelineStoryboard(isCurrentProfile: @escaping () -> Bool) -> VideoTimelineStoryboardSource? {
         guard request.serverKind == .plex, request.localURL == nil, !request.isAudio, !request.isLive,
               let stream, let sessionID = stream.sessionID, let scope = UUID(uuidString: sessionID),
@@ -1805,6 +1833,8 @@ final class NativePlayerSession {
         navigationResumeRate = nil
         #if os(iOS)
         plexTimelineScrub = nil
+        jellyfinTimelineScope = nil
+        jellyfinTimelineSheet = nil
         #endif
         navigation = PlaybackNavigationMetadata()
         currentAudioChapter = nil
@@ -3202,6 +3232,10 @@ final class NativePlayerSession {
             client = nil
         }
         navigationClient = client
+        #if os(iOS)
+        jellyfinTimelineScope = nil
+        jellyfinTimelineSheet = nil
+        #endif
         navigationTask?.cancel()
         let includeMarkers = allowsMarkers && request.serverKind == .emby
         navigationTask = Task {
@@ -3215,6 +3249,9 @@ final class NativePlayerSession {
                 let fromMusicLibrary = await client.isInMusicLibrary()
                 guard generation == attempt, !Task.isCancelled else { return }
                 confirmedMusicLibrary = fromMusicLibrary
+            }
+            if client?.serverKind == .jellyfin, case .grid = metadata.previewManifest {
+                jellyfinTimelineScope = UUID()
             }
             #endif
             setNavigation(metadata)
