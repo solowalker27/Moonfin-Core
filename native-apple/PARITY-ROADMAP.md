@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV transport after Timeline | Find a native presentation that restores immediate Play/Pause | Verify first and subsequent presses after Back, preserving chapter, Trick Play and exact source/session behavior. |
 | Jellyfin iPhone Next Up countdown display | Match the pinned shared countdown preference on the native card | Verify all styles and persisted Settings, readable title, actual deadline, Back, and accepted or refused Stop. |
-| Jellyfin Apple TV Skip Button Auto-Hide | Match the pinned Off, five- and ten-second choices | Verify passive dismissal on the same source, true Pause and Back, new marker scope and unchanged Next Up. |
+| Jellyfin Apple TV Live TV Playback Info channel and programme | Show the pinned live context on the exact active tuner | Verify channel number and name, current schedule and safe omission after an authorized empty result or channel switch. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Skip Button Auto-Hide, `eda719887`. Eight signed stock cases verified searchable Settings, Off and both durations, persisted ten seconds, distinct deadlines across a real EDL cut and no playback mutation on expiration. Deliberate Credits and early Next Up passed. Dedicated resources were retired.
 
 - Jellyfin iPhone Skip countdown display, `b99d48cfd`. Five signed stock cases verified four styles, persistence, touch Dismiss, exact original Pause and EDL source clock and visible native controls. Signed Credits, early Next Up, 37 focused checks and the composed Apple TV build passed. Dedicated resources were retired.
 
