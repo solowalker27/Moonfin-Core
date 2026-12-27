@@ -418,6 +418,7 @@
 		466CBC76FF672F242C186644 /* PlaybackSubtitles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 932745F7CAD7B68C14C02EFC /* PlaybackSubtitles.swift */; };
 		46AEC2DA4F0C7EAB6AC7D863 /* OfflineResume.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F99201F4D6F43CC101B0756 /* OfflineResume.swift */; };
 		4729C317564CFC8EA7F4BA62 /* LiveStreamingQualityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11436D0E2CF967A575C59EDF /* LiveStreamingQualityTests.swift */; };
+		99D2526A5CF81D13C4230476 /* LiveStreamingQualityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11436D0E2CF967A575C59EDF /* LiveStreamingQualityTests.swift */; };
 		4732412262EF69C3EE149287 /* PrimarySubtitleDelayPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0715A044E4771092106A8CA /* PrimarySubtitleDelayPanel.swift */; };
 		473E55C021258D0E9E25B63A /* ReleaseCalendarAvailability.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5828635DEAEBE89A908FCAA4 /* ReleaseCalendarAvailability.swift */; };
 		47C779C3937874CE41248E17 /* NativeTitleFrost.swift in Sources */ = {isa = PBXBuildFile; fileRef = C26C922FCBBD33B54B34317D /* NativeTitleFrost.swift */; };
@@ -5519,6 +5520,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				11453D7B1C1C448508F32646 /* DualSubtitleTests.swift in Sources */,
+				99D2526A5CF81D13C4230476 /* LiveStreamingQualityTests.swift in Sources */,
 				E5795B914BD378B9293A992F /* LiveTVChannelPickerTests.swift in Sources */,
 				0EE7E5E7F9C03D12CDFD7757 /* LiveTVPlayerGuideTests.swift in Sources */,
 				1FF69838F80A4484DB15B9D1 /* NativeGameControllerPresetTests.swift in Sources */,
