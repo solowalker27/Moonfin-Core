@@ -482,7 +482,7 @@ struct VideoPlaybackTimeSettingsView: View {
                 .accessibilityValue(Text(mode.wrappedValue.title))
                 .accessibilityIdentifier("settings.videoTimeline.storyboard.layout")
                 if mode.wrappedValue.showsCompactOptions {
-                    storyboardSize
+                    compactStoryboardControls
                 }
                 Toggle("Pause While Scrubbing", isOn: selection(\.pauseWhileScrubbing))
                     .accessibilityIdentifier("settings.videoTimeline.pauseWhileScrubbing")

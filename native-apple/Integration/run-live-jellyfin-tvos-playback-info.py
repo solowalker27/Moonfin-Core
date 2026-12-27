@@ -34,6 +34,8 @@ IPHONE_PREVIEW_TEST = ("MoonfinNativeUITests/NativeMediaTrackUITests/"
                        "testStockJellyfinIPhoneTimelinePreviewsTheSelectedEditionBeforeSeeking")
 IPHONE_SIZE_TEST = ("MoonfinNativeUITests/NativeMediaTrackUITests/"
                     "testStockJellyfinIPhoneCompactPreviewSizePersistsForItsViewer")
+IPHONE_PLACEMENT_TEST = ("MoonfinNativeUITests/NativeMediaTrackUITests/"
+                         "testStockJellyfinIPhoneCompactPreviewPlacementPersistsForItsViewer")
 PREVIEW_EDL = "0 12 0\n"
 IPHONE_PREVIEW_EDL = PREVIEW_EDL + "24 31 0\n"
 IPHONE_SCRUB_EDL = PREVIEW_EDL + "19 31 0\n"
@@ -408,6 +410,8 @@ def main():
                           help="Verify neighboring authenticated iPhone preview tiles and Pause While Scrubbing.")
     scenario.add_argument("--iphone-preview-size", choices=("single", "filmstrip"),
                           help="Measure two real iPhone compact preview sizes and verify viewer persistence.")
+    scenario.add_argument("--iphone-preview-placement", choices=("single", "filmstrip", "trailing"),
+                          help="Verify iPhone compact Distance From Seekbar and Follow Scrub Position.")
     scenario.add_argument("--seek-preview", action="store_true",
                           help="Exercise staged backward Trickplay and source-time commit for the selected edition.")
     scenario.add_argument("--seek-filmstrip", action="store_true",
@@ -434,10 +438,12 @@ def main():
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
     iphone_size = arguments.iphone_preview_size
+    iphone_placement = arguments.iphone_preview_placement
+    iphone_compact = iphone_size or iphone_placement
     iphone_scrub = (arguments.iphone_scrub_pause or arguments.iphone_inline_filmstrip
-                    or arguments.iphone_inline_fullscreen or ("on" if iphone_size else ""))
+                    or arguments.iphone_inline_fullscreen or ("on" if iphone_compact else ""))
     iphone_inline = arguments.iphone_inline_preview or bool(iphone_scrub)
-    phone_filmstrip = bool(arguments.iphone_inline_filmstrip or iphone_size)
+    phone_filmstrip = bool(arguments.iphone_inline_filmstrip or iphone_compact)
     phone_fullscreen = bool(arguments.iphone_inline_fullscreen)
     fullscreen = arguments.seek_fullscreen or phone_fullscreen
     compact_mode = arguments.preview_size or arguments.preview_distance or arguments.preview_follow
@@ -473,7 +479,7 @@ def main():
             address = "http://" + port
             password, viewer, library, item, source, cut, second_password = arrange_viewer(
                 address, arguments.mode, arguments.quality_stop, seek_preview, filmstrip,
-                fullscreen, preview_edl, phone_filmstrip, second_viewer=bool(iphone_size))
+                fullscreen, preview_edl, phone_filmstrip, second_viewer=bool(iphone_compact))
             if arguments.preview_size:
                 print(json.dumps({"compactPreviewFixture": {"viewer": viewer, "mode": arguments.preview_size,
                                                             "percent": arguments.preview_size_percent}}), flush=True)
@@ -489,7 +495,7 @@ def main():
                 relay.intercepted_stop = False
                 relay.inline_capture = root / "iphone-held-preview.png" if arguments.iphone_inline_preview else None
                 relay.inline_scrub = iphone_scrub
-                relay.inline_size = iphone_size
+                relay.inline_size = iphone_compact
                 relay.inline_scrub_capture = root
                 relay.inline_device = arguments.device
                 relay.capture_thread = None
@@ -511,7 +517,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
                     "TEST_RUNNER_MOONFIN_TV_QUALITY_STOP": arguments.quality_stop or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PREVIEW_SIZE": iphone_size or "",
-                    "TEST_RUNNER_MOONFIN_IPHONE_PREVIEW_SIZE_USER": SECOND_VIEWER if iphone_size else "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_PREVIEW_PLACEMENT": iphone_placement or "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_PREVIEW_SIZE_USER": SECOND_VIEWER if iphone_compact else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PREVIEW_SIZE_PASSWORD": second_password,
                     "TEST_RUNNER_MOONFIN_IPHONE_INLINE_PREVIEW": "1" if iphone_inline else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_SCRUB_PAUSE": iphone_scrub or "",
@@ -534,6 +541,8 @@ def main():
                         "TEST_RUNNER_MOONFIN_LIVE_JELLYFIN_PASSWORD": password,
                     })
                     tests = [IPHONE_SCRUB_LIFECYCLE_TEST]
+                elif iphone_placement:
+                    tests = [IPHONE_PLACEMENT_TEST]
                 elif iphone_size:
                     tests = [IPHONE_SIZE_TEST]
                 elif iphone_inline:

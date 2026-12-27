@@ -63,6 +63,8 @@ Use `--iphone-inline-fullscreen on` and `--iphone-inline-fullscreen off` to veri
 
 Use `--iphone-preview-size single` and `--iphone-preview-size filmstrip` to measure the selected edition’s compact sprite at the default and a larger size. Each run measures the real thumbnail and verifies that Close and native Play are readable while held. It also checks a relaunch of the same ordinary Jellyfin viewer, the default for a second viewer, and release through the EDL to source second 31. Full Screen and disabled Trick Play hide the compact size control.
 
+Use `--iphone-preview-placement single` and `--iphone-preview-placement filmstrip` to verify the iPhone compact Distance From Seekbar and Follow Scrub Position settings on stock Jellyfin. Each run measures a following preview at the leading edge and centered previews at a saved distance and the farthest position. It checks real selected-edition pixels, unchanged tile dimensions, native playback controls, separate viewer defaults, and both original-time EDL cut boundaries. Use `--iphone-preview-placement trailing` for a larger following Single Thumbnail at the trailing edge.
+
 The standard test scheme skips the live suites unless the environment is configured. The runner passes the generated credentials to a separate test launch and prints the XCTest result bundle path.
 
 ## Simulator background services

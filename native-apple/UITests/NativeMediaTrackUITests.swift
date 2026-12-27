@@ -2339,8 +2339,19 @@ final class NativeMediaTrackUITests: XCTestCase {
 
     @MainActor
     func testStockJellyfinIPhoneCompactPreviewSizePersistsForItsViewer() async throws {
+        try await verifyStockJellyfinIPhoneCompactPreviewSettings(placement: false)
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneCompactPreviewPlacementPersistsForItsViewer() async throws {
+        try await verifyStockJellyfinIPhoneCompactPreviewSettings(placement: true)
+    }
+
+    @MainActor
+    private func verifyStockJellyfinIPhoneCompactPreviewSettings(placement: Bool) async throws {
         let fixture = ProcessInfo.processInfo.environment
-        guard let mode = fixture["MOONFIN_IPHONE_PREVIEW_SIZE"], ["single", "filmstrip"].contains(mode),
+        let modeKey = placement ? "MOONFIN_IPHONE_PREVIEW_PLACEMENT" : "MOONFIN_IPHONE_PREVIEW_SIZE"
+        guard let mode = fixture[modeKey], ["single", "filmstrip", "trailing"].contains(mode),
               let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"],
               let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
@@ -2350,7 +2361,7 @@ final class NativeMediaTrackUITests: XCTestCase {
               let item = fixture["MOONFIN_TV_PLAYBACK_INFO_ITEM"],
               let source = fixture["MOONFIN_TV_PLAYBACK_INFO_SOURCE"],
               let edition = fixture["MOONFIN_TV_PLAYBACK_INFO_CUT"] else {
-            throw XCTSkip("Run the disposable stock Jellyfin iPhone Preview Size fixture.")
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone compact storyboard settings fixture.")
         }
         continueAfterFailure = false
 
@@ -2389,6 +2400,8 @@ final class NativeMediaTrackUITests: XCTestCase {
         defer { app.terminate() }
 
         let size = app.sliders["settings.videoTimeline.storyboard.size"]
+        let distance = app.sliders["settings.videoTimeline.storyboard.distance"]
+        let follow = app.switches["settings.videoTimeline.storyboard.follow"]
         let enabled = app.switches["settings.videoTimeline.enabled"]
         let trickPlay = app.switches["settings.videoTimeline.storyboard.enabled"]
         let layout = app.buttons["settings.videoTimeline.storyboard.layout"]
@@ -2427,8 +2440,27 @@ final class NativeMediaTrackUITests: XCTestCase {
             }
         }
 
-        func shownPercentage() -> Int? {
-            (size.value as? String).flatMap { Int($0.filter(\.isNumber)) }
+        func relaunchViewer() {
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
+            openTimeline()
+        }
+
+        func shownPercentage(_ control: XCUIElement) -> Int? {
+            (control.value as? String).flatMap { Int($0.filter(\.isNumber)) }
+        }
+
+        enum PreviewTarget: Equatable {
+            case cut
+            case leading
+            case trailing
+        }
+
+        struct PreviewMeasurement {
+            let track: CGRect
+            let viewport: CGRect
+            let tile: CGRect
         }
 
         func seconds(_ element: XCUIElement, label: Bool = false) -> Int? {
@@ -2437,7 +2469,18 @@ final class NativeMediaTrackUITests: XCTestCase {
             return parts.count >= 2 ? parts.reduce(0) { $0 * 60 + $1 } : nil
         }
 
-        func measurePreview(percent: Int, startRange: ClosedRange<Double>) async throws -> Int {
+        func measurePreview(percent: Int, startRange: ClosedRange<Double>, sample: PreviewTarget = .cut,
+                            distancePercent: Int? = nil) async throws -> PreviewMeasurement {
+            let fraction: Double = switch sample {
+            case .cut: 0.395
+            case .leading: 0.105
+            case .trailing: 0.72
+            }
+            let landing: ClosedRange<Int> = switch sample {
+            case .cut: 30...32
+            case .leading: 11...13
+            case .trailing: 43...49
+            }
             tap(destination("Search", in: app), in: app)
             let search = app.searchFields.firstMatch
             if !app.buttons["catalog.item.\(item)"].firstMatch.exists {
@@ -2488,12 +2531,17 @@ final class NativeMediaTrackUITests: XCTestCase {
             let transportFrame = nativePlay.frame
             let origin = app.coordinate(withNormalizedOffset: .zero)
             let thumb = origin.withOffset(CGVector(dx: track.minX + Double(initial) / Double(duration) * track.width, dy: track.midY))
-            let target = origin.withOffset(CGVector(dx: track.minX + 0.395 * track.width, dy: track.midY))
+            let target = origin.withOffset(CGVector(dx: track.minX + fraction * track.width, dy: track.midY))
             _ = try await exchange("inline-scrub/arm", method: "POST", expectedStatus: 202)
             thumb.press(forDuration: 0.1, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 6)
-            let png = try await exchange("inline-scrub/1")
+            let png = try await exchange(sample == .cut ? "inline-scrub/1" : "inline-scrub/3")
             let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
-            attachment.name = "Jellyfin iPhone \(layoutName) at \(percent)%"
+            let position: String = switch sample {
+            case .cut: distancePercent.map { "distance \($0)%" } ?? "cut"
+            case .leading: "left edge"
+            case .trailing: "right edge"
+            }
+            attachment.name = "Jellyfin iPhone \(layoutName) at \(percent)% \(position)"
             attachment.lifetime = .keepAlways
             add(attachment)
             let image = try XCTUnwrap(UIImage(data: png)?.cgImage)
@@ -2515,27 +2563,44 @@ final class NativeMediaTrackUITests: XCTestCase {
                 return (data, width, height)
             }
 
-            let preview = try pixels(in: CGRect(x: 0, y: track.maxY, width: viewport.width, height: 150))
-            var longestGreenRow = 0
-            var greenRows = 0
+            let bottomReserve = min(150, viewport.height / 5)
+            let region = CGRect(x: 0, y: track.maxY, width: viewport.width,
+                                height: placement ? viewport.maxY - bottomReserve - track.maxY + 2 : 150)
+            let preview = try pixels(in: region)
+            let expectedWidth = track.width * (0.5 + Double(percent - 10) / 90 * 1.5) / 2
+            var longest = 0
+            var tileX = 0
+            var top = preview.height
+            var tileRows = 0
             for row in 0..<preview.height {
                 var run = 0
-                var longestRun = 0
-                var greenPixels = 0
+                var coloredPixels = 0
                 for column in 0..<preview.width {
                     let index = (row * preview.width + column) * 4
-                    let green = preview.data[index] < 65 && preview.data[index + 1] > 150 && preview.data[index + 2] < 65
-                    if green { greenPixels += 1 }
-                    run = green ? run + 1 : 0
-                    longestRun = max(run, longestRun)
+                    let red = preview.data[index]
+                    let green = preview.data[index + 1]
+                    let blue = preview.data[index + 2]
+                    let matches: Bool = switch sample {
+                    case .cut: red < 65 && green > 150 && blue < 65
+                    case .leading: red > 150 && green < 65 && blue < 65
+                    case .trailing: red < 65 && green > 150 && blue > 150
+                    }
+                    if matches { coloredPixels += 1 }
+                    run = matches ? run + 1 : 0
+                    if run > longest {
+                        longest = run
+                        tileX = column - run + 1
+                    }
                 }
-                if greenPixels > 15 { greenRows += 1 }
-                longestGreenRow = max(longestGreenRow, longestRun)
+                if coloredPixels > 15 {
+                    top = min(top, row)
+                    tileRows += 1
+                }
             }
-            let expectedWidth = track.width * (0.5 + Double(percent - 10) / 90 * 1.5) / 2
-            print("Jellyfin iPhone \(layoutName) \(percent)%: \(longestGreenRow) × \(greenRows) pt, track \(track.width) pt")
-            XCTAssertEqual(Double(longestGreenRow), expectedWidth, accuracy: 12)
-            XCTAssertEqual(Double(greenRows), expectedWidth * 9 / 16, accuracy: 14)
+            let tile = CGRect(x: tileX, y: Int(region.minY) + top, width: longest, height: tileRows)
+            print("Jellyfin iPhone \(layoutName) \(percent)%: tile \(tile), track \(track), picture \(viewport)")
+            XCTAssertEqual(tile.width, expectedWidth, accuracy: 12)
+            XCTAssertEqual(tile.height, expectedWidth * 9 / 16, accuracy: 14)
             for (frame, name, minimum) in [(closeFrame, "Close", 15), (transportFrame, "Play", 120)] {
                 XCTAssertFalse(frame.isEmpty)
                 let glyph = try pixels(in: frame.insetBy(dx: frame.width * 0.2, dy: frame.height * 0.2))
@@ -2548,9 +2613,10 @@ final class NativeMediaTrackUITests: XCTestCase {
 
             let landed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 guard slider.exists, let time = seconds(slider) else { return false }
-                return (30...32).contains(time)
+                return landing.contains(time)
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 6), .completed)
+            let releasedSecond = try XCTUnwrap(seconds(slider))
             XCTAssertTrue(nativePlay.exists)
             XCTAssertFalse(app.images["playback.videoTimeline.storyboard"].exists)
             app.revealPlayerCloseControl().coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -2570,40 +2636,108 @@ final class NativeMediaTrackUITests: XCTestCase {
             XCTAssertTrue(stop.authorized)
             XCTAssertEqual(stop.status, 204)
             XCTAssertEqual(stop.source, source)
-            XCTAssertEqual(Double(try XCTUnwrap(stop.ticks)) / 10_000_000, 31, accuracy: 0.7)
+            let expectedOriginalSecond: Double = switch sample {
+            case .cut: 31
+            case .leading: 12
+            case .trailing: Double(releasedSecond)
+            }
+            XCTAssertEqual(Double(try XCTUnwrap(stop.ticks)) / 10_000_000, expectedOriginalSecond,
+                           accuracy: sample == .trailing ? 1 : 0.7)
             let previews = traffic.filter { $0.event == "preview" }
             XCTAssertFalse(previews.isEmpty)
             XCTAssertTrue(previews.allSatisfy { $0.item == item && $0.source == source && $0.status == 200 && $0.authorized })
-            XCTAssertEqual(Set(previews.compactMap(\.sheet)), mode == "filmstrip" ? ["0.jpg", "1.jpg"] : ["0.jpg"])
-            return longestGreenRow
+            let expectedSheets: Set<String> = switch sample {
+            case .cut: mode == "filmstrip" ? ["0.jpg", "1.jpg"] : ["0.jpg"]
+            case .leading: ["0.jpg"]
+            case .trailing: ["1.jpg"]
+            }
+            XCTAssertEqual(Set(previews.compactMap(\.sheet)), expectedSheets)
+            return PreviewMeasurement(track: track, viewport: viewport, tile: tile)
         }
 
         signIn(username, password: password)
         openTimeline()
         XCTAssertTrue(size.waitForExistence(timeout: 4), "Jellyfin iPhone compact layouts need Preview Size.")
-        XCTAssertEqual(shownPercentage(), 30)
+        XCTAssertEqual(shownPercentage(size), 30)
+        if placement {
+            XCTAssertTrue(distance.waitForExistence(timeout: 4), "Jellyfin iPhone compact layouts need Distance From Seekbar.")
+            XCTAssertTrue(follow.waitForExistence(timeout: 4), "Jellyfin iPhone compact layouts need Follow Scrub Position.")
+            XCTAssertEqual(shownPercentage(distance), 0)
+            XCTAssertEqual(follow.value as? String, "1")
+        }
+        if mode == "trailing" {
+            for _ in 0..<3 where !size.isHittable { app.swipeUp() }
+            size.adjust(toNormalizedSliderPosition: 0.6)
+            let percent = try XCTUnwrap(shownPercentage(size))
+            XCTAssertTrue((55...75).contains(percent) && percent.isMultiple(of: 5))
+            let trailing = try await measurePreview(percent: percent, startRange: 49...51, sample: .trailing)
+            XCTAssertEqual(trailing.tile.maxX, trailing.track.maxX, accuracy: 6,
+                           "A following preview must clamp to the trailing edge.")
+            return
+        }
         choose("Full Screen", from: layout, in: app)
         XCTAssertTrue(size.waitForNonExistence(timeout: 4))
+        XCTAssertFalse(distance.exists)
+        XCTAssertFalse(follow.exists)
         tap(trickPlay.switches.firstMatch.exists ? trickPlay.switches.firstMatch : trickPlay, in: app)
         XCTAssertFalse(size.exists)
+        XCTAssertFalse(distance.exists)
+        XCTAssertFalse(follow.exists)
         tap(trickPlay.switches.firstMatch.exists ? trickPlay.switches.firstMatch : trickPlay, in: app)
         if mode == "filmstrip" { choose(layoutName, from: layout, in: app) }
-        XCTAssertEqual(shownPercentage(), 30)
-        let small = try await measurePreview(percent: 30, startRange: 49...51)
+        XCTAssertEqual(shownPercentage(size), 30)
+        let initial = try await measurePreview(percent: 30, startRange: 49...51, sample: placement ? .leading : .cut)
+        if placement {
+            XCTAssertEqual(initial.tile.minX, initial.track.minX, accuracy: 7, "The following tile clamps at the leading edge.")
+        }
 
         openTimeline()
-        for _ in 0..<3 where !size.isHittable { app.swipeUp() }
-        size.adjust(toNormalizedSliderPosition: 0.5)
-        let configured = try XCTUnwrap(shownPercentage())
-        XCTAssertTrue((50...60).contains(configured) && configured.isMultiple(of: 5))
-        app.terminate()
-        app.launch()
-        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
-        openTimeline()
-        XCTAssertEqual(shownPercentage(), configured, "Relaunch the same viewer and retain the size.")
+        let adjustable = placement ? distance : size
+        for _ in 0..<3 where !adjustable.isHittable { app.swipeUp() }
+        adjustable.adjust(toNormalizedSliderPosition: placement ? 0.75 : 0.5)
+        let configured = try XCTUnwrap(shownPercentage(adjustable))
+        XCTAssertTrue((placement ? 65...85 : 50...60).contains(configured) && configured.isMultiple(of: 5))
+        if placement {
+            tap(follow.switches.firstMatch.exists ? follow.switches.firstMatch : follow, in: app)
+            XCTAssertEqual(follow.value as? String, "0")
+        }
+        relaunchViewer()
+        XCTAssertEqual(shownPercentage(adjustable), configured, "Relaunch the same viewer and retain the setting.")
         XCTAssertEqual(layout.value as? String, layoutName)
-        let large = try await measurePreview(percent: configured, startRange: 30...51)
-        XCTAssertGreaterThan(large, small + 45)
+        if placement {
+            XCTAssertEqual(follow.value as? String, "0")
+            XCTAssertEqual(shownPercentage(size), 30)
+        }
+        let updated = try await measurePreview(percent: placement ? 30 : configured,
+                                               startRange: placement ? 11...51 : 30...51,
+                                               distancePercent: placement ? configured : nil)
+        if placement {
+            XCTAssertEqual(updated.tile.midX, updated.track.midX, accuracy: 6, "A fixed preview stays centered on the seekbar.")
+            XCTAssertEqual(updated.tile.width, initial.tile.width, accuracy: 6)
+            XCTAssertEqual(updated.tile.height, initial.tile.height, accuracy: 8)
+            openTimeline()
+            for _ in 0..<3 where !distance.isHittable { app.swipeUp() }
+            distance.adjust(toNormalizedSliderPosition: 1)
+            XCTAssertEqual(shownPercentage(distance), 100)
+            relaunchViewer()
+            XCTAssertEqual(shownPercentage(distance), 100)
+            XCTAssertEqual(follow.value as? String, "0")
+            let farthest = try await measurePreview(percent: 30, startRange: 11...51, distancePercent: 100)
+            XCTAssertEqual(farthest.tile.midX, farthest.track.midX, accuracy: 6)
+            XCTAssertEqual(farthest.tile.width, initial.tile.width, accuracy: 6)
+            XCTAssertEqual(farthest.tile.height, initial.tile.height, accuracy: 8)
+            let maximumTravel = farthest.tile.minY - initial.tile.minY
+            let measuredTravel = updated.tile.minY - initial.tile.minY
+            let expectedTravel = CGFloat(configured) / 100 * maximumTravel
+            print("Jellyfin iPhone \(layoutName) distance \(configured)%: \(measuredTravel)pt of \(maximumTravel)pt maximum, expected \(expectedTravel)pt")
+            XCTAssertGreaterThan(maximumTravel, 80)
+            XCTAssertLessThanOrEqual(maximumTravel, initial.track.width + 3)
+            XCTAssertEqual(measuredTravel, expectedTravel, accuracy: 4)
+            let viewportLimit = initial.viewport.maxY - min(150, initial.viewport.height / 5)
+            XCTAssertLessThanOrEqual(farthest.tile.maxY, viewportLimit + 2)
+        } else {
+            XCTAssertGreaterThan(updated.tile.width, initial.tile.width + 45)
+        }
 
         openTimeline()
         tap(app.navigationBars["Video Timeline"].buttons.firstMatch, in: app)
@@ -2611,7 +2745,11 @@ final class NativeMediaTrackUITests: XCTestCase {
         signIn(otherViewer, password: otherPassword)
         openTimeline()
         if mode == "filmstrip" { choose(layoutName, from: layout, in: app) }
-        XCTAssertEqual(shownPercentage(), 30, "A second ordinary Jellyfin viewer gets the pinned default.")
+        XCTAssertEqual(shownPercentage(size), 30, "A second ordinary Jellyfin viewer gets the pinned size default.")
+        if placement {
+            XCTAssertEqual(shownPercentage(distance), 0, "A second viewer gets the pinned zero distance.")
+            XCTAssertEqual(follow.value as? String, "1", "A second viewer gets the pinned Follow preference.")
+        }
     }
 
     @MainActor
