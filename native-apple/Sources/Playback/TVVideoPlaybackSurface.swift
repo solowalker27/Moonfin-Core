@@ -19,6 +19,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var onOpenLiveChannels: (() -> Void)? = nil
     var onOpenLiveGuide: (() -> Void)? = nil
     var onOpenLiveTimeline: (() -> Void)? = nil
+    var liveRecording: LiveRecording? = nil
+    var onOpenLiveRecording: (() -> Void)? = nil
     var liveFavorite: LiveFavorite? = nil
     var onSelectLiveFavorite: (() -> Void)? = nil
     var onSelectLiveChannel: ((LiveTVItem) -> Void)? = nil
@@ -28,6 +30,11 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     struct LiveChannels: Equatable {
         let session: ServerSession
         let channelID: String
+    }
+
+    struct LiveRecording: Equatable {
+        let hasTimer: Bool
+        let isOpening: Bool
     }
 
     struct LiveFavorite: Equatable {
@@ -61,6 +68,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         coordinator.onOpenLiveChannels = onOpenLiveChannels
         coordinator.onOpenLiveGuide = onOpenLiveGuide
         coordinator.onOpenLiveTimeline = onOpenLiveTimeline
+        coordinator.onOpenLiveRecording = onOpenLiveRecording
         coordinator.onSelectLiveFavorite = onSelectLiveFavorite
         coordinator.onSelectLiveChannel = onSelectLiveChannel
         coordinator.onSelectSpeed = onSelectSpeed
@@ -76,7 +84,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                                               showsChapters: onOpenChapters != nil,
                                               showsLiveChannels: onOpenLiveChannels != nil,
                                               showsLiveGuide: onOpenLiveGuide != nil,
-                                              showsLiveTimeline: onOpenLiveTimeline != nil, liveFavorite: liveFavorite)
+                                              showsLiveTimeline: onOpenLiveTimeline != nil, liveRecording: liveRecording,
+                                              liveFavorite: liveFavorite)
         guard coordinator.configuration != configuration else { return }
         coordinator.configuration = configuration
 
@@ -150,6 +159,14 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                 coordinator?.onOpenLiveTimeline?()
             })
         }
+        if let recording = configuration.liveRecording {
+            items.append(UIAction(title: recording.hasTimer ? String(localized: "Cancel Recording") : String(localized: "Record"),
+                                  image: UIImage(systemName: recording.hasTimer ? "record.circle.fill" : "record.circle"),
+                                  identifier: UIAction.Identifier("playback.liveRecording"),
+                                  attributes: recording.isOpening ? [.disabled] : []) { [weak coordinator] _ in
+                coordinator?.onOpenLiveRecording?()
+            })
+        }
         if let favorite = configuration.liveFavorite {
             let title: String
             let symbol: String
@@ -216,6 +233,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let showsLiveChannels: Bool
         let showsLiveGuide: Bool
         let showsLiveTimeline: Bool
+        let liveRecording: LiveRecording?
         let liveFavorite: LiveFavorite?
     }
 
@@ -233,6 +251,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var onOpenLiveChannels: (() -> Void)?
         var onOpenLiveGuide: (() -> Void)?
         var onOpenLiveTimeline: (() -> Void)?
+        var onOpenLiveRecording: (() -> Void)?
         var onSelectLiveFavorite: (() -> Void)?
         var onSelectLiveChannel: ((LiveTVItem) -> Void)?
         var onSelectSpeed: ((PlaybackVideoSpeed) -> Void)?

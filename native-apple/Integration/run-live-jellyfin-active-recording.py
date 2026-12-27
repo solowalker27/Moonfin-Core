@@ -4,11 +4,15 @@
 import argparse
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
+from http.server import ThreadingHTTPServer
+import json
 from pathlib import Path
+from threading import Event, Lock, Thread
 from time import monotonic, sleep
-from urllib.parse import urlencode, urljoin
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from urllib.request import Request, urlopen
 import os
+import re
 import runpy
 import secrets
 import subprocess
@@ -24,9 +28,15 @@ TV_SEED = ("MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/"
            "testSeedAppleTVJellyfinActiveRecordingAccount")
 TV_TEST = ("MoonfinNativeTVUITests/MoonbaseIncompleteRecordingsUITests/"
            "testAppleTVRemoteWatchesTheExactStockJellyfinActiveRecording")
+CANCEL_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
+               "testSiriRemoteCancelsOnlyTheExactStockJellyfinCurrentRecording")
+CANCEL_TRANSPORT_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
+                         "testSiriRemoteCancelsTheStockRecordingFromTheFullscreenLiveTransport")
+DECOY_TITLE = "Future DVR Decoy"
 TITLE = "Growing DVR Fixture"
 TUNER = """from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Event, Lock, Thread
 from time import monotonic, sleep
 
 class Tuner(BaseHTTPRequestHandler):
@@ -124,11 +134,11 @@ def start_recording(administrator, user):
     )
 
 
-def authorize_viewer(administrator, address):
+def authorize_viewer(administrator, address, can_manage=False):
     password = secrets.token_urlsafe(18)
     account = administrator.request("/Users/New", "POST", {"Name": "dvr-viewer", "Password": password})
     policy = administrator.request("/Users/" + account["Id"])["Policy"]
-    policy.update(IsAdministrator=False, EnableLiveTvAccess=True, EnableLiveTvManagement=False)
+    policy.update(IsAdministrator=False, EnableLiveTvAccess=True, EnableLiveTvManagement=can_manage)
     administrator.request("/Users/" + account["Id"] + "/Policy", "POST", policy)
     viewer = DVR["Jellyfin"](address)
     signed_in = viewer.request("/Users/AuthenticateByName", "POST", {"Username": "dvr-viewer", "Pw": password})
@@ -188,14 +198,153 @@ def growing_source(viewer, user, item):
     return source["Id"]
 
 
+def add_decoy_airing(media):
+    playlist = media / "tuner.m3u"
+    with playlist.open("a") as output:
+        output.write('#EXTINF:-1 tvg-id="decoy" tvg-name="Decoy DVR Channel",Decoy DVR Channel\n'
+                     'http://tuner:8080/decoy.ts\n')
+    guide = ET.parse(media / "guide.xml")
+    channel = ET.SubElement(guide.getroot(), "channel", id="decoy")
+    ET.SubElement(channel, "display-name").text = "Decoy DVR Channel"
+    start = datetime.now(timezone.utc) + timedelta(minutes=30)
+    airing = ET.SubElement(guide.getroot(), "programme", channel="decoy",
+                           start=start.strftime("%Y%m%d%H%M%S +0000"),
+                           stop=(start + timedelta(minutes=4)).strftime("%Y%m%d%H%M%S +0000"))
+    ET.SubElement(airing, "title").text = DECOY_TITLE
+    guide.write(media / "guide.xml", encoding="utf-8", xml_declaration=True)
+
+
+def schedule_decoy(administrator, user):
+    channels = administrator.request("/LiveTv/Channels?" + urlencode({"UserId": user}))["Items"]
+    channel, = [item["Id"] for item in channels if item["Name"] == "Decoy DVR Channel"]
+    query = urlencode({"UserId": user, "ChannelIds": channel,
+                       "MaxStartDate": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()})
+    program = wait_for(
+        lambda: next((item for item in administrator.request("/LiveTv/Programs?" + query)["Items"]
+                      if item.get("Name") == DECOY_TITLE), None),
+        "Stock Jellyfin did not import the future airing for the separate channel.",
+    )
+    timer = administrator.request("/LiveTv/Timers/Defaults?" + urlencode({"ProgramId": program["Id"]}))
+    timer.update(PrePaddingSeconds=0, PostPaddingSeconds=0)
+    administrator.request("/LiveTv/Timers", "POST", timer)
+    return wait_for(
+        lambda: next((entry for entry in administrator.request("/LiveTv/Timers")["Items"]
+                      if entry.get("ProgramId") == program["Id"] and entry["Status"] == "New"), None),
+        "Stock Jellyfin did not confirm the separate channel’s future timer.",
+    )
+
+
+def run_current_cancellation(options, cleanup, root, address, tuner, viewer, user, token, item, decoy, result):
+    library = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-browse-search.py"))
+    timer = item["TimerId"]
+    expected = viewer.request("/LiveTv/Timers/" + timer)
+    if (expected["Status"] != "InProgress" or expected["ChannelId"] == decoy["ChannelId"]
+            or viewer.request("/LiveTv/Timers/" + decoy["Id"])["Status"] != "New"):
+        raise RuntimeError("The ordinary DVR viewer must see the active timer and the separate future timer.")
+
+    class CancellationRelay(library["LibraryRelay"]):
+        def catalog_rejection(self, path, query):
+            return None
+
+        def reply(self, status, body=b"", content_type="application/json", headers=None):
+            endpoint = urlsplit(self.path)
+            route = endpoint.path.lower()
+            query = {key.lower(): values[0] for key, values in parse_qs(endpoint.query).items()}
+            event = None
+            if self.command == "GET" and route == "/livetv/programs" and status == 200:
+                data = json.loads(body)
+                if any(row.get("Id") == expected["ProgramId"] for row in data["Items"]):
+                    event = {"kind": "airing", "target": query.get("channelids"), "viewer": query.get("userid")}
+            if self.command == "GET" and route == "/livetv/timers" and status == 200:
+                statuses = {row["Id"]: row["Status"] for row in json.loads(body)["Items"]}
+                event = {"kind": "timers", "viewer": query.get("userid"),
+                         "currentTimer": statuses.get(timer), "decoyTimer": statuses.get(decoy["Id"])}
+            if self.command in {"DELETE", "POST"} and (route.startswith("/livetv/timers") or route.startswith("/livetv/seriestimers")):
+                event = {"kind": "write", "target": endpoint.path.rsplit("/", 1)[-1], "method": self.command}
+            if route == "/livestreams/close":
+                event = {"kind": "close", "stream": query.get("livestreamid")}
+            if event is not None:
+                self.record(event, status)
+            return super().reply(status, body, content_type, headers)
+
+        def observe_response(self, path, query, body, status):
+            phases = {"/Sessions/Playing": "start", "/Sessions/Playing/Progress": "progress",
+                      "/Sessions/Playing/Stopped": "stop"}
+            if path not in phases:
+                return
+            report = json.loads(body)
+            self.record({"kind": phases[path], "target": report.get("ItemId"), "session": report.get("PlaySessionId"),
+                         "stream": report.get("LiveStreamId"), "ticks": report.get("PositionTicks"),
+                         "canSeek": report.get("CanSeek")}, status)
+
+        def record(self, event, status):
+            authorization = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+            with self.server.lock:
+                self.server.receipt["events"].append(dict(event, status=status, authorized=bool(
+                    authorization and authorization[1] in self.server.tokens)))
+
+        do_DELETE = library["LibraryRelay"].exchange
+
+    relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), CancellationRelay))
+    relay.upstream = urlsplit(address)
+    relay.fixture_key = secrets.token_urlsafe(24)
+    relay.lock = Lock()
+    relay.released = Event()
+    relay.tokens = {token}
+    relay.viewer_id = user
+    relay.receipt = {"events": []}
+    thread = Thread(target=relay.serve_forever, daemon=True)
+    thread.start()
+    cleanup.callback(thread.join)
+    cleanup.callback(relay.shutdown)
+    environment = dict(os.environ, **{
+        "TEST_RUNNER_MOONFIN_ACTIVE_DVR_" + key: value for key, value in {
+            "URL": f"http://127.0.0.1:{relay.server_port}", "USER_ID": user, "TOKEN": token,
+            "CANCEL_KEY": relay.fixture_key, "CANCEL_TIMER": timer, "CANCEL_CHANNEL": expected["ChannelId"],
+        }.items()
+    })
+    tests = [TV_SEED, CANCEL_TRANSPORT_TEST if options.fullscreen else CANCEL_TEST]
+    if options.xctestrun:
+        command = ["xcodebuild", "test-without-building", "-xctestrun", str(options.xctestrun.resolve())]
+    else:
+        command = ["xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
+                   "-scheme", "MoonfinNativeTV", "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
+                   "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO"]
+    initial_opens = docker("logs", tuner).count("Opened tuner channel")
+    try:
+        subprocess.run(command + ["-destination", "id=" + options.device, "-parallel-testing-enabled", "NO",
+                                  *("-only-testing:" + test for test in tests), "-resultBundlePath", str(result)],
+                       env=environment, check=True)
+        summary = json.loads(subprocess.check_output([
+            "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result),
+        ]))
+        assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (2, 0, 0)
+        timers = {entry["Id"]: entry["Status"] for entry in viewer.request("/LiveTv/Timers")["Items"]}
+        assert timers.get(timer) in {None, "Cancelled"}
+        assert timers[decoy["Id"]] == "New"
+        assert initial_opens <= docker("logs", tuner).count("Opened tuner channel") <= initial_opens + 1
+        print("The ordinary viewer confirmed the exact canceled timer and the unchanged future timer.", flush=True)
+    finally:
+        with relay.lock:
+            print(json.dumps(relay.receipt, sort_keys=True), flush=True)
+        print(json.dumps({"initialTunerOpens": initial_opens,
+                          "finalTunerOpens": docker("logs", tuner).count("Opened tuner channel")}), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="The booted simulator identifier.")
     parser.add_argument("--appletv", action="store_true", help="Exercise the Apple TV Siri Remote flow.")
+    parser.add_argument("--cancel-current", action="store_true", help="Exercise cancellation from the Apple TV live player.")
+    parser.add_argument("--fullscreen", action="store_true", help="Exercise the direct live transport recording action.")
     parser.add_argument("--xctestrun", type=Path, help="Use the existing signed test build.")
     parser.add_argument("--result-bundle", required=True, type=Path)
     parser.add_argument("--derived-data", type=Path)
     options = parser.parse_args()
+    if options.cancel_current and not options.appletv:
+        parser.error("--cancel-current requires --appletv.")
+    if options.fullscreen and not options.cancel_current:
+        parser.error("--fullscreen requires --cancel-current.")
     result = options.result_bundle.resolve()
     if result.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
@@ -205,6 +354,8 @@ def main():
         for folder in ("media", "config", "cache"):
             (root / folder).mkdir()
         prepare_media(root / "media")
+        if options.cancel_current:
+            add_decoy_airing(root / "media")
         docker("network", "create", network)
         cleanup.callback(docker, "network", "rm", network)
         tuner = docker("run", "--detach", "--rm", "--network", network, "--network-alias", "tuner",
@@ -222,7 +373,11 @@ def main():
         admin = DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
         print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
         item = start_recording(administrator, admin)
-        viewer, user, password, token = authorize_viewer(administrator, address)
+        viewer, user, password, token = authorize_viewer(administrator, address, options.cancel_current)
+        if options.cancel_current:
+            decoy = schedule_decoy(administrator, admin)
+            run_current_cancellation(options, cleanup, root, address, tuner, viewer, user, token, item, decoy, result)
+            return
         source = growing_source(viewer, user, item)
         tuner_opens = docker("logs", tuner).count("Opened tuner channel")
         if not tuner_opens:

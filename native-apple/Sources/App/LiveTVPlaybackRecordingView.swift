@@ -6,40 +6,85 @@ struct LiveTVPlaybackRecordingButton: View {
     var guideScope: LiveTVGuideProgramWatch? = nil
     var onRecordingChanged: (() -> Void)? = nil
 
-    @State private var status: LiveTVRecordingAiring?
-    @State private var hasGuideData = true
-    @State private var presented: LiveTVRecordingAiring?
-    @State private var task: Task<Void, Never>?
-    @State private var resultAfterClose: String?
-    @State private var message: String?
     #if os(tvOS)
     @FocusState private var recordFocused: Bool
     #endif
 
     var body: some View {
-        Group {
+        LiveTVPlaybackRecordingHost(client: client, channelID: channelID, guideScope: guideScope,
+                                     onRecordingChanged: onRecordingChanged, restoreFocus: restoreGuideFocus) {
+            status, hasGuideData, isOpening, open in
             if hasGuideData {
+                let recording = status?.isRecording == true
+                let button = Button("Record", systemImage: recording ? "record.circle.fill" : "record.circle", action: open)
+                    .buttonStyle(.glass)
+                    .tint(recording ? .red : nil)
+                    .disabled(isOpening)
+                    .accessibilityIdentifier(guideScope == nil ? "playback.liveRecording" : "playback.guide.liveRecording")
+                    .accessibilityValue(recording ? "Recording in Progress" : "")
+                    #if os(tvOS)
+                    .focused($recordFocused)
+                    #endif
                 if guideScope != nil {
-                    recordButton.labelStyle(.titleAndIcon).fixedSize(horizontal: true, vertical: false)
+                    button.labelStyle(.titleAndIcon).fixedSize(horizontal: true, vertical: false)
                 } else {
-                    recordButton.labelStyle(.iconOnly)
+                    button.labelStyle(.iconOnly)
                 }
             }
         }
-        .task {
+    }
+
+    private func restoreGuideFocus() {
+        #if os(tvOS)
+        guard let guideScope else { return }
+        Task { @MainActor in
+            await Task.yield()
+            if guideScope.authorized() { recordFocused = true }
+        }
+        #endif
+    }
+}
+
+struct LiveTVPlaybackRecordingHost<Content: View>: View {
+    private struct Presentation: Identifiable {
+        let airing: LiveTVRecordingAiring
+        let client: LiveTVClient
+        let guideScope: LiveTVGuideProgramWatch?
+
+        var id: String { airing.id }
+    }
+
+    let client: LiveTVClient
+    let channelID: String
+    var guideScope: LiveTVGuideProgramWatch? = nil
+    var onRecordingChanged: (() -> Void)? = nil
+    var restoreFocus: () -> Void = {}
+    @ViewBuilder let content: (LiveTVRecordingAiring?, Bool, Bool, @escaping () -> Void) -> Content
+
+    @State private var status: LiveTVRecordingAiring?
+    @State private var hasGuideData = true
+    @State private var presented: Presentation?
+    @State private var task: Task<Void, Never>?
+    @State private var resultAfterClose: String?
+    @State private var message: String?
+
+    var body: some View {
+        content(status?.channelID == channelID ? status : nil, hasGuideData, task != nil, openRecording)
+        .task(id: channelID) {
             while !Task.isCancelled {
                 await refreshStatus()
                 do { try await Task.sleep(for: .seconds(60)) } catch { return }
             }
         }
         .onDisappear { task?.cancel() }
-        .sheet(item: $presented, onDismiss: finishPresentation) { airing in
-            let details = LiveTVPlaybackRecordingView(client: client, airing: airing, guideScope: guideScope) { result in
+        .sheet(item: $presented, onDismiss: finishPresentation) { selection in
+            let details = LiveTVPlaybackRecordingView(client: selection.client, airing: selection.airing,
+                                                      guideScope: selection.guideScope) { result in
                 resultAfterClose = result
                 presented = nil
             }
             #if os(tvOS)
-            if guideScope != nil {
+            if selection.guideScope != nil {
                 details.frame(idealWidth: 960, idealHeight: 560).presentationSizing(.fitted)
             } else {
                 details
@@ -53,21 +98,9 @@ struct LiveTVPlaybackRecordingButton: View {
         )) {
             Button("OK", role: .cancel) {
                 message = nil
-                restoreGuideFocus()
+                restoreFocus()
             }
         } message: { Text(message ?? "") }
-    }
-
-    private var recordButton: some View {
-        Button("Record", systemImage: status?.isRecording == true ? "record.circle.fill" : "record.circle", action: openRecording)
-            .buttonStyle(.glass)
-            .tint(status?.isRecording == true ? .red : nil)
-            .disabled(task != nil)
-            .accessibilityIdentifier(guideScope == nil ? "playback.liveRecording" : "playback.guide.liveRecording")
-            .accessibilityValue(status?.isRecording == true ? "Recording in Progress" : "")
-            #if os(tvOS)
-            .focused($recordFocused)
-            #endif
     }
 
     private func refreshStatus() async {
@@ -95,7 +128,7 @@ struct LiveTVPlaybackRecordingButton: View {
                 status = latest
                 hasGuideData = latest != nil
                 if let latest {
-                    presented = latest
+                    presented = Presentation(airing: latest, client: client, guideScope: guideScope)
                 } else {
                     message = "There is no current program for this channel."
                 }
@@ -111,22 +144,12 @@ struct LiveTVPlaybackRecordingButton: View {
         if let resultAfterClose {
             message = resultAfterClose
             self.resultAfterClose = nil
-            status = nil
             onRecordingChanged?()
             if guideScope != nil { Task { await refreshStatus() } }
+            else { status = nil }
         } else {
-            restoreGuideFocus()
+            restoreFocus()
         }
-    }
-
-    private func restoreGuideFocus() {
-        #if os(tvOS)
-        guard let guideScope else { return }
-        Task { @MainActor in
-            await Task.yield()
-            if guideScope.authorized() { recordFocused = true }
-        }
-        #endif
     }
 }
 

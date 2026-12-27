@@ -1231,40 +1231,62 @@ struct NativePlayerView: View {
         }
         #else
         let liveChannels = tvLiveChannels
+        if !synchronized, !session.request.isAudio, !session.request.isLive || liveChannels != nil {
+            if let liveChannels, liveChannels.session.kind == .jellyfin {
+                let scope = LiveTVGuideProgramWatch(channelID: liveChannels.channelID, authorized: {
+                    tvLiveChannels == liveChannels && channelSwitch == nil && authorizesLiveChannelSelection()
+                }, tune: selectLiveGuideChannel)
+                LiveTVPlaybackRecordingHost(client: LiveTVClient(session: liveChannels.session),
+                                            channelID: liveChannels.channelID, guideScope: scope) {
+                    airing, _, isOpening, open in
+                    tvVideoPlaybackSurface(liveChannels: liveChannels,
+                                           liveRecording: airing.map { .init(hasTimer: $0.timerID != nil, isOpening: isOpening) },
+                                           onOpenRecording: open)
+                }
+            } else {
+                tvVideoPlaybackSurface(liveChannels: liveChannels)
+            }
+        } else {
+            VideoPlayer(player: session.player)
+        }
+        #endif
+    }
+
+    #if os(tvOS)
+    private func tvVideoPlaybackSurface(liveChannels: TVVideoPlaybackSurface.LiveChannels?,
+                                        liveRecording: TVVideoPlaybackSurface.LiveRecording? = nil,
+                                        onOpenRecording: (() -> Void)? = nil) -> TVVideoPlaybackSurface {
         let canOpenGuide = liveChannels != nil && !session.isLoading && !session.isFinished
             && session.prompt == nil && channelSwitch == nil
         let liveFavorite = tvFavoriteChannel.map { _ in
             TVVideoPlaybackSurface.LiveFavorite(state: liveChannelFavorite.favorite,
                                                 updating: liveChannelFavorite.operation != nil)
         }
-        if !synchronized, !session.request.isAudio, !session.request.isLive || liveChannels != nil {
-            TVVideoPlaybackSurface(player: session.player, speeds: session.request.isLive ? [] : session.videoPlaybackSpeedOptions,
-                                   selectedSpeed: session.videoPlaybackSpeed, onSelectSpeed: session.setVideoPlaybackSpeed,
-                                   onOpenEpisodes: canBrowseEpisodes ? openEpisodeBrowser : nil,
-                                   onOpenTimeline: offersTVJellyfinTimeline ? openPlaybackNavigation : nil,
-                                   onOpenExternalSubtitles: canOpenTVExternalSubtitles ? openTVExternalSubtitles : nil,
-                                   onOpenQueue: tvPlaylistQueueAction,
-                                   onOpenPlaybackInformation: usesTVNativePlaybackInformation
-                                     ? { showsPlaybackInformation = true } : nil,
-                                   onOpenStreamingQuality: usesTVNativeStreamingQuality && !session.isChangingStreamingQuality
-                                     ? { showsTVStreamingQuality = true } : nil,
-                                   liveChannels: liveChannels,
-                                   onOpenLiveChannels: liveChannels != nil && session.canSwitchLiveChannel && channelSwitch == nil
-                                     ? { showsLiveChannels = true } : nil,
-                                   onOpenLiveGuide: canOpenGuide ? { showsLiveGuide = true } : nil,
-                                   onOpenLiveTimeline: canOpenGuide && usesTVLiveTimelineTransport && session.liveTVTimeShift != nil
-                                     ? { showsTVLiveTimeShift = true } : nil,
-                                   liveFavorite: liveFavorite,
-                                   onSelectLiveFavorite: { if tvFavoriteChannel != nil { liveChannelFavorite.select() } },
-                                   onSelectLiveChannel: liveChannels != nil ? switchToLiveChannel : nil,
-                                   onSelectMediaOption: isStandaloneJellyfinVideo && session.request.isEpisode
-                                     ? rememberTVNativeSeriesTrack : nil,
-                                   showsPlaybackControls: !usesTVCinemaControls)
-        } else {
-            VideoPlayer(player: session.player)
-        }
-        #endif
+        return TVVideoPlaybackSurface(player: session.player, speeds: session.request.isLive ? [] : session.videoPlaybackSpeedOptions,
+                                      selectedSpeed: session.videoPlaybackSpeed, onSelectSpeed: session.setVideoPlaybackSpeed,
+                                      onOpenEpisodes: canBrowseEpisodes ? openEpisodeBrowser : nil,
+                                      onOpenTimeline: offersTVJellyfinTimeline ? openPlaybackNavigation : nil,
+                                      onOpenExternalSubtitles: canOpenTVExternalSubtitles ? openTVExternalSubtitles : nil,
+                                      onOpenQueue: tvPlaylistQueueAction,
+                                      onOpenPlaybackInformation: usesTVNativePlaybackInformation
+                                        ? { showsPlaybackInformation = true } : nil,
+                                      onOpenStreamingQuality: usesTVNativeStreamingQuality && !session.isChangingStreamingQuality
+                                        ? { showsTVStreamingQuality = true } : nil,
+                                      liveChannels: liveChannels,
+                                      onOpenLiveChannels: liveChannels != nil && session.canSwitchLiveChannel && channelSwitch == nil
+                                        ? { showsLiveChannels = true } : nil,
+                                      onOpenLiveGuide: canOpenGuide ? { showsLiveGuide = true } : nil,
+                                      onOpenLiveTimeline: canOpenGuide && usesTVLiveTimelineTransport && session.liveTVTimeShift != nil
+                                        ? { showsTVLiveTimeShift = true } : nil,
+                                      liveRecording: canOpenGuide ? liveRecording : nil, onOpenLiveRecording: onOpenRecording,
+                                      liveFavorite: liveFavorite,
+                                      onSelectLiveFavorite: { if tvFavoriteChannel != nil { liveChannelFavorite.select() } },
+                                      onSelectLiveChannel: liveChannels != nil ? switchToLiveChannel : nil,
+                                      onSelectMediaOption: isStandaloneJellyfinVideo && session.request.isEpisode
+                                        ? rememberTVNativeSeriesTrack : nil,
+                                      showsPlaybackControls: !usesTVCinemaControls)
     }
+    #endif
 
     private var usesTVNativePlaybackInformation: Bool {
         #if os(tvOS)
