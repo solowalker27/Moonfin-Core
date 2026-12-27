@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Live TV quality | Siri Remote transport and authenticated replacement | Reproduce the missing native Quality action. Verify Cancel, an accepted or refused replacement, preserved channel and transport intent, and exact tuner releases. |
-| Jellyfin iPhone compact Trick Play Preview Size | Checking pinned viewer scale and normal phone Timeline Settings | Verify actual calibrated Single and Filmstrip frame sizes, per-viewer persistence, unchanged seek clock and Full Screen. |
+| Jellyfin iPhone compact Trick Play placement | Distance From Seekbar and Follow Scrub Position | Verify viewer defaults and persistence, actual Single and Filmstrip placement and edge clamping, native controls, and original-source seek. |
 | Jellyfin Apple TV automatic Credits skip completion | Checking the pinned opt-in Automatic credit marker path | Verify exact current-title watched state and source clock when enabled, with default Ask and disabled modes preserving ordinary intent. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone compact Trick Play Preview Size, `21f4633b8`. Four signed stock workflows measured 30% and 60% Single and Filmstrip previews, preserved both native controls, verified viewer isolation and one EDL Stop at source second 31. Full Screen, moving Filmstrip and 31 focused playback tests passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Live TV Playback Info, `34ca1bda8`. Signed stock Jellyfin verified native remote diagnostics for the exact H.264 and AAC source, separately labeled HLS output, and one Back to the same tuner. Recorder, Timeline and Guide passed with one accepted Stop and release. All 15 diagnostics tests and the stock rewind regression passed. Dedicated resources were retired.
 
