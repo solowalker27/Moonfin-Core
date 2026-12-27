@@ -15,6 +15,13 @@ enum PlaybackSubtitleChoice: Hashable, Sendable {
 }
 
 struct PlaybackTrackSelection: Hashable, Sendable {
+    #if os(tvOS)
+    enum EmbeddedJellyfinPGS: Hashable, Sendable {
+        case off
+        case track(PlaybackInformation.Track)
+    }
+    #endif
+
     private(set) var sourceID: String?
     var plexPartID: Int?
     var plexAudioChoice: PlexPreplayAudio.Choice?
@@ -25,6 +32,9 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     var subtitles = PlaybackSubtitleChoice.automatic
     var prefersNativeJellyfinSeriesSubtitle = false
     var prefersNativeJellyfinExternalPGS = false
+    #if os(tvOS)
+    var embeddedJellyfinPGS: EmbeddedJellyfinPGS?
+    #endif
 
     var isExplicit: Bool { (audioIndex ?? -1) >= 0 || subtitles.serverIndex != nil }
 
@@ -41,6 +51,9 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         subtitles = .automatic
         prefersNativeJellyfinSeriesSubtitle = false
         prefersNativeJellyfinExternalPGS = false
+        #if os(tvOS)
+        embeddedJellyfinPGS = nil
+        #endif
     }
 
     mutating func refreshAudioIndex(for id: String, before: [PlaybackInformation.Track], after: [PlaybackInformation.Track]) {
@@ -71,6 +84,9 @@ struct PlaybackTrackSelection: Hashable, Sendable {
             selection.subtitles = .automatic
             selection.prefersNativeJellyfinSeriesSubtitle = false
             selection.prefersNativeJellyfinExternalPGS = false
+            #if os(tvOS)
+            selection.embeddedJellyfinPGS = nil
+            #endif
         }
         if selection.plexEmbeddedSubtitle?.id != selection.subtitles.serverIndex { selection.plexEmbeddedSubtitle = nil }
         if selection.plexSidecarSubtitle?.id != selection.subtitles.serverIndex { selection.plexSidecarSubtitle = nil }

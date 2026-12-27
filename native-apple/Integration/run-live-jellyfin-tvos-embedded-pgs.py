@@ -26,10 +26,13 @@ VIEWER = "Embedded PGS Viewer"
 CUT = "Selected MKV"
 EDL = "0 8 0\n18 26 0\n"
 SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVStockJellyfinPreplaySubtitleViewer"
-TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVSelectsTheExactEmbeddedPGSOnItsActiveSource"
+TESTS = {
+    "in-player": "testStockJellyfinAppleTVSelectsTheExactEmbeddedPGSOnItsActiveSource",
+    "details": "testStockJellyfinAppleTVDetailsStartsTheExactEmbeddedPGSAndAudio",
+}
 
 
-def make_media(root):
+def make_media(root, entry):
     folder = root / "media" / f"{TITLE} (2025)"
     (folder / "edl").mkdir(parents=True)
     selected = folder / f"{folder.name} - {CUT}"
@@ -40,8 +43,9 @@ def make_media(root):
     first = root / "yellow.sup"
     second = root / "green.sup"
     competitor = root / "decoy.sup"
-    BITMAP(first, display_times=(7.8,), clear_time=20)
-    BITMAP(second, display_times=(25.8,), clear_time=86, color=(145, 34, 54))
+    frame_count = 16 if entry == "details" else 1
+    BITMAP(first, display_times=tuple(7.8 + i * 0.6 for i in range(frame_count)), clear_time=20)
+    BITMAP(second, display_times=tuple(25.8 + i * 0.6 for i in range(frame_count)), clear_time=86, color=(145, 34, 54))
     chosen.write_bytes(first.read_bytes() + second.read_bytes())
     BITMAP(competitor, display_times=(4,), clear_time=86, color=(114, 210, 225))
     for edition, first_bitmap in ((selected, chosen), (alternate, competitor)):
@@ -115,7 +119,7 @@ def prepare(address):
         if packet[10] == 0x16 and len(payload) > 10 and payload[10] > 0:
             cue_seconds.append(int.from_bytes(packet[2:6], "big") / 90_000)
         position += 13 + size
-    assert len(cue_seconds) == 2 and 7.5 <= cue_seconds[0] < 8.0 and 25.5 <= cue_seconds[1] < 26.0, cue_seconds
+    assert cue_seconds[0] == 7.8 and 25.8 in cue_seconds, cue_seconds
     library, = [row["Id"] for row in viewer.request(f"/Users/{user}/Views")["Items"] if row["Name"] == LIBRARY]
     return {
         "version": version, "item": item, "source": source_id, "alternate": alternate["Id"], "title": detail["Name"],
@@ -128,6 +132,12 @@ def prepare(address):
 
 
 class EmbeddedPGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
+    def request_rejection(self, path, query, body):
+        if self.server.denied_extract and self.command == "GET" and path == self.server.denied_extract:
+            self.observe_response(path, query, body, 404)
+            return 404
+        return None
+
     def observe_response(self, path, query, body, status):
         super().observe_response(path, query, body, status)
         if status == 200 and path.lower().endswith(".m3u8"):
@@ -136,6 +146,9 @@ class EmbeddedPGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
             with self.server.lock:
                 if route not in self.server.receipt["audioRoutes"]:
                     self.server.receipt["audioRoutes"].append(route)
+                caption_route = dict(route, subtitle=query.get("subtitlestreamindex"), method=query.get("subtitlemethod"))
+                if caption_route not in self.server.receipt["captionRoutes"]:
+                    self.server.receipt["captionRoutes"].append(caption_route)
 
 
 def main():
@@ -144,13 +157,17 @@ def main():
     parser.add_argument("--plugin-build", required=True, type=Path)
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
+    parser.add_argument("--entry", choices=TESTS, default="in-player")
+    parser.add_argument("--deny-extraction", action="store_true", help="Refuse the one exact selected SUP extraction")
     parser.add_argument("--probe-only", action="store_true", help="Check authenticated stock extraction without running Xcode")
     arguments = parser.parse_args()
     if not arguments.probe_only and not all((arguments.device, arguments.derived_data, arguments.result_bundle)):
         parser.error("Provide a simulator, DerivedData and result bundle, or use --probe-only.")
+    if arguments.deny_extraction and arguments.entry != "details":
+        parser.error("--deny-extraction is available for the Details workflow.")
     with TemporaryDirectory(prefix="moonfin-stock-embedded-pgs-") as temporary:
         root = Path(temporary)
-        make_media(root)
+        make_media(root, arguments.entry)
         shutil.copytree(arguments.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -170,13 +187,16 @@ def main():
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.viewer_id = stock["viewer"]
+                relay.fixture_item = stock["item"]
+                relay.denied_extract = (f"/Videos/{stock['item']}/{stock['source']}/Subtitles/{stock['bitmap']}/0/Stream.pgssub"
+                                        if arguments.deny_extraction else None)
                 relay.quality_stop = None
                 relay.recognizes_subtitle_reads = True
                 relay.inline_capture = None
                 relay.inline_scrub = None
                 relay.lock = Lock()
                 relay.tokens = set()
-                relay.receipt = {"events": [], "audioRoutes": []}
+                relay.receipt = {"events": [], "audioRoutes": [], "captionRoutes": []}
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 environment = dict(os.environ, **{
@@ -186,13 +206,16 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_USER_ID": relay.viewer_id,
                     "TEST_RUNNER_MOONFIN_TV_EMBEDDED_PGS_KEY": relay.fixture_key,
                     "TEST_RUNNER_MOONFIN_TV_EMBEDDED_PGS_STOCK": json.dumps(stock),
+                    "TEST_RUNNER_MOONFIN_TV_EMBEDDED_PGS_DETAILS": (
+                        "fallback" if arguments.deny_extraction else "local") if arguments.entry == "details" else "",
                 })
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNativeTV",
                         "-destination", f"id={arguments.device}", "-jobs", "3", "-parallel-testing-enabled", "NO",
                         "-derivedDataPath", str(arguments.derived_data), "-resultBundlePath", str(arguments.result_bundle),
-                        "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + SEED, "-only-testing:" + TEST,
+                        "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + SEED,
+                        "-only-testing:MoonfinNativeTVUITests/PlaybackInformationUITests/" + TESTS[arguments.entry],
                     ], env=environment, check=True)
                     result = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(arguments.result_bundle),
@@ -200,12 +223,14 @@ def main():
                     assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (2, 0, 0)
                     with relay.lock:
                         events = relay.receipt["events"]
-                        original, = [event for event in events if event["event"] == "start"]
-                        negotiation, = [event for event in events if event["event"] == "negotiate"]
-                        assert original["method"] == "Transcode" and negotiation["requestedAudioIndex"] == stock["audio"]
-                        assert relay.receipt["audioRoutes"] == [{
-                            "source": stock["source"], "audio": str(stock["audio"]), "session": original["session"],
-                        }], relay.receipt["audioRoutes"]
+                        started = [event for event in events if event["event"] == "start"]
+                        negotiated = [event for event in events if event["event"] == "negotiate"]
+                        assert all(event["method"] == "Transcode" for event in started)
+                        assert all(event["requestedAudioIndex"] == stock["audio"] for event in negotiated)
+                        assert relay.receipt["audioRoutes"] == [
+                            {"source": stock["source"], "audio": str(stock["audio"]), "session": event["session"]}
+                            for event in started
+                        ], relay.receipt["audioRoutes"]
                 finally:
                     relay.shutdown()
                     thread.join()

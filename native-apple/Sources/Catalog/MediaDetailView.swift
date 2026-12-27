@@ -1310,6 +1310,20 @@ struct MediaDetailView: View {
                         break
                     }
                 }
+                #if os(tvOS)
+                if let scope = nativePGSScope, explicitPrimarySubtitleScope == scope,
+                   scope.sourceID == choices.sourceID, details.container == "MKV" {
+                    let embeddedBitmaps = details.subtitles.filter { $0.isExternal == false && $0.codec == "PGS" }
+                    switch choices.subtitles {
+                    case .track(let index):
+                        choices.embeddedJellyfinPGS = embeddedBitmaps.first { $0.id == index }.map { .track($0) }
+                    case .off:
+                        if !embeddedBitmaps.isEmpty { choices.embeddedJellyfinPGS = .off }
+                    case .automatic:
+                        break
+                    }
+                }
+                #endif
                 selected.preferredMediaSourceID = choices.sourceID
                 selected.preferredTrackSelection = choices
             }

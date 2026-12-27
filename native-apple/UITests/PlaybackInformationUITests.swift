@@ -1328,6 +1328,186 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
+    // The reference Details flow applies the explicitly selected track to the exact source that starts playback.
+    func testStockJellyfinAppleTVDetailsStartsTheExactEmbeddedPGSAndAudio() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_TV_PREPLAY_REMOTE_SUBTITLE_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let key = environment["MOONFIN_TV_EMBEDDED_PGS_KEY"],
+              let encoded = environment["MOONFIN_TV_EMBEDDED_PGS_STOCK"],
+              let mode = environment["MOONFIN_TV_EMBEDDED_PGS_DETAILS"], ["local", "fallback"].contains(mode) else {
+            throw XCTSkip("Run the stock Apple TV embedded PGS fixture with --entry details.")
+        }
+        struct Stock: Decodable {
+            let item: String
+            let source: String
+            let alternate: String
+            let cut: String
+            let library: String
+            let bitmap: Int
+            let bitmapName: String
+            let decoyName: String
+            let audio: Int
+            let audioName: String
+        }
+        struct CaptionRoute: Decodable {
+            let source: String?
+            let session: String?
+            let audio: String?
+            let subtitle: String?
+            let method: String?
+        }
+        struct Receipt: Decodable {
+            let events: [Event]
+            let captionRoutes: [CaptionRoute]
+        }
+        let fixture = try JSONDecoder().decode(Stock.self, from: Data(encoded.utf8))
+        let fallback = mode == "fallback"
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func wait(_ description: String, after count: Int = 0, matching predicate: (Event) -> Bool) async throws -> Event {
+            let deadline = ContinuousClock.now + .seconds(30)
+            repeat {
+                if let event = try await receipt().events.dropFirst(count).first(where: predicate) { return event }
+                try await Task.sleep(for: .milliseconds(150))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as Event?, description)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let down = Array(repeating: XCUIRemote.Button.down, count: 8)
+        let toPlay: [XCUIRemote.Button] = [.up, .up, .up, .left, .left, .left, .up, .left]
+        app.launchArguments = ["-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        func element(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+        func select(_ target: XCUIElement, _ directions: [XCUIRemote.Button]) {
+            selectCaptionPaneControl(target, in: app, remote: remote, moving: directions)
+        }
+        let home = element("Home")
+        let libraries = element("Libraries")
+        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<6 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        let library = element("catalog.library.\(fixture.library)")
+        if !library.waitForExistence(timeout: 2) { remote.press(.select) }
+        select(library, [.down, .down, .right, .down, .right])
+        select(element("catalog.item.\(fixture.item)"), down)
+
+        let play = app.buttons["detail.play"].firstMatch
+        let version = app.buttons["detail.version"].firstMatch
+        let audio = app.buttons["detail.audio"].firstMatch
+        let captions = app.buttons["detail.subtitles"].firstMatch
+        let bitmap = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", fixture.bitmapName)).firstMatch
+        let competitor = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", fixture.decoyName)).firstMatch
+        select(version, down)
+        select(app.buttons[fixture.cut].firstMatch, down)
+        XCTAssertEqual(version.value as? String, fixture.cut)
+        select(audio, [.down, .down, .right, .right, .down, .right, .down])
+        select(app.buttons[fixture.audioName].firstMatch, down)
+        XCTAssertTrue((audio.value as? String)?.contains("Japanese") == true, app.debugDescription)
+
+        func openCaptions() {
+            select(captions, [.down, .down, .down, .right, .down, .right])
+            XCTAssertTrue(bitmap.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        openCaptions()
+        XCTAssertTrue(competitor.exists)
+        remote.press(.menu)
+        XCTAssertTrue(bitmap.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(captions.value as? String, "Automatic")
+        XCTAssertTrue((audio.value as? String)?.contains("Japanese") == true)
+        let cancelled = try await receipt()
+        XCTAssertTrue(cancelled.events.isEmpty)
+        XCTAssertTrue(cancelled.captionRoutes.isEmpty)
+
+        openCaptions()
+        select(bitmap, down)
+        XCTAssertTrue(bitmap.waitForNonExistence(timeout: 8))
+        XCTAssertTrue((captions.value as? String)?.contains(fixture.bitmapName) == true)
+        select(play, toPlay)
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 15))
+        let start = try await wait("The chosen edition should start on its original EDL source clock.") { $0.event == "start" }
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.source, fixture.source)
+        XCTAssertEqual(start.method, "Transcode")
+        XCTAssertEqual(start.ticks, 80_000_000)
+        let started = try await receipt()
+        let firstPlans = started.events.filter { $0.event == "negotiate" }
+        XCTAssertEqual(firstPlans.map(\.requestedSubtitleIndex), fallback ? [-1, fixture.bitmap] : [-1],
+                       "A native embedded startup must keep the planned video free of encoded subtitles.")
+        XCTAssertTrue(firstPlans.allSatisfy { $0.source == fixture.source && $0.requestedAudioIndex == fixture.audio })
+        let raw = started.events.filter { $0.event == "subtitle" }
+        XCTAssertEqual(raw.map(\.subtitleIndex), [fixture.bitmap])
+        XCTAssertTrue(raw.allSatisfy { $0.source == fixture.source && $0.authorized && $0.status == (fallback ? 404 : 200) })
+        let route = try XCTUnwrap(started.captionRoutes.first { $0.session == session })
+        XCTAssertEqual(route.source, fixture.source)
+        XCTAssertEqual(route.audio, String(fixture.audio))
+        if fallback {
+            XCTAssertEqual(route.subtitle, String(fixture.bitmap))
+            XCTAssertEqual(route.method?.lowercased(), "encode")
+            let release = try XCTUnwrap(started.events.firstIndex { $0.event == "encoderRelease" })
+            let finalPlan = try XCTUnwrap(started.events.lastIndex { $0.event == "negotiate" })
+            XCTAssertLessThan(release, finalPlan, "Retire the unused plain plan before requesting the server burn.")
+            XCTAssertNotEqual(started.events[release].session, session)
+            try await assertSubtitleBitmap(.yellow, in: app, renderedInVideo: true)
+        } else {
+            XCTAssertEqual(route.subtitle, "-1")
+            XCTAssertFalse(route.method?.lowercased() == "encode")
+            try await assertSubtitleBitmap(.yellow, in: app)
+        }
+
+        func returnFromPlayback() {
+            for _ in 0..<3 where close.exists {
+                remote.press(.menu)
+                if close.waitForNonExistence(timeout: 2) { break }
+            }
+            XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        returnFromPlayback()
+        _ = try await wait("Back should stop the exact selected playback session.") {
+            $0.event == "stop" && $0.session == session && $0.status == 204
+        }
+        let firstClosed = try await receipt()
+        XCTAssertEqual(firstClosed.events.filter { $0.event == "start" }.count, 1)
+        XCTAssertEqual(firstClosed.events.filter { $0.event == "stop" }.count, 1)
+        if !fallback {
+            openCaptions()
+            select(app.buttons["Off"].firstMatch, down + Array(repeating: .up, count: 6))
+            XCTAssertEqual(captions.value as? String, "Off")
+            select(play, toPlay)
+            let off = try await wait("Explicit Off should preserve the source and Japanese audio.", after: firstClosed.events.count) {
+                $0.event == "start"
+            }
+            XCTAssertEqual(off.source, fixture.source)
+            XCTAssertTrue((80_000_000..<180_000_000).contains(try XCTUnwrap(off.ticks)))
+            XCTAssertNotEqual(off.session, session)
+            try await assertSubtitleBitmap(nil, in: app)
+            let offEvents = try await receipt()
+            let offRoute = try XCTUnwrap(offEvents.captionRoutes.first { $0.session == off.session })
+            XCTAssertEqual(offRoute.audio, String(fixture.audio))
+            XCTAssertEqual(offRoute.subtitle, "-1")
+            XCTAssertFalse(offRoute.method?.lowercased() == "encode")
+            XCTAssertFalse(offEvents.events.dropFirst(firstClosed.events.count).contains { $0.event == "subtitle" })
+            returnFromPlayback()
+            _ = try await wait("Back should also stop the exact Off playback session.") {
+                $0.event == "stop" && $0.session == off.session && $0.status == 204
+            }
+        }
+        let all = try await receipt()
+        XCTAssertFalse(all.events.contains { $0.source == fixture.alternate || !$0.authorized })
+    }
+
+    @MainActor
     // The reference player selects the current edition's embedded track and exposes an explicit Off action.
     func testStockJellyfinAppleTVSelectsTheExactEmbeddedPGSOnItsActiveSource() async throws {
         let environment = ProcessInfo.processInfo.environment
@@ -1972,7 +2152,8 @@ final class PlaybackInformationUITests: XCTestCase {
     private enum BitmapCueColor { case yellow, green }
 
     @MainActor
-    private func assertSubtitleBitmap(_ expected: BitmapCueColor?, in app: XCUIApplication) async throws {
+    private func assertSubtitleBitmap(_ expected: BitmapCueColor?, in app: XCUIApplication,
+                                      renderedInVideo: Bool = false) async throws {
         let deadline = ContinuousClock.now + .seconds(6)
         let bitmap = app.images["playback.subtitleBitmap"].firstMatch
         while ContinuousClock.now < deadline {
@@ -2002,9 +2183,10 @@ final class PlaybackInformationUITests: XCTestCase {
                     if r > 160 && b > 160 && g < 100 { magenta += 1 }
                 }
             }
+            let matchesRenderingPath = renderedInVideo ? !bitmap.exists : bitmap.exists
             switch expected {
-            case .yellow where bitmap.exists && yellow > 25 && green < 8 && magenta < 8: return
-            case .green where bitmap.exists && green > 25 && yellow < 8 && magenta < 8: return
+            case .yellow where matchesRenderingPath && yellow > 25 && green < 8 && magenta < 8: return
+            case .green where matchesRenderingPath && green > 25 && yellow < 8 && magenta < 8: return
             case nil where !bitmap.exists && yellow < 8 && green < 8 && magenta < 8: return
             default: try await Task.sleep(for: .milliseconds(300))
             }
