@@ -155,6 +155,8 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         let nextSource: String?
         let watchedViewer: String?
         let watchedThreshold: Int64?
+        let countdownCutStart: Int64?
+        let countdownCutEnd: Int64?
     }
 
     private struct StockCreditsReadback: Decodable, Equatable {
@@ -404,10 +406,10 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         try JSONDecoder().decode(StockCreditsReadback.self, from: await stockCreditsResponse("credits-watched", at: address))
     }
 
-    private func stockCreditsReceipt(at address: URL,
+    private func stockCreditsReceipt(at address: URL, timeout: Duration = .seconds(12),
                                      until condition: ([StockCreditsReceipt.Event]) -> Bool = { _ in true }) async throws
         -> [StockCreditsReceipt.Event] {
-        let deadline = ContinuousClock.now + .seconds(12)
+        let deadline = ContinuousClock.now + timeout
         var events: [StockCreditsReceipt.Event]
         repeat {
             events = try JSONDecoder().decode(StockCreditsReceipt.self,
@@ -417,6 +419,238 @@ final class PlaybackEpisodeBrowserUITests: XCTestCase {
         } while ContinuousClock.now < deadline
         XCTFail("The stock fixture did not observe the expected marker or watched state. Last events: \(events.map { "\($0.kind):\($0.ticks ?? 0)" })")
         return events
+    }
+
+    func testStockJellyfinSkipCountdownOnIPhone() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let address = try fixture("MOONFIN_IPHONE_SKIP_COUNTDOWN_URL")
+        let scenario = try XCTUnwrap(environment["MOONFIN_IPHONE_SKIP_COUNTDOWN_CASE"])
+        let password = try XCTUnwrap(environment["MOONFIN_IPHONE_SKIP_COUNTDOWN_PASSWORD"])
+        let stock = try JSONDecoder().decode(StockCreditsFixture.self,
+            from: await stockCreditsResponse("intro-episode", at: address))
+        let usesSettings = scenario == "skip-phone-settings"
+        let jumpsEdit = scenario == "skip-phone-edit"
+        let progressOnly = scenario == "skip-phone-progress"
+        let hidesCountdown = scenario == "skip-phone-none"
+        let credits = progressOnly || hidesCountdown
+        XCTAssertTrue(stock.version.hasPrefix("12.4"))
+        XCTAssertEqual(stock.markerType, credits ? "Outro" : "Intro")
+        XCTAssertEqual(stock.introStart, 40_000_000)
+        XCTAssertEqual(stock.introEnd, 360_000_000)
+        XCTAssertEqual(stock.edlStart, 60_000_000)
+
+        continueAfterFailure = false
+        var playbackArguments = ["-applyEDL", "YES", "-maximumBitrate", "0",
+                                 "-siloMediaSegmentActions", "intro:askToSkip,outro:askToSkip",
+                                 "-autoplayNextEpisode", "NO", "-replace_skip_outro_with_next_up", "NO"]
+        if progressOnly || hidesCountdown {
+            playbackArguments += ["-playback.mediaSegmentCountdown", progressOnly ? "progressBar" : "none"]
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "lastUsed",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "YES"] + playbackArguments
+        app.launch()
+        defer { app.terminate() }
+        authenticate(in: app, at: address, provider: "Jellyfin", username: "viewer", password: password)
+        let passwordSheet = app.sheets["Save Password?"]
+        let decline = passwordSheet.buttons["Not Now"]
+        if passwordSheet.exists, decline.isHittable {
+            decline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(passwordSheet.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10), app.debugDescription)
+
+        if usesSettings {
+            let setting = openStockIPhoneSkipCountdownSettings(in: app)
+            XCTAssertEqual(setting.value as? String, "Both")
+            for (key, title) in [("progressBar", "Progress Bar"), ("none", "None"), ("both", "Both"), ("timer", "Timer")] {
+                tap(setting)
+                let choice = app.buttons["playback.marker-settings.countdown." + key]
+                tap(choice)
+                XCTAssertTrue(choice.isSelected, app.debugDescription)
+                tap(app.navigationBars["Media Segment Countdown"].buttons.firstMatch)
+                XCTAssertTrue(setting.waitForExistence(timeout: 6), app.debugDescription)
+                XCTAssertEqual(setting.value as? String, title)
+            }
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertEqual(openStockIPhoneSkipCountdownSettings(in: app).value as? String, "Timer")
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10), app.debugDescription)
+        }
+
+        let searchTab = app.tabBars.buttons["Search"].firstMatch
+        tap(searchTab.exists ? searchTab : app.buttons["Search"].firstMatch)
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText("Anchor House")
+        tap(app.buttons["catalog.item.\(stock.series)"].firstMatch)
+        let play = app.buttons["detail.play-container"].firstMatch
+        reveal(play, in: app)
+        tap(play)
+
+        let opened = try await stockCreditsReceipt(at: address) { events in
+            events.contains { $0.kind == "start" && $0.item == stock.episode }
+                && events.contains { $0.kind == "segments" && $0.item == stock.episode && $0.status == 200 }
+        }
+        let start = try XCTUnwrap(opened.first { $0.kind == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.source, stock.source)
+        XCTAssertEqual(start.ticks, stock.edlStart)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.status, 204)
+        XCTAssertTrue(opened.contains { $0.kind == "edl" && $0.source == stock.source && $0.status == 200 })
+        XCTAssertTrue(opened.contains { $0.kind == "media" && $0.source == stock.source && $0.status == 206 })
+
+        let skip = app.buttons[credits ? "Skip Credits" : "Skip Intro"].firstMatch
+        let dismiss = app.buttons["playback.marker.dismiss"]
+        let native = app.buttons.matching(NSPredicate(format: "identifier == %@", "Play/Pause"))
+        let nativePause = native.matching(NSPredicate(format: "label == %@", "Pause")).firstMatch
+        let nativePlay = native.matching(NSPredicate(format: "label == %@", "Play")).firstMatch
+
+        func pauseOriginal(after events: [StockCreditsReceipt.Event]) async throws -> [StockCreditsReceipt.Event] {
+            PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+            return try await stockCreditsReceipt(at: address) {
+                $0.dropFirst(events.count).contains { $0.kind == "progress" && $0.session == session && $0.paused == true }
+            }
+        }
+
+        func readTimer() throws -> Int {
+            let value = try XCTUnwrap(skip.value as? String)
+            XCTAssertTrue(value.hasPrefix("Ends in "), value)
+            return try XCTUnwrap(Int(value.split(separator: ":").last ?? ""))
+        }
+
+        XCTAssertTrue(skip.waitForExistence(timeout: 6), app.debugDescription)
+        var paused = try await pauseOriginal(after: opened)
+        var position = try XCTUnwrap(paused.last { $0.kind == "progress" && $0.session == session && $0.paused == true }?.ticks)
+        XCTAssertGreaterThanOrEqual(position, stock.edlStart)
+        XCTAssertLessThan(position, stock.introEnd)
+        let initialValue = skip.value as? String ?? ""
+        if hidesCountdown {
+            XCTAssertTrue(initialValue.isEmpty, initialValue)
+        } else if progressOnly {
+            let expected = Double(stock.introEnd - position) / Double(stock.introEnd - stock.introStart) * 100
+            XCTAssertTrue(initialValue.hasSuffix("%"), initialValue)
+            XCTAssertEqual(Double(try XCTUnwrap(Int(initialValue.dropLast()))), expected, accuracy: 1.0)
+        } else {
+            XCTAssertLessThanOrEqual(abs(try readTimer() - Int((stock.introEnd - position) / 10_000_000)), 1)
+        }
+        try await Task.sleep(for: .milliseconds(750))
+        XCTAssertEqual(skip.value as? String ?? "", initialValue, "The countdown should hold while native playback is paused.")
+
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "iPhone Jellyfin Skip Countdown \(scenario)"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+
+        let close = app.playerCloseControl
+        let nativeScrubber = app.sliders.matching(
+            NSPredicate(format: "identifier != %@", "playback.videoTimeline.slider")
+        ).firstMatch
+        XCTAssertTrue(skip.isHittable)
+        XCTAssertTrue(dismiss.isHittable)
+        XCTAssertTrue(nativePlay.isHittable)
+        XCTAssertTrue(close.exists)
+        XCTAssertTrue(nativeScrubber.isHittable)
+        for markerControl in [skip, dismiss] {
+            XCTAssertTrue(app.frame.contains(markerControl.frame), "\(markerControl) falls outside the picture viewport.")
+            XCTAssertFalse(markerControl.frame.intersects(nativePlay.frame), "The marker should leave native Play available.")
+            XCTAssertFalse(markerControl.frame.intersects(close.frame), "The marker should leave native Close available.")
+            XCTAssertFalse(markerControl.frame.intersects(nativeScrubber.frame), "The marker should leave native seek available.")
+        }
+        XCTAssertFalse(skip.frame.intersects(dismiss.frame))
+
+        if jumpsEdit {
+            let cutStart = try XCTUnwrap(stock.countdownCutStart)
+            let cutEnd = try XCTUnwrap(stock.countdownCutEnd)
+            let before = try readTimer()
+            XCTAssertLessThan(position, cutStart)
+            PlaybackChromeUITests.tapNativeTransport(nativePlay, until: nativePause, in: app)
+            let reached = try await stockCreditsReceipt(at: address, timeout: .seconds(18)) {
+                $0.dropFirst(paused.count).contains {
+                    guard $0.kind == "progress", $0.session == session, $0.source == stock.source,
+                          let ticks = $0.ticks else { return false }
+                    return (cutEnd..<(cutEnd + 10_000_000)).contains(ticks)
+                }
+            }
+            paused = try await pauseOriginal(after: reached)
+            position = try XCTUnwrap(paused.last { $0.kind == "progress" && $0.session == session && $0.paused == true }?.ticks)
+            XCTAssertGreaterThanOrEqual(position, cutEnd)
+            let after = try readTimer()
+            XCTAssertLessThanOrEqual(abs(after - Int((stock.introEnd - position) / 10_000_000)), 1)
+            XCTAssertGreaterThanOrEqual(before - after, Int((cutEnd - cutStart) / 10_000_000))
+            let editScreenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            editScreenshot.name = "iPhone Jellyfin Skip Countdown after EDL cut"
+            editScreenshot.lifetime = .keepAlways
+            add(editScreenshot)
+        }
+
+        if progressOnly {
+            PlaybackChromeUITests.tapNativeTransport(nativePlay, until: nativePause, in: app)
+            let resumed = try await stockCreditsReceipt(at: address) {
+                $0.dropFirst(paused.count).contains { $0.kind == "progress" && $0.session == session && $0.paused == false }
+            }
+            let resume = try XCTUnwrap(resumed.dropFirst(paused.count).first { $0.kind == "progress" && $0.session == session })
+            XCTAssertEqual(resume.source, stock.source)
+            XCTAssertEqual(Double(try XCTUnwrap(resume.ticks)), Double(position), accuracy: 2_500_000)
+            tap(dismiss)
+            XCTAssertTrue(skip.waitForNonExistence(timeout: 3), app.debugDescription)
+            XCTAssertFalse(dismiss.exists)
+            let dismissed = try await stockCreditsReceipt(at: address)
+            XCTAssertFalse(dismissed.dropFirst(resumed.count).contains { $0.paused == true })
+            paused = try await pauseOriginal(after: dismissed)
+            let nextPosition = try XCTUnwrap(paused.last { $0.kind == "progress" && $0.session == session && $0.paused == true }?.ticks)
+            XCTAssertGreaterThan(nextPosition, position)
+            XCTAssertLessThan(nextPosition, stock.introEnd)
+            position = nextPosition
+        } else if jumpsEdit {
+            tap(dismiss)
+            XCTAssertTrue(skip.waitForNonExistence(timeout: 3), app.debugDescription)
+            XCTAssertFalse(dismiss.exists)
+            XCTAssertTrue(nativePlay.exists)
+        } else if !hidesCountdown {
+            tap(skip)
+            XCTAssertTrue(skip.waitForNonExistence(timeout: 5), app.debugDescription)
+            let seek = try await stockCreditsReceipt(at: address) {
+                $0.contains { $0.kind == "progress" && $0.session == session && $0.source == stock.source
+                    && $0.ticks == stock.introEnd && $0.paused == true }
+            }
+            XCTAssertFalse(seek.contains { $0.kind.hasPrefix("stop") })
+            position = stock.introEnd
+        }
+
+        for _ in 0..<3 where !close.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.6)).tap()
+            _ = close.waitForExistence(timeout: 2)
+        }
+        tap(close)
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        let finished = try await stockCreditsReceipt(at: address) { $0.contains { $0.kind == "stop" && $0.session == session } }
+        XCTAssertFalse(finished.contains { $0.item == stock.next })
+        XCTAssertEqual(finished.filter { $0.kind == "start" }.map { $0.source }, [stock.source])
+        XCTAssertFalse(finished.contains { $0.kind == "watched" })
+        if progressOnly || jumpsEdit || hidesCountdown {
+            XCTAssertFalse(finished.contains { $0.ticks == stock.introEnd })
+        }
+        let stop = try XCTUnwrap(finished.first { $0.kind == "stop" && $0.session == session })
+        XCTAssertEqual(stop.status, 204)
+        XCTAssertEqual(stop.source, stock.source)
+        XCTAssertEqual(stop.ticks, position)
+    }
+
+    private func openStockIPhoneSkipCountdownSettings(in app: XCUIApplication) -> XCUIElement {
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        tap(settings.exists ? settings : app.buttons["Settings"].firstMatch)
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText("Skip Segments")
+        tap(app.buttons["settings.search.result.skip-segments"].firstMatch)
+        let countdown = app.descendants(matching: .any)["playback.marker-settings.countdown"].firstMatch
+        XCTAssertTrue(countdown.waitForExistence(timeout: 6), "Jellyfin iPhone should offer Media Segment Countdown when Ask to Skip is active.")
+        return countdown
     }
 
     func testStockJellyfinEarlyNextUpOnIPhone() async throws {

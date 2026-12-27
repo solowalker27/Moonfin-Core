@@ -11,6 +11,7 @@ struct NativePlayerView: View {
     @AppStorage(CaptionProfiles.alternateKey) private var hdrCaptionAppearanceData = Data()
     @AppStorage(CaptionProfiles.separateHDRKey) private var separatesHDRCaptionAppearance = false
     @AppStorage("audiobookDefaultSpeed") private var audiobookDefaultSpeed = 1.0
+    @AppStorage(PlaybackMarkerCountdownStyle.storageKey) private var markerCountdownStyle = PlaybackMarkerCountdownStyle.defaultValue
     private var playbackSkips = PlaybackSkipPreferences()
     @State private var session: NativePlayerSession
     @State private var showsNavigation = false
@@ -55,10 +56,9 @@ struct NativePlayerView: View {
     @State private var isSeekingFromPicture = false
     @State private var googleCastSelection: GoogleCastCoordinator.Selection?
     @State private var castingSelection: GoogleCastCoordinator.Selection?
-    @State private var dismissedIPhoneCreditsMarker: PlaybackServer.Segment?
+    @State private var dismissedIPhoneMarker: PlaybackServer.Segment?
     #elseif os(tvOS)
     @State private var isTVExternalSubtitlesFocused = false
-    @AppStorage(PlaybackMarkerCountdownStyle.storageKey) private var tvMarkerCountdownStyle = PlaybackMarkerCountdownStyle.defaultValue
     @State private var dismissedTVMarker: PlaybackServer.Segment?
     @State private var handledTVMarkerRemote = false
     @FocusState private var tvMarkerFocused: Bool
@@ -853,11 +853,11 @@ struct NativePlayerView: View {
                 guard dismissed, earlyCreditsPlayerItem != nil else { return }
                 earlyCreditsPlayerItem = nil
                 if let marker = session.marker, marker.type.caseInsensitiveCompare("Outro") == .orderedSame {
-                    dismissedIPhoneCreditsMarker = marker
+                    dismissedIPhoneMarker = marker
                 }
             }
             .onChange(of: session.marker) { _, marker in
-                if marker != dismissedIPhoneCreditsMarker { dismissedIPhoneCreditsMarker = nil }
+                if marker != dismissedIPhoneMarker { dismissedIPhoneMarker = nil }
             }
             .task(id: castingSelection) {
                 guard let owner = castingSelection, let controller = GoogleCastCoordinator.shared else { return }
@@ -1915,7 +1915,7 @@ struct NativePlayerView: View {
         switch action {
         case .togglePlayback: session.togglePlayback()
         case .skipSegment:
-            guard let marker = session.marker, !isPresentingNextUp else { return .ignored }
+            guard let marker = session.marker, !isPresentingNextUp, !suppressesIPhoneMarker(marker) else { return .ignored }
             Task { await session.skipMarker(marker) }
         case .seekBack, .seekForward:
             guard !session.request.isLive || session.liveTVTimeShift != nil else { return .ignored }
@@ -2067,11 +2067,11 @@ struct NativePlayerView: View {
     }
 
     @ViewBuilder private func tvMarkerOffer(_ marker: PlaybackServer.Segment) -> some View {
-        if tvMarkerCountdownStyle == .none {
+        if markerCountdownStyle == .none {
             tvMarkerButton(marker, countdown: nil)
         } else {
             TimelineView(.periodic(from: .now, by: 0.2)) { _ in
-                tvMarkerButton(marker, countdown: PlaybackMarkerCountdown(style: tvMarkerCountdownStyle,
+                tvMarkerButton(marker, countdown: PlaybackMarkerCountdown(style: markerCountdownStyle,
                                                                           range: marker.range,
                                                                           position: session.navigationPosition))
             }
@@ -2099,7 +2099,7 @@ struct NativePlayerView: View {
                             .font(.callout.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
-                    if countdown.showsProgress { tvMarkerCountdownRing(countdown) }
+                    if countdown.showsProgress { markerCountdownRing(countdown, size: 46) }
                 }
             }
             .fixedSize(horizontal: true, vertical: false)
@@ -2120,7 +2120,9 @@ struct NativePlayerView: View {
         }
     }
 
-    private func tvMarkerCountdownRing(_ countdown: PlaybackMarkerCountdown) -> some View {
+    #endif
+
+    private func markerCountdownRing(_ countdown: PlaybackMarkerCountdown, size: CGFloat) -> some View {
         ZStack {
             Circle().stroke(Color.primary.opacity(0.18), lineWidth: 3)
             Circle()
@@ -2135,10 +2137,9 @@ struct NativePlayerView: View {
                     .font(.caption2.weight(.semibold))
             }
         }
-        .frame(width: 46, height: 46)
+        .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
-    #endif
 
     @ViewBuilder private var playbackMarkerOverlay: some View {
         if showsCinemaSkip {
@@ -2150,15 +2151,78 @@ struct NativePlayerView: View {
             .padding(.horizontal)
             .padding(.bottom, 64)
         } else if let marker = session.marker, !synchronized, !isPresentingNextUp,
-                  !suppressesIPhoneCreditsMarker(marker) {
-            Button(marker.title, systemImage: "forward.end") {
-                Task { await session.skipMarker(marker) }
+                  !suppressesIPhoneMarker(marker) {
+            Group {
+                #if os(iOS)
+                if UIDevice.current.userInterfaceIdiom == .phone, session.request.serverKind == .jellyfin,
+                   session.request.serverURL != nil, session.request.localURL == nil,
+                   !session.request.isAudio, !session.request.isLive {
+                    iPhoneMarkerOffer(marker)
+                } else {
+                    basicMarkerButton(marker)
+                }
+                #else
+                basicMarkerButton(marker)
+                #endif
             }
-            .buttonStyle(.glass)
             .padding(.horizontal)
             .padding(.bottom, 64)
         }
     }
+
+    private func basicMarkerButton(_ marker: PlaybackServer.Segment) -> some View {
+        Button(marker.title, systemImage: "forward.end") {
+            Task { await session.skipMarker(marker) }
+        }
+        .buttonStyle(.glass)
+    }
+
+    #if os(iOS)
+    private func iPhoneMarkerOffer(_ marker: PlaybackServer.Segment) -> some View {
+        VStack(spacing: 8) {
+            Button("Dismiss", systemImage: "xmark") {
+                guard session.marker == marker else { return }
+                dismissedIPhoneMarker = marker
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .accessibilityIdentifier("playback.marker.dismiss")
+            if markerCountdownStyle == .none {
+                iPhoneMarkerButton(marker, countdown: nil)
+            } else {
+                TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+                    iPhoneMarkerButton(marker, countdown: PlaybackMarkerCountdown(style: markerCountdownStyle,
+                                                                                  range: marker.range,
+                                                                                  position: session.navigationPosition))
+                }
+            }
+        }
+    }
+
+    private func iPhoneMarkerButton(_ marker: PlaybackServer.Segment, countdown: PlaybackMarkerCountdown?) -> some View {
+        let kind: PlaybackMarkerKind = marker.type.caseInsensitiveCompare("Intro") == .orderedSame ? .intro : .credits
+        return Button {
+            Task { await session.skipMarker(marker) }
+        } label: {
+            HStack(spacing: 8) {
+                Label(kind.skipTitle, systemImage: "forward.end")
+                if let countdown {
+                    if countdown.showsInlineTimer {
+                        Text(countdown.timerText)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    if countdown.showsProgress { markerCountdownRing(countdown, size: 30) }
+                }
+            }
+        }
+        .buttonStyle(.glass)
+        .accessibilityLabel(Text(kind.skipTitle))
+        .accessibilityValue(Text(countdown?.accessibilityValue ?? ""))
+        .accessibilityIdentifier("playback.marker.\(kind.preferenceKey)")
+    }
+    #endif
 
     private var showsCinemaSkip: Bool {
         !cinemaSkipHidden && cinemaAdvance == nil && !session.isLoading && !session.isFinished && session.prompt == nil
@@ -2195,11 +2259,11 @@ struct NativePlayerView: View {
         }
     }
 
-    private func suppressesIPhoneCreditsMarker(_ marker: PlaybackServer.Segment) -> Bool {
+    private func suppressesIPhoneMarker(_ marker: PlaybackServer.Segment) -> Bool {
         #if os(iOS)
+        if marker == dismissedIPhoneMarker { return true }
         guard marker.type.caseInsensitiveCompare("Outro") == .orderedSame else { return false }
-        return marker == dismissedIPhoneCreditsMarker || creditsNextUpPlayerItem != nil
-            || (dismissedNextUpPreview && earlyCreditsPlayerItem != nil)
+        return creditsNextUpPlayerItem != nil || (dismissedNextUpPreview && earlyCreditsPlayerItem != nil)
         #else
         false
         #endif

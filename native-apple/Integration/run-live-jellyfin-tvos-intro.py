@@ -262,12 +262,13 @@ def server(options):
             for name in ("Jellyfin.Plugin.ChapterSegments.dll", "meta.json"):
                 (chapters_dir / name).write_bytes(archive.read(name))
         tracks_watched_state = options.case.startswith("watched-")
-        credits = options.case.startswith(("credits-", "early-")) or tracks_watched_state
+        is_phone_credits = options.case in ("skip-phone-progress", "skip-phone-none")
+        credits = options.case.startswith(("credits-", "early-")) or tracks_watched_state or is_phone_credits
         terminal = options.case in ("credits-next", "credits-refuse")
         has_next = credits and options.case != "early-no-next"
         holds_stop = terminal or options.case in ("early-next", "early-refuse", "early-iphone-countdown",
                                                    "early-style-default", "early-style-timer", "early-style-none", "early-style-off")
-        countdown_edit = options.case in ("countdown-edit", "early-style-default")
+        countdown_edit = options.case in ("countdown-edit", "early-style-default", "skip-phone-edit")
         media(library, credits, terminal, has_next, countdown_edit=countdown_edit)
         container = RUN("docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
                         "--label", "org.moonfin.fixture=stock-tvos-intro",
@@ -339,14 +340,16 @@ def main():
                                              "watched-auto-stale", "countdown-default", "credits-countdown-progress",
                                              "credits-countdown-none", "countdown-settings", "countdown-edit",
                                              "early-style-default", "early-style-timer", "early-style-progress",
-                                             "early-style-none", "early-style-off", "early-style-disabled"), default="activate")
+                                             "early-style-none", "early-style-off", "early-style-disabled",
+                                             "skip-phone-settings", "skip-phone-default", "skip-phone-progress",
+                                             "skip-phone-none", "skip-phone-edit"), default="activate")
     parser.add_argument("--receipt", type=Path, required=True)
     options = parser.parse_args()
     if options.simulator and (options.result_bundle is None or (options.derived_data is None and options.xctestrun is None)):
         parser.error("--simulator requires --result-bundle and --derived-data or --xctestrun")
     if options.platform == "iphone" and (options.case.startswith("early-style-")
-                                        or not (options.case == "activate" or options.case.startswith(("early-", "watched-")))):
-        parser.error("The iPhone workflow supports the stock Intro, Credits watched, and early Next Up cases.")
+                                        or not (options.case == "activate" or options.case.startswith(("early-", "watched-", "skip-phone-")))):
+        parser.error("The iPhone workflow supports the stock Intro, Credits watched, early Next Up, and Skip countdown cases.")
     test = {
         "activate": "testStockJellyfinIntroSelectSeeksToItsOriginalEndOnAppleTV",
         "cancel": "testStockJellyfinIntroBackHidesTheExactOfferWithoutSeekingOnAppleTV",
@@ -379,15 +382,22 @@ def main():
         "early-style-disabled": "testStockJellyfinNextUpDisabledLeavesTheCreditsOfferOnAppleTV",
     }.get(options.case)
     if options.platform == "appletv" and test is None:
-        parser.error("This early Next Up case uses the iPhone workflow.")
+        parser.error("This case uses the iPhone workflow.")
     with server(options) as (relay, password):
         print(json.dumps(relay.stock), flush=True)
         result = 0
         if options.simulator:
             if options.platform == "iphone":
                 early = options.case.startswith("early-")
-                prefix = "MOONFIN_IPHONE_EARLY_NEXT" if early else "MOONFIN_IPHONE_CREDITS"
-                iphone_test = "testStockJellyfinEarlyNextUpOnIPhone" if early else "testStockJellyfinCreditsWatchedOnIPhone"
+                if options.case.startswith("skip-phone-"):
+                    prefix = "MOONFIN_IPHONE_SKIP_COUNTDOWN"
+                    iphone_test = "testStockJellyfinSkipCountdownOnIPhone"
+                elif early:
+                    prefix = "MOONFIN_IPHONE_EARLY_NEXT"
+                    iphone_test = "testStockJellyfinEarlyNextUpOnIPhone"
+                else:
+                    prefix = "MOONFIN_IPHONE_CREDITS"
+                    iphone_test = "testStockJellyfinCreditsWatchedOnIPhone"
                 scheme, simulator_platform = "MoonfinNative", "iOS Simulator"
                 tests = ["-only-testing:MoonfinNativeUITests/PlaybackEpisodeBrowserUITests/" + iphone_test,
                          "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO"]

@@ -112,7 +112,6 @@ struct PlaybackMarkerState {
     }
 }
 
-#if os(tvOS)
 enum PlaybackMarkerCountdownStyle: String, CaseIterable, Identifiable {
     case progressBar, timer, both, none
 
@@ -163,4 +162,3 @@ struct PlaybackMarkerCountdown {
         showsInlineTimer || showsRingNumber ? timerText : remainingFraction.formatted(.percent.precision(.fractionLength(0)))
     }
 }
-#endif
