@@ -44,6 +44,258 @@ private struct MovieGuideReceipt: Decodable {
 
 #if os(iOS)
 final class LiveTVChannelPickerUITests: XCTestCase {
+    @MainActor
+    func testStockJellyfinIPhoneLivePlaybackInfoTracksOnlyTheTunedChannel() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_STOCK_LIVE_REWIND_URL"], let url = URL(string: address),
+              url.host == "127.0.0.1", let firstItem = fixture["MOONFIN_STOCK_LIVE_REWIND_ITEM"],
+              let key = fixture["MOONFIN_STOCK_LIVE_REWIND_KEY"], !key.isEmpty,
+              let firstLabel = fixture["MOONFIN_STOCK_LIVE_INFO_CHANNEL"],
+              let firstProgram = fixture["MOONFIN_STOCK_LIVE_INFO_PROGRAM"],
+              let password = fixture["MOONFIN_STOCK_LIVE_INFO_PASSWORD"],
+              let targetData = fixture["MOONFIN_STOCK_LIVE_INFO_RETUNE"] else {
+            throw XCTSkip("Run the signed stock iPhone Live Playback Info fixture.")
+        }
+        continueAfterFailure = false
+
+        struct Target: Decodable {
+            let second: String
+            let secondLabel: String
+            let secondProgram: String
+            let empty: String
+            let emptyLabel: String
+            let futureProgram: String
+            let viewer: String
+        }
+
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let phase: String
+                let status: Int
+                let item: String?
+                let session: String?
+                let source: String?
+                let tuner: String?
+                let ticks: Int64?
+                let paused: Bool?
+                let authorized: Bool
+            }
+
+            struct Read: Decodable {
+                let viewer: String?
+                let status: Int
+                let authorized: Bool
+            }
+
+            let events: [Event]
+            let requests: [[String: String]]
+            let contextReads: [Read]
+            let heldContextReads: Int
+            let recordingWrites: Int
+        }
+
+        let target = try JSONDecoder().decode(Target.self, from: Data(targetData.utf8))
+        func request(_ route: String, method: String = "GET") -> URLRequest {
+            var request = URLRequest(url: url.appending(path: "fixture/" + route))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            return request
+        }
+
+        func receipt() async throws -> Receipt {
+            let (data, response) = try await URLSession.shared.data(for: request("state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func control(_ action: String) async throws {
+            let (_, response) = try await URLSession.shared.data(for: request(action, method: "POST"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+
+        func until(timeout: Duration = .seconds(20), file: StaticString = #filePath, line: UInt = #line,
+                   _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + timeout
+            var value = try await receipt()
+            while !predicate(value), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                value = try await receipt()
+            }
+            XCTAssertTrue(predicate(value), "Stock Jellyfin did not report the expected Live Playback Info state.", file: file, line: line)
+            return value
+        }
+
+        let app = launchHome(provider: "Jellyfin", address: address, username: "dvr-viewer", password: password)
+        defer { app.terminate() }
+        let librariesTab = app.tabBars.buttons["Libraries"].firstMatch
+        XCTAssertTrue(librariesTab.waitForExistence(timeout: 8))
+        let window = app.windows.firstMatch
+        let libraries = app.navigationBars["Libraries"]
+        for _ in 0..<4 {
+            if libraries.exists { break }
+            let frame = librariesTab.frame
+            window.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: frame.midX - window.frame.minX, dy: frame.midY - window.frame.minY)
+            ).tap()
+            if libraries.waitForExistence(timeout: 2) { break }
+        }
+        XCTAssertTrue(libraries.exists, app.debugDescription)
+        tap(app.navigationBars["Libraries"].buttons["Live TV"])
+        let channelNumber = try XCTUnwrap(firstLabel.split(separator: " ").first)
+        let channel = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@",
+                                                     String(channelNumber), "DVR Channel")).firstMatch
+        tap(channel)
+        tap(app.buttons["Watch Live"])
+
+        let starting = try await until {
+            $0.events.contains { $0.phase == "start" && $0.item == firstItem } && !$0.requests.isEmpty
+        }
+        let first = try XCTUnwrap(starting.events.first { $0.phase == "start" && $0.item == firstItem })
+        let firstSession = try XCTUnwrap(first.session)
+        let firstSource = try XCTUnwrap(first.source)
+        let firstTuner = try XCTUnwrap(first.tuner)
+        XCTAssertTrue(first.authorized)
+        XCTAssertEqual(first.status, 204)
+        XCTAssertTrue(starting.requests.contains { $0["mediasourceid"] == firstSource && $0["playsessionid"] == firstSession })
+
+        let sheet = app.navigationBars["Playback Info"]
+        func row(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: "playback.information." + identifier).firstMatch
+        }
+        let method = row("method")
+        let channelRow = row("channel")
+        let program = row("program")
+        func openInfo() {
+            tapVisibleLivePlaybackButton("playback.information.open", in: app)
+            XCTAssertTrue(sheet.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(method.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func closeInfo() {
+            tap(sheet.buttons["Done"])
+            XCTAssertTrue(sheet.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+
+        func assertContext(_ label: String, _ airing: String) {
+            XCTAssertTrue(channelRow.waitForExistence(timeout: 8), "Playback Info should show the tuned iPhone channel number and name.")
+            XCTAssertEqual(channelRow.value as? String, label)
+            XCTAssertTrue(program.waitForExistence(timeout: 8), "Playback Info should show the exact airing on the tuned iPhone channel.")
+            XCTAssertEqual(program.value as? String, airing)
+        }
+
+        openInfo()
+        assertContext(firstLabel, firstProgram)
+        XCTAssertEqual(method.value as? String, "Server Stream")
+        XCTAssertEqual(row("container").value as? String, "TS")
+        let capture = XCTAttachment(screenshot: app.screenshot())
+        capture.name = "iPhone Live Playback Info with the tuned stock channel and programme"
+        capture.lifetime = .keepAlways
+        add(capture)
+        let offered = row("outputVideoCodec")
+        for _ in 0..<4 where !offered.isHittable { app.swipeUp() }
+        XCTAssertTrue(offered.isHittable, app.debugDescription)
+        XCTAssertTrue((offered.value as? String)?.contains("H.264") == true)
+        XCTAssertFalse(row("observedVideoCodec").exists)
+        XCTAssertFalse(row("observedAudioCodec").exists)
+        closeInfo()
+
+        tapVisibleLivePlaybackButton("playback.liveGuide", in: app)
+        let preview = app.buttons["playback.guide.preview"]
+        let livePreview = app.buttons.matching(NSPredicate(format: "identifier == %@ AND value == %@",
+                                                           "playback.guide.preview", "Live video")).firstMatch
+        XCTAssertTrue(livePreview.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertGreaterThan(try livePreviewSample(preview.screenshot()).colored, 10)
+        tap(app.buttons["playback.guide.close"])
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8), app.debugDescription)
+
+        let pause = app.buttons["Pause"].firstMatch
+        let play = app.buttons["Play"].firstMatch
+        let beforePause = try await receipt().events.count
+        PlaybackChromeUITests.tapNativeTransport(pause, until: play, in: app)
+        let paused = try await until {
+            $0.events.dropFirst(beforePause).contains { $0.session == firstSession && $0.phase == "progress" && $0.paused == true }
+        }
+        openInfo()
+        assertContext(firstLabel, firstProgram)
+        closeInfo()
+        XCTAssertTrue(play.exists, "Closing Playback Info must keep the originally paused live transport.")
+        let stillPaused = try await receipt()
+        XCTAssertFalse(stillPaused.events.dropFirst(paused.events.count).contains { $0.session == firstSession && $0.paused == false })
+        XCTAssertFalse(stillPaused.events.contains { $0.phase == "stop" || $0.phase == "close" })
+        PlaybackChromeUITests.tapNativeTransport(play, until: pause, in: app)
+        _ = try await until {
+            $0.events.dropFirst(stillPaused.events.count).contains {
+                $0.phase == "progress" && $0.session == firstSession && $0.source == firstSource
+                    && $0.tuner == firstTuner && $0.paused == false
+            }
+        }
+
+        func tune(_ change: String, from original: Receipt.Event) async throws -> Receipt.Event {
+            tapVisibleLivePlaybackButton("playback.liveChannels", in: app)
+            let candidate = app.buttons["playback.channel." + change]
+            tapAvailableChannelPicker(candidate)
+            let ready = try await until(timeout: .seconds(26)) {
+                $0.events.contains { $0.phase == "start" && $0.item == change && $0.status == 204 }
+            }
+            let begin = try XCTUnwrap(ready.events.firstIndex { $0.phase == "start" && $0.item == change })
+            let stop = try XCTUnwrap(ready.events.firstIndex { $0.phase == "stop" && $0.session == original.session })
+            let close = try XCTUnwrap(ready.events.firstIndex { $0.phase == "close" && $0.tuner == original.tuner })
+            XCTAssertLessThan(stop, begin)
+            XCTAssertLessThan(close, begin)
+            XCTAssertNotEqual(ready.events[begin].session, original.session)
+            XCTAssertNotEqual(ready.events[begin].tuner, original.tuner)
+            return ready.events[begin]
+        }
+
+        try await control("hold-context")
+        openInfo()
+        _ = try await until { $0.heldContextReads == 1 }
+        XCTAssertFalse(channelRow.exists)
+        XCTAssertFalse(program.exists)
+        closeInfo()
+
+        let second = try await tune(target.second, from: first)
+        openInfo()
+        assertContext(target.secondLabel, target.secondProgram)
+        let readsBeforeRelease = try await receipt().contextReads.count
+        try await control("release-context")
+        _ = try await until { $0.contextReads.count == readsBeforeRelease + 1 }
+        assertContext(target.secondLabel, target.secondProgram)
+        closeInfo()
+
+        let priorReads = try await receipt().contextReads.count
+        try await control("refuse-context")
+        openInfo()
+        let refused = try await until {
+            $0.contextReads.dropFirst(priorReads).contains { $0.status == 401 || $0.status == 403 }
+        }
+        XCTAssertEqual(refused.contextReads.dropFirst(priorReads).count, 1)
+        XCTAssertEqual(refused.contextReads.last?.viewer, target.viewer)
+        XCTAssertEqual(refused.contextReads.last?.authorized, true)
+        XCTAssertFalse(channelRow.exists)
+        XCTAssertFalse(program.exists)
+        XCTAssertEqual(method.value as? String, "Server Stream")
+        closeInfo()
+
+        let empty = try await tune(target.empty, from: second)
+        openInfo()
+        XCTAssertTrue(channelRow.waitForExistence(timeout: 8))
+        XCTAssertEqual(channelRow.value as? String, target.emptyLabel)
+        XCTAssertFalse(program.exists)
+        XCTAssertFalse(app.staticTexts[target.futureProgram].exists)
+        closeInfo()
+        let stillLive = try await receipt()
+        XCTAssertFalse(stillLive.events.contains { $0.phase == "stop" && $0.session == empty.session })
+        tap(app.revealPlayerCloseControl())
+        let ended = try await until { $0.events.contains { $0.phase == "close" && $0.tuner == empty.tuner } }
+        XCTAssertEqual(ended.events.filter { $0.phase == "start" }.map(\.item), [firstItem, target.second, target.empty])
+        XCTAssertEqual(ended.events.filter { $0.phase == "stop" }.map(\.session), [first.session, second.session, empty.session])
+        XCTAssertEqual(ended.events.filter { $0.phase == "close" }.map(\.tuner), [first.tuner, second.tuner, empty.tuner])
+        XCTAssertTrue(ended.events.allSatisfy { $0.authorized && (200..<300).contains($0.status) })
+        XCTAssertTrue(ended.contextReads.allSatisfy { $0.viewer == target.viewer && $0.authorized })
+        XCTAssertEqual(ended.recordingWrites, 0)
+    }
+
     private struct PhoneGuideRecordingsReceipt: Decodable {
         struct Event: Decodable, Equatable {
             let phase: String

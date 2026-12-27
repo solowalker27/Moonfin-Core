@@ -39,6 +39,8 @@ TV_INFO_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
                 "testSiriRemoteOpensStockJellyfinLivePlaybackInformationWithoutRetuning")
 TV_INFO_RETUNE_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
                        "testSiriRemoteKeepsStockJellyfinLivePlaybackInformationScopedThroughRetunes")
+IPHONE_INFO_TEST = ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
+                    "testStockJellyfinIPhoneLivePlaybackInfoTracksOnlyTheTunedChannel")
 TV_INFO_SOURCE_TEST = ("MoonfinNativeTVTests/PlaybackInformationTests/"
                        "testStockJellyfinLiveSourceShowsUnindexedAudioAndVideoAsSourceMetadata")
 LIVE_INFO_CHANNEL_NUMBER = "7.2"
@@ -433,7 +435,11 @@ def main():
     parser.add_argument("device", help="The dedicated simulator identifier.")
     parser.add_argument("--result-bundle", required=True, type=Path)
     parser.add_argument("--derived-data", type=Path)
-    parser.add_argument("--appletv", action="store_true", help="Verify the Apple TV Siri Remote transport.")
+    parser.add_argument("--xctestrun", type=Path, help="Use an existing signed test build.")
+    parser.add_argument("--receipt", type=Path, help="Save the disposable relay receipt.")
+    platform = parser.add_mutually_exclusive_group()
+    platform.add_argument("--appletv", action="store_true", help="Verify the Apple TV Siri Remote transport.")
+    platform.add_argument("--iphone", action="store_true", help="Verify iPhone live Playback Info through retunes.")
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--playback-info", action="store_true", help="Verify the Apple TV live playback information action.")
     scenario.add_argument("--live-info-retune", action="store_true", help="Verify live Info through retune, a refused lineup read, and missing schedule data.")
@@ -444,8 +450,12 @@ def main():
                           help="Verify Apple TV playback through a scoped stock Jellyfin live interruption.")
     options = parser.parse_args()
     info_context = options.playback_info or options.live_info_retune
-    if (info_context or options.live_quality or options.live_recovery) and not options.appletv:
-        parser.error("Apple TV playback information, quality and recovery scenarios require --appletv.")
+    if options.iphone and not options.live_info_retune:
+        parser.error("--iphone requires --live-info-retune.")
+    if (options.playback_info or options.live_quality or options.live_recovery) and not options.appletv:
+        parser.error("This playback information, quality or recovery scenario requires --appletv.")
+    if options.live_info_retune and not (options.appletv or options.iphone):
+        parser.error("--live-info-retune requires --appletv or --iphone.")
     result = options.result_bundle.resolve()
     if result.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
@@ -543,7 +553,9 @@ def main():
         login = native.request("/Users/AuthenticateByName", "POST", {"Username": "dvr-viewer", "Pw": password})
         if login["User"]["Id"] != user:
             raise RuntimeError("The native playback credentials did not belong to the exact viewer.")
-        if info_context:
+        if options.iphone:
+            tests = [IPHONE_INFO_TEST]
+        elif info_context:
             tests = [TV_SEED, TV_INFO_SOURCE_TEST, TV_INFO_RETUNE_TEST if options.live_info_retune else TV_INFO_TEST]
         elif options.live_quality:
             tests = [TV_SEED, TV_QUALITY_TEST]
@@ -552,7 +564,7 @@ def main():
         else:
             tests = [TV_SEED, TV_TEST] if options.appletv else [TEST]
         relay = None
-        if options.appletv:
+        if options.appletv or options.iphone:
             handler = (LiveInfoContextRelay if options.live_info_retune else QualityRelay if options.live_quality
                        else RecoveryRelay if options.live_recovery else RewindRelay)
             relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
@@ -601,12 +613,18 @@ def main():
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_QUALITY": options.live_quality or "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_RECOVERY": options.live_recovery or "",
         })
+        if options.iphone:
+            environment["TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_PASSWORD"] = password
+        if options.xctestrun:
+            command = ["xcodebuild", "test-without-building", "-xctestrun", str(options.xctestrun.resolve())]
+        else:
+            command = ["xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
+                       "-scheme", "MoonfinNativeTV" if options.appletv else "MoonfinNative",
+                       "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
+                       "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO"]
         try:
-            subprocess.run([
-                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                "-scheme", "MoonfinNativeTV" if options.appletv else "MoonfinNative",
-                "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
-                "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
+            subprocess.run(command + [
+                "-destination", "id=" + options.device, "-parallel-testing-enabled", "NO",
                 *("-only-testing:" + test for test in tests), "-resultBundlePath", str(result),
             ], env=environment, check=True)
             summary = json.loads(subprocess.check_output([
@@ -625,8 +643,13 @@ def main():
                 with relay.lock:
                     if options.live_quality:
                         relay.receipt["renderedVideoCodecs"] = rendered_video_codecs(root / "config")
-                    print(json.dumps(relay.receipt, sort_keys=True), flush=True)
-                print(json.dumps({"tunerOpens": docker("logs", tuner).splitlines().count("Opened tuner channel")}), flush=True)
+                    snapshot = json.dumps(relay.receipt, sort_keys=True)
+                    print(snapshot, flush=True)
+                tuner_opens = docker("logs", tuner).splitlines().count("Opened tuner channel")
+                if options.receipt:
+                    receipt = {**json.loads(snapshot), "tunerOpens": tuner_opens}
+                    options.receipt.write_text(json.dumps(receipt, indent=2) + "\n")
+                print(json.dumps({"tunerOpens": tuner_opens}), flush=True)
     feature = ("live Playback Info" if info_context else "live Quality" if options.live_quality
                else "live recovery" if options.live_recovery else "rewind")
     print(f"Stock Jellyfin {feature} test result: {result}")

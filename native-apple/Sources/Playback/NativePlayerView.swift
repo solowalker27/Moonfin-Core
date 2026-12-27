@@ -970,7 +970,7 @@ struct NativePlayerView: View {
         } message: { Text(channelError ?? "") }
         .sheet(isPresented: $showsPlaybackInformation, onDismiss: restorePlaybackKeyboardFocus) {
             #if os(tvOS)
-            if let liveScope = tvLivePlaybackInformationScope {
+            if let liveScope = livePlaybackInformationScope {
                 PlaybackInformationView(session: session, liveScope: liveScope)
                     .frame(idealWidth: 980, idealHeight: 780)
                     .presentationSizing(.fitted)
@@ -978,7 +978,7 @@ struct NativePlayerView: View {
                 PlaybackInformationView(session: session)
             }
             #else
-            PlaybackInformationView(session: session)
+            PlaybackInformationView(session: session, liveScope: livePlaybackInformationScope)
             #endif
         }
         .sheet(isPresented: $showsAudiobookControls) {
@@ -1429,15 +1429,29 @@ struct NativePlayerView: View {
         #endif
     }
 
-    #if os(tvOS)
-    private var tvLivePlaybackInformationScope: PlaybackInformationView.LiveScope? {
-        guard offersTVJellyfinLivePlaybackActions, let channel = tvLiveChannels,
+    private var authorizesLivePlaybackInformationScope: Bool {
+        #if os(tvOS)
+        return offersTVJellyfinLivePlaybackActions
+        #elseif os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, let liveTVSession, liveTVSession.kind == .jellyfin,
+              session.request.isLive, session.request.matchesServerSession(liveTVSession),
+              !synchronized, !hasCompatibilityPlayback, !session.isLoading, !session.isFinished,
+              session.prompt == nil, channelSwitch == nil else { return false }
+        return authorizesLiveChannelSelection()
+        #endif
+    }
+
+    private var livePlaybackInformationScope: PlaybackInformationView.LiveScope? {
+        guard authorizesLivePlaybackInformationScope, let viewer = liveTVSession,
               let item = session.player.currentItem else { return nil }
-        return .init(identity: .init(channel: channel, itemID: ObjectIdentifier(item))) {
-            offersTVJellyfinLivePlaybackActions && tvLiveChannels == channel && session.player.currentItem === item
+        let channelID = session.request.itemID
+        return .init(identity: .init(viewer: viewer, channelID: channelID, itemID: ObjectIdentifier(item))) {
+            authorizesLivePlaybackInformationScope && liveTVSession == viewer && session.request.itemID == channelID
+                && session.player.currentItem === item
         }
     }
 
+    #if os(tvOS)
     private func openTVNativePlaybackInformation() {
         guard usesTVNativePlaybackInformation else { return }
         showsPlaybackInformation = true
