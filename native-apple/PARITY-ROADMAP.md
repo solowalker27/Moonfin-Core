@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Hide from Next Up | Match pinned viewer-scoped series suppression | Verify exact series and viewer, ordinary Cancel, surviving focus and authorized provider fallback. |
+| Jellyfin Apple TV Home paging with hidden titles | Verify the pinned sparse activity window and native remote focus | Check bounded later pages after saved hidden entries, precise visible rows, and one exact Details Back. |
 | Jellyfin iPhone pre-play external PGS | Select an eligible bitmap on the exact Details edition before Play | Verify pure Cancel, chosen audio retained, exact original EDL source, Direct Play and Off. |
 | Jellyfin Apple TV embedded PGS selection | Audit stock bitmap delivery for the exact native edition | Verify chosen embedded cue, retained audio and EDL clock, explicit Off and safe replacement. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Hide from Next Up, `8f07bce6f`. Six signed stock checks verified pure Cancel, durable exact-series suppression for the selected viewer, surviving focus, and combined-row reset only for the selected bookmarked episode. The older Continue Watching behavior passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV external PGS in Next Up, `62dae77ec`. Fourteen signed stock checks verified deliberate and timed Next Up, exact accepted or refused Stop, reordered PGS and Japanese on the original nine-second Direct Play successor, Off and ambiguous isolation, and Manual Episodes. No production change was needed. Dedicated resources were retired.
 
