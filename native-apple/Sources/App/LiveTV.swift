@@ -425,8 +425,8 @@ struct LiveTVClient {
         try await channels(cachePolicy: .useProtocolCachePolicy)
     }
 
-    func channels(cachePolicy: URLRequest.CachePolicy) async throws -> [LiveTVItem] {
-        var request = try channelsRequest()
+    func channels(cachePolicy: URLRequest.CachePolicy, includeUserData: Bool = true) async throws -> [LiveTVItem] {
+        var request = try channelsRequest(includeUserData: includeUserData)
         request.cachePolicy = cachePolicy
         return try await JSONDecoder().decode(Response<LiveTVItem>.self, from: server.send(request)).items
     }
@@ -466,10 +466,10 @@ struct LiveTVClient {
         return try await JSONDecoder().decode(Response<LiveTVProgram>.self, from: server.send(request)).items
     }
 
-    func channelsRequest() throws -> URLRequest {
+    func channelsRequest(includeUserData: Bool = true) throws -> URLRequest {
         try server.request(path: ["LiveTv", "Channels"], query: [
             URLQueryItem(name: "AddCurrentProgram", value: "true"),
-            URLQueryItem(name: "EnableUserData", value: "true"),
+            URLQueryItem(name: "EnableUserData", value: includeUserData ? "true" : "false"),
             URLQueryItem(name: "UserId", value: session.userID),
         ])
     }

@@ -269,7 +269,9 @@ For the iPhone Timeline buttons, run `run-live-player-dvr-fixture.py jellyfin` a
 
 `run-live-jellyfin-live-rewind.py SIMULATOR_ID --result-bundle PATH` runs the native player against a disposable stock Jellyfin tuner. It checks that replay starts unavailable, appears once the real HLS playlist retains a minute, and allows rewind and resumption on the same session.
 
-Add `--appletv --playback-info` to verify Live TV Playback Info with the Siri Remote. The signed case opens and scrolls the exact live tuner's source and requested HLS diagnostics, returns to the same source with Back, and checks Record, Timeline and the moving Guide. Stock Jellyfin reports one tuner opening, one Stop and one release.
+Add `--appletv --playback-info` to verify Live TV Playback Info with the Siri Remote. The signed case confirms the authorized channel number, name and currently airing programme against stock Jellyfin, opens the exact live tuner's source and requested HLS diagnostics, returns to the same source with Back, and checks Record, Timeline and the moving Guide. Stock Jellyfin reports one tuner opening, one Stop and one release.
+
+Use `--appletv --live-info-retune` to check the same Playback Info through two accepted channel changes with an ordinary viewer who has no recording management permission. The signed case releases a held read after the first channel is retired, checks the replacement programme, omits optional context after Jellyfin refuses the read, and keeps the channel label with no programme on a channel that has only a future listing. The test checks separate accepted Stop and tuner release for each selected channel and zero recording mutations.
 
 Use `--appletv --live-quality accepted` for the signed stock 2 Mbps path, or `--appletv --live-quality refused` for a fresh run whose relay refuses only the authorized replacement manifest. The signed remote verifies Cancel, exact session and reference release, the original channel on refusal, and moving video in Guide. Stock FFmpeg logs verify video encoding on the accepted path.
 

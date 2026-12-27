@@ -4,6 +4,32 @@ struct PlaybackInformationView: View {
     @Environment(\.dismiss) private var dismiss
     let session: NativePlayerSession
 
+    #if os(tvOS)
+    struct LiveScope {
+        struct Identity: Equatable {
+            let channel: TVVideoPlaybackSurface.LiveChannels
+            let itemID: ObjectIdentifier
+        }
+
+        let identity: Identity
+        let authorized: () -> Bool
+    }
+
+    private struct LiveDetails {
+        let scope: LiveScope.Identity
+        let channel: String
+        var program: LiveTVProgram?
+    }
+
+    var liveScope: LiveScope? = nil
+    @State private var liveDetails: LiveDetails? = nil
+
+    private var currentLiveDetails: LiveDetails? {
+        guard let liveScope, liveScope.authorized(), liveDetails?.scope == liveScope.identity else { return nil }
+        return liveDetails
+    }
+    #endif
+
     private var isJellyfin: Bool { session.request.serverKind == .jellyfin }
 
     var body: some View {
@@ -11,6 +37,11 @@ struct PlaybackInformationView: View {
             if let information = session.playbackInformation {
                 Form {
                     Section("Playback") {
+                        #if os(tvOS)
+                        let live = currentLiveDetails
+                        row("Channel", live?.channel, id: "channel")
+                        row(LocalizedStringKey("Program"), live?.program.flatMap { $0.isAiring(at: .now) ? nonempty($0.name) : nil }, id: "program")
+                        #endif
                         row("Method", information.displayedMethod(for: session.request.serverKind), id: "method")
                         row("Container", information.container, id: "container")
                         row("Source Bitrate", bitrate(information.bitRate), id: "sourceBitrate")
@@ -64,6 +95,9 @@ struct PlaybackInformationView: View {
                     }
                 }
                 .navigationTitle("Playback Info")
+                #if os(tvOS)
+                .task(id: liveScope?.identity) { await loadLiveDetails() }
+                #endif
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Done") { dismiss() }
@@ -72,6 +106,42 @@ struct PlaybackInformationView: View {
             }
         }
     }
+
+    #if os(tvOS)
+    private func loadLiveDetails() async {
+        liveDetails = nil
+        guard let liveScope, liveScope.authorized() else { return }
+        let channel = liveScope.identity.channel
+        let client = LiveTVClient(session: channel.session)
+        do {
+            while !Task.isCancelled, liveScope.authorized() {
+                if let program = liveDetails?.program, !program.isAiring(at: .now) {
+                    liveDetails?.program = nil
+                }
+                let matching = try await client.channels(cachePolicy: .reloadIgnoringLocalCacheData, includeUserData: false)
+                    .filter { $0.id == channel.channelID }
+                try Task.checkCancellation()
+                guard liveScope.authorized() else { return }
+                guard matching.count == 1, let selected = matching.first, let name = nonempty(selected.name) else {
+                    liveDetails = nil
+                    return
+                }
+                let schedule = LiveTVOnNowSchedule(programs: selected.currentProgram.map { [$0] } ?? [],
+                                                   channelID: selected.id, at: .now)
+                let title = [nonempty(selected.channelNumber), name].compactMap { $0 }.joined(separator: " ")
+                liveDetails = LiveDetails(scope: liveScope.identity, channel: title, program: schedule.current)
+                try await Task.sleep(for: .seconds(max(1, schedule.refreshDate.timeIntervalSinceNow)))
+            }
+        } catch {
+            if !Task.isCancelled, liveScope.authorized() { liveDetails = nil }
+        }
+    }
+
+    private func nonempty(_ value: String?) -> String? {
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        return value
+    }
+    #endif
 
     private func deliveredOutput(_ information: PlaybackInformation) -> some View {
         Section("Delivered Stream") {

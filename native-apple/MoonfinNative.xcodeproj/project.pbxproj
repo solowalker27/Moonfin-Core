@@ -1407,6 +1407,7 @@
 		EE12A27B4803097B81BFAFD3 /* SeerrTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D56DEA3BF1325CDB6D288001 /* SeerrTests.swift */; };
 		EE7998240288EEB39CE106A2 /* Rajdhani-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 8509B4FF6EFAD5D81E270C7A /* Rajdhani-Bold.ttf */; };
 		EE81E77AB925920CE4334D0B /* PlaybackInformationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C95542CB81EDE2890E07749 /* PlaybackInformationTests.swift */; };
+		ADE986E5CE7740A29BA31D43 /* PlaybackInformationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C95542CB81EDE2890E07749 /* PlaybackInformationTests.swift */; };
 		EEB47D3DC7AB22F53AB5F760 /* TitleChapterLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = E24CB8C40EBF7DE6B346D082 /* TitleChapterLinks.swift */; };
 		EEDCB5E0A13F10C5A13CAF6A /* PlexHome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 583E2E8AC5F2C4E9719C63EF /* PlexHome.swift */; };
 		EEE55EAFAF9BA23A86366A07 /* HomeGenresShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = D393421BB14AD3C530801092 /* HomeGenresShelf.swift */; };
@@ -5524,6 +5525,7 @@
 				B43A81DE7E5B41E8FF6A580A /* NativeGameControllerStartTests.swift in Sources */,
 				CB55C93E9022DE63830780F4 /* ScreensaverTests.swift in Sources */,
 				58C206435F3F4A70A203B2D7 /* JellyfinTVNextUpFixtureTests.swift in Sources */,
+				ADE986E5CE7740A29BA31D43 /* PlaybackInformationTests.swift in Sources */,
 				D0B0EB13365547718F45FD41 /* NativeEpisodeAudioMeter.swift in Sources */,
 				4F3FCCD8738DF5EC34CB8219 /* JellyfinTVTopShelfTests.swift in Sources */,
 				8EAC598386E19BC7AC9E33F1 /* SiloTVChapterFixtureTests.swift in Sources */,

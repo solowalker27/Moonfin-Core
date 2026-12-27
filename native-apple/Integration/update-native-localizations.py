@@ -62,6 +62,8 @@ TRANSLATION_KEYS = {
     "Remove from Favorites": "contextMenuRemoveFromFavorites",
     "View Details": "trackActionViewDetails",
     "Playback Info": "playbackInformation",
+    "Channel": "playbackInfoChannel",
+    "Program": "playbackInfoProgram",
     "Media Segment Countdown": "settingsMediaSegmentCountdown",
     "Auto Hide Skip Button": "settingsSkipButtonAutoHide",
     "Automatically dismiss the skip intro and outro button after a few seconds.": "settingsSkipButtonAutoHideDescription",

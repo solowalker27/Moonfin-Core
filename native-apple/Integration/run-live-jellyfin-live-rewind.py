@@ -2,7 +2,9 @@
 """Verify native rewind, playback information and quality for a stock Jellyfin tuner."""
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
+from datetime import datetime, timedelta, timezone
+from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
 import os
@@ -14,6 +16,7 @@ import subprocess
 import tempfile
 from threading import Event, Lock, Thread
 from urllib.parse import parse_qs, urlencode, urlsplit
+import xml.etree.ElementTree as ET
 
 
 NATIVE = Path(__file__).resolve().parents[1]
@@ -27,11 +30,47 @@ TV_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
            "testSiriRemoteRewindsTheRetainedStockJellyfinChannelAndReturnsToLive")
 TV_INFO_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
                 "testSiriRemoteOpensStockJellyfinLivePlaybackInformationWithoutRetuning")
+TV_INFO_RETUNE_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
+                       "testSiriRemoteKeepsStockJellyfinLivePlaybackInformationScopedThroughRetunes")
 TV_INFO_SOURCE_TEST = ("MoonfinNativeTVTests/PlaybackInformationTests/"
                        "testStockJellyfinLiveSourceShowsUnindexedAudioAndVideoAsSourceMetadata")
+LIVE_INFO_CHANNEL_NUMBER = "7.2"
+SECOND_INFO_NAME = "Weather DVR Channel"
+SECOND_INFO_NUMBER = "18.5"
+SECOND_INFO_PROGRAM = "Harbor Weather"
+EMPTY_INFO_NAME = "Empty DVR Channel"
+FUTURE_INFO_PROGRAM = "Midnight Broadcast"
 TV_QUALITY_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
                    "testSiriRemoteChangesStockJellyfinLiveQualityWithoutLosingTheChannel")
 LIBRARY = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-browse-search.py"))
+
+
+def prepare_live_context_media(media):
+    playlist = media / "tuner.m3u"
+    with playlist.open("a") as output:
+        output.write(f'#EXTINF:-1 tvg-id="weather" tvg-chno="{SECOND_INFO_NUMBER}" tvg-name="{SECOND_INFO_NAME}",{SECOND_INFO_NAME}\n'
+                     'http://tuner:8080/weather.ts\n'
+                     f'#EXTINF:-1 tvg-id="empty" tvg-name="{EMPTY_INFO_NAME}",{EMPTY_INFO_NAME}\n'
+                     'http://tuner:8080/empty.ts\n')
+    guide_file = media / "guide.xml"
+    guide = ET.parse(guide_file)
+    now = datetime.now(timezone.utc)
+    for identifier, name, title, start in (
+        ("weather", SECOND_INFO_NAME, SECOND_INFO_PROGRAM, now - timedelta(minutes=2)),
+        ("empty", EMPTY_INFO_NAME, FUTURE_INFO_PROGRAM, now + timedelta(minutes=30)),
+    ):
+        channel = ET.SubElement(guide.getroot(), "channel", id=identifier)
+        ET.SubElement(channel, "display-name").text = name
+        airing = ET.SubElement(guide.getroot(), "programme", channel=identifier,
+                                start=start.strftime("%Y%m%d%H%M%S %z"),
+                                stop=(start + timedelta(minutes=14)).strftime("%Y%m%d%H%M%S %z"))
+        ET.SubElement(airing, "title").text = title
+    guide.write(guide_file, encoding="utf-8", xml_declaration=True)
+
+
+def context_lineup_request(path, query):
+    return (path.lower() == "/livetv/channels" and query.get("addcurrentprogram") == "true"
+            and query.get("enableuserdata") == "false")
 
 
 class RewindRelay(LIBRARY["LibraryRelay"]):
@@ -68,6 +107,13 @@ class RewindRelay(LIBRARY["LibraryRelay"]):
         return super().reply(status, body, content_type, headers)
 
     def observe_response(self, path, query, body, status):
+        if self.server.playback_info and self.command == "GET" and context_lineup_request(path, query):
+            authorization = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+            with self.server.lock:
+                self.server.receipt.setdefault("contextReads", []).append({
+                    "status": status, "viewer": query.get("userid"),
+                    "authorized": bool(authorization and authorization[1] in self.server.tokens),
+                })
         if (self.server.playback_info and self.command in {"POST", "DELETE"}
                 and path.lower().startswith(("/livetv/timers", "/livetv/seriestimers"))):
             with self.server.lock:
@@ -199,6 +245,48 @@ def high_bitrate_tuner_media(media):
     ], check=True)
 
 
+class LiveInfoContextRelay(RewindRelay):
+    def do_POST(self):
+        action = urlsplit(self.path).path
+        if action not in {"/fixture/refuse-context", "/fixture/hold-context", "/fixture/release-context"}:
+            return self.exchange()
+        if self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
+            return self.reply(404)
+        with self.server.lock:
+            if action == "/fixture/refuse-context":
+                self.server.refuse_context = True
+            elif action == "/fixture/hold-context":
+                self.server.hold_context = True
+                self.server.context_release.clear()
+            else:
+                self.server.context_release.set()
+        return self.reply(204)
+
+    def request_rejection(self, path, query, body):
+        if self.command != "GET" or not context_lineup_request(path, query):
+            return None
+        with self.server.lock:
+            holds_request = self.server.hold_context
+            refuses_request = self.server.refuse_context
+            if holds_request:
+                self.server.hold_context = False
+                self.server.receipt["heldContextReads"] += 1
+            elif refuses_request:
+                self.server.refuse_context = False
+        if holds_request:
+            return None if self.server.context_release.wait(55) else 504
+        if not refuses_request:
+            return None
+        # Send the same read without authorization so the disposable server supplies its own refusal.
+        with closing(HTTPConnection(self.server.upstream.hostname, self.server.upstream.port, timeout=12)) as upstream:
+            upstream.request("GET", self.path)
+            response = upstream.getresponse()
+            response.read()
+            status = response.status
+        self.observe_response(path, query, body, status)
+        return status
+
+
 def measured_media(path):
     return json.loads(subprocess.check_output([
         "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height:format=bit_rate,duration",
@@ -229,11 +317,13 @@ def main():
     parser.add_argument("--appletv", action="store_true", help="Verify the Apple TV Siri Remote transport.")
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--playback-info", action="store_true", help="Verify the Apple TV live playback information action.")
+    scenario.add_argument("--live-info-retune", action="store_true", help="Verify live Info through retune, a refused lineup read, and missing schedule data.")
     scenario.add_argument("--live-quality", choices=("accepted", "refused", "stop-refused", "stop-held-close",
                                                      "stop-held-refused-close"),
                           help="Verify Apple TV live quality with a stock manifest and controlled request outcomes.")
     options = parser.parse_args()
-    if (options.playback_info or options.live_quality) and not options.appletv:
+    info_context = options.playback_info or options.live_info_retune
+    if (info_context or options.live_quality) and not options.appletv:
         parser.error("Apple TV playback information and quality scenarios require --appletv.")
     result = options.result_bundle.resolve()
     if result.exists():
@@ -245,7 +335,13 @@ def main():
         for folder in ("media", "config", "cache"):
             (root / folder).mkdir()
         FIXTURE["prepare_media"](root / "media")
+        if info_context:
+            playlist = root / "media/tuner.m3u"
+            playlist.write_text(playlist.read_text().replace('tvg-id="fixture"', f'tvg-id="fixture" tvg-chno="{LIVE_INFO_CHANNEL_NUMBER}"'))
         tuner_source = FIXTURE["TUNER"]
+        if options.live_info_retune:
+            prepare_live_context_media(root / "media")
+            tuner_source = tuner_source.replace('self.path != "/channel.ts"', 'self.path not in {"/channel.ts", "/weather.ts", "/empty.ts"}')
         if options.live_quality:
             high_bitrate_tuner_media(root / "media")
             source_media = measured_media(root / "media/channel.ts")
@@ -268,24 +364,55 @@ def main():
         administrator = DVR["Jellyfin"](address)
         DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
         print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
-        if options.playback_info:
+        if info_context:
             FIXTURE["configure_guide"](administrator)
         else:
             administrator.request("/LiveTv/TunerHosts", "POST", {
                 "Type": "m3u", "Url": "/media/tuner.m3u", "FriendlyName": "Synthetic tuner", "TunerCount": 1,
             })
         viewer, user, password, _ = FIXTURE["authorize_viewer"](administrator, address, can_manage=options.playback_info)
+        if options.live_info_retune and viewer.request("/Users/Me")["Policy"].get("EnableLiveTvManagement"):
+            raise RuntimeError("The retune viewer must have ordinary playback access without recording management.")
         query = urlencode({"UserId": user})
         channel = FIXTURE["wait_for"](
-            lambda: next(iter(viewer.request("/LiveTv/Channels?" + query)["Items"]), None),
+            lambda: next((row for row in viewer.request("/LiveTv/Channels?" + query)["Items"]
+                          if row["Name"] == "DVR Channel"), None),
             "Stock Jellyfin did not offer the synthetic Live TV channel.",
         )
-        if options.playback_info:
-            FIXTURE["wait_for"](
-                lambda: next((program for program in viewer.request("/LiveTv/Programs?" + query)["Items"]
-                              if program["Name"] == FIXTURE["TITLE"] and program.get("ChannelId") == channel["Id"]), None),
-                "Stock Jellyfin did not offer the exact channel's current synthetic program.",
-            )
+        retune_context = None
+        if info_context:
+            lineup_query = urlencode({"UserId": user, "AddCurrentProgram": "true"})
+            def live_context():
+                for row in viewer.request("/LiveTv/Channels?" + lineup_query)["Items"]:
+                    program = row.get("CurrentProgram") or {}
+                    if (row["Id"] == channel["Id"] and row.get("ChannelNumber") == LIVE_INFO_CHANNEL_NUMBER
+                            and program.get("Name") == FIXTURE["TITLE"] and program.get("ChannelId") == channel["Id"]):
+                        return row
+                return None
+
+            channel = FIXTURE["wait_for"](live_context, "Stock Jellyfin did not expose the authored number and exact on-now airing.")
+            print(json.dumps({"context": {"channel": channel["Id"], "number": channel["ChannelNumber"],
+                                           "name": channel["Name"], "program": channel["CurrentProgram"]["Name"]}}), flush=True)
+            if options.live_info_retune:
+                def retune_lineup():
+                    rows = {row["Name"]: row for row in viewer.request("/LiveTv/Channels?" + lineup_query)["Items"]}
+                    weather, empty = rows.get(SECOND_INFO_NAME), rows.get(EMPTY_INFO_NAME)
+                    if not weather or not empty or empty.get("CurrentProgram"):
+                        return None
+                    live = weather.get("CurrentProgram") or {}
+                    if (weather.get("ChannelNumber") != SECOND_INFO_NUMBER or live.get("Name") != SECOND_INFO_PROGRAM
+                            or live.get("ChannelId") != weather["Id"]):
+                        return None
+                    if not any(row["Name"] == FUTURE_INFO_PROGRAM for row in viewer.request("/LiveTv/Programs?" + query)["Items"]
+                               if row.get("ChannelId") == empty["Id"]):
+                        return None
+                    return {"second": weather["Id"], "secondLabel": f"{SECOND_INFO_NUMBER} {weather['Name']}",
+                            "secondProgram": live["Name"], "empty": empty["Id"], "emptyName": empty["Name"],
+                            "emptyLabel": " ".join(filter(None, [empty.get("ChannelNumber"), empty["Name"]])),
+                            "futureProgram": FUTURE_INFO_PROGRAM, "viewer": user}
+
+                retune_context = FIXTURE["wait_for"](retune_lineup, "Stock Jellyfin did not expose the retune and future-only fixtures.")
+                print(json.dumps({"retuneContext": retune_context}), flush=True)
         native = DVR["Jellyfin"](address)
         device = "Apple TV" if options.appletv else "iPhone Simulator"
         identity = "moonfin-stock-rewind-tv" if options.appletv else "moonfin-stock-rewind-iphone"
@@ -293,15 +420,15 @@ def main():
         login = native.request("/Users/AuthenticateByName", "POST", {"Username": "dvr-viewer", "Pw": password})
         if login["User"]["Id"] != user:
             raise RuntimeError("The native playback credentials did not belong to the exact viewer.")
-        if options.playback_info:
-            tests = [TV_SEED, TV_INFO_SOURCE_TEST, TV_INFO_TEST]
+        if info_context:
+            tests = [TV_SEED, TV_INFO_SOURCE_TEST, TV_INFO_RETUNE_TEST if options.live_info_retune else TV_INFO_TEST]
         elif options.live_quality:
             tests = [TV_SEED, TV_QUALITY_TEST]
         else:
             tests = [TV_SEED, TV_TEST] if options.appletv else [TEST]
         relay = None
         if options.appletv:
-            handler = QualityRelay if options.live_quality else RewindRelay
+            handler = LiveInfoContextRelay if options.live_info_retune else QualityRelay if options.live_quality else RewindRelay
             relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
             relay.upstream = urlsplit(address)
             relay.fixture_key = secrets.token_urlsafe(24)
@@ -309,10 +436,15 @@ def main():
             relay.released = Event()
             relay.tokens = {login["AccessToken"]}
             relay.viewer_id = user
-            relay.playback_info = options.playback_info or options.live_quality is not None
+            relay.playback_info = info_context or options.live_quality is not None
             relay.receipt = {"windowSeconds": 0, "sawShortWindow": False, "events": []}
             if relay.playback_info:
-                relay.receipt.update(sources=[], requests=[], recordingWrites=0)
+                relay.receipt.update(sources=[], requests=[], recordingWrites=0, contextReads=[])
+            if options.live_info_retune:
+                relay.refuse_context = False
+                relay.hold_context = False
+                relay.context_release = Event()
+                relay.receipt["heldContextReads"] = 0
             if options.live_quality:
                 relay.quality = options.live_quality
                 relay.channel_id = channel["Id"]
@@ -329,7 +461,9 @@ def main():
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_REWIND_USER": user,
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_REWIND_TOKEN": login["AccessToken"],
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_REWIND_KEY": relay.fixture_key if relay else "",
-            "TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_PROGRAM": FIXTURE["TITLE"] if options.playback_info else "",
+            "TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_PROGRAM": FIXTURE["TITLE"] if info_context else "",
+            "TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_CHANNEL": f"{channel['ChannelNumber']} {channel['Name']}" if info_context else "",
+            "TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_RETUNE": json.dumps(retune_context) if retune_context else "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_QUALITY": options.live_quality or "",
         })
         try:
@@ -347,9 +481,10 @@ def main():
             if options.live_quality == "accepted" and not any(
                     codec != "copy" for codec in rendered_video_codecs(root / "config")):
                 raise RuntimeError("Stock Jellyfin did not render the changed quality with a video encoder.")
-            if relay and (not options.live_quality or options.live_quality.startswith("stop-")) and (
-                    docker("logs", tuner).splitlines().count("Opened tuner channel") != 1):
-                raise RuntimeError("The stock tuner must be opened exactly once.")
+            if relay and (not options.live_quality or options.live_quality.startswith("stop-")):
+                expected_tunes = 3 if options.live_info_retune else 1
+                if docker("logs", tuner).splitlines().count("Opened tuner channel") != expected_tunes:
+                    raise RuntimeError(f"Expected exactly {expected_tunes} stock tuner opens.")
         finally:
             if relay:
                 with relay.lock:
@@ -357,7 +492,7 @@ def main():
                         relay.receipt["renderedVideoCodecs"] = rendered_video_codecs(root / "config")
                     print(json.dumps(relay.receipt, sort_keys=True), flush=True)
                 print(json.dumps({"tunerOpens": docker("logs", tuner).splitlines().count("Opened tuner channel")}), flush=True)
-    feature = "live Playback Info" if options.playback_info else "live Quality" if options.live_quality else "rewind"
+    feature = "live Playback Info" if info_context else "live Quality" if options.live_quality else "rewind"
     print(f"Stock Jellyfin {feature} test result: {result}")
 
 

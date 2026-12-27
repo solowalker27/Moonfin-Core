@@ -963,8 +963,8 @@ struct NativePlayerView: View {
         } message: { Text(channelError ?? "") }
         .sheet(isPresented: $showsPlaybackInformation, onDismiss: restorePlaybackKeyboardFocus) {
             #if os(tvOS)
-            if usesTVNativePlaybackInformation && session.request.isLive {
-                PlaybackInformationView(session: session)
+            if let liveScope = tvLivePlaybackInformationScope {
+                PlaybackInformationView(session: session, liveScope: liveScope)
                     .frame(idealWidth: 980, idealHeight: 780)
                     .presentationSizing(.fitted)
             } else {
@@ -1423,6 +1423,14 @@ struct NativePlayerView: View {
     }
 
     #if os(tvOS)
+    private var tvLivePlaybackInformationScope: PlaybackInformationView.LiveScope? {
+        guard offersTVJellyfinLivePlaybackActions, let channel = tvLiveChannels,
+              let item = session.player.currentItem else { return nil }
+        return .init(identity: .init(channel: channel, itemID: ObjectIdentifier(item))) {
+            offersTVJellyfinLivePlaybackActions && tvLiveChannels == channel && session.player.currentItem === item
+        }
+    }
+
     private func openTVNativePlaybackInformation() {
         guard usesTVNativePlaybackInformation else { return }
         showsPlaybackInformation = true

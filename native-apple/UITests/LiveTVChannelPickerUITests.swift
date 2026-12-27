@@ -4704,11 +4704,20 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     func testSiriRemoteOpensStockJellyfinLivePlaybackInformationWithoutRetuning() async throws {
+        try await verifyStockJellyfinLivePlaybackInformation(retunes: false)
+    }
+
+    func testSiriRemoteKeepsStockJellyfinLivePlaybackInformationScopedThroughRetunes() async throws {
+        try await verifyStockJellyfinLivePlaybackInformation(retunes: true)
+    }
+
+    private func verifyStockJellyfinLivePlaybackInformation(retunes: Bool) async throws {
         let fixture = ProcessInfo.processInfo.environment
         guard let url = fixture["MOONFIN_STOCK_LIVE_REWIND_URL"].flatMap(URL.init(string:)),
               url.host == "127.0.0.1", let item = fixture["MOONFIN_STOCK_LIVE_REWIND_ITEM"],
               let key = fixture["MOONFIN_STOCK_LIVE_REWIND_KEY"], !key.isEmpty,
-              let program = fixture["MOONFIN_STOCK_LIVE_INFO_PROGRAM"], !program.isEmpty else {
+              let program = fixture["MOONFIN_STOCK_LIVE_INFO_PROGRAM"], !program.isEmpty,
+              let channelName = fixture["MOONFIN_STOCK_LIVE_INFO_CHANNEL"], !channelName.isEmpty else {
             throw XCTSkip("Run with the disposable stock Jellyfin Apple TV live Playback Info fixture.")
         }
         continueAfterFailure = false
@@ -4745,11 +4754,26 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             let infinite: Bool?
             let streams: [Stream]
         }
+        struct ContextRead: Decodable {
+            let status: Int
+            let viewer: String?
+            let authorized: Bool
+        }
+        struct RetuneContext: Decodable {
+            let second: String
+            let secondLabel: String
+            let secondProgram: String
+            let empty: String
+            let emptyLabel: String
+            let viewer: String
+        }
         struct Receipt: Decodable {
             let events: [Event]
             let sources: [Source]
             let requests: [[String: String]]
             let recordingWrites: Int
+            let contextReads: [ContextRead]
+            let heldContextReads: Int?
         }
         func receipt() async throws -> Receipt {
             var request = URLRequest(url: url.appending(path: "fixture/state"))
@@ -4774,7 +4798,9 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         openLiveTVLibrary(in: app, with: remote)
-        let channel = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", "DVR Channel")).firstMatch
+        let channelNumber = try XCTUnwrap(channelName.split(separator: " ").first)
+        let channel = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@",
+                                                     String(channelNumber), "DVR Channel")).firstMatch
         XCTAssertTrue(channel.waitForExistence(timeout: 12), app.debugDescription)
         for _ in 0..<8 where !hasFocus(channel) { remote.press(.down) }
         XCTAssertTrue(hasFocus(channel), app.debugDescription)
@@ -4818,6 +4844,12 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let method = element("playback.information.method", in: app)
         XCTAssertTrue(method.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertEqual(method.value as? String, "Server Stream")
+        let channelContext = element("playback.information.channel", in: app)
+        let programContext = element("playback.information.program", in: app)
+        XCTAssertTrue(channelContext.waitForExistence(timeout: 8), "Playback Info should show the tuned channel number and name.")
+        XCTAssertEqual(channelContext.value as? String, channelName)
+        XCTAssertTrue(programContext.waitForExistence(timeout: 8), "Playback Info should show the exact on-now program.")
+        XCTAssertEqual(programContext.value as? String, program)
         let negotiated = try XCTUnwrap(first.sources.first { $0.id == source && $0.tuner == tuner })
         XCTAssertEqual(negotiated.container?.lowercased(), "ts")
         XCTAssertEqual(negotiated.infinite, true)
@@ -4868,6 +4900,106 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let advance = try XCTUnwrap(returned.ticks) - position
         XCTAssertGreaterThanOrEqual(advance, 0)
         XCTAssertLessThan(advance, 240_000_000, "Returning from Playback Info must keep the original source position.")
+
+        if retunes {
+            let encodedContext = try XCTUnwrap(fixture["MOONFIN_STOCK_LIVE_INFO_RETUNE"])
+            let target = try JSONDecoder().decode(RetuneContext.self, from: Data(encodedContext.utf8))
+            let channels = app.cells["Channels"].firstMatch
+            func tune(_ channelID: String, from original: Event) async throws -> Event {
+                selectTransport(channels)
+                let card = app.buttons["playback.channel.carousel." + channelID].firstMatch
+                let selected = app.buttons["playback.channel.carousel." + (original.item ?? "")].firstMatch
+                XCTAssertTrue(selected.wait(for: \.hasFocus, toEqual: true, timeout: 10), app.debugDescription)
+                for move in [XCUIRemote.Button.right, .right, .left, .left, .left] where !hasFocus(card) {
+                    remote.press(move)
+                }
+                XCTAssertTrue(card.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+                remote.press(.select)
+                XCTAssertTrue(card.waitForNonExistence(timeout: 8), app.debugDescription)
+                let changed = try await until(timeout: .seconds(22)) { state in
+                    state.events.contains { $0.phase == "start" && $0.item == channelID && (200..<300).contains($0.status) }
+                }
+                let ready = try XCTUnwrap(changed.events.lastIndex { $0.phase == "start" && $0.item == channelID })
+                let stopped = try XCTUnwrap(changed.events.firstIndex { $0.phase == "stop" && $0.session == original.session })
+                let released = try XCTUnwrap(changed.events.firstIndex { $0.phase == "close" && $0.tuner == original.tuner })
+                XCTAssertLessThan(stopped, ready)
+                XCTAssertLessThan(released, ready)
+                XCTAssertEqual(changed.events[stopped].item, original.item)
+                XCTAssertNotEqual(changed.events[ready].session, original.session)
+                XCTAssertNotEqual(changed.events[ready].tuner, original.tuner)
+                return changed.events[ready]
+            }
+            func backFromInfo() {
+                remote.press(.menu)
+                XCTAssertTrue(method.waitForNonExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(close.exists, app.debugDescription)
+            }
+
+            func controlContext(_ action: String) async throws {
+                var request = URLRequest(url: url.appending(path: "fixture/" + action))
+                request.httpMethod = "POST"
+                request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+                let (_, response) = try await URLSession.shared.data(for: request)
+                XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+            }
+
+            try await controlContext("hold-context")
+            selectTransport(info)
+            XCTAssertTrue(method.waitForExistence(timeout: 8), app.debugDescription)
+            _ = try await until { $0.heldContextReads == 1 }
+            XCTAssertFalse(channelContext.exists)
+            XCTAssertFalse(programContext.exists)
+            backFromInfo()
+
+            let second = try await tune(target.second, from: start)
+            selectTransport(info)
+            XCTAssertTrue(channelContext.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(channelContext.value as? String, target.secondLabel)
+            XCTAssertTrue(programContext.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(programContext.value as? String, target.secondProgram)
+            XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "playback.information.program").count, 1,
+                           "Playback Info must present only the program for the accepted channel.")
+            let beforeRelease = try await receipt().contextReads.count
+            try await controlContext("release-context")
+            _ = try await until { $0.contextReads.count == beforeRelease + 1 }
+            XCTAssertEqual(channelContext.value as? String, target.secondLabel)
+            XCTAssertEqual(programContext.value as? String, target.secondProgram)
+            backFromInfo()
+
+            let priorReads = try await receipt().contextReads.count
+            try await controlContext("refuse-context")
+            selectTransport(info)
+            XCTAssertTrue(method.waitForExistence(timeout: 8), app.debugDescription)
+            let refused = try await until { $0.contextReads.dropFirst(priorReads).contains { [401, 403].contains($0.status) } }
+            XCTAssertEqual(refused.contextReads.dropFirst(priorReads).count, 1)
+            XCTAssertEqual(refused.contextReads.last?.viewer, target.viewer)
+            XCTAssertEqual(refused.contextReads.last?.authorized, true)
+            XCTAssertFalse(refused.events.contains { $0.phase == "stop" && $0.session == second.session })
+            XCTAssertFalse(programContext.exists, "A refused lookup must omit the old on-now program.")
+            XCTAssertFalse(channelContext.exists, "A refused lookup must omit the unavailable optional channel details.")
+            XCTAssertEqual(method.value as? String, "Server Stream")
+            backFromInfo()
+
+            let empty = try await tune(target.empty, from: second)
+            selectTransport(info)
+            XCTAssertTrue(channelContext.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(channelContext.value as? String, target.emptyLabel)
+            XCTAssertFalse(programContext.exists, "A future listing is not currently airing.")
+            backFromInfo()
+            let beforeExit = try await receipt()
+            XCTAssertFalse(beforeExit.events.contains { $0.phase == "stop" && $0.session == empty.session })
+            remote.press(.menu)
+            let ended = try await until { $0.events.contains { $0.phase == "close" && $0.tuner == empty.tuner } }
+            XCTAssertEqual(ended.events.filter { $0.phase == "start" }.map(\.item), [item, target.second, target.empty])
+            XCTAssertEqual(ended.events.filter { $0.phase == "stop" }.map(\.session), [session, second.session, empty.session])
+            XCTAssertEqual(ended.events.filter { $0.phase == "close" }.map(\.tuner), [tuner, second.tuner, empty.tuner])
+            XCTAssertEqual(ended.events.filter { $0.phase == "start" || $0.phase == "stop" || $0.phase == "close" }.count, 9)
+            XCTAssertTrue(ended.events.allSatisfy { $0.authorized && (200..<300).contains($0.status) })
+            XCTAssertTrue(ended.contextReads.allSatisfy { $0.viewer == target.viewer && $0.authorized })
+            XCTAssertTrue(ended.contextReads.contains { $0.status == 200 })
+            XCTAssertEqual(ended.recordingWrites, 0)
+            return
+        }
 
         selectTransport(record)
         let airing = app.navigationBars[program]
