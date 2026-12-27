@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Live TV quality | Siri Remote transport and authenticated replacement | Reproduce the missing native Quality action. Verify Cancel, an accepted or refused replacement, preserved channel and transport intent, and exact tuner releases. |
 | Jellyfin iPhone compact Trick Play placement | Distance From Seekbar and Follow Scrub Position | Verify viewer defaults and persistence, actual Single and Filmstrip placement and edge clamping, native controls, and original-source seek. |
-| Jellyfin Apple TV automatic Credits skip completion | Checking the pinned opt-in Automatic credit marker path | Verify exact current-title watched state and source clock when enabled, with default Ask and disabled modes preserving ordinary intent. |
+| Jellyfin Apple TV in-player Guide to recording playback | Audit the pinned DVR navigation and reproduce the missing native Watch handoff | Verify exact authorized recording, old tuner lifecycle, refused handoff and Back. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV automatic Credits watched state, `f9ccc66ff`. Signed stock verified one exact watched update and the original 36-second seek. Stock refusal still allowed seek and Stop. Off and the late old marker made no watched write. Deliberate Credits, Intro and both Next Up paths passed. Dedicated resources were retired.
 
 - Jellyfin iPhone compact Trick Play Preview Size, `21f4633b8`. Four signed stock workflows measured 30% and 60% Single and Filmstrip previews, preserved both native controls, verified viewer isolation and one EDL Stop at source second 31. Full Screen, moving Filmstrip and 31 focused playback tests passed. Dedicated resources were retired.
 
