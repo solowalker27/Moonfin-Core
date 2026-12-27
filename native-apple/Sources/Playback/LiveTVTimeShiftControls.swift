@@ -17,11 +17,6 @@ struct LiveTVTimeShiftButton: View {
         .sheet(isPresented: $showsTimeline) {
             NavigationStack {
                 LiveTVTimeShiftPanel(session: session, onInteraction: onInteraction)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showsTimeline = false }
-                        }
-                    }
             }
         }
         #else
@@ -33,7 +28,10 @@ struct LiveTVTimeShiftButton: View {
     }
 }
 
-private struct LiveTVTimeShiftPanel: View {
+struct LiveTVTimeShiftPanel: View {
+    #if os(tvOS)
+    @Environment(\.dismiss) private var dismiss
+    #endif
     let session: NativePlayerSession
     let onInteraction: () -> Void
     @State private var scrubPosition: Double?
@@ -99,7 +97,15 @@ private struct LiveTVTimeShiftPanel: View {
             }
         }
         .padding(20)
-        #if os(iOS)
+        #if os(tvOS)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { dismiss() }
+            }
+        }
+        .onPlayPauseCommand(perform: session.togglePlayback)
+        .onExitCommand { dismiss() }
+        #else
         .frame(idealWidth: 310)
         .task(id: skipBurst.target) { await commitSkips() }
         .onChange(of: session.liveTVTimeShift != nil) { _, hasWindow in

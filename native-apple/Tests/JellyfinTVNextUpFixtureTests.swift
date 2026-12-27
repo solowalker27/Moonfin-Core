@@ -1220,6 +1220,20 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinLiveRewindAccount() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_STOCK_LIVE_REWIND_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", address.port != nil,
+              let userID = environment["MOONFIN_STOCK_LIVE_REWIND_USER"],
+              let token = environment["MOONFIN_STOCK_LIVE_REWIND_TOKEN"] else {
+            throw XCTSkip("Seed only the disposable Apple TV Jellyfin playback fixture.")
+        }
+        try seedAccount(ServerSession(baseURL: address, serverName: "Jellyfin Live Rewind Fixture", kind: .jellyfin,
+                                      userID: userID, userName: "dvr-viewer", token: token,
+                                      deviceID: "moonfin-stock-rewind-tv"))
+    }
+
+    @MainActor
     func testSeedAppleTVJellyfinActiveRecordingAccount() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_ACTIVE_DVR_URL"].flatMap(URL.init(string:)),

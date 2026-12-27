@@ -18,6 +18,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var liveChannels: LiveChannels? = nil
     var onOpenLiveChannels: (() -> Void)? = nil
     var onOpenLiveGuide: (() -> Void)? = nil
+    var onOpenLiveTimeline: (() -> Void)? = nil
     var liveFavorite: LiveFavorite? = nil
     var onSelectLiveFavorite: (() -> Void)? = nil
     var onSelectLiveChannel: ((LiveTVItem) -> Void)? = nil
@@ -59,6 +60,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         coordinator.onOpenChapters = onOpenChapters
         coordinator.onOpenLiveChannels = onOpenLiveChannels
         coordinator.onOpenLiveGuide = onOpenLiveGuide
+        coordinator.onOpenLiveTimeline = onOpenLiveTimeline
         coordinator.onSelectLiveFavorite = onSelectLiveFavorite
         coordinator.onSelectLiveChannel = onSelectLiveChannel
         coordinator.onSelectSpeed = onSelectSpeed
@@ -73,7 +75,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                                               showsStreamingQuality: onOpenStreamingQuality != nil,
                                               showsChapters: onOpenChapters != nil,
                                               showsLiveChannels: onOpenLiveChannels != nil,
-                                              showsLiveGuide: onOpenLiveGuide != nil, liveFavorite: liveFavorite)
+                                              showsLiveGuide: onOpenLiveGuide != nil,
+                                              showsLiveTimeline: onOpenLiveTimeline != nil, liveFavorite: liveFavorite)
         guard coordinator.configuration != configuration else { return }
         coordinator.configuration = configuration
 
@@ -141,6 +144,12 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                 coordinator?.onOpenLiveGuide?()
             })
         }
+        if configuration.showsLiveTimeline {
+            items.append(UIAction(title: String(localized: "Live TV Timeline"), image: UIImage(systemName: "clock.arrow.circlepath"),
+                                  identifier: UIAction.Identifier("playback.liveTVTimeline")) { [weak coordinator] _ in
+                coordinator?.onOpenLiveTimeline?()
+            })
+        }
         if let favorite = configuration.liveFavorite {
             let title: String
             let symbol: String
@@ -206,6 +215,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let showsChapters: Bool
         let showsLiveChannels: Bool
         let showsLiveGuide: Bool
+        let showsLiveTimeline: Bool
         let liveFavorite: LiveFavorite?
     }
 
@@ -222,6 +232,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var onOpenChapters: (() -> Void)?
         var onOpenLiveChannels: (() -> Void)?
         var onOpenLiveGuide: (() -> Void)?
+        var onOpenLiveTimeline: (() -> Void)?
         var onSelectLiveFavorite: (() -> Void)?
         var onSelectLiveChannel: ((LiveTVItem) -> Void)?
         var onSelectSpeed: ((PlaybackVideoSpeed) -> Void)?

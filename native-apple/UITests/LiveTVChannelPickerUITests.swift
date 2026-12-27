@@ -3859,6 +3859,180 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(returned.invalidRequests, 0)
     }
 
+    func testSiriRemoteRewindsTheRetainedStockJellyfinChannelAndReturnsToLive() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let url = fixture["MOONFIN_STOCK_LIVE_REWIND_URL"].flatMap(URL.init(string:)),
+              url.host == "127.0.0.1", let item = fixture["MOONFIN_STOCK_LIVE_REWIND_ITEM"],
+              let key = fixture["MOONFIN_STOCK_LIVE_REWIND_KEY"], !key.isEmpty else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV tuner.")
+        }
+        continueAfterFailure = false
+        struct Report: Decodable {
+            let phase: String
+            let status: Int
+            let item: String?
+            let session: String?
+            let source: String?
+            let tuner: String?
+            let ticks: Int64?
+            let paused: Bool?
+            let canSeek: Bool?
+            let authorized: Bool
+        }
+        struct Receipt: Decodable {
+            let windowSeconds: Double
+            let sawShortWindow: Bool
+            let events: [Report]
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func until(timeout: Duration = .seconds(14), _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + timeout
+            var value = try await receipt()
+            while !predicate(value), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                value = try await receipt()
+            }
+            XCTAssertTrue(predicate(value), "Jellyfin did not report the expected playback state.")
+            return value
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-playback.skipBackSeconds", "30", "-playback.skipForwardSeconds", "10"]
+        app.launch()
+        defer { app.terminate() }
+        openLiveTVLibrary(in: app, with: remote)
+        let channel = app.cells.matching(NSPredicate(format: "label CONTAINS %@", "DVR Channel")).firstMatch
+        XCTAssertTrue(channel.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<8 where !hasFocus(channel) { remote.press(.down) }
+        XCTAssertTrue(hasFocus(channel), app.debugDescription)
+        remote.press(.select)
+        let watch = app.cells["Watch Live"].firstMatch
+        XCTAssertTrue(watch.waitForExistence(timeout: 12), app.debugDescription)
+        for direction in [XCUIRemote.Button.up, .up, .up, .down] where !hasFocus(watch) { remote.press(direction) }
+        XCTAssertTrue(hasFocus(watch), app.debugDescription)
+        remote.press(.select)
+        let close = element("playback-close", in: app)
+        XCTAssertTrue(close.waitForExistence(timeout: 16), app.debugDescription)
+
+        let transport = app.cells["Live TV Timeline"].firstMatch
+        let guide = app.cells["Program Guide"].firstMatch
+        let channels = app.cells["Channels"].firstMatch
+        let favorite = app.cells.matching(NSPredicate(format: "label CONTAINS %@", "Favorite")).firstMatch
+        let first = try await until { $0.sawShortWindow && $0.events.contains { $0.phase == "start" } }
+        XCTAssertLessThan(first.windowSeconds, 60)
+        XCTAssertFalse(transport.exists, "A short tuner buffer must not expose rewind.")
+        let start = try XCTUnwrap(first.events.first { $0.phase == "start" })
+        let session = try XCTUnwrap(start.session)
+        let source = try XCTUnwrap(start.source)
+        let tuner = try XCTUnwrap(start.tuner)
+        XCTAssertEqual(start.item, item)
+        XCTAssertEqual(start.canSeek, false)
+        XCTAssertTrue(start.authorized)
+
+        _ = try await until(timeout: .seconds(105)) {
+            $0.windowSeconds >= 62 && $0.events.contains { $0.canSeek == true }
+        }
+        for _ in 0..<4 where ![transport, guide, channels, favorite].contains(where: hasFocus) { remote.press(.up) }
+        XCTAssertTrue(transport.waitForExistence(timeout: 12),
+                      "The retained stock HLS window needs a Siri Remote action in AVKit's live transport.")
+        for _ in 0..<7 where !hasFocus(transport) {
+            let focused = [guide, channels, favorite].first(where: hasFocus)
+            remote.press((focused?.frame.midX ?? 0) > transport.frame.midX ? .left : .right)
+        }
+        XCTAssertTrue(hasFocus(transport), app.debugDescription)
+        remote.press(.select)
+
+        let rewind = app.buttons["playback.liveTVRewind"].firstMatch
+        let forward = app.buttons["playback.liveTVForward"].firstMatch
+        let goLive = app.buttons["playback.liveTVGoLive"].firstMatch
+        let status = element("playback.liveTVStatus", in: app)
+        XCTAssertTrue(status.waitForExistence(timeout: 10), app.debugDescription)
+        remote.press(.playPause)
+        let paused = try await until {
+            $0.events.contains { $0.phase == "progress" && $0.session == session && $0.paused == true }
+        }
+        let liveTicks = try XCTUnwrap(paused.events.last { $0.paused == true }?.ticks)
+        func choose(_ control: XCUIElement) {
+            XCTAssertTrue(control.exists, app.debugDescription)
+            for _ in 0..<4 where ![rewind, forward, goLive].contains(where: hasFocus) { remote.press(.down) }
+            for _ in 0..<6 where !hasFocus(control) {
+                let focused = [rewind, forward, goLive].first(where: hasFocus)
+                remote.press((focused?.frame.midX ?? 0) > control.frame.midX ? .left : .right)
+            }
+            XCTAssertTrue(hasFocus(control), app.debugDescription)
+            remote.press(.select)
+        }
+
+        choose(rewind)
+        let rewound = try await until {
+            $0.events.dropFirst(paused.events.count).contains {
+                $0.paused == true && ($0.ticks ?? .max) < liveTicks - 150_000_000
+            }
+        }
+        let behind = NSPredicate(format: "label CONTAINS %@", "behind live")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: behind, object: status)], timeout: 8),
+                       .completed)
+        let rewindCapture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        rewindCapture.name = "Retained stock Jellyfin channel behind live"
+        rewindCapture.lifetime = .keepAlways
+        add(rewindCapture)
+
+        choose(forward)
+        let previous = try XCTUnwrap(rewound.events.last { $0.paused == true }?.ticks)
+        let advanced = try await until {
+            $0.events.dropFirst(rewound.events.count).contains {
+                $0.paused == true && ($0.ticks ?? 0) > previous + 60_000_000 && ($0.ticks ?? 0) < liveTicks
+            }
+        }
+        choose(goLive)
+        let live = try await until {
+            $0.events.dropFirst(advanced.events.count).contains {
+                $0.paused == false && ($0.ticks ?? 0) >= liveTicks - 30_000_000
+            }
+        }
+        let clock = NSPredicate(format: "label == %@", "Live")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: clock, object: status)], timeout: 8),
+                       .completed)
+        let liveCapture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        liveCapture.name = "Same stock Jellyfin tuner caught up and playing"
+        liveCapture.lifetime = .keepAlways
+        add(liveCapture)
+
+        remote.press(.menu)
+        XCTAssertTrue(status.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(close.exists, "The first Back closes the Timeline only.")
+        XCTAssertEqual(live.events.filter { $0.phase == "start" }.count, 1)
+        let stillPlaying = try await receipt()
+        XCTAssertFalse(stillPlaying.events.contains { $0.phase == "stop" || $0.phase == "close" })
+        openProgramGuide(in: app, with: remote)
+        let guidePreview = app.buttons["playback.guide.preview"].firstMatch
+        XCTAssertTrue(guidePreview.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(guidePreview.waitForNonExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        let ended = try await until { $0.events.contains { $0.phase == "close" } }
+        let stops = ended.events.filter { $0.phase == "stop" }
+        let releases = ended.events.filter { $0.phase == "close" }
+        XCTAssertEqual(ended.events.filter { $0.phase == "start" }.count, 1)
+        XCTAssertEqual(stops.count, 1)
+        XCTAssertEqual(releases.count, 1)
+        XCTAssertEqual(stops.first?.session, session)
+        XCTAssertEqual(releases.first?.tuner, tuner)
+        XCTAssertTrue(ended.events.allSatisfy {
+            $0.authorized && (200..<300).contains($0.status) && ($0.item == nil || $0.item == item)
+                && ($0.session == nil || $0.session == session) && ($0.tuner == nil || $0.tuner == tuner)
+                && ($0.source == nil || $0.source == source)
+        })
+    }
+
     func testSiriRemoteGuideShowsMovingVideoAndKeepsOneTunerUntilRetune() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_LIVE_PLAYER_GUIDE_TV_URL"],
               let url = URL(string: address), url.host == "127.0.0.1" else {

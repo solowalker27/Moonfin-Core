@@ -18,6 +18,7 @@ struct NativePlayerView: View {
     #if os(tvOS)
     @State private var fullTVTimelinePreview: CGImage?
     @State private var showsTVStreamingQuality = false
+    @State private var showsTVLiveTimeShift = false
     @State private var isApplyingTVStreamingQuality = false
     @State private var tvStreamingQualityError: String?
     #endif
@@ -159,6 +160,13 @@ struct NativePlayerView: View {
         #endif
         return session.secondarySubtitleTracks
     }
+    private var showsLiveTimeShiftButton: Bool {
+        #if os(tvOS)
+        if usesTVLiveTimelineTransport { return false }
+        #endif
+        return !synchronized && session.liveTVTimeShift != nil
+    }
+
     private var hasCompatibilityPlayback: Bool {
         #if MOONFIN_AETHER_COMPATIBILITY
         return session.compatibilityPlayback != nil
@@ -484,7 +492,7 @@ struct NativePlayerView: View {
                         .buttonStyle(.glass)
                         .accessibilityIdentifier("playback.timeline.open")
                 }
-                if !synchronized && session.liveTVTimeShift != nil {
+                if showsLiveTimeShiftButton {
                     LiveTVTimeShiftButton(session: session, onInteraction: revealPlayerActions)
                 }
                 if !synchronized, !session.isLoading, !session.isFinished, session.prompt == nil,
@@ -808,6 +816,7 @@ struct NativePlayerView: View {
             }
         }.onExitCommand {
             if showsTVExternalSubtitles { showsTVExternalSubtitles = false }
+            else if showsTVLiveTimeShift { showsTVLiveTimeShift = false }
             else if showsPrimarySubtitleDelay { showsPrimarySubtitleDelay = false }
             else if usesTVCinemaControls, showsCinemaSkip { cinemaSkipHidden = true }
             else if onDismissPlaybackPrompt?() != true { close() }
@@ -836,7 +845,7 @@ struct NativePlayerView: View {
             }
         }
         #else
-        let castPresentation = liveFavoritePresentation(playerPresentation)
+        let castPresentation = liveTVPresentation(playerPresentation)
         #endif
         return castPresentation.sheet(isPresented: $showsNavigation, onDismiss: finishPlaybackNavigation) {
             #if os(tvOS)
@@ -1233,6 +1242,8 @@ struct NativePlayerView: View {
                                    onOpenLiveChannels: liveChannels != nil && session.canSwitchLiveChannel && channelSwitch == nil
                                      ? { showsLiveChannels = true } : nil,
                                    onOpenLiveGuide: canOpenGuide ? { showsLiveGuide = true } : nil,
+                                   onOpenLiveTimeline: canOpenGuide && usesTVLiveTimelineTransport && session.liveTVTimeShift != nil
+                                     ? { showsTVLiveTimeShift = true } : nil,
                                    liveFavorite: liveFavorite,
                                    onSelectLiveFavorite: { if tvFavoriteChannel != nil { liveChannelFavorite.select() } },
                                    onSelectLiveChannel: liveChannels != nil ? switchToLiveChannel : nil,
@@ -1388,14 +1399,23 @@ struct NativePlayerView: View {
         return .init(session: liveTVSession, channelID: session.request.itemID)
     }
 
+    private var usesTVLiveTimelineTransport: Bool {
+        tvLiveChannels?.session.kind == .jellyfin && !hasCompatibilityPlayback
+    }
+
     private var tvFavoriteChannel: TVVideoPlaybackSurface.LiveChannels? {
         guard let channel = tvLiveChannels, channel.session.kind == .jellyfin, session.canSwitchLiveChannel,
               channelSwitch == nil, authorizesLiveChannelSelection() else { return nil }
         return channel
     }
 
-    private func liveFavoritePresentation(_ content: some View) -> some View {
-        content.task(id: tvFavoriteChannel == nil ? nil : liveChannelFavorite.operation) {
+    private func liveTVPresentation(_ content: some View) -> some View {
+        content.sheet(isPresented: $showsTVLiveTimeShift) {
+            NavigationStack {
+                LiveTVTimeShiftPanel(session: session, onInteraction: revealPlayerActions)
+            }
+        }
+        .task(id: tvFavoriteChannel == nil ? nil : liveChannelFavorite.operation) {
             guard let channel = tvFavoriteChannel, let operation = liveChannelFavorite.operation else { return }
             let scope = LiveTVGuideProgramWatch(channelID: channel.channelID,
                                                 authorized: { tvFavoriteChannel == channel }, tune: selectLiveGuideChannel)
