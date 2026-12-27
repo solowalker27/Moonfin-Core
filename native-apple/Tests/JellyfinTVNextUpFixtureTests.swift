@@ -766,6 +766,26 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVCinemaViewer() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_TV_CINEMA_SEED"] == "1",
+              let address = environment["MOONFIN_TV_CINEMA_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", address.port != nil else {
+            throw XCTSkip("Seed only the authenticated, disposable Apple TV Cinema Mode fixture.")
+        }
+        let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: "viewer", password: "",
+                                                  deviceID: "fixture-cinema-tv")
+        XCTAssertEqual(viewer.userID, "viewer")
+        try seedAccount(viewer)
+
+        let defaults = UserDefaults.standard
+        var cinema = CinemaModePreferences(data: defaults.data(forKey: CinemaModePreferences.storageKey) ?? Data())
+        cinema.set(CinemaModeOptions(skipButton: environment["MOONFIN_TV_CINEMA_SKIP_DISABLED"] != "1"),
+                   for: viewer.accountID)
+        defaults.set(cinema.data, forKey: CinemaModePreferences.storageKey)
+    }
+
+    @MainActor
     func testSeedAppleTVJellyfinTitleVersionsViewer() async throws {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_TITLE_VERSIONS"],
               let address = URL(string: value), address.host == "127.0.0.1" else {

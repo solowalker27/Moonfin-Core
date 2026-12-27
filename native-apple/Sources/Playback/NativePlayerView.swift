@@ -290,6 +290,19 @@ struct NativePlayerView: View {
     }
 
     var body: some View {
+        #if os(tvOS)
+        if session.request.serverKind == .jellyfin {
+            observedPlayer
+        } else {
+            observedPlayer.simultaneousGesture(TapGesture().onEnded { revealCinemaSkip() },
+                                               including: session.request.cinemaPreroll == .skippable ? .all : .none)
+        }
+        #else
+        observedPlayer
+        #endif
+    }
+
+    private var observedPlayer: some View {
         playerBody
             #if os(tvOS)
             .modifier(TVPlaybackIdleHandling(player: session.player))
@@ -309,8 +322,10 @@ struct NativePlayerView: View {
                     }
                 }
             }
+            #if os(iOS)
             .simultaneousGesture(TapGesture().onEnded { revealCinemaSkip() },
                                  including: session.request.cinemaPreroll == .skippable ? .all : .none)
+            #endif
             .task(id: showsCinemaSkip && session.isCinemaPrerollPlaying ? cinemaSkipReveal : nil) {
                 guard showsCinemaSkip, session.isCinemaPrerollPlaying else { return }
                 do {
@@ -637,7 +652,9 @@ struct NativePlayerView: View {
                     separateActions
                 }
                 #else
-                if isCollectionQueue && showsJellyfinMusicNowPlaying && onShowQueue != nil {
+                if usesTVCinemaControls {
+                    EmptyView()
+                } else if isCollectionQueue && showsJellyfinMusicNowPlaying && onShowQueue != nil {
                     separateActions.focusSection()
                 } else {
                     separateActions
@@ -667,7 +684,15 @@ struct NativePlayerView: View {
             #if os(iOS)
             if !controlsLock.isLocked { playbackMarkerOverlay }
             #else
-            playbackMarkerOverlay
+            if usesTVCinemaControls {
+                TVCinemaSkipControls(visible: showsCinemaSkip, reveal: revealCinemaSkip, activate: skipTVCinemaPreroll,
+                                     togglePlayback: session.togglePlayback, exit: {
+                    if showsCinemaSkip { cinemaSkipHidden = true }
+                    else { close() }
+                })
+            } else {
+                playbackMarkerOverlay
+            }
             #endif
         }
         .overlay(alignment: .bottom) {
@@ -784,6 +809,7 @@ struct NativePlayerView: View {
         }.onExitCommand {
             if showsTVExternalSubtitles { showsTVExternalSubtitles = false }
             else if showsPrimarySubtitleDelay { showsPrimarySubtitleDelay = false }
+            else if usesTVCinemaControls, showsCinemaSkip { cinemaSkipHidden = true }
             else if onDismissPlaybackPrompt?() != true { close() }
         }
         .sheet(isPresented: $showsTVStreamingQuality, onDismiss: { tvStreamingQualityError = nil }) {
@@ -1211,7 +1237,8 @@ struct NativePlayerView: View {
                                    onSelectLiveFavorite: { if tvFavoriteChannel != nil { liveChannelFavorite.select() } },
                                    onSelectLiveChannel: liveChannels != nil ? switchToLiveChannel : nil,
                                    onSelectMediaOption: isStandaloneJellyfinVideo && session.request.isEpisode
-                                     ? rememberTVNativeSeriesTrack : nil)
+                                     ? rememberTVNativeSeriesTrack : nil,
+                                   showsPlaybackControls: !usesTVCinemaControls)
         } else {
             VideoPlayer(player: session.player)
         }
@@ -1235,6 +1262,12 @@ struct NativePlayerView: View {
     }
 
     #if os(tvOS)
+    private var usesTVCinemaControls: Bool {
+        guard session.request.serverKind == .jellyfin, !synchronized, !session.isFinished, session.prompt == nil else { return false }
+        let duration = session.navigationDuration ?? session.request.runtimeTicks.map { Double($0) / 10_000_000 }
+        return CinemaSkipWindow.offersButton(preroll: session.request.cinemaPreroll, duration: duration)
+    }
+
     private var offersTVJellyfinPlaybackActions: Bool {
         isStandaloneJellyfinVideo && !hasCompatibilityPlayback && !session.isLoading && !session.isFinished
             && !isPresentingNextUp && session.prompt == nil && session.request.cinemaPreroll == nil
@@ -1769,10 +1802,26 @@ struct NativePlayerView: View {
         cinemaSkipReveal = UUID()
     }
 
-    private func advanceCinemaPreroll() {
+    #if os(tvOS)
+    private func skipTVCinemaPreroll() {
+        guard showsCinemaSkip, reserveCinemaSkip?() == true else { return }
+        advanceCinemaPreroll(requiresAcceptedStop: true)
+    }
+    #endif
+
+    private func advanceCinemaPreroll(requiresAcceptedStop: Bool = false) {
         guard cinemaAdvance == nil else { return }
         cinemaAdvance = Task {
-            await session.stopAndWaitForReporting()
+            if requiresAcceptedStop {
+                guard await session.confirmJellyfinStopForQueueSelection() else {
+                    guard !Task.isCancelled else { return }
+                    cinemaAdvance = nil
+                    revealCinemaSkip()
+                    return
+                }
+            } else {
+                await session.stopAndWaitForReporting()
+            }
             guard !Task.isCancelled else { return }
             onFinish(nil)
         }
@@ -1789,6 +1838,48 @@ struct NativePlayerView: View {
         if let onClose { onClose() } else { dismiss() }
     }
 }
+
+#if os(tvOS)
+private struct TVCinemaSkipControls: View {
+    private enum FocusTarget { case remote, skip }
+
+    let visible: Bool
+    let reveal: () -> Void
+    let activate: () -> Void
+    let togglePlayback: () -> Void
+    let exit: () -> Void
+    @FocusState private var focus: FocusTarget?
+
+    var body: some View {
+        Group {
+            if visible {
+                Button("Skip", systemImage: "forward.end", action: activate)
+                    .buttonStyle(.glass)
+                    .accessibilityIdentifier("playback.cinema.skip")
+                    .focused($focus, equals: .skip)
+            } else {
+                // Keep one focus target so Right and Play/Pause still reach the preroll after Skip is hidden.
+                Color.clear
+                    .frame(width: 44, height: 44)
+                    .focusable()
+                    .focusEffectDisabled()
+                    .focused($focus, equals: .remote)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.horizontal)
+        .padding(.bottom, 64)
+        .onMoveCommand { direction in
+            if direction == .right { reveal() }
+        }
+        .onPlayPauseCommand(perform: togglePlayback)
+        .onExitCommand(perform: exit)
+        .task(id: visible) {
+            focus = visible ? .skip : .remote
+        }
+    }
+}
+#endif
 
 #if os(iOS)
 private struct NativePlayerActionBounds: PreferenceKey {

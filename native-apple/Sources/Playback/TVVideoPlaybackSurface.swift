@@ -22,6 +22,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var onSelectLiveFavorite: (() -> Void)? = nil
     var onSelectLiveChannel: ((LiveTVItem) -> Void)? = nil
     var onSelectMediaOption: ((AVMediaSelectionOption?, AVMediaSelectionGroup) -> Void)? = nil
+    var showsPlaybackControls = true
 
     struct LiveChannels: Equatable {
         let session: ServerSession
@@ -44,6 +45,9 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+        if controller.showsPlaybackControls != showsPlaybackControls {
+            controller.showsPlaybackControls = showsPlaybackControls
+        }
         if controller.player !== player { controller.player = player }
         let coordinator = context.coordinator
         coordinator.onOpenEpisodes = onOpenEpisodes

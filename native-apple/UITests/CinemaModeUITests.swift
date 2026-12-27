@@ -143,4 +143,245 @@ final class CinemaModeUITests: XCTestCase {
         element.tap()
     }
 }
+#elseif os(tvOS)
+
+@MainActor
+final class CinemaModeUITests: XCTestCase {
+    private struct Receipt: Decodable {
+        struct Event: Decodable {
+            let kind: String
+            let item: String
+            let source: String
+            let session: String?
+            let ticks: Int64?
+            let paused: Bool?
+        }
+
+        let intros: [String]
+        let transport: [Event]
+    }
+
+    private let remote = XCUIRemote.shared
+    private let feature = "11111111111111111111111111111111"
+    private let preroll = "33333333333333333333333333333333"
+    private let selected = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    private let preview = "cccccccccccccccccccccccccccccccc"
+
+    // The pinned TV host allows Back to dismiss the offer, Right to show it, and Select to skip.
+    func testAppleTVCinemaRemoteSkipsIntoTheExactEditedFeatureAfterAcceptedStop() async throws {
+        let address = try fixture()
+        let app = launch()
+        defer { app.terminate() }
+        try await openSelectedVersion(in: app, at: address)
+        let skip = skipButton(in: app)
+        XCTAssertTrue(skip.waitForExistence(timeout: 5), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(skip.waitForNonExistence(timeout: 4), "Back must hide only the preroll offer.")
+        XCTAssertTrue(app.descendants(matching: .any)["playback-screen"].firstMatch.exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["detail.play"].firstMatch.isEnabled, app.debugDescription)
+        let dismissed = try await receipt(at: address)
+        XCTAssertFalse(dismissed.transport.contains { $0.kind == "stop-request" || $0.item == feature })
+
+        remote.press(.playPause)
+        let paused = try await receipt(at: address) {
+            $0.transport.contains { $0.kind == "progress" && $0.item == preroll && $0.paused == true }
+        }
+        let pauseIndex = paused.transport.count
+        XCTAssertEqual(paused.transport.last { $0.kind == "progress" }?.paused, true)
+        remote.press(.playPause)
+        let resumed = try await receipt(at: address) {
+            $0.transport.dropFirst(pauseIndex).contains { $0.kind == "progress" && $0.item == preroll && $0.paused == false }
+        }
+        XCTAssertTrue(resumed.transport.dropFirst(pauseIndex).contains { $0.kind == "progress" && $0.paused == false })
+
+        remote.press(.right)
+        XCTAssertTrue(skip.waitForExistence(timeout: 4), "Right must restore the skip offer.")
+        XCTAssertTrue(skip.wait(for: \.hasFocus, toEqual: true, timeout: 4), app.debugDescription)
+        remote.press(.select)
+
+        let held = try await receipt(at: address) { $0.transport.contains { $0.kind == "stop-request" } }
+        let oldSession = try XCTUnwrap(held.transport.first { $0.kind == "start" }?.session)
+        XCTAssertEqual(held.transport.filter { $0.kind == "stop-request" }.map(\.session), [oldSession])
+        XCTAssertFalse(held.transport.contains { $0.item == feature })
+        try await Task.sleep(for: .milliseconds(500))
+        let stillHeld = try await receipt(at: address)
+        XCTAssertFalse(stillHeld.transport.contains { $0.item == feature })
+        try await releaseStop(at: address)
+
+        let completed = try await receipt(at: address) {
+            $0.transport.contains { $0.kind == "start" && $0.item == self.feature }
+        }
+        let handoff = completed.transport.filter { ["stop-request", "stop", "negotiate", "edl", "start"].contains($0.kind) }
+        XCTAssertEqual(handoff.map { "\($0.kind)/\($0.source)" }, [
+            "negotiate/\(preview)", "start/\(preview)", "stop-request/\(preview)", "stop/\(preview)",
+            "negotiate/\(selected)", "edl/\(selected)", "start/\(selected)"
+        ])
+        let featureStart = try XCTUnwrap(handoff.last)
+        XCTAssertNotEqual(featureStart.session, oldSession)
+        XCTAssertEqual(featureStart.ticks, 60_000_000)
+        XCTAssertTrue(completed.transport.contains { $0.kind == "media" && $0.item == feature && $0.session == featureStart.session })
+        XCTAssertTrue(skip.waitForNonExistence(timeout: 2))
+        remote.press(.playPause)
+        let featurePaused = try await receipt(at: address) {
+            $0.transport.contains { $0.kind == "progress" && $0.item == self.feature && $0.paused == true }
+        }
+        XCTAssertTrue(featurePaused.transport.contains {
+            $0.kind == "progress" && $0.session == featureStart.session && $0.paused == true
+        })
+        let playbackInfo = app.cells["Playback Info"].firstMatch
+        if !playbackInfo.exists { remote.press(.up) }
+        XCTAssertTrue(playbackInfo.waitForExistence(timeout: 5), app.debugDescription)
+        remote.press(.menu)
+        let detail = app.buttons["detail.play"].firstMatch
+        if !detail.wait(for: \.isEnabled, toEqual: true, timeout: 2) { remote.press(.menu) }
+        XCTAssertTrue(detail.wait(for: \.isEnabled, toEqual: true, timeout: 6), app.debugDescription)
+    }
+
+    func testAppleTVCinemaKeepsThePrerollWhenStopIsRefused() async throws {
+        let address = try fixture("rejected")
+        let app = launch()
+        defer { app.terminate() }
+        try await openSelectedVersion(in: app, at: address)
+        let skip = skipButton(in: app)
+        XCTAssertTrue(skip.waitForExistence(timeout: 5), app.debugDescription)
+        if !skip.hasFocus { remote.press(.right) }
+        XCTAssertTrue(skip.wait(for: \.hasFocus, toEqual: true, timeout: 4), app.debugDescription)
+        remote.press(.select)
+        let waiting = try await receipt(at: address) { $0.transport.contains { $0.kind == "stop-request" } }
+        let oldSession = try XCTUnwrap(waiting.transport.first { $0.kind == "start" }?.session)
+        XCTAssertEqual(waiting.transport.filter { $0.kind == "stop-request" }.map(\.session), [oldSession])
+        try await releaseStop(at: address)
+        let rejection = try await receipt(at: address) { $0.transport.contains { $0.kind == "stop-rejected" } }
+        XCTAssertEqual(rejection.transport.filter { $0.kind == "stop-rejected" }.map(\.session), [oldSession])
+        let later = try await receipt(at: address) {
+            $0.transport.dropFirst(rejection.transport.count).contains {
+                $0.kind == "progress" && $0.session == oldSession && $0.paused == false
+            } || $0.transport.contains { $0.item == self.feature }
+        }
+        XCTAssertFalse(later.transport.contains { $0.item == feature }, "Refused preroll Stop must not open the feature.")
+        XCTAssertTrue(later.transport.dropFirst(rejection.transport.count).contains {
+            $0.kind == "progress" && $0.session == oldSession && $0.paused == false
+        }, "The exact preroll must resume after its rejected skip.")
+    }
+
+    func testAppleTVCinemaSecondBackClosesAfterDismissingSkip() async throws {
+        let address = try fixture("close")
+        let app = launch()
+        defer { app.terminate() }
+        try await openSelectedVersion(in: app, at: address)
+        let skip = skipButton(in: app)
+        XCTAssertTrue(skip.waitForExistence(timeout: 5), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(skip.waitForNonExistence(timeout: 4))
+        let detail = app.buttons["detail.play"].firstMatch
+        XCTAssertFalse(detail.isEnabled)
+        let dismissed = try await receipt(at: address)
+        XCTAssertFalse(dismissed.transport.contains { $0.kind == "stop-request" })
+        try await releaseStop(at: address)
+        remote.press(.menu)
+        XCTAssertTrue(detail.wait(for: \.isEnabled, toEqual: true, timeout: 6), app.debugDescription)
+        let exited = try await receipt(at: address) { $0.transport.contains { $0.kind == "stop" } }
+        XCTAssertEqual(exited.transport.filter { $0.kind == "stop" }.map(\.item), [preroll])
+        XCTAssertFalse(exited.transport.contains { $0.item == feature })
+    }
+
+    func testAppleTVCinemaWithoutSkipUsesOrdinaryRemotePlayback() async throws {
+        let address = try fixture("disabled")
+        let app = launch()
+        defer { app.terminate() }
+        try await openSelectedVersion(in: app, at: address)
+        XCTAssertFalse(skipButton(in: app).exists)
+        remote.press(.playPause)
+        let paused = try await receipt(at: address) {
+            $0.transport.contains { $0.kind == "progress" && $0.item == self.preroll && $0.paused == true }
+        }
+        XCTAssertTrue(paused.transport.contains { $0.kind == "progress" && $0.item == preroll && $0.paused == true })
+        XCTAssertFalse(skipButton(in: app).exists)
+        try await releaseStop(at: address)
+        remote.press(.menu)
+        let detail = app.buttons["detail.play"].firstMatch
+        if !detail.wait(for: \.isEnabled, toEqual: true, timeout: 2) { remote.press(.menu) }
+        XCTAssertTrue(detail.wait(for: \.isEnabled, toEqual: true, timeout: 6), app.debugDescription)
+        let exited = try await receipt(at: address) { $0.transport.contains { $0.kind == "stop" } }
+        XCTAssertEqual(exited.transport.filter { $0.kind == "stop" }.map(\.item), [preroll])
+        XCTAssertFalse(exited.transport.contains { $0.item == feature })
+    }
+
+    private func skipButton(in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+                                        "playback.cinema.skip", "Skip")).firstMatch
+    }
+
+    private func openSelectedVersion(in app: XCUIApplication, at address: URL) async throws {
+        let featured = app.descendants(matching: .any)["catalog.featured"].firstMatch
+        focus(featured, directions: Array(repeating: .down, count: 6))
+        remote.press(.select)
+
+        let version = app.buttons["detail.version"].firstMatch
+        focus(version, directions: Array(repeating: .down, count: 8))
+        remote.press(.select)
+        let edition = app.buttons["Selected Version"].firstMatch
+        focus(edition, directions: [.down, .down, .down])
+        remote.press(.select)
+
+        XCTAssertTrue(edition.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(version.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(version.value as? String, "Selected Version")
+        let play = app.buttons["detail.play"].firstMatch
+        focus(play, directions: [.up, .left, .left])
+        remote.press(.select)
+        let opened = try await receipt(at: address) {
+            $0.transport.contains { $0.kind == "start" && $0.item == self.preroll }
+        }
+        XCTAssertEqual(opened.intros, [feature])
+        XCTAssertEqual(opened.transport.filter { $0.kind == "start" }.map(\.source), [preview])
+        XCTAssertTrue(opened.transport.contains { $0.kind == "media" && $0.item == preroll })
+        XCTAssertFalse(opened.transport.contains { $0.item == feature })
+    }
+
+    private func fixture(_ scenario: String = "accepted") throws -> URL {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_TV_CINEMA_CASE", default: "accepted"] == scenario,
+              let address = environment["MOONFIN_TV_CINEMA_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", address.port != nil else {
+            throw XCTSkip("Run with the authenticated Apple TV Cinema Mode fixture and seed its viewer.")
+        }
+        return address
+    }
+
+    private func launch() -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-resumePlayback", "YES", "-applyEDL", "YES"]
+        app.launch()
+        return app
+    }
+
+    private func focus(_ target: XCUIElement, directions: [XCUIRemote.Button]) {
+        XCTAssertTrue(target.waitForExistence(timeout: 12), target.debugDescription)
+        for direction in directions where !target.hasFocus { remote.press(direction) }
+        XCTAssertTrue(target.hasFocus, target.debugDescription)
+    }
+
+    private func receipt(at address: URL, until condition: (Receipt) -> Bool = { _ in true }) async throws -> Receipt {
+        let deadline = ContinuousClock.now + .seconds(12)
+        var latest: Receipt
+        repeat {
+            let (data, response) = try await URLSession.shared.data(from: address.appending(path: "fixture/cinema-transport"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            latest = try JSONDecoder().decode(Receipt.self, from: data)
+            if condition(latest) { return latest }
+            try await Task.sleep(for: .milliseconds(125))
+        } while ContinuousClock.now < deadline
+        return latest
+    }
+
+    private func releaseStop(at address: URL) async throws {
+        var request = URLRequest(url: address.appending(path: "fixture/release-preroll-stop"))
+        request.httpMethod = "POST"
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+    }
+}
 #endif
