@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV transport after Timeline | Find a native presentation that restores immediate Play/Pause | Verify first and subsequent presses after Back, preserving chapter, Trick Play and exact source/session behavior. |
-| Jellyfin iPhone Skip countdown display | Apply the pinned timer and progress choice to the native marker | Verify saved display and defaults, original source clock, Pause, EDL and ordinary Skip and Back. |
+| Jellyfin iPhone Next Up countdown display | Match the pinned shared countdown preference on the native card | Verify all styles and persisted Settings, readable title, actual deadline, Back, and accepted or refused Stop. |
 | Jellyfin Apple TV Skip Button Auto-Hide | Match the pinned Off, five- and ten-second choices | Verify passive dismissal on the same source, true Pause and Back, new marker scope and unchanged Next Up. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone Skip countdown display, `b99d48cfd`. Five signed stock cases verified four styles, persistence, touch Dismiss, exact original Pause and EDL source clock and visible native controls. Signed Credits, early Next Up, 37 focused checks and the composed Apple TV build passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV native External Subtitles, `0edc1f655`. Signed stock verified first and repeated native Play/Pause after Back from the tab on paused and moving video. Subtitle choice, visible spacing, downloads, refusal, isolation and ordinary transport passed. Dedicated resources were retired.
 
