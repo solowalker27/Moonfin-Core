@@ -1200,6 +1200,16 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-active-re
 
 The runner creates a current XMLTV airing and feeds real MPEG-TS to a disposable stock Jellyfin 12.4 tuner. It verifies the exact recording and timer under an ordinary viewer, observes new segments in the growing HLS playlist, and runs the signed iPhone DVR Watch test. Closing the player must leave the recording in progress.
 
+### Apple TV player Guide recording playback
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-guide-watch.py \
+  --device SIMULATOR_ID --derived-data /private/tmp/MoonfinGuideWatchDerived \
+  --result-bundle /private/tmp/MoonfinGuideWatch.xcresult --receipt /private/tmp/MoonfinGuideWatch.json
+```
+
+The ordinary viewer browses a completed recording from the in-player Guide while the original tuner remains live. Selecting Play waits for the accepted original Stop and tuner Close, then plays the exact recording. Back returns to its Details and Saved Recordings without reopening the tuner. Use `--case refuse` for a held Stop that stock Jellyfin refuses, and `--case close` to back out of the player before releasing the held Stop and verify a single tuner Close.
+
 ## Record while watching Live TV
 
 Run `python3 native-apple/Integration/run-live-player-dvr-fixture.py jellyfin` and `python3 native-apple/Integration/run-live-player-dvr-fixture.py emby`. Set `TEST_RUNNER_MOONFIN_JELLYFIN_PLAYER_DVR_URL` and `TEST_RUNNER_MOONFIN_EMBY_PLAYER_DVR_URL` to their loopback URLs when running `LiveTVPlaybackRecordingUITests`.

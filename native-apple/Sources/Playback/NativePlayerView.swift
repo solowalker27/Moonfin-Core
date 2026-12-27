@@ -30,6 +30,9 @@ struct NativePlayerView: View {
     @State private var showsLiveGuide = false
     @State private var pendingLiveChannel: LiveTVItem?
     @State private var channelSwitch: Task<Void, Never>?
+    @State private var preparesGuideRecording = false
+    @State private var defersGuideRecordingTeardown = false
+    @State private var guideLiveChannelRetired = false
     @State private var channelError: String?
     #if os(iOS)
     @AppStorage(PlaybackVideoFitPreferences.storageKey) private var videoFitData = Data()
@@ -213,6 +216,7 @@ struct NativePlayerView: View {
     let liveTVSession: ServerSession?
     let authorizesLiveChannelSelection: () -> Bool
     let onLiveChannelSelected: ((PlaybackRequest) -> Void)?
+    private let prepareGuideRecording: ((LiveTVItem, Int64) -> LiveTVGuideRecordingPlayback?)?
     @Environment(RemotePlaybackVolumeControl.self) private var remoteVolume: RemotePlaybackVolumeControl?
     let allowsKeyboardInput: Bool
     let hasNextAudioItem: Bool
@@ -248,6 +252,7 @@ struct NativePlayerView: View {
         liveTVSession: ServerSession? = nil,
         authorizesLiveChannelSelection: @escaping () -> Bool = { false },
         onLiveChannelSelected: ((PlaybackRequest) -> Void)? = nil,
+        prepareGuideRecording: ((LiveTVItem, Int64) -> LiveTVGuideRecordingPlayback?)? = nil,
         allowsKeyboardInput: Bool = true,
         hasNextAudioItem: Bool = false,
         canAdvanceAudiobookFile: Bool = false,
@@ -289,6 +294,7 @@ struct NativePlayerView: View {
         self.liveTVSession = liveTVSession
         self.authorizesLiveChannelSelection = authorizesLiveChannelSelection
         self.onLiveChannelSelected = onLiveChannelSelected
+        self.prepareGuideRecording = prepareGuideRecording
         self.allowsKeyboardInput = allowsKeyboardInput
         self.hasNextAudioItem = hasNextAudioItem
         self.canAdvanceAudiobookFile = canAdvanceAudiobookFile
@@ -902,7 +908,7 @@ struct NativePlayerView: View {
             PlaybackNavigationView(session: session)
             #endif
         }
-        .sheet(isPresented: $showsLiveChannels, onDismiss: switchToSelectedLiveChannel) {
+        .sheet(isPresented: $showsLiveChannels, onDismiss: applyLivePlaybackSelection) {
             if let liveTVSession {
                 LiveTVChannelPicker(client: LiveTVClient(session: liveTVSession), currentChannelID: session.request.itemID) { channel in
                     pendingLiveChannel = channel
@@ -913,11 +919,12 @@ struct NativePlayerView: View {
                 #endif
             }
         }
-        .sheet(isPresented: $showsLiveGuide, onDismiss: switchToSelectedLiveChannel) {
+        .sheet(isPresented: $showsLiveGuide, onDismiss: applyLivePlaybackSelection) {
             if let liveTVSession {
                 LiveTVPlayerGuideView(client: LiveTVClient(session: liveTVSession), channelID: session.request.itemID,
                                       previewPlayer: session.player, authorizesChannelWatch: authorizesLiveChannelSelection,
-                                      selectChannel: selectLiveGuideChannel)
+                                      selectChannel: selectLiveGuideChannel, liveChannelRetired: guideLiveChannelRetired,
+                                      prepareRecording: liveGuideRecordingPreparation)
                     #if os(tvOS)
                     .frame(idealWidth: 1120, idealHeight: 820)
                     .presentationSizing(.fitted)
@@ -968,7 +975,7 @@ struct NativePlayerView: View {
                 await syncPlay.coordinator.play(session, selection: syncPlay.selection)
             } else if let watchParty {
                 await watchParty.follow(session)
-            } else {
+            } else if !guideLiveChannelRetired {
                 await session.start()
             }
         }
@@ -992,7 +999,7 @@ struct NativePlayerView: View {
             cinemaAdvance?.cancel()
             pendingLiveChannel = nil
             channelSwitch?.cancel()
-            session.stop()
+            stopPlayerSession()
         }
         .alert("SyncPlay", isPresented: Binding(
             get: { syncPlay?.coordinator.error != nil },
@@ -1898,21 +1905,65 @@ struct NativePlayerView: View {
     }
     #endif
 
+    private var liveGuideRecordingPreparation: ((LiveTVItem, Int64) async throws -> LiveTVGuideRecordingPlayback)? {
+        #if os(tvOS)
+        guard liveTVSession?.kind == .jellyfin, prepareGuideRecording != nil else { return nil }
+        return watchLiveGuideRecording
+        #else
+        nil
+        #endif
+    }
+
+    private func watchLiveGuideRecording(_ item: LiveTVItem, resumeTicks: Int64) async throws -> LiveTVGuideRecordingPlayback {
+        try Task.checkCancellation()
+        guard showsLiveGuide, authorizesLiveChannelSelection(), channelSwitch == nil, !preparesGuideRecording,
+              let liveTVSession, liveTVSession.kind == .jellyfin, !item.id.isEmpty, item.id != session.request.itemID,
+              let recording = prepareGuideRecording?(item, resumeTicks), recording.request.itemID == item.id,
+              !recording.request.isLive, recording.request.matchesServerSession(liveTVSession) else {
+            throw PlaybackFailure("This recording is no longer available from the guide.")
+        }
+        preparesGuideRecording = true
+        defer {
+            preparesGuideRecording = false
+            if defersGuideRecordingTeardown {
+                defersGuideRecordingTeardown = false
+                if !guideLiveChannelRetired { session.stop() }
+            }
+        }
+        if !guideLiveChannelRetired {
+            guard session.canSwitchLiveChannel, await session.confirmJellyfinStopForQueueSelection() else {
+                throw PlaybackFailure("Jellyfin couldn’t confirm that the live channel stopped.")
+            }
+            guideLiveChannelRetired = true
+        }
+        if !showsLiveGuide, !defersGuideRecordingTeardown { close() }
+        try Task.checkCancellation()
+        guard showsLiveGuide, !defersGuideRecordingTeardown, recording.isAuthorized() else { throw CancellationError() }
+        return recording
+    }
+
     private func selectLiveGuideChannel(_ channel: LiveTVItem) {
-        guard authorizesLiveChannelSelection() else { return }
-        if channel.id != session.request.itemID { pendingLiveChannel = channel }
+        guard authorizesLiveChannelSelection(), !preparesGuideRecording else { return }
+        if guideLiveChannelRetired || channel.id != session.request.itemID { pendingLiveChannel = channel }
         showsLiveGuide = false
     }
 
-    private func switchToSelectedLiveChannel() {
+    private func applyLivePlaybackSelection() {
         let channel = pendingLiveChannel
         pendingLiveChannel = nil
         if let channel { switchToLiveChannel(channel) }
+        else if guideLiveChannelRetired { close() }
     }
 
     private func switchToLiveChannel(_ channel: LiveTVItem) {
-        guard authorizesLiveChannelSelection(), let liveTVSession, channelSwitch == nil, let onLiveChannelSelected,
-              let request = session.request.replacingLiveChannel(with: channel, session: liveTVSession) else { return }
+        guard authorizesLiveChannelSelection(), let liveTVSession, channelSwitch == nil, !preparesGuideRecording,
+              let onLiveChannelSelected, let request = session.request.replacingLiveChannel(
+                with: channel, session: liveTVSession, allowsCurrentChannel: guideLiveChannelRetired
+              ) else { return }
+        if guideLiveChannelRetired {
+            onLiveChannelSelected(request)
+            return
+        }
         channelSwitch = Task {
             defer { channelSwitch = nil }
             do {
@@ -2063,8 +2114,14 @@ struct NativePlayerView: View {
         }
         pendingLiveChannel = nil
         channelSwitch?.cancel()
-        session.stop()
+        stopPlayerSession()
         if let onClose { onClose() } else { dismiss() }
+    }
+
+    private func stopPlayerSession() {
+        // The accepted Stop request owns the tuner release while Watch is pending.
+        if preparesGuideRecording { defersGuideRecordingTeardown = true }
+        else { session.stop() }
     }
 }
 

@@ -25,12 +25,26 @@ struct LiveTVOnNowSchedule {
     }
 }
 
+typealias LiveTVGuideRecordingWatch = (LiveTVItem, Int64) async throws -> Void
+
+struct LiveTVGuideRecordingPlayback: Identifiable {
+    let id = UUID()
+    let request: PlaybackRequest
+    let automation: PlaybackAutomationOptions
+    let isAuthorized: () -> Bool
+    let onFinish: (PlaybackRequest) -> Void
+    let onPosition: (PlaybackRequest, Int64) -> Void
+    let catalog: CatalogModel?
+}
+
 struct LiveTVPlayerGuideView: View {
     let client: LiveTVClient
     let channelID: String
     let previewPlayer: AVPlayer
     let authorizesChannelWatch: () -> Bool
     let selectChannel: (LiveTVItem) -> Void
+    var liveChannelRetired = false
+    var prepareRecording: ((LiveTVItem, Int64) async throws -> LiveTVGuideRecordingPlayback)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var schedule: LiveTVOnNowSchedule?
@@ -43,6 +57,7 @@ struct LiveTVPlayerGuideView: View {
     }
     #if os(tvOS)
     @FocusState private var previewFocused: Bool
+    @State private var recordingPlayback: LiveTVGuideRecordingPlayback?
     @State private var focusedDetails: LiveTVGuideFocusDetails?
     #endif
 
@@ -66,15 +81,35 @@ struct LiveTVPlayerGuideView: View {
             .defaultFocus($previewFocused, true)
             #endif
         }
+        #if os(tvOS)
+        .environment(\.tvPlaybackIsPresented, recordingPlayback != nil)
+        .fullScreenCover(item: $recordingPlayback) { playback in
+            QueuePlayerView(request: playback.request, autoplay: playback.automation.autoplay,
+                            automation: playback.automation, authorizesAutomation: playback.isAuthorized,
+                            onFinish: playback.onFinish, onPosition: playback.onPosition,
+                            onClose: { recordingPlayback = nil }, catalog: playback.catalog)
+                .id(playback.id)
+        }
+        #endif
     }
+
+    #if os(tvOS)
+    private var watchRecording: LiveTVGuideRecordingWatch? {
+        guard let prepareRecording else { return nil }
+        return { item, ticks in
+            guard recordingPlayback == nil, authorizesChannelWatch() else { return }
+            recordingPlayback = try await prepareRecording(item, ticks)
+        }
+    }
+    #endif
 
     private var guideGrid: some View {
         #if os(tvOS)
         LiveTVGuideView(client: client, currentChannelID: channelID,
                         authorizesChannelWatch: authorizesChannelWatch, recordingRevision: recordingRevision,
                         lineupRevision: lineupRevision, onRecordingChanged: recordingChanged,
-                        onFavoriteChanged: favoriteChanged, onFocusedDetailsChanged: { focusedDetails = $0 },
-                        tune: selectChannel)
+                        onFavoriteChanged: favoriteChanged, watchRecordingInPlayer: watchRecording,
+                        onFocusedDetailsChanged: { focusedDetails = $0 }, tune: selectChannel)
         #else
         LiveTVGuideView(client: client, currentChannelID: channelID,
                         authorizesChannelWatch: authorizesChannelWatch, recordingRevision: recordingRevision,
@@ -85,10 +120,16 @@ struct LiveTVPlayerGuideView: View {
 
     private var guideHeader: some View {
         HStack(spacing: 14) {
-            LiveTVGuideMiniPlayer(player: previewPlayer) { dismiss() }
-                #if os(tvOS)
-                .focused($previewFocused)
-                #endif
+            if liveChannelRetired {
+                Label("Live Channel Stopped", systemImage: "tv")
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("playback.guide.retiredChannel")
+            } else {
+                LiveTVGuideMiniPlayer(player: previewPlayer) { dismiss() }
+                    #if os(tvOS)
+                    .focused($previewFocused)
+                    #endif
+            }
             #if os(tvOS)
             if let focusedDetails, authorizesChannelWatch() {
                 LiveTVGuideFocusedProgram(details: focusedDetails)

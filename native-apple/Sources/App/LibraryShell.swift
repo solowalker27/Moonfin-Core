@@ -581,7 +581,11 @@ struct MoonfinLibraryShell: View {
             loadCinemaPrerolls: cinemaPrerollLoader(for: playback),
             episodeBrowserProfile: session,
             episodeBrowserAccess: { accounts.active == session && kidsModePolicy.allows(.play) },
-            makeEpisodePlayback: { makeRequest(for: $0, startAtBeginning: true) }
+            makeEpisodePlayback: { makeRequest(for: $0, startAtBeginning: true) },
+            makeRecordingPlayback: { item, resumeTicks in
+                makeRequest(itemID: item.id, title: item.name, resumeTicks: resumeTicks,
+                            runtimeTicks: item.runtimeTicks, activeRecording: item.activeRecording)
+            }
         )
         .environment(remoteVolume)
     }

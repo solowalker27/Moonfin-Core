@@ -82,6 +82,7 @@ struct QueuePlayerView: View {
     let episodeBrowserProfile: ServerSession?
     let episodeBrowserAccess: @MainActor () -> Bool
     let makeEpisodePlayback: ((MediaItem) -> PlaybackRequest)?
+    let makeRecordingPlayback: ((LiveTVItem, Int64) -> PlaybackRequest)?
 
     init(
         request: PlaybackRequest,
@@ -102,7 +103,8 @@ struct QueuePlayerView: View {
         loadCinemaPrerolls: (@MainActor () async -> [PlaybackRequest])? = nil,
         episodeBrowserProfile: ServerSession? = nil,
         episodeBrowserAccess: @escaping @MainActor () -> Bool = { false },
-        makeEpisodePlayback: ((MediaItem) -> PlaybackRequest)? = nil
+        makeEpisodePlayback: ((MediaItem) -> PlaybackRequest)? = nil,
+        makeRecordingPlayback: ((LiveTVItem, Int64) -> PlaybackRequest)? = nil
     ) {
         _queue = State(initialValue: PlaybackQueue(request: request, preceding: preceding))
         _preparingCinema = State(initialValue: loadCinemaPrerolls != nil)
@@ -123,6 +125,7 @@ struct QueuePlayerView: View {
         self.episodeBrowserProfile = episodeBrowserProfile
         self.episodeBrowserAccess = episodeBrowserAccess
         self.makeEpisodePlayback = makeEpisodePlayback
+        self.makeRecordingPlayback = makeRecordingPlayback
     }
 
     var body: some View {
@@ -181,6 +184,14 @@ struct QueuePlayerView: View {
         let upcomingLookup = upcomingEpisodeScope
         let upcomingCountdown = upcomingCountdownID
         let browseRequest = episodeBrowserProfile.flatMap { PlaybackEpisodeBrowserRequest(playback: request, session: $0) }
+        let prepareGuideRecording: ((LiveTVItem, Int64) -> LiveTVGuideRecordingPlayback?)? = makeRecordingPlayback.map { make in
+            { item, ticks in
+                let isAuthorized = { !isClosing && authorizesLiveChannelSelection() }
+                guard isAuthorized() else { return nil }
+                return .init(request: make(item, ticks), automation: automation, isAuthorized: isAuthorized,
+                             onFinish: onFinish, onPosition: onPosition, catalog: catalog)
+            }
+        }
         NativePlayerView(request: request, onFinish: { stopReport in
             guard authorizesAutomation() else { return }
             if request.cinemaPreroll != nil {
@@ -224,7 +235,7 @@ struct QueuePlayerView: View {
            onLiveChannelSelected: { next in
                guard authorizesLiveChannelSelection() else { return }
                queue = PlaybackQueue(request: next)
-           },
+           }, prepareGuideRecording: prepareGuideRecording,
            allowsKeyboardInput: !showsQueue && !showsEpisodes && episodeTransition == nil && stillWatching.pending == nil,
            hasNextAudioItem: requiresAudiobookStop ? nextAudiobookFile != nil : !queue.upcoming.isEmpty,
            canAdvanceAudiobookFile: audiobookListingIsComplete && nextAudiobookFile != nil

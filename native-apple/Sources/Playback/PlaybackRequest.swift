@@ -74,11 +74,12 @@ extension PlaybackRequest {
         #endif
     }
 
-    func replacingLiveChannel(with channel: LiveTVItem, session: ServerSession) -> PlaybackRequest? {
+    func replacingLiveChannel(with channel: LiveTVItem, session: ServerSession, allowsCurrentChannel: Bool = false) -> PlaybackRequest? {
         guard isLive, !isAudio, localURL == nil, session.kind != .plex, !session.token.isEmpty,
               accountID == session.accountID, serverURL == session.baseURL, serverKind == session.kind,
               userID == session.userID, deviceID == session.deviceID, accessToken == session.token,
-              authorization == session.authorization, !channel.id.isEmpty, channel.id != itemID else { return nil }
+              authorization == session.authorization, !channel.id.isEmpty,
+              allowsCurrentChannel || channel.id != itemID else { return nil }
         return PlaybackRequest(title: channel.name, itemID: channel.id, serverURL: session.baseURL,
                                userID: session.userID, authorization: session.authorization, accessToken: session.token,
                                usesJellyfinEDL: false, isLive: true, deviceID: session.deviceID,

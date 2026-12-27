@@ -50,6 +50,7 @@ struct LiveTVSavedRecordingsView: View {
     let client: LiveTVClient
     var showsAllRecordings = false
     let play: ((_ item: LiveTVItem, _ resumeTicks: Int64) -> Void)?
+    var watchInPlayer: LiveTVGuideRecordingWatch? = nil
 
     @Environment(Accounts.self) private var accounts
     @State private var collection: Collection?
@@ -70,7 +71,7 @@ struct LiveTVSavedRecordingsView: View {
             if let scope {
                 if !showsAllRecordings {
                     NavigationLink {
-                        LiveTVSavedRecordingsView(client: client, showsAllRecordings: true, play: play)
+                        LiveTVSavedRecordingsView(client: client, showsAllRecordings: true, play: play, watchInPlayer: watchInPlayer)
                     } label: {
                         Label("All Recordings", systemImage: "list.bullet")
                     }
@@ -109,7 +110,8 @@ struct LiveTVSavedRecordingsView: View {
             if let destination, destination.scope == scope {
                 switch destination {
                 case let .recording(expected, recording):
-                    LiveTVSavedRecordingDetail(client: client, scope: expected, recording: recording, play: play) {
+                    LiveTVSavedRecordingDetail(client: client, scope: expected, recording: recording,
+                                               play: play, watchInPlayer: watchInPlayer) {
                         guard scope == expected else { return }
                         recordingStatusDismissed(recording.item.id)
                     }
@@ -317,6 +319,7 @@ private struct LiveTVSavedRecordingDetail: View {
     let scope: HomeLiveTV.Scope
     let recording: LiveTVRecordingDetails
     let play: ((_ item: LiveTVItem, _ resumeTicks: Int64) -> Void)?
+    let watchInPlayer: LiveTVGuideRecordingWatch?
     let onStatusDismissed: () -> Void
 
     @Environment(Accounts.self) private var accounts
@@ -359,7 +362,7 @@ private struct LiveTVSavedRecordingDetail: View {
                         #endif
                         .accessibilityHidden(true)
                 }
-                if play != nil {
+                if play != nil || watchInPlayer != nil {
                     Button(canResume ? "Resume" : "Play", systemImage: "play.fill") {
                         playbackRequest = PlaybackSelection(resumes: canResume)
                     }
@@ -375,6 +378,8 @@ private struct LiveTVSavedRecordingDetail: View {
                         .accessibilityIdentifier("dvr.recording.restart")
                         .disabled(playbackRequest != nil || favoriteRequest != nil)
                     }
+                }
+                if play != nil {
                     if let favorite {
                         Button {
                             guard favoriteRequest == nil, playbackRequest == nil else { return }
@@ -472,10 +477,13 @@ private struct LiveTVSavedRecordingDetail: View {
 
     private func preparePlayback(_ request: PlaybackSelection) async {
         defer { if playbackRequest == request { playbackRequest = nil } }
-        guard !Task.isCancelled, let play, isCurrent, playbackRequest == request else { return }
+        guard !Task.isCancelled, play != nil || watchInPlayer != nil, isCurrent, playbackRequest == request else { return }
         do {
             let authorized = try await client.recordedItem(id: recording.item.id)
             guard !Task.isCancelled, isCurrent, playbackRequest == request else { return }
+            if watchInPlayer != nil, let access = authorized.playAccess, access != "Full" {
+                throw MediaServerError.http(403)
+            }
             confirmedRecording = authorized
             var item = authorized.item
             item.activeRecording = try await client.activeRecordingPlayback(for: authorized)
@@ -490,7 +498,8 @@ private struct LiveTVSavedRecordingDetail: View {
             #if os(tvOS)
             restoresPlaybackFocus = true
             #endif
-            play(item, resumeTicks)
+            if let watchInPlayer { try await watchInPlayer(item, resumeTicks) }
+            else { play?(item, resumeTicks) }
         } catch {
             guard !Task.isCancelled, isCurrent, playbackRequest == request else { return }
             actionError = error.localizedDescription

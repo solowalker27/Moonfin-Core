@@ -807,6 +807,7 @@ struct LiveTVGuideView: View {
     var onRecordingChanged: (() -> Void)? = nil
     var onFavoriteChanged: (() -> Void)? = nil
     var playRecording: ((LiveTVItem, Int64) -> Void)? = nil
+    var watchRecordingInPlayer: LiveTVGuideRecordingWatch? = nil
     #if os(tvOS)
     var onFocusedDetailsChanged: ((LiveTVGuideFocusDetails?) -> Void)? = nil
     @FocusState private var focusedTarget: LiveTVGuideFocusDetails.Target?
@@ -1072,7 +1073,7 @@ struct LiveTVGuideView: View {
         #if os(tvOS)
         .navigationDestination(isPresented: $showsGuideRecordings) {
             if canOpenRecordings {
-                LiveTVSavedRecordingsView(client: client, play: playRecording)
+                LiveTVSavedRecordingsView(client: client, play: playRecording, watchInPlayer: watchRecordingInPlayer)
             }
         }
         .onChange(of: showsGuideRecordings) { wasOpen, isOpen in

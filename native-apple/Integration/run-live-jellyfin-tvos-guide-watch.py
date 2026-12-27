@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Record and play a completed stock Jellyfin recording from the Apple TV live Guide."""
+
+import argparse
+from contextlib import ExitStack, closing
+from datetime import datetime, timedelta, timezone
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import runpy
+import secrets
+import subprocess
+from threading import Event, Lock, Thread
+from urllib.parse import parse_qs, urlencode, urlsplit
+import xml.etree.ElementTree as ET
+
+
+NATIVE = Path(__file__).resolve().parents[1]
+ACTIVE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-active-recording.py"))
+REWIND = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-live-rewind.py"))
+DVR = ACTIVE["DVR"]
+TITLE = "Guide Archive Fixture"
+LIVE_TITLE = "Guide Live Fixture"
+
+
+def prepare_media(media):
+    ACTIVE["prepare_media"](media)
+    guide_file = media / "guide.xml"
+    guide = ET.parse(guide_file)
+    old = guide.find("programme")
+    filing = datetime.now(timezone.utc) + timedelta(seconds=65)
+    date = "%Y%m%d%H%M%S +0000"
+    old.set("stop", filing.strftime(date))
+    old.find("title").text = TITLE
+    live = ET.SubElement(guide.getroot(), "programme", {
+        "start": filing.strftime(date), "stop": (filing + timedelta(minutes=25)).strftime(date),
+        "channel": old.get("channel"),
+    })
+    ET.SubElement(live, "title").text = LIVE_TITLE
+    guide.write(guide_file, encoding="utf-8", xml_declaration=True)
+
+
+def completed_recording(administrator, admin_id, viewer, viewer_id):
+    ACTIVE["configure_guide"](administrator)
+    query = urlencode({"UserId": admin_id})
+    program = ACTIVE["wait_for"](
+        lambda: next((row for row in administrator.request("/LiveTv/Programs?" + query)["Items"]
+                      if row.get("Name") == TITLE), None),
+        "Jellyfin did not import the authored archive airing.",
+    )
+    timer = administrator.request("/LiveTv/Timers/Defaults?" + urlencode({"ProgramId": program["Id"]}))
+    timer.update(PrePaddingSeconds=0, PostPaddingSeconds=0, IsPrePaddingRequired=False, IsPostPaddingRequired=False)
+    administrator.request("/LiveTv/Timers", "POST", timer)
+    viewer_query = urlencode({"UserId": viewer_id})
+    saw_active_recording = False
+
+    def completed():
+        nonlocal saw_active_recording
+        rows = viewer.request("/LiveTv/Recordings?" + viewer_query)["Items"]
+        candidate = next((item for item in rows if item.get("Name") == TITLE), None)
+        if not candidate:
+            return None
+        detail = viewer.request(f"/LiveTv/Recordings/{candidate['Id']}?" + viewer_query)
+        if detail.get("Status") == "InProgress" and detail.get("TimerId"):
+            saw_active_recording = True
+        # Stock removes the completed recording's timer and no longer supplies its in-progress status.
+        if saw_active_recording and detail.get("Status") in (None, "Completed") and not detail.get("TimerId"):
+            if (detail.get("RunTimeTicks") or 0) >= 120_000_000:
+                return detail
+        return None
+
+    recording = ACTIVE["wait_for"](completed, "The tuner did not produce the exact completed recording.", attempts=95)
+    if recording.get("ChannelId") and recording["ChannelId"] != program["ChannelId"]:
+        raise RuntimeError("The completed recording did not belong to the authored channel.")
+    return recording, program["ChannelId"]
+
+
+class WatchRelay(REWIND["RewindRelay"]):
+    def authorized(self, query):
+        authorization = self.headers.get("Authorization", "")
+        return any(f'Token="{token}"' in authorization or query.get("api_key") == token
+                   for token in self.server.tokens)
+
+    def append(self, event):
+        with self.server.lock:
+            self.server.receipt["events"].append(event)
+
+    def exchange(self):
+        route = urlsplit(self.path)
+        if route.path == "/fixture/state" and self.headers.get("X-Moonfin-Fixture-Key") == self.server.fixture_key:
+            opens = ACTIVE["docker"]("logs", self.server.tuner_container).count("Opened tuner channel")
+            with self.server.lock:
+                self.server.receipt["tunerOpens"] = opens
+        if self.command == "POST" and route.path == "/Sessions/Playing/Stopped":
+            return self.stop_playback(route)
+        return super().exchange()
+
+    def stop_playback(self, route):
+        server = self.server
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        report = json.loads(body)
+        query = {name.lower(): values[0] for name, values in parse_qs(route.query).items()}
+        old = report.get("ItemId") == server.receipt["channel"]
+        headers = {name: value for name, value in self.headers.items()
+                   if name.lower() not in {"connection", "host", "accept-encoding"}}
+        if old:
+            self.append({"phase": "stopPending", "item": report.get("ItemId"), "session": report.get("PlaySessionId"),
+                         "source": report.get("MediaSourceId"), "authorized": self.authorized(query)})
+            if not server.released.wait(35):
+                return self.reply(503)
+            if server.refuse:
+                headers = {name: value for name, value in headers.items() if name.lower() != "authorization"}
+        with closing(HTTPConnection(server.upstream.hostname, server.upstream.port, timeout=20)) as upstream:
+            upstream.request(self.command, self.path, body, headers)
+            response = upstream.getresponse()
+            payload = response.read()
+        self.observe_response(route.path, query, body, response.status)
+        try:
+            return self.reply(response.status, payload, response.getheader("Content-Type", "application/json"))
+        except (BrokenPipeError, ConnectionResetError):
+            return None
+
+    def reply(self, status, body=b"", content_type="application/json", headers=None):
+        route = urlsplit(self.path)
+        parts = route.path.strip("/").split("/")
+        query = {name.lower(): values[0] for name, values in parse_qs(route.query).items()}
+        if len(parts) == 3 and parts[0] == "Items" and parts[2] == "PlaybackInfo" and status == 200:
+            data = json.loads(body)
+            self.append({"phase": "negotiate", "item": parts[1], "session": data.get("PlaySessionId"),
+                         "status": status, "authorized": self.authorized(query)})
+        elif len(parts) == 3 and parts[0].lower() == "livetv" and parts[1].lower() == "recordings":
+            self.append({"phase": "recording", "item": parts[2], "viewer": query.get("userid"),
+                         "status": status, "authorized": self.authorized(query)})
+        elif len(parts) >= 3 and parts[0].lower() == "videos" and status in (200, 206):
+            item = parts[1]
+            recording = self.server.receipt["recording"]
+            if item.replace("-", "").lower() == recording.lower() or query.get("mediasourceid") == recording:
+                self.append({"phase": "recordingMedia", "item": recording, "status": status,
+                             "source": query.get("mediasourceid"), "session": query.get("playsessionid"),
+                             "authorized": self.authorized(query)})
+        return super().reply(status, body, content_type, headers)
+
+    do_GET = do_POST = do_HEAD = do_DELETE = exchange
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device")
+    parser.add_argument("--derived-data", type=Path)
+    parser.add_argument("--xctestrun-dir", type=Path, help="Wait for a signed build-for-testing in this directory.")
+    parser.add_argument("--result-bundle", type=Path)
+    parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--case", choices=("accept", "refuse", "close"), default="accept")
+    options = parser.parse_args()
+    if options.device and ((options.derived_data is None and options.xctestrun_dir is None) or options.result_bundle is None):
+        parser.error("--device requires --result-bundle and --derived-data or --xctestrun-dir")
+
+    with ExitStack() as cleanup:
+        root, tuner, address = ACTIVE["stock_dvr_server"](cleanup, prepare_media)
+        administrator = DVR["Jellyfin"](address)
+        admin_id = DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
+        viewer, user, _, token = ACTIVE["authorize_viewer"](administrator, address)
+        recording, channel = completed_recording(administrator, admin_id, viewer, user)
+        stock = {"version": administrator.request("/System/Info/Public")["Version"], "channel": channel,
+                 "recording": recording["Id"], "recordingTitle": recording["Name"], "viewer": user,
+                 "runtime": recording["RunTimeTicks"], "recordedTunerOpens": ACTIVE["docker"]("logs", tuner).count("Opened tuner channel")}
+        print(json.dumps(stock), flush=True)
+        if not options.device:
+            options.receipt.write_text(json.dumps(stock, indent=2) + "\n")
+            return 0
+        relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), WatchRelay))
+        relay.upstream = urlsplit(address)
+        relay.fixture_key = secrets.token_urlsafe(24)
+        relay.lock = Lock()
+        relay.released = Event()
+        relay.tokens = {token}
+        relay.viewer_id = user
+        relay.playback_info = True
+        relay.refuse = options.case == "refuse"
+        relay.tuner_container = tuner
+        relay.receipt = {**stock, "events": [], "sources": [], "requests": [], "windowSeconds": 0,
+                         "sawShortWindow": False, "recordingWrites": 0, "tunerOpens": stock["recordedTunerOpens"]}
+        thread = Thread(target=relay.serve_forever, daemon=True)
+        thread.start()
+        cleanup.callback(REWIND["stop_relay"], relay, thread)
+        env = dict(os.environ, **{
+            "TEST_RUNNER_MOONFIN_ACTIVE_DVR_URL": f"http://127.0.0.1:{relay.server_port}",
+            "TEST_RUNNER_MOONFIN_ACTIVE_DVR_USER_ID": user,
+            "TEST_RUNNER_MOONFIN_ACTIVE_DVR_TOKEN": token,
+            "TEST_RUNNER_MOONFIN_STOCK_GUIDE_WATCH_KEY": relay.fixture_key,
+            "TEST_RUNNER_MOONFIN_STOCK_GUIDE_WATCH_CASE": options.case,
+        })
+        test = {
+            "accept": "testAppleTVGuideWatchesTheExactCompletedStockRecordingAfterStop",
+            "refuse": "testAppleTVGuideWatchKeepsTheOriginalStockTunerOnRefusedStop",
+            "close": "testAppleTVGuideWatchReleasesTheStockTunerOnceWhenClosedDuringStop",
+        }[options.case]
+        command = ["xcodebuild"]
+        if options.xctestrun_dir:
+            run_file = ACTIVE["wait_for"](lambda: next(iter(options.xctestrun_dir.glob("MoonfinNativeTV*.xctestrun")), None),
+                                         "The signed Apple TV test build did not become available.", attempts=240)
+            command += ["test-without-building", "-xctestrun", str(run_file.resolve())]
+        else:
+            command += ["test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNativeTV",
+                        "-derivedDataPath", str(options.derived_data), "-jobs", "3", "CODE_SIGN_IDENTITY=-",
+                        "COMPILER_INDEX_STORE_ENABLE=NO"]
+        try:
+            return subprocess.run(command + [
+                "-destination", "id=" + options.device, "-resultBundlePath", str(options.result_bundle),
+                "-parallel-testing-enabled", "NO",
+                "-only-testing:" + ACTIVE["TV_SEED"],
+                "-only-testing:MoonfinNativeTVUITests/LiveTVChannelPickerUITests/" + test,
+            ], env=env).returncode
+        finally:
+            options.receipt.write_text(json.dumps(relay.receipt, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
