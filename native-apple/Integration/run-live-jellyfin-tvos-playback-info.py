@@ -385,6 +385,8 @@ def main():
                           help="Verify iPhone SwiftUI timeline previews from the selected edition before touch release.")
     scenario.add_argument("--iphone-scrub-pause", choices=("on", "off", "paused", "disabled", "unavailable", "lifecycle"),
                           help="Check the actual iPhone source frames during a held Timeline gesture.")
+    scenario.add_argument("--iphone-inline-fullscreen", choices=("on", "off"),
+                          help="Verify the wide iPhone preview cover under native playback controls.")
     scenario.add_argument("--iphone-inline-filmstrip", choices=("on", "off"),
                           help="Verify neighboring authenticated iPhone preview tiles and Pause While Scrubbing.")
     scenario.add_argument("--seek-preview", action="store_true",
@@ -412,9 +414,11 @@ def main():
     arguments = parser.parse_args()
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
-    iphone_scrub = arguments.iphone_scrub_pause or arguments.iphone_inline_filmstrip
+    iphone_scrub = arguments.iphone_scrub_pause or arguments.iphone_inline_filmstrip or arguments.iphone_inline_fullscreen
     iphone_inline = arguments.iphone_inline_preview or bool(iphone_scrub)
     phone_filmstrip = bool(arguments.iphone_inline_filmstrip)
+    phone_fullscreen = bool(arguments.iphone_inline_fullscreen)
+    fullscreen = arguments.seek_fullscreen or phone_fullscreen
     compact_mode = arguments.preview_size or arguments.preview_distance or arguments.preview_follow
     seek_preview = any((arguments.seek_preview, arguments.seek_filmstrip, arguments.seek_fullscreen, compact_mode,
                         arguments.seek_preview_disabled, arguments.scrub_pause, iphone_inline))
@@ -432,7 +436,7 @@ def main():
         elif arguments.iphone_inline_preview:
             preview_edl = IPHONE_PREVIEW_EDL
         arrange_media(root / "media", arguments.mode, arguments.quality_stop, seek_preview,
-                      bool(arguments.scrub_pause or iphone_scrub), arguments.seek_fullscreen, preview_edl,
+                      bool(arguments.scrub_pause or iphone_scrub), fullscreen, preview_edl,
                       phone_motion=bool(iphone_scrub), phone_filmstrip=phone_filmstrip)
         shutil.copytree(arguments.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
@@ -448,7 +452,7 @@ def main():
             address = "http://" + port
             password, viewer, library, item, source, cut = arrange_viewer(
                 address, arguments.mode, arguments.quality_stop, seek_preview, filmstrip,
-                arguments.seek_fullscreen, preview_edl, phone_filmstrip)
+                fullscreen, preview_edl, phone_filmstrip)
             if arguments.preview_size:
                 print(json.dumps({"compactPreviewFixture": {"viewer": viewer, "mode": arguments.preview_size,
                                                             "percent": arguments.preview_size_percent}}), flush=True)
@@ -487,6 +491,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_IPHONE_INLINE_PREVIEW": "1" if iphone_inline else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_SCRUB_PAUSE": iphone_scrub or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_INLINE_FILMSTRIP": "1" if phone_filmstrip else "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_INLINE_FULLSCREEN": "1" if phone_fullscreen else "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW": "1" if seek_preview else "",
                     "TEST_RUNNER_MOONFIN_TV_SEEK_FILMSTRIP": "1" if filmstrip else "",
                     "TEST_RUNNER_MOONFIN_TV_PREVIEW_SIZE": str(arguments.preview_size_percent) if arguments.preview_size else "",

@@ -13,6 +13,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
     let player: AVPlayer
     var videoFit = PlaybackVideoFit.fit
     var scrubPreviewImage: CGImage?
+    var onScrubPreviewVisible: (() -> Void)?
     var hidesPlaybackControls = false
     var allowsVideoDoubleTap = false
     var onInteraction: ((PlaybackSurfaceInteraction) -> Void)?
@@ -47,7 +48,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
         context.coordinator.allowsVideoDoubleTap = allowsVideoDoubleTap
         context.coordinator.onDisplayReadiness = onDisplayReadiness
         updateController(controller)
-        context.coordinator.updateScrubPreview(scrubPreviewImage, in: controller)
+        context.coordinator.updateScrubPreview(scrubPreviewImage, onVisible: onScrubPreviewVisible, in: controller)
     }
 
     static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: Coordinator) {
@@ -84,13 +85,13 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
         private var tapStartedOnControl = false
         private var scrubPreviewHost: UIHostingController<VideoTimelineFullStoryboardCover>?
 
-        func updateScrubPreview(_ image: CGImage?, in controller: AVPlayerViewController) {
+        func updateScrubPreview(_ image: CGImage?, onVisible: (() -> Void)?, in controller: AVPlayerViewController) {
             guard let image, let placement = controller.contentOverlayView else {
                 removeScrubPreview()
                 return
             }
 
-            let cover = VideoTimelineFullStoryboardCover(image: image, onVisible: {})
+            let cover = VideoTimelineFullStoryboardCover(image: image, onVisible: onVisible ?? {})
             if let host = scrubPreviewHost, host.view.superview === placement {
                 if host.rootView.image !== image { host.rootView = cover }
                 return

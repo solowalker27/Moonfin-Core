@@ -43,7 +43,7 @@ struct NativePlayerView: View {
     @State private var controlsLock = PlaybackControlsLock()
     @State private var transportStatus = AVPlayer.TimeControlStatus.paused
     @State private var isTransportDragging = false
-    @State private var fullPlexStoryboardFrame: VideoTimelineFullStoryboardFrame?
+    @State private var fullStoryboardFrame: VideoTimelineFullStoryboardFrame?
     @State private var hasTappedVideoSurface = false
     @State private var usesPausedDescriptionTransport = false
     @State private var nativeVideoReady = false
@@ -681,14 +681,14 @@ struct NativePlayerView: View {
         }
         #if os(iOS)
         .overlayPreferenceValue(NativePlayerActionBounds.self) { actionBounds in
-            let storyboard = iPhoneJellyfinTimelineStoryboard ?? plexTimelineStoryboard
+            let storyboard = videoTimelineStoryboard
             VideoPlaybackTimelineOverlay(accountID: session.request.accountID, isVisible: showsVideoTimeline,
                                          presentsDefaultTimeline: controlsLock.ownsTransport || showsDownloadedCompatibilityTimeline,
                                          actionBounds: actionBounds, sample: videoTimelineSample,
                                          seek: { await session.seekFromNavigation(to: $0) },
                                          storyboard: storyboard,
                                          scrubActions: usesPictureInPictureSurface && !hasCompatibilityPlayback ? storyboard?.scrubActions : nil,
-                                         fullStoryboard: $fullPlexStoryboardFrame,
+                                         fullStoryboard: $fullStoryboardFrame,
                                          onInteraction: playerSurfaceInteracted)
         }
         #endif
@@ -1219,8 +1219,10 @@ struct NativePlayerView: View {
     @ViewBuilder private var nativePlaybackSurface: some View {
         #if os(iOS)
         if usesPictureInPictureSurface {
+            let preview = fullTimelinePreview
             NativePictureInPictureSurface(player: session.player, videoFit: videoFitMode,
-                                          scrubPreviewImage: fullPlexPreviewImage,
+                                          scrubPreviewImage: preview?.image,
+                                          onScrubPreviewVisible: { preview?.notifyVisible(ifCurrent: fullTimelinePreview) },
                                           hidesPlaybackControls: controlsLock.ownsTransport
                                             || usesPausedDescriptionTransport || pausedDescription != nil,
                                           allowsVideoDoubleTap: allowsVideoDoubleTap,
@@ -1611,11 +1613,15 @@ struct NativePlayerView: View {
         }
     }
 
-    private var fullPlexPreviewImage: CGImage? {
-        guard let frame = fullPlexStoryboardFrame, showsVideoTimeline,
+    private var videoTimelineStoryboard: VideoTimelineStoryboardSource? {
+        iPhoneJellyfinTimelineStoryboard ?? plexTimelineStoryboard
+    }
+
+    private var fullTimelinePreview: VideoTimelineFullStoryboardFrame? {
+        guard usesPictureInPictureSurface, let frame = fullStoryboardFrame, showsVideoTimeline,
               VideoPlaybackTimePreferences(data: videoTimelineData).layout(for: session.request.accountID).storyboard.mode == .full,
-              frame.canPresent(on: plexTimelineStoryboard?.scope, whileDragging: isTransportDragging) else { return nil }
-        return frame.image
+              frame.canPresent(on: videoTimelineStoryboard?.scope, whileDragging: isTransportDragging) else { return nil }
+        return frame
     }
 
     private var canHidePlayerActions: Bool {

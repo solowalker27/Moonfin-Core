@@ -748,7 +748,7 @@ struct MoonfinSettingsView: View {
         let context = kidsModePolicy.enabled ? nil : accounts.featureMoonbaseContext(for: accounts.active)
         return VideoPlaybackTimeSettingsView(accountID: accountID, canEdit: {
             accounts.activeProfileRevision == revision && (accounts.active?.accountID ?? "demo") == accountID
-        }, supportsCompactStoryboardPreviews: UIDevice.current.userInterfaceIdiom == .phone && accounts.active?.kind == .jellyfin,
+        }, supportsJellyfinStoryboardPreviews: UIDevice.current.userInterfaceIdiom == .phone && accounts.active?.kind == .jellyfin,
            supportsPlexSeekPreview: accounts.active?.kind == .plex, moonbaseSync: context.map {
             VideoPlaybackTimeSyncView(accounts: accounts, context: $0, profileRevision: revision)
         })

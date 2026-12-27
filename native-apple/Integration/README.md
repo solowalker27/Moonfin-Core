@@ -59,6 +59,8 @@ Use the same runner with `--iphone-scrub-pause on` to verify Pause While Scrubbi
 
 Use `--iphone-inline-filmstrip on` and `--iphone-inline-filmstrip off` to select the iPhone Filmstrip layout and hold the native slider on the original source clock. The fixture uses a 15-second forward skip and three distinguishable tiles across two stock Jellyfin sheets. It checks the visible neighbors, shared sprite requests, the selected edition after Close, and EDL release at source second 31. The `--iphone-scrub-pause lifecycle` case also samples the first and last source positions and omits out-of-range neighbors.
 
+Use `--iphone-inline-fullscreen on` and `--iphone-inline-fullscreen off` to verify an authenticated wide preview under the iPhone playback controls. The signed test measures the fitted preview and its black matte from actual pixels, checks the active playback intent during the held drag, and verifies the original picture and EDL timeline position after release.
+
 The standard test scheme skips the live suites unless the environment is configured. The runner passes the generated credentials to a separate test launch and prints the XCTest result bundle path.
 
 ## Simulator background services

@@ -1975,6 +1975,8 @@ final class NativeMediaTrackUITests: XCTestCase {
         }
         let scrub = fixture["MOONFIN_IPHONE_SCRUB_PAUSE"].flatMap { $0.isEmpty ? nil : $0 }
         let filmstrip = fixture["MOONFIN_IPHONE_INLINE_FILMSTRIP"] == "1"
+        let fullScreen = fixture["MOONFIN_IPHONE_INLINE_FULLSCREEN"] == "1"
+        let expectedLayout = fullScreen ? "Full Screen" : "Filmstrip"
         let beginsPaused = scrub == nil || scrub == "paused"
         let expectsPreview = scrub != "disabled" && scrub != "unavailable"
         continueAfterFailure = false
@@ -2054,16 +2056,21 @@ final class NativeMediaTrackUITests: XCTestCase {
         if enabled.value as? String != "1" { tap(control.exists ? control : enabled, in: app) }
 
         let layoutPicker = app.buttons["settings.videoTimeline.storyboard.layout"]
-        let foundFilmstripSetting = layoutPicker.exists
-        if filmstrip, foundFilmstripSetting {
+        var foundRequestedLayout = false
+        if (filmstrip || fullScreen), layoutPicker.exists {
             XCTAssertEqual(layoutPicker.value as? String, "Single Thumbnail")
             tap(layoutPicker, in: app)
-            let strip = app.buttons["Filmstrip"].firstMatch
-            XCTAssertTrue(strip.waitForExistence(timeout: 5), app.debugDescription)
-            XCTAssertTrue(app.buttons["Single Thumbnail"].firstMatch.exists)
-            XCTAssertFalse(app.buttons["Full Screen"].firstMatch.exists)
-            strip.tap()
-            XCTAssertEqual(layoutPicker.value as? String, "Filmstrip")
+            let single = app.buttons["Single Thumbnail"].firstMatch
+            XCTAssertTrue(single.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(app.buttons["Filmstrip"].firstMatch.exists)
+            let choice = app.buttons[expectedLayout].firstMatch
+            foundRequestedLayout = choice.exists
+            if foundRequestedLayout {
+                choice.tap()
+                XCTAssertEqual(layoutPicker.value as? String, expectedLayout)
+            } else {
+                single.tap()
+            }
         }
         let pauseSetting = app.switches["settings.videoTimeline.pauseWhileScrubbing"]
         let foundPauseSetting = pauseSetting.exists
@@ -2124,6 +2131,8 @@ final class NativeMediaTrackUITests: XCTestCase {
         XCTAssertFalse(before.contains { $0.event == "preview" })
 
         let track = slider.frame
+        let closeFrame = fullScreen ? app.buttons["playback-close"].frame : .zero
+        let nativeTransportFrame = fullScreen && scrub == "on" ? nativePause.frame : .zero
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let thumb = origin.withOffset(CGVector(dx: track.minX + Double(initial) / Double(duration) * track.width, dy: track.midY))
         let fraction = scrub == nil ? 0.43 : 0.395
@@ -2132,7 +2141,7 @@ final class NativeMediaTrackUITests: XCTestCase {
             let (_, status) = try await fixtureResponse("inline-scrub/arm", method: "POST")
             XCTAssertEqual(status, 202)
         }
-        thumb.press(forDuration: 0.1, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 6)
+        thumb.press(forDuration: 0.1, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: fullScreen ? 12 : 6)
 
         func imageAt(_ route: String, description: String) async throws -> CGImage {
             let (png, status) = try await fixtureResponse(route)
@@ -2162,6 +2171,35 @@ final class NativeMediaTrackUITests: XCTestCase {
                 matches(pixels[index], pixels[index + 1], pixels[index + 2])
             }.count
         }
+        let fittedHeight = viewport.width * 272 / 640
+        let fittedTop = viewport.midY - fittedHeight / 2
+        let fittedBottom = viewport.midY + fittedHeight / 2
+        let coverProbe = CGRect(x: viewport.width * 0.03, y: fittedTop + 10, width: viewport.width * 0.94, height: 7)
+        func verifyFullCover(_ image: CGImage, checkTransport: Bool) throws {
+            let bottomProbe = coverProbe.offsetBy(dx: 0, dy: fittedBottom - 17 - coverProbe.minY)
+            for band in [coverProbe, bottomProbe] {
+                let green = try countColor(in: image, region: band) { red, green, blue in
+                    green > 150 && red < 65 && blue < 65
+                }
+                XCTAssertGreaterThan(green, 6_000, "The selected wide tile must fill the picture width to both fitted edges.")
+            }
+            for y in [fittedTop - 14, fittedBottom + 7] {
+                let matte = CGRect(x: viewport.width * 0.04, y: y, width: 28, height: 6)
+                let black = try countColor(in: image, region: matte) { red, green, blue in
+                    max(red, max(green, blue)) < 35
+                }
+                XCTAssertGreaterThan(black, 6_000, "The centered wide cover must leave a black matte outside the fitted picture.")
+            }
+            let controls = checkTransport ? [closeFrame, nativeTransportFrame] : [closeFrame]
+            for frame in controls {
+                XCTAssertFalse(frame.isEmpty)
+                let glyph = frame.insetBy(dx: frame.width * 0.12, dy: frame.height * 0.12)
+                let visible = try countColor(in: image, region: glyph) { red, green, blue in
+                    min(red, min(green, blue)) > 215
+                }
+                XCTAssertGreaterThan(visible, 120, "Playback controls must remain visible above the Full Screen preview.")
+            }
+        }
         func verifyPreview(_ image: CGImage) throws {
             let area = CGRect(x: 0, y: track.maxY, width: viewport.width, height: 115)
             let green = try countColor(in: image, region: area) { red, green, blue in
@@ -2187,7 +2225,12 @@ final class NativeMediaTrackUITests: XCTestCase {
                 XCTAssertLessThan(green, 90, "An unavailable or disabled tile should leave only the original picture.")
             }
         }
-        if let scrub {
+        if fullScreen {
+            let image = try await imageAt("inline-scrub/1", description: "Jellyfin Full Screen selected edition while dragging")
+            try verifyFullCover(image, checkTransport: scrub == "on")
+            XCTAssertTrue(foundRequestedLayout, "The Jellyfin iPhone Timeline needs a Full Screen layout option.")
+            XCTAssertTrue(foundPauseSetting, "Full Screen must keep the Pause While Scrubbing setting.")
+        } else if let scrub {
             let pictureTop = (viewport.height - viewport.width * 9 / 16) / 2
             let markerOffset = filmstrip ? 0.47 : 0.16
             let marker = CGRect(x: viewport.width * 0.15, y: pictureTop + viewport.width * markerOffset,
@@ -2211,7 +2254,7 @@ final class NativeMediaTrackUITests: XCTestCase {
             try verifyPreview(XCTUnwrap(previewImage))
             XCTAssertTrue(foundPauseSetting, "The iPhone Video Timeline must expose Pause While Scrubbing before it is configured.")
             if filmstrip {
-                XCTAssertTrue(foundFilmstripSetting, "The Jellyfin iPhone Timeline needs its own compact layout picker.")
+                XCTAssertTrue(foundRequestedLayout, "The Jellyfin iPhone Timeline needs its own Filmstrip layout option.")
             }
         } else {
             try await verifyPreview(imageAt("inline-preview-capture", description: "Jellyfin exact edition while dragging on iPhone"))
@@ -2224,6 +2267,18 @@ final class NativeMediaTrackUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 6), .completed, "Release inside the EDL cut must land at its end on the original source clock.")
         XCTAssertFalse(app.images["playback.videoTimeline.storyboard"].exists)
+        if fullScreen {
+            XCTAssertFalse(app.images["playback.videoTimeline.storyboard.full"].exists)
+            let restoredPicture = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard let image = app.screenshot().image.cgImage else { return false }
+                let blue = try? countColor(in: image, region: coverProbe) { red, green, blue in
+                    blue > 150 && red < 65 && green < 65
+                }
+                return (blue ?? 0) > 6_000
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [restoredPicture], timeout: 5), .completed,
+                           "Release must clear the cover and restore the actual picture at the cut boundary.")
+        }
         if beginsPaused {
             XCTAssertTrue(nativePlay.exists, "Scrubbing an already-paused source should leave it paused.")
         }
@@ -2256,6 +2311,10 @@ final class NativeMediaTrackUITests: XCTestCase {
                 XCTAssertTrue(transport[..<boundary].contains { $0.paused == true })
             } else {
                 XCTAssertFalse(transport[..<boundary].contains { $0.paused == true })
+                if fullScreen {
+                    XCTAssertTrue(transport[..<boundary].contains { $0.paused == false && ($0.ticks ?? 0) > 400_000_000 },
+                                  "With Pause While Scrubbing off, the source must advance underneath the held cover.")
+                }
             }
         }
 
@@ -2271,10 +2330,10 @@ final class NativeMediaTrackUITests: XCTestCase {
                 XCTAssertLessThanOrEqual(previews.count, 2, "Neighbors on the center sheet should reuse that sheet.")
             }
         }
-        if filmstrip {
+        if filmstrip || fullScreen {
             tap(settings, in: app)
             XCTAssertTrue(layoutPicker.waitForExistence(timeout: 6), app.debugDescription)
-            XCTAssertEqual(layoutPicker.value as? String, "Filmstrip", "Closing playback must preserve this viewer’s layout.")
+            XCTAssertEqual(layoutPicker.value as? String, expectedLayout, "Closing playback must preserve this viewer’s layout.")
         }
     }
 

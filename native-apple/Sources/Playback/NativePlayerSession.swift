@@ -1665,7 +1665,7 @@ final class NativePlayerSession {
                 finishJellyfinTimelineScrub(id, isCurrentProfile: isCurrentProfile())
             }, cancel: { [weak self] id in
                 self?.finishJellyfinTimelineScrub(id, isCurrentProfile: isCurrentProfile())
-            }), compactPreviewsOnly: true
+            })
         )
     }
 

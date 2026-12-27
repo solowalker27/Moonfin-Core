@@ -45,15 +45,20 @@ struct VideoTimelineStoryboardSource {
     let thumbnail: (Double) async -> CGImage?
     let filmstrip: ([Double]) async -> [Double: CGImage]
     var scrubActions: VideoTimelineScrubActions? = nil
-    var compactPreviewsOnly = false
 }
 
 struct VideoTimelineFullStoryboardFrame {
     let scope: UUID
     let image: CGImage
     let scrubID: UUID?
+    var onVisible: (() -> Void)? = nil
 
     func canPresent(on scope: UUID?, whileDragging: Bool) -> Bool { whileDragging && self.scope == scope }
+
+    func notifyVisible(ifCurrent current: Self?) {
+        guard let scrubID, scrubID == current?.scrubID, scope == current?.scope else { return }
+        onVisible?()
+    }
 }
 
 struct VideoTimelineScrubActions {
@@ -76,15 +81,8 @@ struct VideoPlaybackTimelineOverlay: View {
     var fullStoryboard: Binding<VideoTimelineFullStoryboardFrame?>? = nil
     let onInteraction: (PlaybackSurfaceInteraction) -> Void
 
-    private var layout: VideoPlaybackTimeLayout {
-        var layout = VideoPlaybackTimePreferences(data: data).layout(for: accountID)
-        if storyboard?.compactPreviewsOnly == true, layout.storyboard.mode == .full {
-            layout.storyboard.mode = .single
-        }
-        return layout
-    }
-
     var body: some View {
+        let layout = VideoPlaybackTimePreferences(data: data).layout(for: accountID)
         let previewsEnabled = layout.storyboard.mode.showsPreview
         if (layout.isEnabled || presentsDefaultTimeline), isVisible {
             GeometryReader { geometry in
@@ -156,8 +154,12 @@ private struct VideoPlaybackTimelineView: View {
                         let image = await storyboard.thumbnail(request.position)
                         guard !Task.isCancelled, isEditing else { return }
                         if fullScreen {
-                            fullStoryboard?.wrappedValue = image.map {
-                                VideoTimelineFullStoryboardFrame(scope: request.scope, image: $0, scrubID: activeScrub?.id)
+                            let scrub = activeScrub
+                            fullStoryboard?.wrappedValue = image.map { image in
+                                VideoTimelineFullStoryboardFrame(scope: request.scope, image: image, scrubID: scrub?.id,
+                                                                 onVisible: scrub.map { held in
+                                                                     { held.actions.previewReady(held.id) }
+                                                                 })
                             }
                         } else {
                             storyboardFrame = image.map { (request, $0) }
@@ -360,7 +362,7 @@ struct VideoPlaybackTimeSettingsView: View {
     let accountID: String
     let canEdit: () -> Bool
     var supportsStoryboardPreviews = false
-    var supportsCompactStoryboardPreviews = false
+    var supportsJellyfinStoryboardPreviews = false
     var supportsPlexSeekPreview = false
     var moonbaseSync: VideoPlaybackTimeSyncView? = nil
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var data = Data()
@@ -373,8 +375,8 @@ struct VideoPlaybackTimeSettingsView: View {
                     .accessibilityIdentifier("settings.videoTimeline.enabled")
                 if supportsStoryboardPreviews && showTimeline.wrappedValue {
                     storyboardControls
-                } else if supportsCompactStoryboardPreviews && showTimeline.wrappedValue {
-                    compactStoryboardSwitch
+                } else if supportsJellyfinStoryboardPreviews && showTimeline.wrappedValue {
+                    jellyfinStoryboardControls
                 } else if supportsPlexSeekPreview && showTimeline.wrappedValue {
                     plexStoryboardControls
                 }
@@ -402,23 +404,21 @@ struct VideoPlaybackTimeSettingsView: View {
         .navigationTitle("Video Timeline")
     }
 
-    private var compactStoryboardSwitch: some View {
+    private var jellyfinStoryboardControls: some View {
         let mode = selection(\.storyboard.mode)
         let enabled = Binding(get: { mode.wrappedValue.showsPreview },
                               set: { mode.wrappedValue = $0 ? .single : .disabled })
-        let compactMode = Binding(get: { mode.wrappedValue == .strip ? VideoTimelineStoryboardMode.strip : .single },
-                                  set: { mode.wrappedValue = $0 })
         return Group {
             Toggle("Trick Play", isOn: enabled)
                 .accessibilityIdentifier("settings.videoTimeline.storyboard.enabled")
             if enabled.wrappedValue {
-                Picker("Layout", selection: compactMode) {
-                    ForEach([VideoTimelineStoryboardMode.single, .strip]) { choice in
+                Picker("Layout", selection: mode) {
+                    ForEach([VideoTimelineStoryboardMode.single, .strip, .full]) { choice in
                         Text(choice.title).tag(choice)
                     }
                 }
                 .pickerStyle(.menu)
-                .accessibilityValue(Text(compactMode.wrappedValue.title))
+                .accessibilityValue(Text(mode.wrappedValue.title))
                 .accessibilityIdentifier("settings.videoTimeline.storyboard.layout")
                 Toggle("Pause While Scrubbing", isOn: selection(\.pauseWhileScrubbing))
                     .accessibilityIdentifier("settings.videoTimeline.pauseWhileScrubbing")

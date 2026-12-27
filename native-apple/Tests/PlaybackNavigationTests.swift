@@ -472,7 +472,15 @@ final class PlaybackNavigationTests: XCTestCase {
         let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
                                               bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        let frame = VideoTimelineFullStoryboardFrame(scope: scope, image: try XCTUnwrap(context.makeImage()), scrubID: token)
+        let image = try XCTUnwrap(context.makeImage())
+        var callbacks = 0
+        let frame = VideoTimelineFullStoryboardFrame(scope: scope, image: image, scrubID: token, onVisible: { callbacks += 1 })
+        frame.notifyVisible(ifCurrent: nil)
+        frame.notifyVisible(ifCurrent: .init(scope: scope, image: image, scrubID: UUID()))
+        frame.notifyVisible(ifCurrent: .init(scope: UUID(), image: image, scrubID: token))
+        XCTAssertEqual(callbacks, 0)
+        frame.notifyVisible(ifCurrent: frame)
+        XCTAssertEqual(callbacks, 1)
         XCTAssertTrue(frame.canPresent(on: scope, whileDragging: true))
         XCTAssertEqual(frame.scrubID, token)
         XCTAssertFalse(frame.canPresent(on: scope, whileDragging: false))
