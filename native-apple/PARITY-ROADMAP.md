@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV automatic collection shelves | Audit the pinned opt-in Discover Collections setting | Verify exact collection identity, viewer-scoped preference, focus after Home refresh and coexistence with explicitly added shelves. |
+| Jellyfin Apple TV Collections row sort | Audit ordering controls for the aggregate Collections shelf | Verify signed native remote selection, exact sort and order on real stock collections, per-viewer persistence and independent manual and discovered shelves. |
 | Jellyfin iPhone embedded PGS across manual Episodes | Verify explicit bitmap and audio continuity from the iPhone Episodes picker | Require the old Stop and encoder release, exact successor edition and EDL position, and safe refusal, Off, ambiguity and unavailable extraction. |
 | Jellyfin Apple TV embedded PGS in early Next Up | Audit the opt-in offer during Credits against the existing terminal flow | Verify the exact same HLS successor, bitmap identity and authorized release, plus Back, refusal, Off and the existing terminal route. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV automatic collection shelves, `4a9608541`. Nine signed cases verified two-stage opt-in on stock Jellyfin, exact shelf membership, manual same-ID precedence, a separate viewer, native bookmark playback, and local paging and cancellation. Grouping, manual editing, the signed iPhone build and localization passed. Dedicated resources were retired.
 
 - Jellyfin iPhone Nouveau Details embedded PGS, `b190828ba`. Six signed iPhone cases verified pure Cancel, exact MKV and EDL position, default English, explicit Japanese, rendered subtitle and fresh Off, authorized fallback after encoder release, and safe permission and cleanup refusals. Four signed Apple TV regressions passed. Dedicated resources were retired.
 
