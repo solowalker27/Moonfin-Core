@@ -30,7 +30,7 @@ struct PlaybackRequest: Identifiable {
     #if os(tvOS)
     var isMovie = false
     var catalogFavorite: Bool?
-    var castPeople: [MediaItem.Person] = []
+    var castPeople: [MediaItem.Person]? = nil
     var musicArtist: String?
     var musicAlbum: String?
     #endif

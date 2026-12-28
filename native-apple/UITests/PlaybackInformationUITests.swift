@@ -5056,6 +5056,318 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(finished.events.filter { $0.event == "start" }.count, 1)
     }
 
+    // A stock lightweight episode list omits People. The active successor must still show its own credits.
+    @MainActor
+    func testStockAppleTVQueueShowsTheExactSuccessorEpisodeCast() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let key = environment["MOONFIN_BROWSE_SEARCH_KEY"],
+              let data = environment["MOONFIN_TV_QUEUED_CAST_STOCK"]?.data(using: .utf8),
+              let mode = environment["MOONFIN_TV_QUEUED_CAST_MODE"] else {
+            throw XCTSkip("Run with the disposable Apple TV stock Jellyfin queued cast fixture.")
+        }
+        struct Stock: Decodable {
+            struct Episode: Decodable {
+                let id: String
+                let source: String
+                let actor: String
+                let crew: String
+                let runtime: Int64
+                let opening: Int64
+            }
+            let library: String
+            let series: String
+            let season: String
+            let first: Episode
+            let second: Episode
+            let parent: String
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable {
+                let kind: String
+                let status: Int
+                let authorized: Bool
+                let afterOriginalStop: Bool
+                let afterSuccessorStop: Bool
+            }
+            struct HeldStop: Decodable {
+                let episode: String
+                let session: String
+                let ticks: Int64
+            }
+            let events: [Event]
+            let catalog: [Read]
+            let heldStops: [HeldStop]
+        }
+        func fixture(_ path: String, method: String = "GET") async throws -> Data {
+            var request = URLRequest(url: address.appending(path: "fixture/\(path)"))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (body, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return body
+        }
+        func receipt() async throws -> Receipt {
+            try await JSONDecoder().decode(Receipt.self, from: fixture("state"))
+        }
+        func wait(_ message: String, timeout: Duration = .seconds(18), matching predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + timeout
+            var state = try await receipt()
+            while !predicate(state), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                state = try await receipt()
+            }
+            XCTAssertTrue(predicate(state), message)
+            return state
+        }
+
+        let stock = try JSONDecoder().decode(Stock.self, from: data)
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let automatic = mode == "autoplay"
+        app.launchArguments = ["-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0",
+                               "-autoplayNextEpisode", automatic ? "YES" : "NO",
+                               "-playback.nextUpDisplay", "extended", "-playback.nextUpTimeout", automatic ? "9000" : "0",
+                               "-replace_skip_outro_with_next_up", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func element(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+        func focus(_ control: XCUIElement) -> Bool {
+            control.exists && (control.hasFocus || control.otherElements.firstMatch.exists && control.otherElements.firstMatch.hasFocus)
+        }
+        func select(_ control: XCUIElement, moving directions: [XCUIRemote.Button]) {
+            selectCaptionPaneControl(control, in: app, remote: remote, moving: directions)
+        }
+        let home = element("Home")
+        let libraries = element("Libraries")
+        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<6 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        let library = element("catalog.library.\(stock.library)")
+        if !library.waitForExistence(timeout: 2) { remote.press(.select) }
+        select(library, moving: [.down, .down, .right, .down, .right])
+        let down = Array(repeating: XCUIRemote.Button.down, count: 8)
+        for item in [stock.series, stock.season, stock.first.id] {
+            select(element("catalog.item.\(item)"), moving: down)
+        }
+        _ = try await fixture("cast-arm", method: "POST")
+        select(app.buttons["detail.play"].firstMatch, moving: [.up, .left, .up])
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+
+        func matches(_ event: Event, episode: Stock.Episode, session: String? = nil) -> Bool {
+            event.authorized && event.item == episode.id && event.source == episode.source
+                && (session == nil || event.session == session)
+        }
+        let beginning = try await wait("The authorized original starts on its distinct EDL source clock.") {
+            $0.events.contains { $0.event == "start" && matches($0, episode: stock.first) }
+        }
+        let first = try XCTUnwrap(beginning.events.first { $0.event == "start" })
+        let firstSession = try XCTUnwrap(first.session)
+        XCTAssertEqual(first.ticks, stock.first.opening)
+        XCTAssertEqual(first.method, "DirectPlay")
+        let originalCast = try await wait("The original player reads the exact Season cast before the transition.") {
+            $0.catalog.contains { $0.kind == "season" && $0.authorized && $0.status == 200 && !$0.afterOriginalStop }
+        }
+
+        func selectTransport(_ title: String) {
+            let target = app.cells[title].firstMatch
+            let controls = [target, app.cells["Playback Options"].firstMatch, app.cells["Playback Speed"].firstMatch,
+                            app.cells["AVLegibleSettings"].firstMatch, app.cells["AVAudibleSettings"].firstMatch]
+            for direction in [XCUIRemote.Button.up, .up, .down, .up] where !controls.contains(where: focus) {
+                remote.press(direction)
+            }
+            XCTAssertTrue(target.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<8 where !focus(target) {
+                guard let focusedControl = controls.first(where: focus) else { break }
+                remote.press(focusedControl.frame.midX < target.frame.midX ? .right : .left)
+            }
+            XCTAssertTrue(focus(target), app.debugDescription)
+            remote.press(.select)
+        }
+        let next = app.buttons["playback.next-up.play"].firstMatch
+        if mode == "manual" {
+            remote.press(.playPause)
+            _ = try await wait("The exact original episode is paused before opening Episodes.") {
+                $0.events.contains { $0.event == "progress" && matches($0, episode: stock.first, session: firstSession) && $0.paused == true }
+            }
+            selectTransport("Episodes")
+            let row = element("playback.episodes.item.\(stock.second.id)")
+            select(row, moving: down)
+        } else if mode != "refused" {
+            XCTAssertTrue(next.waitForExistence(timeout: 40), app.debugDescription)
+            XCTAssertTrue(next.label.contains("Queued Cast Successor"), next.label)
+            if automatic {
+                let timer = app.staticTexts["playback.next-up.countdown"].firstMatch
+                XCTAssertTrue(timer.waitForExistence(timeout: 4), app.debugDescription)
+            } else {
+                XCTAssertTrue(next.hasFocus, app.debugDescription)
+                remote.press(.select)
+            }
+        }
+
+        let held = try await wait("Transition first requests the exact viewer's original Stop.", timeout: .seconds(40)) {
+            $0.heldStops.contains { $0.episode == "first" && $0.session == firstSession }
+        }
+        let requestedStop = try XCTUnwrap(held.heldStops.first)
+        if mode != "manual" { XCTAssertEqual(requestedStop.ticks, stock.first.runtime) }
+        if automatic { try await Task.sleep(for: .seconds(10)) }
+        let blocked = try await receipt()
+        XCTAssertFalse(blocked.events.contains { $0.item == stock.second.id }, "No successor negotiation, EDL, media or reporting while old Stop is held.")
+        XCTAssertFalse(blocked.catalog.contains { $0.kind.hasSuffix("Person") || $0.afterOriginalStop })
+        XCTAssertEqual(blocked.catalog.filter { $0.kind == "season" || $0.kind == "series" }.count,
+                       originalCast.catalog.filter { $0.kind == "season" || $0.kind == "series" }.count,
+                       "A held Stop must not start successor parent cast lookups.")
+        XCTAssertEqual(blocked.catalog.filter { $0.kind == "successor" }.count, mode == "manual" ? 1 : 0,
+                       "Only explicit Episodes confirmation may read the exact detail before the successor is adopted.")
+
+        if mode == "refused" {
+            let refused = try await wait("Controlled refusal applies only to the exact original Stop.") {
+                $0.events.contains { $0.event == "stop" && matches($0, episode: stock.first, session: firstSession) && $0.status == 409 }
+            }
+            XCTAssertEqual(refused.events.filter { $0.event == "start" }.count, 1)
+            XCTAssertFalse(refused.catalog.contains { $0.kind == "successor" || $0.kind.hasSuffix("Person") })
+            let alert = app.alerts["Playback Unavailable"].firstMatch
+            if !alert.exists {
+                XCTAssertTrue(next.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(next.hasFocus, app.debugDescription)
+                remote.press(.select)
+            }
+            XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(alert.buttons["Close Player"].firstMatch.exists)
+            remote.press(.select)
+            XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+            let closed = try await receipt()
+            XCTAssertFalse(closed.events.contains { $0.item == stock.second.id })
+            XCTAssertFalse(closed.catalog.contains { $0.kind == "successor" || $0.kind.hasSuffix("Person") })
+            return
+        }
+        _ = try await fixture("release-original", method: "POST")
+        let adopted = try await wait("The authorized successor starts only after an accepted original Stop.") {
+            $0.events.contains { $0.event == "start" && matches($0, episode: stock.second) }
+        }
+        let successor = try XCTUnwrap(adopted.events.last { $0.event == "start" && $0.item == stock.second.id })
+        let successorSession = try XCTUnwrap(successor.session)
+        let firstStop = try XCTUnwrap(adopted.events.firstIndex {
+            $0.event == "stop" && matches($0, episode: stock.first, session: firstSession) && $0.status == 204
+        })
+        let firstSuccessorEvent = try XCTUnwrap(adopted.events.firstIndex { $0.item == stock.second.id })
+        XCTAssertLessThan(firstStop, firstSuccessorEvent)
+        XCTAssertNotEqual(firstSession, successorSession)
+        XCTAssertEqual(successor.ticks, stock.second.opening)
+        XCTAssertEqual(successor.method, "DirectPlay")
+        XCTAssertTrue(close.exists)
+
+        if mode == "stale" {
+            _ = try await wait("The exact adopted episode's People read is held.") {
+                $0.catalog.contains { $0.kind == "successor" && $0.authorized && $0.afterOriginalStop && $0.status == 0 }
+            }
+            for _ in 0..<3 where close.exists { remote.press(.menu) }
+            XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+            _ = try await wait("Close requests the adopted exact episode's Stop before releasing its held metadata.") {
+                $0.heldStops.contains { $0.episode == "second" && $0.session == successorSession }
+            }
+            _ = try await fixture("release-successor", method: "POST")
+            _ = try await wait("Explicit Close accepts the successor's exact Stop.") {
+                $0.events.contains { $0.event == "stop" && matches($0, episode: stock.second, session: successorSession) && $0.status == 204 }
+            }
+            _ = try await fixture("release-title", method: "POST")
+            _ = try await wait("The sandbox releases a late exact successor People failure.") {
+                $0.catalog.contains { $0.kind == "successor" && $0.status == 503 }
+            }
+            try await Task.sleep(for: .milliseconds(750))
+            let stale = try await receipt()
+            XCTAssertFalse(stale.catalog.contains { $0.kind.hasSuffix("Person") || ($0.kind == "season" && $0.afterOriginalStop) })
+            XCTAssertEqual(stale.events.filter { $0.event == "start" }.count, 2)
+            XCTAssertEqual(stale.events.filter { $0.event == "stop" && $0.status == 204 }.count, 2)
+            return
+        }
+
+        func successorProgress(_ event: Event) -> Bool {
+            event.event == "progress" && matches(event, episode: stock.second, session: successorSession)
+        }
+        let moving = try await wait("The successor is moving before the native Cast test.") {
+            $0.events.contains { successorProgress($0) && $0.paused == false && ($0.ticks ?? 0) >= stock.second.opening }
+        }
+        remote.press(.playPause)
+        let paused = try await wait("Pause the exact successor before browsing.") {
+            $0.events.dropFirst(moving.events.count).contains { successorProgress($0) && $0.paused == true }
+        }
+        let anchor = try XCTUnwrap(paused.events.last { successorProgress($0) && $0.paused == true }?.ticks)
+        XCTAssertGreaterThanOrEqual(anchor, stock.second.opening)
+
+        let guest = app.buttons["playback.cast.person.\(stock.second.actor)"].firstMatch
+        let parent = app.buttons["playback.cast.person.\(stock.parent)"].firstMatch
+        let crew = app.buttons["playback.cast.person.\(stock.second.crew)"].firstMatch
+        func openCast() {
+            let tabs = app.collectionViews["AVInfoMenuCollection"].cells
+            let speed = app.cells["Playback Speed"].firstMatch
+            if !speed.exists { remote.press(.up) }
+            XCTAssertTrue(speed.waitForExistence(timeout: 8), app.debugDescription)
+            for direction in [XCUIRemote.Button.down, .down, .up, .down, .up]
+                where !parent.exists && !tabs.allElementsBoundByIndex.contains(where: focus) {
+                remote.press(direction)
+            }
+            let target = tabs.containing(.staticText, identifier: "Cast & Crew").firstMatch
+            XCTAssertTrue(target.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<6 where !parent.exists && !focus(target) {
+                guard let active = tabs.allElementsBoundByIndex.first(where: focus) else { break }
+                remote.press(active.frame.midX < target.frame.midX ? .right : .left)
+            }
+            if !parent.exists && focus(target) { remote.press(.select) }
+            XCTAssertTrue(parent.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(guest.waitForExistence(timeout: 8), "The active successor must show its own exact episode actor.")
+            XCTAssertTrue(guest.label.contains("New Engineer (Guest Star)"))
+            XCTAssertTrue(crew.exists && crew.label.contains("Episode Director"))
+            XCTAssertTrue(parent.label.contains("Season Captain"))
+            XCTAssertFalse(app.buttons["playback.cast.person.\(stock.first.actor)"].exists)
+            XCTAssertFalse(app.buttons["playback.cast.person.\(stock.first.crew)"].exists)
+        }
+        openCast()
+        for direction in [XCUIRemote.Button.down, .right, .down, .right] where !focus(parent) { remote.press(direction) }
+        XCTAssertTrue(focus(parent), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(guest.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+        let dismissed = try await receipt()
+        XCTAssertEqual(dismissed.events.last(where: successorProgress)?.ticks, anchor)
+        XCTAssertFalse(dismissed.catalog.contains { $0.kind.hasSuffix("Person") })
+        XCTAssertEqual(dismissed.events.filter { $0.event == "stop" }.count, 1)
+        remote.press(.playPause)
+        let resumed = try await wait("The first Play/Pause after Cast Back resumes the exact successor.") {
+            $0.events.dropFirst(dismissed.events.count).contains { successorProgress($0) && $0.paused == false && ($0.ticks ?? 0) >= anchor }
+        }
+        remote.press(.playPause)
+        _ = try await wait("Repeated Play/Pause pauses the same successor.") {
+            $0.events.dropFirst(resumed.events.count).contains { successorProgress($0) && $0.paused == true }
+        }
+        openCast()
+        select(guest, moving: [.down, .left, .down, .left])
+        let waiting = try await wait("Selecting the successor's Person holds its own exact Stop.") {
+            $0.heldStops.contains { $0.episode == "second" && $0.session == successorSession }
+        }
+        XCTAssertFalse(waiting.catalog.contains { $0.kind.hasSuffix("Person") })
+        XCTAssertEqual(waiting.events.filter { $0.event == "stop" }.count, 1)
+        _ = try await fixture("release-successor", method: "POST")
+        let finished = try await wait("Only the selected authorized Person is read after successor Stop.") {
+            $0.catalog.contains { $0.kind == "successorPerson" }
+        }
+        XCTAssertTrue(app.staticTexts["Queued Cast Successor Actor"].firstMatch.waitForExistence(timeout: 8))
+        let personReads = finished.catalog.filter { $0.kind.hasSuffix("Person") }
+        XCTAssertEqual(personReads.map(\.kind), ["successorPerson"])
+        XCTAssertTrue(personReads.allSatisfy { $0.status == 200 && $0.authorized && $0.afterOriginalStop && $0.afterSuccessorStop })
+        XCTAssertEqual(finished.events.filter { $0.event == "start" }.count, 2)
+        XCTAssertEqual(finished.events.filter { $0.event == "stop" }.map(\.status), [204, 204])
+        XCTAssertEqual(finished.catalog.filter { $0.kind == "season" && $0.afterOriginalStop }.count, 1)
+        let successorDetails = finished.catalog.filter { $0.kind == "successor" }
+        XCTAssertEqual(successorDetails.map(\.status), [200])
+        XCTAssertEqual(successorDetails.map(\.afterOriginalStop), [mode != "manual"])
+        XCTAssertTrue(finished.catalog.allSatisfy(\.authorized))
+    }
+
     // The pinned TV Chapters browser uses the chosen source's names and original source times.
     @MainActor
     func testStockAppleTVNamedChaptersUseTheOriginalAuthorizedSourceClock() async throws {

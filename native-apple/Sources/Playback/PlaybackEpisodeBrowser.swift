@@ -23,6 +23,34 @@ struct PlaybackEpisodeContext: Equatable, Sendable {
 enum JellyfinEpisodeCast {
     @MainActor
     static func load(
+        for episode: PlaybackEpisodeBrowserRequest, episodePeople: [MediaItem.Person]?, using server: MediaServer,
+        isCurrent: () -> Bool
+    ) async -> [MediaItem.Person]? {
+        guard server.session.kind == .jellyfin, server.session == episode.profile,
+              !Task.isCancelled, isCurrent() else { return nil }
+
+        let context = episode.context
+        let localPeople: [MediaItem.Person]
+        if let episodePeople {
+            localPeople = episodePeople
+        } else {
+            // Lightweight Next Up items lack People. Resolve only the active episode.
+            let item = try? await server.item(episode.currentID)
+            guard !Task.isCancelled, isCurrent() else { return nil }
+            if let item, item.id == episode.currentID, item.type == "Episode", item.seriesID == context.seriesID {
+                let actualSeason = item.seasonID ?? item.parentID
+                let matchesSeason = context.seasonID == nil || actualSeason == context.seasonID || item.parentIndexNumber == 0
+                localPeople = matchesSeason ? (item.people ?? []) : []
+            } else {
+                localPeople = []
+            }
+        }
+
+        return await load(for: context, episodePeople: localPeople, using: server, isCurrent: isCurrent)
+    }
+
+    @MainActor
+    static func load(
         for context: PlaybackEpisodeContext, episodePeople: [MediaItem.Person], using server: MediaServer,
         isCurrent: () -> Bool
     ) async -> [MediaItem.Person]? {

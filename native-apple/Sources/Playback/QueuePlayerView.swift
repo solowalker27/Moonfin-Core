@@ -234,9 +234,9 @@ struct QueuePlayerView: View {
         if let resolvedEpisodeCast, resolvedEpisodeCast.playbackID == playbackID {
             people = resolvedEpisodeCast.people
         } else if request.isEpisode {
-            people = JellyfinEpisodeCast.merge(episodePeople: request.castPeople, parentActors: [])
+            people = JellyfinEpisodeCast.merge(episodePeople: request.castPeople ?? [], parentActors: [])
         } else {
-            people = request.castPeople
+            people = request.castPeople ?? []
         }
         guard !people.isEmpty else { return nil }
         return PlaybackCast(people: people, catalog: catalog,
@@ -484,8 +484,9 @@ struct QueuePlayerView: View {
         #if os(tvOS)
         .task(id: episodeCastLookup) {
             guard let playbackID = episodeCastLookup, resolvedEpisodeCast?.playbackID != playbackID,
-                  let context = request.episodeContext, let server = catalog?.server else { return }
-            let people = await JellyfinEpisodeCast.load(for: context, episodePeople: request.castPeople, using: server) {
+                  let server = catalog?.server,
+                  let episode = PlaybackEpisodeBrowserRequest(playback: request, session: server.session) else { return }
+            let people = await JellyfinEpisodeCast.load(for: episode, episodePeople: request.castPeople, using: server) {
                 isCurrentCast(request, playbackID: playbackID)
             }
             guard !Task.isCancelled, isCurrentCast(request, playbackID: playbackID), let people else { return }
