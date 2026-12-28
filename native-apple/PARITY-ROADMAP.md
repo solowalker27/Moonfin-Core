@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Favorite Music Videos Home shelf | Audit pinned Music Video eligibility and the exact ordinary stock provider route | Verify a separate opt-in shelf, exact authorized video playback and Back, independent viewer and existing Favorites types. |
+| Jellyfin Apple TV Favorite Artists Home shelf | Audit pinned Music Artist eligibility and reuse the native Artist detail route | Verify a separate opt-in shelf with exact artist paging, authorized related albums and playback, Back focus and separate viewers. |
 | Jellyfin iPhone primary caption size and position | Audit pinned text size and placement for the active viewer and output profile | Verify the first meaningful stock-backed control or default difference with exact rendered cues and preserved legacy settings. |
 | Jellyfin Apple TV Quick Connect phone approval QR | The referenced certificate transfer does not fit the current native pairing setup. Continue with the stock Quick Connect entry flow. | Verify the exact same-origin approval URL and visible provider code, and keep Back, expiry and sign-in scope unchanged. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Favorite Music Videos, `f2e92e8a7`. Fifty-three signed checks verified the separate opt-in shelf, exact typed second-page playback from a 32-second bookmark, a visibly advancing picture and an accepted Stop at 43.21 seconds. Back restored the same card. The second viewer, ordinary Favorites, related shelves and signed iPhone passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV keyboard Back and stale remote input, `40e56d97e`. Verification-only signed stock tested one-level Back, newer authorized Search text surviving delayed receiver input, exact Movie Details and Back, and no detached edit reopening Search or stealing the later Add Account Back. Existing signed native keyboard and Search regressions passed. Dedicated resources were retired.
 
