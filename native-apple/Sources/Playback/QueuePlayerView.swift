@@ -1151,7 +1151,6 @@ struct QueuePlayerView: View {
                 return
             }
             if (afterPreviewCountdown || managesAppleTVJellyfinNextUp), holdsNextUpForStillWatching(prompt) { return }
-            #if os(tvOS)
             if let embedded = stopReport.report.jellyfinEmbeddedTracks {
                 let selection = await restoredNextUpEmbeddedPGS(embedded)
                 guard !Task.isCancelled, !isClosing, authorizesAutomation(), queue.nextUp == prompt else { return }
@@ -1161,7 +1160,6 @@ struct QueuePlayerView: View {
                     return
                 }
             }
-            #endif
             if let mixed {
                 queue.advance(prompt, requiringMixedPlexTarget: mixed)
             } else {
@@ -1175,13 +1173,12 @@ struct QueuePlayerView: View {
     }
 
     private func jellyfinEmbeddedPGSNextUpScope(for successor: PlaybackRequest) -> JellyfinSeriesPrimarySubtitleChoices.Scope? {
-        guard managesAppleTVJellyfinNextUp, !isClosing, !kidsModePolicy.enabled,
+        guard requiresJellyfinEpisodeStop, !isClosing, !kidsModePolicy.enabled,
               authorizesAutomation(), episodeBrowserAccess(), let profile = episodeBrowserProfile,
               successor.trackSelection?.isExplicit != true else { return nil }
         return JellyfinSeriesPrimarySubtitleChoices.episodeScope(from: queue.current, to: successor, viewer: profile)
     }
 
-    #if os(tvOS)
     private func restoredNextUpEmbeddedPGS(_ tracks: PlaybackEpisodeTrackSelection) async -> PlaybackTrackSelection? {
         guard case .jellyfinEmbeddedPGS(let subtitle) = tracks.subtitle,
               let profile = episodeBrowserProfile, let successor = queue.upcoming.first,
@@ -1192,7 +1189,6 @@ struct QueuePlayerView: View {
         return JellyfinSeriesPrimarySubtitleChoices.embeddedPGSEpisodeSelection(subtitle: subtitle, audio: tracks.audio,
                                                                                  episode: episode, sourceID: successor.mediaSourceID)
     }
-    #endif
 
     private var requiresJellyfinEpisodeStop: Bool {
         managesAppleTVJellyfinNextUp || managesIPhoneJellyfinEpisodeNextUp

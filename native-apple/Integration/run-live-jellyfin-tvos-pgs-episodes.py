@@ -31,6 +31,8 @@ SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVStockJe
 IPHONE_TESTS = {
     "episodes": "testStockJellyfinIPhoneEpisodesCarriesExactExternalPGSAfterAcceptedStop",
     "embedded-episodes": "testStockJellyfinIPhoneEpisodesCarriesExactEmbeddedPGSAfterAcceptedStop",
+    "embedded-next-up": "testStockJellyfinIPhoneTerminalNextUpCarriesExactEmbeddedPGS",
+    "embedded-autoplay": "testStockJellyfinIPhoneTerminalAutoplayCarriesExactEmbeddedPGS",
     "next-up": "testStockJellyfinIPhoneNextUpCarriesExactExternalPGSAfterAcceptedStop",
     "autoplay": "testStockJellyfinIPhoneTimedNextUpCarriesExactExternalPGSAfterAcceptedStop",
     "early-next-up": "testStockJellyfinIPhoneCreditsNextUpCarriesExactExternalPGSAfterAcceptedStop",
@@ -390,12 +392,12 @@ def main():
         parser.error("This playback route requires the Apple TV fixture.")
     if args.platform == "tvos" and args.route not in TESTS:
         parser.error("This playback route requires the iPhone fixture.")
-    if args.mode == "forced-only" and not iphone_embedded_picker:
-        parser.error("The forced-only successor check uses the iPhone embedded Episodes route.")
+    if args.mode == "forced-only" and not (args.platform == "iphone" and args.route.startswith("embedded-")):
+        parser.error("The forced-only successor check uses an iPhone embedded PGS route.")
     if args.mode == "unavailable" and not args.route.startswith("embedded-"):
         parser.error("The unavailable extraction check is for embedded PGS.")
     if args.mode == "release-refused" and not iphone_embedded_picker and args.route not in EMBEDDED_NEXT_UP:
-        parser.error("The encoder release check is for iPhone embedded Episodes or embedded PGS Next Up on Apple TV.")
+        parser.error("The encoder release check uses iPhone embedded Episodes or embedded PGS Next Up.")
     early = has_early_credits(args.route)
     if args.route.startswith("early-") and args.platform != "iphone":
         parser.error("The external PGS early routes exercise iPhone playback.")
