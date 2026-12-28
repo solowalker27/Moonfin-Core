@@ -1579,6 +1579,17 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-link
 
 Repeat with `--case merge-off` and fresh result and receipt paths. Two independent stock Jellyfin servers have the same collection and movie IDs, different ordinary viewers, and different saved positions. The signed Siri Remote test enables Display Collections Rows and checks that a saved profile becomes eligible only after it is opened and Merge Movie and TV Libraries is enabled. The linked shelf starts off and identifies its server in Edit Home. Back from the existing owner prompt returns to the selected card. Confirming the owner opens its exact Details, resumes the stock movie at its bookmark, and sends one accepted Stop. Relaunching and reopening the authorized scope restores the user’s enabled shelf. Direct readback checks that the other viewer’s bookmark and both servers’ collections and unrelated items are intact.
 
+## Discovered Jellyfin Genre shelves on Apple TV
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-discovered-genres.py SIMULATOR_ID \
+  --derived-data /private/tmp/MoonfinGenreShelvesDerived \
+  --result-bundle /private/tmp/MoonfinGenreShelves.xcresult \
+  --receipt /private/tmp/MoonfinGenreShelves.json
+```
+
+Two restricted ordinary stock viewers have different authorized library folders. The primary viewer can discover a movie genre and a series genre. A private movie also carries the selected movie genre, so its exclusion checks the actual item scope. A manual shelf for that genre stays within its chosen library. The signed Siri Remote test enables Display Genres Rows, independently opts into the discovered shelf, and checks the exact authorized 15-title query. It resumes the selected movie, checks one accepted Stop and two Back levels, and checks that the enabled shelf returns after relaunch. The second viewer keeps the default Off preference. The fixture reads both viewers’ server data to verify unrelated bookmarks are intact.
+
 ## Apple TV channel carousel
 
 Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and set `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_URL` to its printed address. With `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_SEED=1`, run `MoonfinNativeTVTests/LiveTVChannelPickerTests` and `MoonfinNativeTVUITests/LiveTVChannelPickerUITests` on the same signed Apple TV simulator with parallel testing disabled. The Siri Remote test uses the current and upcoming programs and authenticated logo artwork, opens the full channel list, and checks that browsing, Back, and selecting the current channel leave the tuner alone. Selecting a different channel must close the old tuner before opening the new one.

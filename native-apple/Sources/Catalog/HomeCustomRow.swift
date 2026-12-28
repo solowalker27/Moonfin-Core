@@ -4,6 +4,7 @@ struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
     static let discoveredCollectionPrefix = "home-discovered-collection:"
     static let linkedDiscoveredCollectionPrefix = "home-linked-discovered-collection:"
     static let discoveredPlaylistPrefix = "home-discovered-playlist:"
+    static let discoveredGenrePrefix = "home-discovered-genre:"
 
     enum Source: Codable, Hashable, Sendable {
         case playlist(String)
@@ -12,6 +13,7 @@ struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
         case linkedDiscoveredCollection(accountID: String, id: String)
         case discoveredPlaylist(String)
         case genre(libraryID: String, genreID: String, scope: GenreScope)
+        case discoveredGenre(id: String, scope: GenreScope)
     }
 
     let source: Source
@@ -26,6 +28,7 @@ struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
         case .linkedDiscoveredCollection(let accountID, let id):
             return Self.linkedDiscoveredCollectionPrefix + "\(accountID.utf8.count):\(accountID):\(id.lowercased())"
         case .discoveredPlaylist(let id): return Self.discoveredPlaylistPrefix + id.lowercased()
+        case .discoveredGenre(let id, _): return Self.discoveredGenrePrefix + id.lowercased()
         case .genre(let libraryID, let genreID, let scope): parts = ["genre", libraryID, genreID, scope.rawValue]
         }
         return "home-custom:" + parts.map { "\($0.utf8.count):\($0)" }.joined()
@@ -35,7 +38,7 @@ struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
         switch source {
         case .collection(let id), .discoveredCollection(let id): .collection(id.lowercased())
         case .playlist(let id), .discoveredPlaylist(let id): .playlist(id.lowercased())
-        case .linkedDiscoveredCollection, .genre: nil
+        case .linkedDiscoveredCollection, .genre, .discoveredGenre: nil
         }
     }
 
@@ -67,6 +70,9 @@ struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
             return try await LibraryListsClient(server: server).discoveredJellyfinCollectionMembers(
                 id, options: discoveredCollectionOptions, showsEpisodes: showsDiscoveredCollectionEpisodes
             )
+        case .discoveredGenre(let id, let scope):
+            let genre = GenreCategory(id: id, name: title, count: nil)
+            return try await GenreBrowser(server: server).discoveredJellyfinHomeGenreMembers(genre, scope: scope)
         case .genre(let libraryID, let genreID, let scope):
             let genre = GenreCategory(id: genreID, name: title, count: nil)
             return try await GenreBrowser(server: server).items(parentID: libraryID, genre: genre, scope: scope,

@@ -103,6 +103,29 @@ struct GenreBrowser: Sendable {
         return .init(genres: Self.mediaGenres(page.items, scope: options.videoScope), nextOffset: more ? nextOffset : nil)
     }
 
+    func discoveredJellyfinHomeGenres(scope: GenreScope) async throws -> [GenreCategory] {
+        guard server.session.kind == .jellyfin else { return [] }
+        let options = FederatedHomeGenres.Options(scope: scope)
+        var offset = 0
+        var seen = Set<String>()
+        var genres: [GenreCategory] = []
+        while true {
+            let page = try await homeGenrePage(options: options, offset: offset, limit: 250)
+            try Task.checkCancellation()
+            let additions = page.genres.filter { seen.insert($0.id.lowercased()).inserted }
+            genres.append(contentsOf: additions)
+            guard !additions.isEmpty, let next = page.nextOffset, next > offset else { return genres }
+            offset = next
+        }
+    }
+
+    func discoveredJellyfinHomeGenreMembers(_ genre: GenreCategory, scope: GenreScope) async throws -> [MediaItem] {
+        guard server.session.kind == .jellyfin else { return [] }
+        let request = try itemRequest(parentID: nil, genre: genre, scope: scope, offset: 0,
+                                      sort: .title, filter: .all, limit: FederatedHomeGenres.pageSize, excludesEpisodes: true)
+        return try JSONDecoder().decode(MediaPage.self, from: await server.send(request)).items
+    }
+
     func homeGenreArtworkRequest(genre: GenreCategory, scope: GenreScope) throws -> URLRequest {
         if server.session.kind == .plex {
             guard let key = genre.providerGenreKey else { throw MediaServerError.invalidURL }
@@ -157,7 +180,8 @@ struct GenreBrowser: Sendable {
     }
 
     func itemRequest(parentID: String?, genre: GenreCategory, scope: GenreScope, offset: Int,
-                     sort: LibrarySort, filter: LibraryFilter, browseFilters: LibraryBrowseFilters? = nil) throws -> URLRequest {
+                     sort: LibrarySort, filter: LibraryFilter, browseFilters: LibraryBrowseFilters? = nil,
+                     limit: Int = MediaServer.pageSize, excludesEpisodes: Bool = false) throws -> URLRequest {
         if server.session.kind == .plex {
             let browsing = try PlexCatalog.route(for: .items(parentID: parentID, startIndex: offset, sort: sort, filter: filter,
                                                               browseFilters: browseFilters))
@@ -167,7 +191,8 @@ struct GenreBrowser: Sendable {
         }
         let parameters = query([
             ("ParentId", parentID), ("Recursive", "true"), ("IncludeItemTypes", scope.itemTypes),
-            ("GenreIds", genre.id), ("StartIndex", String(max(0, offset))), ("Limit", String(MediaServer.pageSize)),
+            ("GenreIds", genre.id), ("ExcludeItemTypes", excludesEpisodes ? "Episode" : nil),
+            ("StartIndex", String(max(0, offset))), ("Limit", String(limit)),
             ("SortBy", sort.mediaSortKey), ("SortOrder", sort.mediaSortOrder),
             ("Fields", sort.browseCardFields), ("EnableTotalRecordCount", "true")
         ])

@@ -39,6 +39,13 @@ struct HomeView: View {
         let revision: Int
     }
 
+    private struct GenreDiscoveryLoad: Equatable {
+        let session: ServerSession
+        let profileRevision: UUID
+        let revision: Int
+        let scope: GenreScope
+    }
+
     private struct LinkedCollectionLoad: Equatable {
         let origin: LibraryListDiscoveryLoad
         let owners: [ServerSession]
@@ -219,12 +226,13 @@ struct HomeView: View {
     @State private var sortedLibraryListShelves: [LibraryListKind: (load: LibraryListShelfLoad, items: [MediaItem])] = [:]
     @State private var recommendations: [HomeRecommendationShelf] = []
     @State private var rewatchItems: [MediaItem] = []
-    @State private var customItems: [String: (owner: ServerSession, items: [MediaItem])] = [:]
+    @State private var customItems: [String: (owner: ServerSession, source: HomeCustomRow.Source, items: [MediaItem])] = [:]
     @State private var customItemsOwner: ServerSession?
     @State private var completedCustomLoad: CustomLoad?
     @State private var discoveredLibraryLists: [LibraryListKind: (load: LibraryListDiscoveryLoad, rows: [HomeCustomRow])] = [:]
     @State private var linkedCollections: (origin: LibraryListDiscoveryLoad,
                                            rows: [String: (owner: ServerSession, rows: [HomeCustomRow])])?
+    @State private var discoveredGenres: (load: GenreDiscoveryLoad, rows: [HomeCustomRow])?
     @State private var customGenre: HomeCustomRow?
     @State private var seerrHome = SeerrManagedHome()
     @State private var externalCharts = ExternalChartHome()
@@ -609,8 +617,12 @@ struct HomeView: View {
 
     private var sharedLatestRows: [FederatedHomeLatest.Row]? { currentRecentShelves(for: .added) }
 
+    private var allowsGenreShelf: Bool {
+        !allowsLibraryListDiscovery || layout.discoversGenreRows(accountID: accountID)
+    }
+
     private var genreLoad: GenreLoad? {
-        guard !kidsModePolicy.enabled, layout.isEnabled(row: HomeLayout.genres, accountID: accountID),
+        guard !kidsModePolicy.enabled, allowsGenreShelf, layout.isEnabled(row: HomeLayout.genres, accountID: accountID),
               let source = catalog.server?.session, accounts.active == source else { return nil }
         let sources = federatedActivitySources
         return GenreLoad(sources: sources.isEmpty ? [source] : sources, options: layout.genreOptions(accountID: accountID),
@@ -909,6 +921,20 @@ struct HomeView: View {
         return "\(row.title) · \(owner.serverName)"
     }
 
+    private var genreDiscoveryLoad: GenreDiscoveryLoad? {
+        guard allowsLibraryListDiscovery, layout.discoversGenreRows(accountID: accountID),
+              let session = catalog.server?.session, accounts.active == session, catalog.homeRevision > 0 else { return nil }
+        return .init(session: session, profileRevision: accounts.activeProfileRevision, revision: catalog.homeRevision,
+                     scope: layout.genreOptions(accountID: accountID).videoScope)
+    }
+
+    private var discoveredGenreRows: [HomeCustomRow] {
+        guard let load = genreDiscoveryLoad, let discoveredGenres, discoveredGenres.load.session == load.session,
+              discoveredGenres.load.profileRevision == load.profileRevision,
+              discoveredGenres.load.scope == load.scope else { return [] }
+        return discoveredGenres.rows
+    }
+
     private var customRows: [HomeCustomRow] {
         guard !kidsModePolicy.enabled, catalog.server != nil else { return [] }
         let manual = layout.customRows(accountID: accountID)
@@ -922,7 +948,7 @@ struct HomeView: View {
                 return !manualLists.contains(source)
             }
         }
-        return manual + discovered + linkedCollectionRows
+        return manual + discovered + linkedCollectionRows + discoveredGenreRows
     }
 
     private var customLoad: CustomLoad {
@@ -931,11 +957,13 @@ struct HomeView: View {
         let linkedOwners = linkedCollectionLoad?.owners.filter { linkedAccounts.contains($0.accountID) } ?? []
         let hasDiscoveredCollections = rows.contains { HomeCustomRow.isDiscoveredCollection($0.id) }
         let hasDiscoveredPlaylists = rows.contains { $0.id.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix) }
+        let hasDiscoveredGenres = rows.contains { $0.id.hasPrefix(HomeCustomRow.discoveredGenrePrefix) }
         return CustomLoad(session: catalog.server?.session, rows: rows, linkedCollectionOwners: linkedOwners,
                           revision: catalog.homeRevision,
                           discoveredCollectionOptions: hasDiscoveredCollections ? layout.collectionRowOptions(accountID: accountID) : nil,
                           discoveredPlaylistOptions: hasDiscoveredPlaylists ? layout.playlistRowOptions(accountID: accountID) : nil,
-                          discoveredProfileRevision: hasDiscoveredCollections || hasDiscoveredPlaylists ? accounts.activeProfileRevision : nil,
+                          discoveredProfileRevision: hasDiscoveredCollections || hasDiscoveredPlaylists || hasDiscoveredGenres
+                              ? accounts.activeProfileRevision : nil,
                           showsDiscoveredCollectionEpisodes: hasDiscoveredCollections && layout.showsDiscoveredCollectionEpisodes(accountID: accountID),
                           showsDiscoveredPlaylistEpisodes: hasDiscoveredPlaylists && layout.showsDiscoveredPlaylistEpisodes(accountID: accountID))
     }
@@ -975,9 +1003,9 @@ struct HomeView: View {
             catalog.libraries.map { HomeLayoutEditor.Row(id: HomeLayout.latestInLibrary($0.id), title: "Latest in \($0.name)") }
         }
         let optional = if catalog.server != nil {
-            HomeSupplement.allCases.map { HomeLayoutEditor.Row(id: $0.id, title: $0.title) } +
-                [HomeLayoutEditor.Row(id: HomeLayout.genres, title: "Genres"),
-                 HomeLayoutEditor.Row(id: HomeLayout.studios, title: "Studios")]
+            HomeSupplement.allCases.map { HomeLayoutEditor.Row(id: $0.id, title: $0.title) }
+                + (allowsGenreShelf ? [.init(id: HomeLayout.genres, title: "Genres")] : [])
+                + [HomeLayoutEditor.Row(id: HomeLayout.studios, title: "Studios")]
         } else {
             [HomeLayoutEditor.Row]()
         }
@@ -1106,7 +1134,8 @@ struct HomeView: View {
         }
         let custom = customLoad
         for row in custom.rows where custom.session == customItemsOwner {
-            guard let cached = customItems[row.id], cached.owner == custom.owner(for: row), !cached.items.isEmpty else { continue }
+            guard let cached = customItems[row.id], cached.owner == custom.owner(for: row),
+                  cached.source == row.source, !cached.items.isEmpty else { continue }
             let items = row.linkedCollectionAccountID == nil ? cached.items.map(catalog.resolved) : cached.items
             shelves[row.id] = CatalogModel.Shelf(title: customRowTitle(row), items: items, stableID: row.id)
         }
@@ -1338,10 +1367,16 @@ struct HomeView: View {
             }, tune: tuneLiveTV)
         }
         .navigationDestination(item: $customGenre) { row in
-            if !kidsModePolicy.enabled, case .genre(let libraryID, let genreID, let scope) = row.source,
-               let library = catalog.libraries.first(where: { $0.id == libraryID }) {
-                LibraryItemsView(catalog: catalog, library: library, open: open,
-                                 genre: GenreCategory(id: genreID, name: row.title, count: nil), genreScope: scope)
+            if !kidsModePolicy.enabled {
+                if case .genre(let libraryID, let genreID, let scope) = row.source,
+                   let library = catalog.libraries.first(where: { $0.id == libraryID }) {
+                    LibraryItemsView(catalog: catalog, library: library, open: open,
+                                     genre: GenreCategory(id: genreID, name: row.title, count: nil), genreScope: scope)
+                } else if case .discoveredGenre(let genreID, let scope) = row.source,
+                          discoveredGenreRows.contains(where: { $0.id == row.id && $0.source == row.source }) {
+                    LibraryItemsView(catalog: catalog, library: nil, open: open,
+                                     genre: GenreCategory(id: genreID, name: row.title, count: nil), genreScope: scope)
+                }
             }
         }
         .modifier(HomeOnNowUnavailableAlert(shown: $liveTVWatchUnavailable))
@@ -1414,6 +1449,7 @@ struct HomeView: View {
         .task(id: libraryListDiscoveryLoad(.collection)) { await discoverLibraryLists(libraryListDiscoveryLoad(.collection)) }
         .task(id: libraryListDiscoveryLoad(.playlist)) { await discoverLibraryLists(libraryListDiscoveryLoad(.playlist)) }
         .task(id: linkedCollectionLoad) { await discoverLinkedCollections(linkedCollectionLoad) }
+        .task(id: genreDiscoveryLoad) { await discoverGenres(genreDiscoveryLoad) }
         .task(id: customLoad) { await loadCustomRows(customLoad) }
         .task(id: rewatchLoad) {
             let load = rewatchLoad
@@ -1469,7 +1505,7 @@ struct HomeView: View {
                 open(MediaItem(id: id, name: row.title, type: LibraryListKind.collection.itemType))
             case .linkedDiscoveredCollection(_, let id):
                 openLinkedCollectionItem(MediaItem(id: id, name: row.title, type: LibraryListKind.collection.itemType), row: row)
-            case .genre: customGenre = row
+            case .genre, .discoveredGenre: customGenre = row
             }
         }
     }
@@ -1715,6 +1751,17 @@ struct HomeView: View {
         }
     }
 
+    private func discoverGenres(_ load: GenreDiscoveryLoad?) async {
+        guard !Task.isCancelled, load == genreDiscoveryLoad else { return }
+        guard let load else { discoveredGenres = nil; return }
+        guard let server = catalog.server, server.session == load.session,
+              let genres = try? await GenreBrowser(server: server).discoveredJellyfinHomeGenres(scope: load.scope),
+              !Task.isCancelled, load == genreDiscoveryLoad else { return }
+        discoveredGenres = (load, genres.map {
+            HomeCustomRow(source: .discoveredGenre(id: $0.id, scope: load.scope), title: $0.name)
+        })
+    }
+
     private func loadCustomRows(_ load: CustomLoad) async {
         guard !Task.isCancelled, load == customLoad, let server = catalog.server else { return }
         if customItemsOwner != server.session {
@@ -1740,7 +1787,7 @@ struct HomeView: View {
                 }
             }
         }
-        await withTaskGroup(of: (String, ServerSession, [MediaItem]?).self) { group in
+        await withTaskGroup(of: (HomeCustomRow, ServerSession, [MediaItem]?).self) { group in
             var pending = rows.makeIterator()
             func enqueue() {
                 guard let row = pending.next(), let owner = load.owner(for: row) else { return }
@@ -1752,13 +1799,13 @@ struct HomeView: View {
                                                      showsDiscoveredCollectionEpisodes: load.showsDiscoveredCollectionEpisodes,
                                                      showsDiscoveredPlaylistEpisodes: load.showsDiscoveredPlaylistEpisodes)
                     let preservesOccurrences = row.id.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix)
-                    return (row.id, owner, items.map { HomeCustomRow.preview($0, preservesOccurrences: preservesOccurrences) })
+                    return (row, owner, items.map { HomeCustomRow.preview($0, preservesOccurrences: preservesOccurrences) })
                 }
             }
             for _ in 0..<4 { enqueue() }
-            for await (id, owner, items) in group {
+            for await (row, owner, items) in group {
                 guard !Task.isCancelled, load == customLoad else { return }
-                if let items { customItems[id] = (owner, items) }
+                if let items { customItems[row.id] = (owner, row.source, items) }
                 enqueue()
             }
         }
@@ -2255,7 +2302,7 @@ struct HomeLayoutEditor: View {
     #if os(tvOS)
     private enum RowFocus: Hashable {
         case visibility(String), up(String), down(String), group(DisabledRowGroup), addCustomRow, collectionDiscovery
-        case libraryListEpisodes(LibraryListKind), playlistDiscovery
+        case libraryListEpisodes(LibraryListKind), playlistDiscovery, genreDiscovery
         case libraryListSort(LibraryListSortRoute)
     }
 
@@ -2334,7 +2381,9 @@ struct HomeLayoutEditor: View {
             default: return .favorites
             }
         }
-        if id == HomeLayout.genres || id == HomeLayout.studios { return .genresAndStudios }
+        if id == HomeLayout.genres || id == HomeLayout.studios || id.hasPrefix(HomeCustomRow.discoveredGenrePrefix) {
+            return .genresAndStudios
+        }
         if HomeCustomRow.isDiscoveredCollection(id) { return .collections }
         if id.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix) { return .playlists }
         if id.hasPrefix(SeerrManagedShelf.homeRowPrefix) || HomeReleaseSection(rawValue: id) != nil { return .seerr }
@@ -2342,7 +2391,7 @@ struct HomeLayoutEditor: View {
             switch custom.source {
             case .collection, .discoveredCollection, .linkedDiscoveredCollection: return .collections
             case .playlist, .discoveredPlaylist: return .playlists
-            case .genre: return .genresAndStudios
+            case .genre, .discoveredGenre: return .genresAndStudios
             }
         }
         guard id.hasPrefix(ExternalChart.homeRowPrefix) else { return .general }
@@ -2657,6 +2706,20 @@ struct HomeLayoutEditor: View {
                             if layout.discoversPlaylistRows(accountID: accountID) {
                                 libraryListEpisodeControl(.playlist)
                             }
+                            Toggle("Display Genres Rows", isOn: Binding(
+                                get: { layout.discoversGenreRows(accountID: accountID) },
+                                set: { enabled in
+                                    update { $0.setDiscoversGenreRows(enabled, accountID: accountID) }
+                                    #if os(tvOS)
+                                    visibilityFocusTarget = .genreDiscovery
+                                    #endif
+                                }
+                            ))
+                            .accessibilityIdentifier("home.genres.discovery")
+                            #if os(tvOS)
+                            .focused($rowFocus, equals: .genreDiscovery)
+                            .id(RowFocus.genreDiscovery)
+                            #endif
                         }
                     }
                 }

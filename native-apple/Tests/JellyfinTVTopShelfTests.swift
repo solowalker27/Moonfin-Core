@@ -222,6 +222,59 @@ final class AppleTVHomeRowOrderTests: XCTestCase {
     }
 }
 
+final class AppleTVGenreDiscoveryTests: XCTestCase {
+    func testNewGenreDiscoveryStaysOffAndExistingAggregateOptInPersists() {
+        let scope = GenreScope.movies
+        let discovered = HomeCustomRow(source: .discoveredGenre(id: "Harbor", scope: scope), title: "Harbor")
+        let manual = HomeCustomRow(source: .genre(libraryID: "library", genreID: "Harbor", scope: scope), title: "Manual Harbor")
+        var layout = HomeLayout()
+        layout.saveCustomRow(manual, accountID: "viewer")
+        layout.setEnabled(true, row: HomeLayout.genres, accountID: "legacy")
+        XCTAssertFalse(layout.discoversGenreRows(accountID: "viewer"))
+        XCTAssertTrue(layout.discoversGenreRows(accountID: "legacy"))
+        XCTAssertFalse(layout.isEnabled(row: discovered.id, accountID: "viewer"))
+        XCTAssertNotEqual(discovered.id, manual.id)
+        XCTAssertEqual(discovered.id, HomeCustomRow(source: .discoveredGenre(id: "harbor", scope: .shows),
+                                                    title: "Renamed").id)
+
+        layout.setDiscoversGenreRows(true, accountID: "viewer")
+        layout.setEnabled(true, row: discovered.id, accountID: "viewer")
+        layout.setDiscoversGenreRows(false, accountID: "legacy")
+        let restored = HomeLayout(data: layout.data)
+        XCTAssertTrue(restored.discoversGenreRows(accountID: "viewer"))
+        XCTAssertTrue(restored.isEnabled(row: discovered.id, accountID: "viewer"))
+        XCTAssertFalse(restored.isEnabled(row: HomeLayout.genres, accountID: "viewer"))
+        XCTAssertFalse(restored.discoversGenreRows(accountID: "legacy"))
+        XCTAssertTrue(restored.isEnabled(row: HomeLayout.genres, accountID: "legacy"))
+        XCTAssertEqual(restored.customRows(accountID: "viewer"), [manual])
+    }
+
+    func testDiscoveredGenreRequestsKeepTheExactViewerGenreAndMediaScope() throws {
+        let session = ServerSession(baseURL: URL(string: "https://example.test/genre-api")!, serverName: "Fixture",
+                                    kind: .jellyfin, userID: "viewer", userName: "Viewer", token: "fixture", deviceID: "test")
+        let browser = GenreBrowser(server: MediaServer(session: session))
+        let genre = GenreCategory(id: "genre-id", name: "Harbor", count: 2)
+        for (scope, types) in [(GenreScope.movies, "Movie"), (.shows, "Series"), (.moviesAndShows, "Movie,Series")] {
+            let discovery = try browser.homeGenreRequest(options: .init(scope: scope), offset: 250, limit: 250)
+            let members = try browser.itemRequest(parentID: nil, genre: genre, scope: scope, offset: 0, sort: .title,
+                                                  filter: .all, limit: 15, excludesEpisodes: true)
+            let catalogQuery = try XCTUnwrap(URLComponents(url: XCTUnwrap(discovery.url), resolvingAgainstBaseURL: false)).queryItems ?? []
+            let membersQuery = try XCTUnwrap(URLComponents(url: XCTUnwrap(members.url), resolvingAgainstBaseURL: false)).queryItems ?? []
+            let scopedCatalog = Dictionary(uniqueKeysWithValues: catalogQuery.map { ($0.name, $0.value) })
+            let scopedMembers = Dictionary(uniqueKeysWithValues: membersQuery.map { ($0.name, $0.value) })
+            XCTAssertEqual(scopedCatalog["UserId"], "viewer")
+            XCTAssertEqual(scopedCatalog["IncludeItemTypes"], types)
+            XCTAssertEqual(scopedCatalog["StartIndex"], "250")
+            XCTAssertEqual(members.url?.path, "/genre-api/Users/viewer/Items")
+            XCTAssertEqual(scopedMembers["GenreIds"], genre.id)
+            XCTAssertEqual(scopedMembers["IncludeItemTypes"], types)
+            XCTAssertEqual(scopedMembers["ExcludeItemTypes"], "Episode")
+            XCTAssertEqual(scopedMembers["Limit"], "15")
+            XCTAssertNil(scopedMembers["ParentId"])
+        }
+    }
+}
+
 final class AppleTVCollectionDiscoveryTests: XCTestCase {
     func testDiscoveryAdvancesByRawPageSizeAndStopsWhenARepeatAddsNothing() async throws {
         let first = MediaItem(id: "First", name: "Same Name", type: "BoxSet")
@@ -844,6 +897,65 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         layout.setEnabled(false, row: HomeLayout.pinnedLibraries, accountID: viewer.accountID)
         defaults.set(layout.data, forKey: HomeLayout.storageKey)
         let accounts = Accounts(demo: false, defaults: defaults)
+        try accounts.add(viewer)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, viewer)
+    }
+
+    func testSeedStockJellyfinGenreShelfViewers() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_GENRE_SHELF_"
+        guard let address = environment[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let fixture = environment[prefix + "STOCK"] else {
+            throw XCTSkip("Seed only the disposable stock Jellyfin Genre shelf viewers.")
+        }
+        struct Stock: Decodable {
+            let viewer: String
+            let peer: String
+            let username: String
+            let peerName: String
+            let genre: String
+            let manualLibrary: String
+            let hiddenLibraries: [String]
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        func signIn(_ name: String, passwordKey: String, expectedID: String) async throws -> ServerSession {
+            let session = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: name,
+                                                       password: try XCTUnwrap(environment[prefix + passwordKey]),
+                                                       deviceID: "moonfin-stock-genre-shelves-tv")
+            XCTAssertEqual(session.userID, expectedID)
+            return session
+        }
+        let viewer = try await signIn(stock.username, passwordKey: "PASSWORD", expectedID: stock.viewer)
+        let peer = try await signIn(stock.peerName, passwordKey: "PEER_PASSWORD", expectedID: stock.peer)
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(false, forKey: "mergeOpenServerLibraries")
+        defaults.set(true, forKey: "resumePlayback")
+        defaults.removeObject(forKey: PlaybackRewindPreferences.resumeStorageKey)
+        var bar = NativeMediaBarPreferences(data: Data())
+        var layout = HomeLayout()
+        for session in [viewer, peer] {
+            bar.set(.off, for: session.accountID)
+            for row in [HomeLayout.featured, HomeLayout.pinnedLibraries, HomeLayout.latest,
+                        HomeLayout.recentlyReleased, HomeLayout.rewatch, HomeLayout.resume, HomeLayout.nextUp]
+                + stock.hiddenLibraries.map(HomeLayout.latestInLibrary) {
+                layout.setEnabled(false, row: row, accountID: session.accountID)
+            }
+        }
+        layout.saveCustomRow(
+            .init(source: .genre(libraryID: stock.manualLibrary, genreID: stock.genre, scope: .movies),
+                  title: "Manual Harbor Shelf"), accountID: viewer.accountID
+        )
+        defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
+        defaults.set(layout.data, forKey: HomeLayout.storageKey)
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let names = Set([viewer.userName, peer.userName])
+        for saved in accounts.saved where saved.baseURL.host == "127.0.0.1" && names.contains(saved.userName) {
+            accounts.remove(saved)
+        }
+        try accounts.add(peer)
         try accounts.add(viewer)
         accounts.setStartupBehavior(.useThisProfile)
         XCTAssertEqual(accounts.active, viewer)
