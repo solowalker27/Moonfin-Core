@@ -562,6 +562,344 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         capture("Stock Jellyfin live portrait after one picture tap")
     }
 
+    // The pinned live player lists six caps and Automatic, and a fresh live
+    // re-plan starts at its own zero while keeping the viewer's play or pause intent.
+    @MainActor
+    func testStockJellyfinIPhoneLiveQualityKeepsTheTunerAndPlaybackIntent() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_STOCK_LIVE_REWIND_URL"], let url = URL(string: address),
+              url.host == "127.0.0.1", let channel = fixture["MOONFIN_STOCK_LIVE_REWIND_ITEM"],
+              let label = fixture["MOONFIN_STOCK_LIVE_INFO_CHANNEL"], let viewer = fixture["MOONFIN_STOCK_LIVE_REWIND_USER"],
+              let password = fixture["MOONFIN_STOCK_LIVE_INFO_PASSWORD"],
+              let key = fixture["MOONFIN_STOCK_LIVE_REWIND_KEY"], !key.isEmpty,
+              let mode = fixture["MOONFIN_STOCK_LIVE_QUALITY"],
+              ["accepted", "refused", "stop-refused", "stop-held-close", "stop-held-refused-close"].contains(mode) else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone Live TV quality fixture.")
+        }
+        continueAfterFailure = false
+
+        struct Source: Decodable {
+            let source: String?
+            let tuner: String?
+        }
+        struct Event: Decodable {
+            let phase: String
+            let status: Int
+            let item: String?
+            let viewer: String?
+            let session: String?
+            let source: String?
+            let tuner: String?
+            let sources: [Source]?
+            let ticks: Int64?
+            let paused: Bool?
+            let canSeek: Bool?
+            let method: String?
+            let cap: Int?
+            let queryCap: String?
+            let profileCap: Int?
+            let videoCopy: Bool?
+            let openTuner: Bool?
+            let device: String?
+            let authorized: Bool
+        }
+        struct Manifest: Decodable {
+            let session: String?
+            let source: String?
+            let tuner: String?
+            let videoBitrate: String?
+            let allowVideoCopy: String?
+            let status: Int
+            let variants: [String]
+        }
+        struct Receipt: Decodable {
+            let events: [Event]
+            let qualityManifests: [Manifest]
+            let windowSeconds: Double
+            let recordingWrites: Int
+        }
+
+        func receipt(releasingStop: Bool = false) async throws -> Receipt {
+            let action = releasingStop ? "release" : "state"
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            if releasingStop { request.httpMethod = "POST" }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func until(_ message: String, timeout: Duration = .seconds(25),
+                   _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + timeout
+            var value = try await receipt()
+            while !predicate(value), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                value = try await receipt()
+            }
+            XCTAssertTrue(predicate(value), message)
+            return value
+        }
+
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchHome(provider: "Jellyfin", address: address,
+                             extraArguments: ["-maximumBitrate", "0", "-playback.skipBackSeconds", "30"],
+                             username: "dvr-viewer", password: password)
+        defer { app.terminate() }
+        let window = app.windows.firstMatch
+        let libraries = app.navigationBars["Libraries"]
+        let tab = app.tabBars.buttons["Libraries"].firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        for _ in 0..<4 where !libraries.exists {
+            let frame = tab.frame
+            window.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - window.frame.minX, dy: frame.midY - window.frame.minY)).tap()
+            if libraries.waitForExistence(timeout: 2) { break }
+        }
+        tap(libraries.buttons["Live TV"])
+        let number = try XCTUnwrap(label.split(separator: " ").first)
+        let channelName = "DVR Channel"
+        tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@",
+                                             String(number), channelName)).firstMatch)
+        tap(app.buttons["Watch Live"])
+
+        let started = try await until("The open stock channel must report its original logical playback.") {
+            $0.events.contains { $0.phase == "start" && $0.item == channel }
+        }
+        let original = try XCTUnwrap(started.events.first { $0.phase == "start" })
+        XCTAssertTrue(original.authorized)
+        XCTAssertEqual(original.status, 204)
+        let originalSession = try XCTUnwrap(original.session)
+        let mediaSource = try XCTUnwrap(original.source)
+        let originalTuner = try XCTUnwrap(original.tuner)
+
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.41))
+        func show(_ identifier: String, reveals element: XCUIElement) {
+            let button = app.buttons[identifier].firstMatch
+            for _ in 0..<4 {
+                if element.exists { return }
+                if button.exists, button.isHittable, app.showsPlaybackControl(in: button.frame) {
+                    button.tap()
+                    if element.waitForExistence(timeout: 5) { return }
+                }
+                picture.tap()
+            }
+            XCTFail("The native live control did not open: \(identifier). " + app.debugDescription)
+        }
+        func capture(_ name: String) {
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        let quality = app.buttons["playback.streamingQuality"].firstMatch
+        let limited = app.buttons["2 Mbps"].firstMatch
+        let automatic = app.buttons["Automatic"].firstMatch
+        func assertQuality(_ title: String) {
+            let value = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", title), object: quality)
+            XCTAssertEqual(XCTWaiter.wait(for: [value], timeout: 8), .completed, app.debugDescription)
+        }
+        assertQuality("Automatic")
+        show("playback.streamingQuality", reveals: limited)
+        for mbps in [40, 20, 12, 8, 4, 2] { XCTAssertTrue(app.buttons["\(mbps) Mbps"].exists) }
+        XCTAssertTrue(automatic.exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.20)).tap()
+        XCTAssertTrue(limited.waitForNonExistence(timeout: 8), "Dismissing the native menu must cancel the quality choice.")
+        let cancelled = try await receipt()
+        XCTAssertEqual(cancelled.events.filter { $0.phase == "prepare" }.count, 1)
+        XCTAssertFalse(cancelled.events.contains { ["stop", "close", "encoderStop"].contains($0.phase) })
+
+        let held = mode.hasPrefix("stop-held")
+        let pause = app.buttons["Pause"].firstMatch
+        let play = app.buttons["Play"].firstMatch
+        var rewound: Int64?
+        if !held {
+            _ = try await until("The original stock channel must build a real seekable window.", timeout: .seconds(105)) {
+                $0.windowSeconds >= 62 && $0.events.contains { $0.session == originalSession && $0.canSeek == true }
+            }
+            let beforePause = try await receipt().events.count
+            PlaybackChromeUITests.tapNativeTransport(pause, until: play, in: app)
+            let paused = try await until("Pause must belong to the original authorized stream.") {
+                $0.events.dropFirst(beforePause).contains { $0.phase == "progress" && $0.session == originalSession && $0.paused == true }
+            }
+            let anchor = try XCTUnwrap(paused.events.last { $0.session == originalSession && $0.paused == true }?.ticks)
+            let rewind = app.buttons["playback.liveTVRewind"].firstMatch
+            show("playback.liveTVTimeline", reveals: rewind)
+            tap(rewind)
+            let sought = try await until("The selected stock channel must be paused thirty seconds behind live.") {
+                $0.events.dropFirst(paused.events.count).contains {
+                    $0.session == originalSession && $0.paused == true && ($0.ticks ?? .max) < anchor - 150_000_000
+                }
+            }
+            let position = try XCTUnwrap(sought.events.last { $0.session == originalSession && $0.paused == true }?.ticks)
+            XCTAssertEqual(Double(anchor - position) / 10_000_000, 30, accuracy: 0.5)
+            rewound = position
+            let panel = app.popovers.containing(.button, identifier: "playback.liveTVRewind").firstMatch
+            let behind = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label ENDSWITH %@", " behind live"),
+                                                     object: panel.staticTexts["playback.liveTVStatus"].firstMatch)
+            XCTAssertEqual(XCTWaiter.wait(for: [behind], timeout: 8), .completed, panel.debugDescription)
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.42)).tap()
+            XCTAssertTrue(panel.waitForNonExistence(timeout: 8))
+        }
+
+        show("playback.streamingQuality", reveals: limited)
+        limited.tap()
+        let planned = try await until("Stock Jellyfin must issue a 2 Mbps replacement PlaybackInfo response.") {
+            $0.events.contains { $0.phase == "candidate" && $0.queryCap == "2000000" }
+        }
+        let candidate = try XCTUnwrap(planned.events.first { $0.phase == "candidate" && $0.queryCap == "2000000" })
+        let replacementSession = try XCTUnwrap(candidate.session)
+        let plan = try XCTUnwrap(planned.events.last { $0.phase == "prepare" })
+        XCTAssertEqual(plan.item, channel)
+        XCTAssertEqual(plan.viewer, viewer)
+        XCTAssertTrue(plan.authorized && candidate.authorized)
+        XCTAssertEqual(plan.cap, 2_000_000)
+        XCTAssertEqual(plan.profileCap, 2_000_000)
+        XCTAssertEqual(plan.videoCopy, false)
+        XCTAssertEqual(plan.openTuner, true)
+        XCTAssertEqual(candidate.status, 200)
+        XCTAssertNotEqual(replacementSession, originalSession)
+        let candidateTuner = try XCTUnwrap(candidate.sources?.first { $0.source == mediaSource }?.tuner)
+        XCTAssertEqual(candidateTuner, originalTuner)
+
+        let manifestStatus = mode == "refused" ? 409 : 200
+        let delivered = try await until("The stock relay must observe the authorized replacement encoder manifest.", timeout: .seconds(35)) {
+            $0.events.contains { $0.phase == "manifest" && $0.session == replacementSession && $0.status == manifestStatus }
+        }
+        let manifest = try XCTUnwrap(delivered.qualityManifests.first { $0.session == replacementSession && $0.status == manifestStatus })
+        XCTAssertEqual(manifest.source, mediaSource)
+        XCTAssertEqual(manifest.tuner, originalTuner)
+        let manifests = delivered.events
+        let offered = try XCTUnwrap(manifests.firstIndex { $0.phase == "candidate" && $0.session == replacementSession })
+        let verified = try XCTUnwrap(manifests.firstIndex {
+            $0.phase == "manifest" && $0.session == replacementSession && $0.status == manifestStatus
+        })
+        XCTAssertLessThan(offered, verified)
+        XCTAssertFalse(manifests[..<verified].contains { $0.phase == "stop" && $0.session == originalSession },
+                       "The iPhone must validate the replacement manifest before touching the original tuner reference.")
+
+        func closePlayer() {
+            let close = app.buttons["playback-close"].firstMatch
+            if !close.isHittable { picture.tap() }
+            XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+            close.tap()
+            XCTAssertTrue(app.navigationBars[channelName].waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        var activeSession = originalSession
+        if held {
+            let pending = try await until("Only the original Stop can be held after the candidate playlist was accepted.") {
+                $0.events.contains { $0.phase == "stopPending" && $0.session == originalSession }
+            }
+            XCTAssertEqual(pending.events.filter { $0.phase == "start" }.map(\.session), [originalSession])
+            capture("iPhone can close while Jellyfin holds the original live quality Stop")
+            closePlayer()
+            let leaving = try await receipt()
+            XCTAssertEqual(leaving.events.filter { $0.phase == "start" }.map(\.session), [originalSession])
+            XCTAssertFalse(leaving.events.contains { ["close", "encoderStop"].contains($0.phase) })
+            _ = try await receipt(releasingStop: true)
+        } else if mode == "accepted" {
+            XCTAssertEqual(manifest.allowVideoCopy?.lowercased(), "false")
+            XCTAssertLessThanOrEqual(try XCTUnwrap(manifest.videoBitrate.flatMap(Int.init)), 2_000_000)
+            XCTAssertFalse(manifest.variants.isEmpty)
+            let changed = try await until("The validated capped stream must start on the same channel after retiring the old reference.",
+                                          timeout: .seconds(40)) {
+                $0.events.contains { $0.phase == "start" && $0.session == replacementSession }
+            }
+            let replacement = try XCTUnwrap(changed.events.last { $0.phase == "start" && $0.session == replacementSession })
+            XCTAssertEqual(replacement.item, channel)
+            XCTAssertEqual(replacement.source, mediaSource)
+            XCTAssertEqual(replacement.tuner, originalTuner)
+            XCTAssertEqual(replacement.method, "Transcode")
+            XCTAssertEqual(replacement.paused, true)
+            XCTAssertLessThan(try XCTUnwrap(replacement.ticks), 100_000_000, "A fresh live manifest starts on its own clock.")
+            let stop = try XCTUnwrap(changed.events.firstIndex {
+                $0.phase == "stop" && $0.session == originalSession && $0.status == 204
+            })
+            let closed = try XCTUnwrap(changed.events.firstIndex { $0.phase == "close" && $0.tuner == originalTuner })
+            let began = try XCTUnwrap(changed.events.firstIndex { $0.phase == "start" && $0.session == replacementSession })
+            XCTAssertLessThan(verified, stop)
+            XCTAssertLessThan(stop, closed)
+            XCTAssertLessThan(closed, began)
+            XCTAssertEqual(Double(try XCTUnwrap(changed.events[stop].ticks)), Double(try XCTUnwrap(rewound)), accuracy: 5_000_000)
+            assertQuality("2 Mbps")
+            capture("iPhone stock Jellyfin live quality 2 Mbps retains paused playback")
+            activeSession = replacementSession
+        } else {
+            let failed = try await until("Only the rejected capped reference may be released while the original remains in playback.") {
+                $0.events.contains { $0.phase == "encoderStop" && $0.session == replacementSession }
+            }
+            XCTAssertEqual(failed.events.filter { $0.phase == "start" }.map(\.session), [originalSession])
+            XCTAssertFalse(failed.events.contains { $0.phase == "stop" && $0.session == originalSession && $0.status == 204 })
+            XCTAssertFalse(failed.events.contains { $0.phase == "encoderStop" && $0.session == originalSession })
+            XCTAssertEqual(failed.events.filter { $0.phase == "close" }.map(\.tuner), [candidateTuner])
+            if mode == "stop-refused" {
+                XCTAssertEqual(failed.events.filter { $0.phase == "stop" && $0.session == originalSession }.map(\.status), [409])
+            }
+            let alert = app.alerts["Streaming Quality Unavailable"].firstMatch
+            XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+            capture("iPhone retains the original stock channel when quality is refused")
+            tap(alert.buttons["OK"])
+            XCTAssertTrue(alert.waitForNonExistence(timeout: 6))
+            assertQuality("Automatic")
+        }
+
+        if !held {
+            let beforeResume = try await receipt().events.count
+            PlaybackChromeUITests.tapNativeTransport(play, until: pause, in: app)
+            let moving = try await until("The confirmed stock session must advance after native Play.") {
+                $0.events.dropFirst(beforeResume).contains {
+                    $0.phase == "progress" && $0.session == activeSession && $0.paused == false
+                }
+            }
+            let progress = try XCTUnwrap(moving.events.dropFirst(beforeResume).first {
+                $0.phase == "progress" && $0.session == activeSession && $0.paused == false
+            })
+            XCTAssertEqual(progress.item, channel)
+            XCTAssertEqual(progress.tuner, originalTuner)
+            if activeSession == originalSession {
+                let resumed = try XCTUnwrap(progress.ticks)
+                XCTAssertGreaterThanOrEqual(resumed, try XCTUnwrap(rewound) - 5_000_000)
+                XCTAssertLessThan(resumed, try XCTUnwrap(rewound) + 150_000_000)
+            }
+
+            let preview = app.buttons["playback.guide.preview"].firstMatch
+            show("playback.liveGuide", reveals: preview)
+            let selected = app.scrollViews["liveGuide.schedule"].buttons["liveGuide.channel." + channel].firstMatch
+            XCTAssertTrue(selected.waitForExistence(timeout: 8) && selected.isSelected, app.debugDescription)
+            let firstFrame = try livePreviewSample(preview.screenshot())
+            try await Task.sleep(for: .milliseconds(600))
+            let secondFrame = try livePreviewSample(preview.screenshot())
+            XCTAssertGreaterThan(firstFrame.colored, 10)
+            XCTAssertGreaterThan(secondFrame.colored, 10)
+            XCTAssertTrue(zip(firstFrame.rgb, secondFrame.rgb).contains { abs(Int($0.0) - Int($0.1)) > 25 })
+            tap(app.buttons["playback.guide.close"])
+            XCTAssertTrue(preview.waitForNonExistence(timeout: 8))
+            closePlayer()
+        }
+
+        let ended = try await until("Both exact logical tuner references and encoders must be released once.") {
+            $0.events.filter { $0.phase == "encoderStop" }.count == 2
+                && $0.events.filter { $0.phase == "close" }.count == 2
+        }
+        let starts = ended.events.filter { $0.phase == "start" }
+        let expected = mode == "accepted" ? [originalSession, replacementSession] : [originalSession]
+        XCTAssertEqual(starts.map(\.session), expected)
+        XCTAssertEqual(ended.events.filter { $0.phase == "stop" && $0.status == 204 }.map(\.session), expected)
+        let rejectedStops = ended.events.filter { $0.phase == "stop" && $0.status != 204 }
+        XCTAssertEqual(rejectedStops.map(\.session), mode.contains("refused") && mode != "refused" ? [originalSession] : [])
+        XCTAssertTrue(rejectedStops.allSatisfy { $0.status == 409 })
+        XCTAssertEqual(ended.events.filter { $0.phase == "close" }.map(\.tuner), [originalTuner, originalTuner])
+        let encoders = ended.events.filter { $0.phase == "encoderStop" }
+        XCTAssertEqual(Set(encoders.compactMap(\.session)), Set([originalSession, replacementSession]))
+        let device = try XCTUnwrap(encoders.first?.device)
+        XCTAssertFalse(device.isEmpty)
+        XCTAssertTrue(encoders.allSatisfy { $0.device == device && $0.authorized })
+        XCTAssertTrue(ended.events.allSatisfy { $0.authorized && ($0.item == nil || $0.item == channel) })
+        XCTAssertEqual(ended.recordingWrites, 0)
+    }
+
     @MainActor
     func testStockJellyfinIPhoneLivePlaybackInfoTracksOnlyTheTunedChannel() async throws {
         let fixture = ProcessInfo.processInfo.environment

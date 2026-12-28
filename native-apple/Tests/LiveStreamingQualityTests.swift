@@ -1,6 +1,9 @@
 import AVFoundation
 import Foundation
 import XCTest
+#if os(iOS)
+import UIKit
+#endif
 @testable import MoonfinNative
 
 final class LiveStreamingQualityTests: XCTestCase {
@@ -128,9 +131,18 @@ final class LiveStreamingQualityTests: XCTestCase {
         XCTAssertNil(session.player.currentItem)
     }
 
-    #if os(tvOS)
+    @MainActor
+    private var stagesJellyfinLiveQuality: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        true
+        #endif
+    }
+
     @MainActor
     func testRefusedJellyfinQualityStopPreservesThePausedOriginalItem() async throws {
+        guard stagesJellyfinLiveQuality else { throw XCTSkip("Run the retained-tuner transaction on iPhone or Apple TV.") }
         let trace = Trace(sharesTuner: true, refusesFirstStop: true)
         let session = try makeSession(trace, kind: .jellyfin)
         defer { session.stop() }
@@ -163,6 +175,7 @@ final class LiveStreamingQualityTests: XCTestCase {
 
     @MainActor
     func testStoppingStagedJellyfinQualityReleasesTheSharedTunerReferencesOnce() async throws {
+        guard stagesJellyfinLiveQuality else { throw XCTSkip("Run the retained-tuner transaction on iPhone or Apple TV.") }
         let trace = Trace(holdReplacement: true, sharesTuner: true)
         let session = try makeSession(trace, kind: .jellyfin)
         await session.start()
@@ -187,7 +200,6 @@ final class LiveStreamingQualityTests: XCTestCase {
                                 "close:tuner-shared", "close:tuner-shared"])
         XCTAssertNil(session.player.currentItem)
     }
-    #endif
 
     @MainActor
     func testLiveJellyfinPlaysNewCappedAndAutomaticHLSSessions() async throws {
@@ -227,7 +239,9 @@ final class LiveStreamingQualityTests: XCTestCase {
         XCTAssertEqual(session.player.timeControlStatus, .paused)
         XCTAssertNotEqual(session.resolvedPlaySessionID, limited)
         session.stop()
-        let expected = Array(repeating: ["prepare", "start", "stop", "close"], count: 3).flatMap { $0 }
+        let expected = stagesJellyfinLiveQuality
+            ? ["prepare", "start", "prepare", "stop", "close", "start", "prepare", "stop", "close", "start", "stop", "close"]
+            : Array(repeating: ["prepare", "start", "stop", "close"], count: 3).flatMap { $0 }
         do {
             try await wait(timeout: .seconds(30)) { await recorder.events.count >= expected.count }
         } catch {

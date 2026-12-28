@@ -293,6 +293,10 @@ Use `--appletv --live-quality accepted` for the signed stock 2 Mbps path, or `--
 
 Use `--live-quality stop-refused`, `stop-held-close` or `stop-held-refused-close` with `--appletv` to test original Stop after an accepted candidate playlist. The signed cases verify same-session playback on refusal, Back or Close Player during a held response, and one release per logical reference on the shared tuner.
 
+Pass `--iphone --live-quality accepted` to exercise the native Bitrate menu against the stock channel. The test rewinds the original rolling HLS stream and changes quality while paused. Stock serves the exact 2 Mbps replacement playlist before the original logical Stop and tuner reference release. The replacement opens its own live buffer with the original play or pause intent. The test checks stock video encoding, moving Guide and exact Close on the same channel, with one physical tuner connection.
+
+Use the same iPhone runner with `refused` or `stop-refused` to verify that an unavailable replacement or unaccepted original Stop preserves Automatic and the original rewound stream. The `stop-held-close` and `stop-held-refused-close` modes close through the native player while the original Stop is pending. Both logical references and their encoder sessions retire once without opening a replacement player after Close.
+
 Run `MoonfinNativeTests/LiveHLSRecoveryTests` with `run-live-hls-fixture.py` to exercise 503 segment failures, retained DVR delay after retuning, and tuner release when the retry budget runs out or the viewer closes playback. The player waits for a live stream to advance, tries to resume inside the existing window, then retunes with fresh provider sessions as needed.
 
 Use `--appletv --live-recovery transient` with the stock runner to rewind, resume behind live, and interrupt one authorized playlist read for the original tuner. The signed test checks that the clock advances behind live again on the same session and that Back releases the one tuner.

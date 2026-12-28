@@ -63,6 +63,8 @@ EMPTY_INFO_NAME = "Empty DVR Channel"
 FUTURE_INFO_PROGRAM = "Midnight Broadcast"
 TV_QUALITY_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
                    "testSiriRemoteChangesStockJellyfinLiveQualityWithoutLosingTheChannel")
+IPHONE_QUALITY_TEST = ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
+                       "testStockJellyfinIPhoneLiveQualityKeepsTheTunerAndPlaybackIntent")
 LIBRARY = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-browse-search.py"))
 
 
@@ -458,7 +460,7 @@ def main():
     scenario.add_argument("--live-info-retune", action="store_true", help="Verify live Info through retune, a refused lineup read, and missing schedule data.")
     scenario.add_argument("--live-quality", choices=("accepted", "refused", "stop-refused", "stop-held-close",
                                                      "stop-held-refused-close"),
-                          help="Verify Apple TV live quality with a stock manifest and controlled request outcomes.")
+                          help="Verify native live quality with a stock manifest and controlled request outcomes.")
     scenario.add_argument("--live-recovery", choices=("transient", "retry", "retry-after-retune"),
                           help="Verify playback through a scoped stock Jellyfin live interruption.")
     scenario.add_argument("--portrait-controls", action="store_true",
@@ -466,14 +468,17 @@ def main():
     options = parser.parse_args()
     info_context = options.playback_info or options.live_info_retune
     iphone_recovery = options.iphone and options.live_recovery is not None
-    guided_fixture = info_context or iphone_recovery or options.portrait_controls
+    iphone_quality = options.iphone and options.live_quality is not None
+    guided_fixture = info_context or iphone_recovery or options.portrait_controls or iphone_quality
     recovery_retune = options.live_recovery == "retry-after-retune"
     if options.portrait_controls and not options.iphone:
         parser.error("--portrait-controls requires --iphone.")
-    if options.iphone and not (options.live_info_retune or iphone_recovery or options.portrait_controls):
-        parser.error("--iphone requires --live-info-retune, --live-recovery, or --portrait-controls.")
-    if (options.playback_info or options.live_quality) and not options.appletv:
-        parser.error("This playback information or quality scenario requires --appletv.")
+    if options.iphone and not (options.live_info_retune or iphone_recovery or options.portrait_controls or iphone_quality):
+        parser.error("--iphone requires --live-info-retune, --live-recovery, --portrait-controls, or --live-quality.")
+    if options.playback_info and not options.appletv:
+        parser.error("--playback-info requires --appletv.")
+    if options.live_quality and not (options.appletv or options.iphone):
+        parser.error("--live-quality requires --appletv or --iphone.")
     if options.live_recovery and not (options.appletv or options.iphone):
         parser.error("--live-recovery requires --appletv or --iphone.")
     if options.live_info_retune and not (options.appletv or options.iphone):
@@ -524,7 +529,7 @@ def main():
                 "Type": "m3u", "Url": "/media/tuner.m3u", "FriendlyName": "Synthetic tuner", "TunerCount": 1,
             })
         viewer, user, password, _ = FIXTURE["authorize_viewer"](administrator, address, can_manage=options.playback_info)
-        if options.live_info_retune or options.live_recovery or options.portrait_controls:
+        if options.live_info_retune or options.live_recovery or options.portrait_controls or iphone_quality:
             policy = viewer.request("/Users/Me")["Policy"]
             if policy.get("IsAdministrator") or policy.get("EnableLiveTvManagement"):
                 raise RuntimeError("The fixture requires an ordinary playback viewer without recording management.")
@@ -582,7 +587,9 @@ def main():
         login = native.request("/Users/AuthenticateByName", "POST", {"Username": "dvr-viewer", "Pw": password})
         if login["User"]["Id"] != user:
             raise RuntimeError("The native playback credentials did not belong to the exact viewer.")
-        if options.portrait_controls:
+        if iphone_quality:
+            tests = [IPHONE_QUALITY_TEST]
+        elif options.portrait_controls:
             tests = [IPHONE_PORTRAIT_TEST]
         elif iphone_recovery:
             tests = [IPHONE_RECOVERY_TESTS[options.live_recovery]]
@@ -672,7 +679,7 @@ def main():
             if options.live_quality == "accepted" and not any(
                     codec != "copy" for codec in rendered_video_codecs(root / "config")):
                 raise RuntimeError("Stock Jellyfin did not render the changed quality with a video encoder.")
-            if relay and (not options.live_quality or options.live_quality.startswith("stop-")):
+            if relay and (not options.live_quality or iphone_quality or options.live_quality.startswith("stop-")):
                 expected_tunes = 3 if options.live_info_retune or recovery_retune else 2 if options.live_recovery == "retry" else 1
                 if docker("logs", tuner).splitlines().count("Opened tuner channel") != expected_tunes:
                     raise RuntimeError(f"Expected exactly {expected_tunes} stock tuner opens.")

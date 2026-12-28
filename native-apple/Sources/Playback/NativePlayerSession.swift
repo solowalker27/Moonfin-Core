@@ -3314,21 +3314,30 @@ final class NativePlayerSession {
         if let secondary, secondarySubtitleTracks.contains(where: { $0.id == secondary }) { selectSecondaryExternalSubtitle(secondary) }
     }
 
+    private var stagesJellyfinLiveStreamingQuality: Bool {
+        guard request.serverKind == .jellyfin else { return false }
+        #if os(iOS)
+        return UIDevice.current.userInterfaceIdiom == .phone
+        #elseif os(tvOS)
+        return true
+        #else
+        return false
+        #endif
+    }
+
     private func changeLiveStreamingQuality(_ choice: StreamingQuality, previous: PlaybackServer.Stream,
                                             server: PlaybackServer) async throws {
-        let staged: (stream: PlaybackServer.Stream, item: PreparedItem)?
-        #if os(tvOS)
-        if request.serverKind == .jellyfin {
-            staged = try await stageJellyfinLiveStreamingQuality(choice, previous: previous, server: server)
-        } else {
-            staged = nil
+        let stagesReplacement = stagesJellyfinLiveStreamingQuality
+        let originalAttempt = generation
+        if stagesReplacement { isChangingStreamingQuality = true }
+        defer {
+            if stagesReplacement, generation == originalAttempt { isChangingStreamingQuality = false }
         }
-        #else
-        staged = nil
-        #endif
 
+        let staged: (stream: PlaybackServer.Stream, item: PreparedItem)? = stagesReplacement
+            ? try await stageJellyfinLiveStreamingQuality(choice, previous: previous, server: server)
+            : nil
         let autoplay = player.timeControlStatus != .paused
-        #if os(tvOS)
         if let staged {
             do {
                 try await confirmJellyfinLiveQualityStop(previous, server: server)
@@ -3339,9 +3348,6 @@ final class NativePlayerSession {
         } else {
             stop()
         }
-        #else
-        stop()
-        #endif
         let attempt = generation
         isChangingStreamingQuality = true
         isLoading = true
@@ -3377,7 +3383,6 @@ final class NativePlayerSession {
                       preparedItem: prepared, autoplay: autoplay)
     }
 
-    #if os(tvOS)
     private func confirmJellyfinLiveQualityStop(_ original: PlaybackServer.Stream, server: PlaybackServer) async throws {
         guard canSwitchLiveChannel, !seeking, stream?.sessionID == original.sessionID,
               let item = player.currentItem, !Task.isCancelled else { throw CancellationError() }
@@ -3393,8 +3398,6 @@ final class NativePlayerSession {
         let muted = player.isMuted
         let volume = Int((player.volume * 100).rounded())
         let wantsLiveRecovery = liveRecovery.wantsPlayback
-        isChangingStreamingQuality = true
-        defer { if generation == attempt { isChangingStreamingQuality = false } }
         seeking = true
         liveRecovery.wantsPlayback = false
         cancelLiveRecoveryWatch()
@@ -3434,8 +3437,6 @@ final class NativePlayerSession {
                                                   server: PlaybackServer) async throws -> (PlaybackServer.Stream, PreparedItem) {
         let attempt = generation
         let item = player.currentItem
-        isChangingStreamingQuality = true
-        defer { if generation == attempt { isChangingStreamingQuality = false } }
         let (replacement, prepared) = try await prepareLiveStreamingQuality(choice, previous: previous, server: server,
                                                                              attempt: attempt, keepsOriginalOpen: true)
         guard player.currentItem === item, canSwitchLiveChannel, !seeking else {
@@ -3444,7 +3445,6 @@ final class NativePlayerSession {
         }
         return (replacement, prepared)
     }
-    #endif
 
     private func prepareLiveStreamingQuality(_ choice: StreamingQuality, previous: PlaybackServer.Stream,
                                              server: PlaybackServer, attempt: Int,
