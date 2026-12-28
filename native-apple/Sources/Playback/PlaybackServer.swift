@@ -473,6 +473,76 @@ struct PlaybackServer {
         }
     }
 
+    #if os(tvOS)
+    func jellyfinMovieHLSAudio(in stream: Stream) -> TVJellyfinHLSAudioMenu? {
+        guard request.serverKind == .jellyfin, request.isMovie, !request.isLive, !request.isAudio,
+              request.localURL == nil, request.activeRecording == nil, request.cinemaPreroll == nil,
+              !request.userID.isEmpty, !request.accessToken.isEmpty, !request.authorization.isEmpty,
+              request.deviceID?.isEmpty == false, stream.method == "Transcode", stream.usesServerEncoder,
+              let source = stream.sourceID, !source.isEmpty, let session = stream.sessionID, !session.isEmpty,
+              stream.liveStreamID == nil, PlaybackHTTP.sameOrigin(baseURL, stream.url),
+              let endpoint = URLComponents(url: stream.url, resolvingAgainstBaseURL: false),
+              endpoint.user == nil, endpoint.password == nil, endpoint.fragment == nil else { return nil }
+        let path = stream.url.pathComponents
+        let prefix = baseURL.pathComponents.isEmpty ? ["/"] : baseURL.pathComponents
+        func compactID(_ id: String) -> String {
+            (UUID(uuidString: id)?.uuidString.replacingOccurrences(of: "-", with: "") ?? id).lowercased()
+        }
+        guard path.count == prefix.count + 3, Array(path.dropLast(3)) == prefix,
+              path[prefix.count].caseInsensitiveCompare("Videos") == .orderedSame,
+              compactID(path[prefix.count + 1]) == compactID(request.itemID),
+              let leaf = path.last?.lowercased(), ["master.m3u8", "main.m3u8"].contains(leaf) else { return nil }
+        let query = endpoint.queryItems ?? []
+        func value(_ name: String) -> String? {
+            let matches = query.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            return matches.count == 1 ? matches[0].value : nil
+        }
+        let subtitles = Self.jellyfinSubtitleQuery(in: query)
+        guard value("MediaSourceId")?.caseInsensitiveCompare(source) == .orderedSame,
+              value("PlaySessionId") == session,
+              let selected = value("AudioStreamIndex").flatMap(Int.init),
+              subtitles.indices.isEmpty || subtitles.indices == ["-1"],
+              let audio = stream.information?.audio, audio.count > 1,
+              Set(audio.map(\.id)).count == audio.count,
+              audio.contains(where: { $0.id == selected }) else { return nil }
+        return TVJellyfinHLSAudioMenu(selected: selected, tracks: audio)
+    }
+
+    func replacingJellyfinMovieHLSAudio(_ id: Int, in previous: Stream, position: Double,
+                                       quality: StreamingQuality?, forceTranscoding: Bool) async throws -> Stream {
+        guard let original = jellyfinMovieHLSAudio(in: previous), id != original.selected,
+              original.tracks.contains(where: { $0.id == id }), let source = previous.sourceID else {
+            throw Self.selectedTrackFailure
+        }
+        var selection = PlaybackTrackSelection()
+        selection.changeSource(to: source)
+        selection.audioIndex = id
+        selection.subtitles = .off
+        var selectedRequest = request
+        selectedRequest.trackSelection = selection
+        let resolver = PlaybackServer(request: selectedRequest, baseURL: baseURL, transport: transport)
+        let replacement = try await resolver.resolve(forceTranscoding: forceTranscoding, initialTime: position,
+                                                     sourceID: source, quality: quality, jellyfinBitmapSelection: .off)
+        guard let session = replacement.sessionID, !session.isEmpty, session != previous.sessionID else {
+            throw PlaybackFailure("The server did not provide a new playback session.")
+        }
+        guard replacement.sourceID?.caseInsensitiveCompare(source) == .orderedSame,
+              replacement.runtime == previous.runtime, let selected = jellyfinMovieHLSAudio(in: replacement),
+              selected.selected == id,
+              Self.jellyfinSubtitleQuery(in: URLComponents(url: replacement.url, resolvingAgainstBaseURL: false)?.queryItems ?? [])
+                .indices == ["-1"] else {
+            await release(replacement)
+            throw Self.selectedTrackFailure
+        }
+        selection.refreshAudioIndex(for: source, before: original.tracks, after: selected.tracks)
+        guard selection.audioIndex == id else {
+            await release(replacement)
+            throw Self.selectedTrackFailure
+        }
+        return replacement
+    }
+    #endif
+
     func resolveQuality(_ choice: StreamingQuality, replacing stream: Stream, position: Double,
                         jellyfinBitmapSelection: PlaybackSubtitleChoice? = nil) async throws -> Stream {
         guard request.serverKind == .jellyfin || request.serverKind == .emby,

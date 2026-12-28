@@ -6169,6 +6169,257 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(finished.catalog.allSatisfy(\.authorized))
     }
 
+    @MainActor
+    func testStockAppleTVChoosesCurrentJellyfinHLSServerAudio() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let key = environment["MOONFIN_BROWSE_SEARCH_KEY"],
+              let library = environment["MOONFIN_BROWSE_SEARCH_OWNED"],
+              let item = environment["MOONFIN_TV_PLAYBACK_INFO_ITEM"],
+              let source = environment["MOONFIN_TV_PLAYBACK_INFO_SOURCE"],
+              let edition = environment["MOONFIN_TV_PLAYBACK_INFO_CUT"],
+              let mode = environment["MOONFIN_TV_STANDALONE_STEPS"], mode.hasPrefix("hls-audio-") else {
+            throw XCTSkip("Run against the disposable stock Jellyfin Apple TV HLS audio fixture.")
+        }
+        continueAfterFailure = false
+        struct Receipt: Decodable {
+            struct Signal: Decodable {
+                let session: String
+                let source: String
+                let frequency: Int
+                let authorized: Bool
+            }
+            struct Playlist: Decodable {
+                let session: String
+                let source: String?
+                let audioGroups: Int
+                let audioIndex: String?
+                let subtitleIndex: String?
+            }
+            let events: [Event]
+            let signals: [Signal]
+            let playlists: [Playlist]
+            let audioIndices: [Int]
+            let viewerConfigurationWrites: Int
+        }
+        func receipt(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/\(action)"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            if action == "release" { request.httpMethod = "POST" }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func wait(_ message: String, for condition: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(20)
+            var state = try await receipt()
+            while !condition(state), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(170))
+                state = try await receipt()
+            }
+            XCTAssertTrue(condition(state), message)
+            return state
+        }
+        func signal(_ frequency: Int, in state: Receipt, session: String) -> Bool {
+            state.signals.contains {
+                $0.authorized && $0.session == session && $0.source == source && abs($0.frequency - frequency) <= 35
+            }
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "2000000"]
+        app.launch()
+        defer { app.terminate() }
+        func element(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+        func select(_ control: XCUIElement, _ directions: [XCUIRemote.Button]) {
+            selectCaptionPaneControl(control, in: app, remote: remote, moving: directions)
+        }
+        func focused(_ control: XCUIElement) -> Bool {
+            control.exists && (control.hasFocus || control.otherElements.firstMatch.exists && control.otherElements.firstMatch.hasFocus)
+        }
+        let home = element("Home")
+        let libraries = element("Libraries")
+        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<6 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        let libraryCard = element("catalog.library.\(library)")
+        if !libraryCard.waitForExistence(timeout: 2) { remote.press(.select) }
+        select(libraryCard, [.down, .down, .right, .down, .right])
+        select(element("catalog.item.\(item)"), [.down, .right, .down, .down])
+        let version = app.buttons["detail.version"].firstMatch
+        select(version, Array(repeating: .down, count: 7))
+        let cut = app.buttons[edition].firstMatch
+        select(cut, Array(repeating: .down, count: 6))
+        XCTAssertTrue(cut.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(version.value as? String, edition)
+        let subtitles = app.buttons["detail.subtitles"].firstMatch
+        select(subtitles, [.down, .down, .down, .right, .down, .right])
+        let detailsOff = app.buttons["Off"].firstMatch
+        select(detailsOff, [.down, .down, .up, .down])
+        XCTAssertTrue(detailsOff.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(subtitles.value as? String, "Off")
+        select(app.buttons["detail.play"].firstMatch, [.up, .up, .up, .left, .left, .left, .up, .left])
+
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 14), app.debugDescription)
+        let started = try await wait("The original authorized edition must play on genuine Jellyfin HLS.") {
+            $0.events.contains { $0.event == "start" && $0.item == item && $0.source == source && $0.authorized }
+        }
+        let first = try XCTUnwrap(started.events.first { $0.event == "start" })
+        let original = try XCTUnwrap(first.session)
+        XCTAssertEqual(first.status, 204)
+        XCTAssertEqual(first.method, "Transcode")
+        XCTAssertEqual(first.ticks, 40_000_000)
+        let playing = try await wait("The actual initial rendition must carry the English test signal.") {
+            signal(440, in: $0, session: original)
+        }
+        XCTAssertEqual(playing.audioIndices.count, 2)
+        XCTAssertTrue(playing.playlists.contains { $0.session == original && $0.audioGroups <= 1 })
+        XCTAssertTrue(playing.playlists.filter { $0.session == original }.allSatisfy {
+            $0.subtitleIndex == nil || $0.subtitleIndex == "-1"
+        })
+        func progress(_ event: Event, in session: String) -> Bool {
+            event.event == "progress" && event.item == item && event.source == source
+                && event.session == session && event.authorized && event.status == 204
+        }
+        remote.press(.playPause)
+        let paused = try await wait("Native Play/Pause must pause the original HLS session.") {
+            $0.events.contains { progress($0, in: original) && $0.paused == true }
+        }
+        let anchor = try XCTUnwrap(paused.events.last { progress($0, in: original) && $0.paused == true }?.ticks)
+        XCTAssertGreaterThanOrEqual(anchor, 40_000_000)
+
+        let speed = app.cells["Playback Speed"].firstMatch
+        let providerAudio = app.cells["Audio Track"].firstMatch
+        let nativeAudio = app.cells["AVAudibleSettings"].firstMatch
+        let nativeSubtitles = app.cells["AVLegibleSettings"].firstMatch
+        func focusTransport(_ target: XCUIElement) {
+            if !speed.exists { remote.press(.up) }
+            XCTAssertTrue(speed.waitForExistence(timeout: 8), app.debugDescription)
+            let controls = [app.cells["Playback Options"].firstMatch, app.cells["Chapters"].firstMatch,
+                            speed, providerAudio, nativeAudio, nativeSubtitles]
+            for direction in [XCUIRemote.Button.up, .up, .down, .up] where !controls.contains(where: focused) {
+                remote.press(direction)
+            }
+            for _ in 0..<9 where !focused(target) {
+                guard let current = controls.first(where: focused) else { break }
+                remote.press(current.frame.midX < target.frame.midX ? .right : .left)
+            }
+            XCTAssertTrue(focused(target), app.debugDescription)
+        }
+        func openNativeSubtitleOff() -> XCUIElement {
+            focusTransport(nativeSubtitles)
+            remote.press(.select)
+            let off = app.cells.containing(.staticText, identifier: "Off").firstMatch
+            XCTAssertTrue(off.waitForExistence(timeout: 8), app.debugDescription)
+            return off
+        }
+
+        XCTAssertTrue(close.exists)
+        _ = providerAudio.waitForExistence(timeout: 3)
+        let audio = providerAudio.exists ? providerAudio : nativeAudio
+        XCTAssertTrue(audio.waitForExistence(timeout: 8), "The native transport must offer the source's indexed audio choices on single-rendition HLS.")
+        focusTransport(audio)
+        remote.press(.select)
+        let signalOption = app.cells.containing(.staticText, identifier: "Japanese Signal").firstMatch
+        let japanese = signalOption.waitForExistence(timeout: 2)
+            ? signalOption : app.cells.containing(.staticText, identifier: "Japanese").firstMatch
+        XCTAssertTrue(japanese.waitForExistence(timeout: 8), "The exact source's Japanese stream must be selectable in the native Audio menu.")
+        select(japanese, [.down, .down, .up, .down])
+        let pending = try await wait("The exact original Stop must reach the stock relay.") {
+            $0.events.contains { $0.event == "stopPending" && $0.session == original }
+        }
+        XCTAssertEqual(pending.events.filter { $0.event == "start" }.count, 1)
+        XCTAssertEqual(pending.events.first { $0.event == "stopPending" && $0.session == original }?.ticks, anchor)
+        XCTAssertFalse(pending.events.contains { $0.event == "encoderRelease" && $0.session == original })
+        let newIndex = playing.audioIndices[1]
+        XCTAssertTrue(pending.events.contains {
+            $0.event == "negotiate" && $0.requestedAudioIndex == newIndex && $0.source == source
+                && $0.item == item && $0.authorized && $0.status == 200
+        })
+        let surviving: String
+        if mode == "hls-audio-refused" {
+            let refused = try await wait("Stock playback must handle the exact original Stop refusal.") {
+                $0.events.contains { $0.event == "stop" && $0.session == original && $0.status == 409 }
+            }
+            let error = app.alerts.firstMatch
+            XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(refused.events.filter { $0.event == "start" }.count, 1)
+            XCTAssertFalse(refused.events.contains { $0.event == "encoderRelease" && $0.session == original })
+            remote.press(.select)
+            XCTAssertTrue(error.waitForNonExistence(timeout: 8))
+            XCTAssertTrue(close.exists)
+            surviving = original
+        } else {
+            _ = try await receipt("release")
+            let changed = try await wait("The replacement must report its authorized Japanese HLS source.") {
+                $0.events.filter { $0.event == "start" }.count == 2
+            }
+            let replacement = try XCTUnwrap(changed.events.last { $0.event == "start" })
+            surviving = try XCTUnwrap(replacement.session)
+            XCTAssertNotEqual(surviving, original)
+            XCTAssertEqual(replacement.source, source)
+            XCTAssertEqual(replacement.item, item)
+            XCTAssertEqual(replacement.status, 204)
+            XCTAssertTrue(replacement.authorized)
+            XCTAssertEqual(replacement.method, "Transcode")
+            XCTAssertEqual(replacement.paused, true)
+            XCTAssertEqual(Double(try XCTUnwrap(replacement.ticks)), Double(anchor), accuracy: 2_500_000)
+            let stop = try XCTUnwrap(changed.events.firstIndex {
+                $0.event == "stop" && $0.session == original && $0.status == 204
+            })
+            let encoder = try XCTUnwrap(changed.events.firstIndex {
+                $0.event == "encoderRelease" && $0.session == original && $0.status == 204
+            })
+            let start = try XCTUnwrap(changed.events.firstIndex { $0.event == "start" && $0.session == surviving })
+            XCTAssertLessThan(stop, encoder)
+            XCTAssertLessThan(encoder, start)
+            let delivered = try await wait("The actual replacement rendition must carry the Japanese test signal.") {
+                signal(880, in: $0, session: surviving)
+            }
+            XCTAssertFalse(signal(440, in: delivered, session: surviving))
+            XCTAssertTrue(delivered.playlists.filter { $0.session == surviving }.allSatisfy { $0.subtitleIndex == "-1" })
+            XCTAssertTrue(japanese.waitForNonExistence(timeout: 8), "The native Audio Track popup must close after a deliberate selection.")
+            remote.press(.playPause)
+            let resumed = try await wait("Native Play/Pause resumes the actual Japanese rendition on the same source clock.") {
+                $0.events.dropFirst(delivered.events.count).contains { progress($0, in: surviving) && $0.paused == false }
+            }
+            let moving = try XCTUnwrap(resumed.events.last { progress($0, in: surviving) && $0.paused == false })
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(moving.ticks), anchor - 1_000_000)
+            try await Task.sleep(for: .milliseconds(650))
+            remote.press(.playPause)
+            let held = try await wait("Repeated native Play/Pause pauses the same Japanese rendition after it advances.") {
+                $0.events.dropFirst(resumed.events.count).contains { progress($0, in: surviving) && $0.paused == true }
+            }
+            XCTAssertGreaterThan(try XCTUnwrap(held.events.last { progress($0, in: surviving) }?.ticks),
+                                 try XCTUnwrap(moving.ticks))
+            if nativeSubtitles.exists {
+                let restoredOff = openNativeSubtitleOff()
+                XCTAssertTrue(restoredOff.isSelected || restoredOff.images["checkmark"].exists,
+                              "The actual replacement must retain native Subtitles Off.")
+                remote.press(.menu)
+            }
+        }
+        let beforeClose = try await receipt()
+        XCTAssertTrue(close.exists)
+        for _ in 0..<3 where close.exists { remote.press(.menu) }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        let finished = try await wait("Close must accept exactly one final Stop on the retained edition.") {
+            $0.events.dropFirst(beforeClose.events.count).contains {
+                $0.event == "stop" && $0.session == surviving && $0.source == source && $0.item == item
+                    && $0.authorized && $0.status == 204
+            }
+        }
+        XCTAssertEqual(finished.events.filter { $0.event == "stop" && $0.session == surviving && $0.status == 204 }.count, 1)
+        XCTAssertEqual(finished.events.filter { $0.event == "start" }.count, mode == "hls-audio-refused" ? 1 : 2)
+        XCTAssertEqual(finished.viewerConfigurationWrites, 0)
+        XCTAssertEqual(finished.events.filter { $0.event == "negotiate" }.count, 2)
+        XCTAssertTrue(finished.playlists.allSatisfy { $0.source == source })
+    }
+
     // The pinned TV Chapters browser uses the chosen source's names and original source times.
     @MainActor
     func testStockAppleTVNamedChaptersUseTheOriginalAuthorizedSourceClock() async throws {

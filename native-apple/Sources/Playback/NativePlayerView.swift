@@ -1799,6 +1799,13 @@ struct NativePlayerView: View {
                                           && session.request.cinemaPreroll == nil && session.request.activeRecording == nil
                                           ? session.tvPlaybackChapters : [],
                                       onSelectChapter: session.selectTVChapter,
+                                      jellyfinHLSAudio: usesTVJellyfinVideoPreferences
+                                        && TVPlayerButtons.audio.isShown(in: hiddenTVPlayerButtons)
+                                        ? session.tvJellyfinHLSAudioMenu : nil,
+                                      onSelectJellyfinHLSAudio: { id, item in
+                                          guard usesTVJellyfinVideoPreferences else { return }
+                                          await session.selectTVJellyfinHLSAudio(id, on: item)
+                                      },
                                       videoFit: tvVideoFit,
                                       onCycleVideoFit: canCycleTVVideoFit ? cycleTVVideoFit : nil,
                                       externalSubtitleTab: canOpenTVExternalSubtitles ? TVExternalSubtitleControls(

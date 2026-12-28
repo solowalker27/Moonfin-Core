@@ -58,6 +58,9 @@ final class NativeMediaTracks {
     private var embeddedSubtitles: Group?
     @ObservationIgnored private weak var item: AVPlayerItem?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
+    #if os(tvOS)
+    private(set) var hasLoadedTracks = false
+    #endif
     private(set) var selectedAudioTrack: NativeMediaTrack.ID?
     private(set) var selectedEmbeddedSubtitle: NativeMediaTrack.ID?
 
@@ -91,6 +94,9 @@ final class NativeMediaTracks {
             guard let self, self.item === item, !Task.isCancelled else { return }
             self.audio = audioGroup
             embeddedSubtitles = subtitleGroup
+            #if os(tvOS)
+            hasLoadedTracks = true
+            #endif
             synchronizeSelection(for: item)
             onLoaded()
         }
@@ -102,6 +108,9 @@ final class NativeMediaTracks {
         item = nil
         audio = nil
         embeddedSubtitles = nil
+        #if os(tvOS)
+        hasLoadedTracks = false
+        #endif
         selectedAudioTrack = nil
         selectedEmbeddedSubtitle = nil
     }

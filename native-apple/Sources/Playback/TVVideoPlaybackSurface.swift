@@ -10,6 +10,7 @@ enum TVPlayerButtons: String {
     case zoom
     case quality
     case favorite
+    case audio
 
     func isShown(in stored: String) -> Bool {
         !stored.split(separator: ",").contains(Substring(rawValue))
@@ -43,6 +44,11 @@ enum TVClickpadSeekMode: String, CaseIterable {
 }
 
 
+struct TVJellyfinHLSAudioMenu: Equatable {
+    let selected: Int
+    let tracks: [PlaybackInformation.Track]
+}
+
 struct TVPlaybackChapter: Equatable {
     let title: String
     let sourceTime: Double
@@ -58,6 +64,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var onOpenTimeline: (() -> Void)?
     var chapters: [TVPlaybackChapter] = []
     var onSelectChapter: ((TVPlaybackChapter, AVPlayerItem) async -> Void)?
+    var jellyfinHLSAudio: TVJellyfinHLSAudioMenu? = nil
+    var onSelectJellyfinHLSAudio: ((Int, AVPlayerItem) async -> Void)? = nil
     var videoFit: PlaybackVideoFit? = nil
     var onCycleVideoFit: (() -> Void)? = nil
     var externalSubtitleTab: TVExternalSubtitleControls? = nil
@@ -141,6 +149,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let chapterItem = chapters.isEmpty ? nil : player.currentItem
         coordinator.chapterItem = chapterItem
         coordinator.onSelectChapter = onSelectChapter
+        coordinator.onSelectJellyfinHLSAudio = onSelectJellyfinHLSAudio
+        let audioItem = jellyfinHLSAudio == nil ? nil : player.currentItem
         controller.delegate = onSelectMediaOption == nil && clickpadSeekMode == .always && chapterItem == nil
             ? nil : coordinator
         coordinator.updateClickpadMode(clickpadSeekMode, on: controller)
@@ -158,11 +168,13 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                                               showsStreamingQuality: onOpenStreamingQuality != nil,
                                               showsChapters: onOpenChapters != nil, chapters: chapters,
                                               chapterItem: chapterItem.map(ObjectIdentifier.init),
+                                              jellyfinHLSAudio: jellyfinHLSAudio, audioItem: audioItem.map(ObjectIdentifier.init),
                                               showsLiveChannels: onOpenLiveChannels != nil,
                                               showsLiveGuide: onOpenLiveGuide != nil,
                                               showsLiveTimeline: onOpenLiveTimeline != nil, liveRecording: liveRecording,
                                               liveFavorite: liveFavorite)
-        guard coordinator.configuration != configuration else { return }
+        // Keep the focused native menu registered while the selected audio rendition is prepared and adopted.
+        guard !coordinator.isSelectingJellyfinHLSAudio, coordinator.configuration != configuration else { return }
         coordinator.configuration = configuration
 
         var items: [UIMenuElement] = []
@@ -234,6 +246,24 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                                 identifier: UIMenu.Identifier("playback.options"), children: playbackOptions))
         } else if let action = playbackOptions.first {
             items.append(action)
+        }
+        if let menu = configuration.jellyfinHLSAudio, let audioItem {
+            let choices = menu.tracks.map { track in
+                let title = track.title ?? track.displayTitle ?? String(localized: "Audio")
+                return UIAction(title: title, identifier: UIAction.Identifier("playback.jellyfinAudio.\(track.id)"),
+                                state: track.id == menu.selected ? .on : .off) { [weak coordinator, weak audioItem] _ in
+                    guard let coordinator, let audioItem else { return }
+                    Task {
+                        guard !coordinator.isSelectingJellyfinHLSAudio else { return }
+                        coordinator.isSelectingJellyfinHLSAudio = true
+                        defer { coordinator.isSelectingJellyfinHLSAudio = false }
+                        await coordinator.onSelectJellyfinHLSAudio?(track.id, audioItem)
+                    }
+                }
+            }
+            items.append(UIMenu(title: String(localized: "Audio Track"), image: UIImage(systemName: "speaker.wave.2"),
+                                identifier: UIMenu.Identifier("playback.jellyfinAudio"), options: .singleSelection,
+                                children: choices))
         }
         if let chapterItem, !configuration.chapters.isEmpty {
             let actions = configuration.chapters.enumerated().map { index, chapter in
@@ -383,6 +413,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let showsChapters: Bool
         let chapters: [TVPlaybackChapter]
         let chapterItem: ObjectIdentifier?
+        let jellyfinHLSAudio: TVJellyfinHLSAudioMenu?
+        let audioItem: ObjectIdentifier?
         let showsLiveChannels: Bool
         let showsLiveGuide: Bool
         let showsLiveTimeline: Bool
@@ -400,6 +432,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
             }
         }
         var onSelectChapter: ((TVPlaybackChapter, AVPlayerItem) async -> Void)?
+        var onSelectJellyfinHLSAudio: ((Int, AVPlayerItem) async -> Void)?
+        var isSelectingJellyfinHLSAudio = false
         private weak var seekingChapterItem: AVPlayerItem?
         private var chapterResume: ChapterResume?
         private var chapterResumeObservation: NSKeyValueObservation?
