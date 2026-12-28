@@ -2246,12 +2246,15 @@ final class NativePlayerSession {
         if server.allowsExternalJellyfinPGS, let selection = request.trackSelection, selection.prefersNativeJellyfinExternalPGS {
             return try await prepareJellyfinExternalPGS(selection, using: server, attempt: attempt)
         }
-        #if os(tvOS)
-        if !startsPaused, request.cinemaPreroll == nil,
+        #if os(iOS)
+        let offersEmbeddedPGS = UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        let offersEmbeddedPGS = true
+        #endif
+        if offersEmbeddedPGS, !startsPaused, request.cinemaPreroll == nil,
            let selection = request.trackSelection, let bitmap = selection.embeddedJellyfinPGS {
             return try await prepareJellyfinEmbeddedPGS(bitmap, selection: selection, using: server, attempt: attempt)
         }
-        #endif
         guard request.trackSelection?.prefersNativeJellyfinSeriesSubtitle == true,
               let startup = request.jellyfinSeriesPrimarySubtitleStartup else { return nil }
         let stream: PlaybackServer.Stream
@@ -2273,7 +2276,6 @@ final class NativePlayerSession {
         return (stream, item)
     }
 
-    #if os(tvOS)
     private func prepareJellyfinEmbeddedPGS(
         _ choice: PlaybackTrackSelection.EmbeddedJellyfinPGS, selection: PlaybackTrackSelection,
         using server: PlaybackServer, attempt: Int
@@ -2297,6 +2299,12 @@ final class NativePlayerSession {
                   !resolved.jellyfinBitmapTracks.isEmpty else {
                 throw PlaybackFailure("The selected subtitle is unavailable.")
             }
+            #if os(iOS)
+            guard ["MKV", "MATROSKA"].contains(information.container ?? ""), resolved.sessionID?.isEmpty == false,
+                  resolved.url.pathExtension.lowercased() == "m3u8" else {
+                throw PlaybackFailure("The selected edition is unavailable.")
+            }
+            #endif
             if let id = selection.audioIndex, information.audio.filter({ $0.id == id }).count != 1 {
                 throw PlaybackFailure("The selected audio track is unavailable.")
             }
@@ -2312,10 +2320,12 @@ final class NativePlayerSession {
                 guard selection.subtitles == .track(track.id) else { throw PlaybackFailure("The selected subtitle is unavailable.") }
                 expected = track
                 carriesEpisodeSelection = false
+            #if os(tvOS)
             case .episode(let track):
                 guard request.isEpisode, selection.subtitles == .off else { throw PlaybackFailure("The selected subtitle is unavailable.") }
                 expected = track
                 carriesEpisodeSelection = true
+            #endif
             }
             let bitmap: (id: Int, timeline: PGSSubtitleTimeline)?
             if let expected {
@@ -2327,7 +2337,16 @@ final class NativePlayerSession {
                       let client = jellyfinPGSClient(for: resolved) else {
                     throw PlaybackFailure("The selected subtitle is unavailable.")
                 }
-                let timeline = try? await client.loadPGS(trackID: actual.id)
+                let timeline: PGSSubtitleTimeline?
+                #if os(iOS)
+                do {
+                    timeline = try await client.loadPGS(trackID: actual.id)
+                } catch MediaServerError.http(404) {
+                    throw NativeSubtitleUnavailable.fallback
+                }
+                #else
+                timeline = try? await client.loadPGS(trackID: actual.id)
+                #endif
                 try Task.checkCancellation()
                 guard attempt == generation else { throw CancellationError() }
                 if timeline == nil, !carriesEpisodeSelection { throw NativeSubtitleUnavailable.fallback }
@@ -2347,16 +2366,22 @@ final class NativePlayerSession {
             return (resolved, item)
         } catch {
             // A cancelled startup still owns its unused server plan.
+            #if os(iOS)
+            let released = await Task { await server.release(resolved, requiresAcceptedEncoderRelease: true) }.value
+            #else
             _ = await Task { await server.release(resolved) }.value
+            #endif
             if error is NativeSubtitleUnavailable {
                 try Task.checkCancellation()
                 guard attempt == generation else { throw CancellationError() }
+                #if os(iOS)
+                guard released else { throw PlaybackFailure("Jellyfin did not confirm the unused playback session ended.") }
+                #endif
                 return nil
             }
             throw error
         }
     }
-    #endif
 
     private func prepareJellyfinExternalPGS(_ selection: PlaybackTrackSelection, using server: PlaybackServer,
                                             attempt: Int) async throws -> (stream: PlaybackServer.Stream, item: PreparedItem)? {

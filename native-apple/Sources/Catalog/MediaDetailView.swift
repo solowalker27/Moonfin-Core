@@ -1310,7 +1310,6 @@ struct MediaDetailView: View {
                         break
                     }
                 }
-                #if os(tvOS)
                 if let scope = nativePGSScope, explicitPrimarySubtitleScope == scope,
                    scope.sourceID == choices.sourceID, details.container == "MKV" {
                     let embeddedBitmaps = details.subtitles.filter { $0.isExternal == false && $0.codec == "PGS" }
@@ -1323,7 +1322,6 @@ struct MediaDetailView: View {
                         break
                     }
                 }
-                #endif
                 selected.preferredMediaSourceID = choices.sourceID
                 selected.preferredTrackSelection = choices
             }

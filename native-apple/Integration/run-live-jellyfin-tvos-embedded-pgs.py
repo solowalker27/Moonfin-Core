@@ -102,6 +102,8 @@ def prepare(address):
     assert bitmap["Codec"].lower() == decoy["Codec"].lower() == "pgssub"
     assert bitmap["IsExternal"] is False and decoy["IsExternal"] is False and decoy["IsForced"]
     japanese, = [track for track in source["MediaStreams"] if track["Type"] == "Audio" and track.get("Language") == "jpn"]
+    default_audio, = [track for track in source["MediaStreams"] if track["Type"] == "Audio" and track.get("IsDefault")]
+    assert default_audio.get("Language") == "eng" and default_audio["Index"] != japanese["Index"]
 
     def embedded(source, index):
         return viewer.request(f"/Videos/{item}/{source}/Subtitles/{index}/0/Stream.pgssub")
@@ -125,7 +127,8 @@ def prepare(address):
     library, = [row["Id"] for row in viewer.request(f"/Users/{user}/Views")["Items"] if row["Name"] == LIBRARY]
     return {
         "version": version, "item": item, "source": source_id, "alternate": alternate["Id"], "title": detail["Name"],
-        "cut": source["Name"], "library": library, "viewer": user, "bitmap": bitmap["Index"], "decoy": decoy["Index"],
+        "cut": source["Name"], "alternateCut": alternate["Name"], "library": library, "viewer": user,
+        "bitmap": bitmap["Index"], "decoy": decoy["Index"], "defaultAudio": default_audio["Index"],
         "bitmapName": bitmap["Title"], "decoyName": decoy["Title"],
         "audio": japanese["Index"], "audioName": japanese["DisplayTitle"], "cueSeconds": cue_seconds,
         "selectedSHA256": sha256(extracted).hexdigest(), "forcedSHA256": sha256(forced).hexdigest(),
@@ -138,6 +141,13 @@ class EmbeddedPGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
         if self.server.denied_extract and self.command == "GET" and path == self.server.denied_extract:
             self.observe_response(path, query, body, self.server.extraction_status)
             return self.server.extraction_status
+        if self.server.refuse_startup_release and self.command == "DELETE" and path == "/Videos/ActiveEncodings":
+            with self.server.lock:
+                planned = next((event.get("session") for event in self.server.receipt["events"]
+                                if event["event"] == "negotiate" and event["source"] == self.server.stock["source"]), None)
+            if planned and query.get("playsessionid") == planned:
+                self.observe_response(path, query, body, 409)
+                return 409
         return None
 
     def observe_response(self, path, query, body, status):
@@ -163,17 +173,19 @@ def main():
     parser.add_argument("--entry", choices=TESTS, default="in-player")
     parser.add_argument("--deny-extraction", action="store_true", help="Return 404 for the one exact selected SUP extraction")
     parser.add_argument("--forbid-extraction", action="store_true", help="Return 403 for the one exact selected iPhone SUP extraction")
+    parser.add_argument("--refuse-startup-release", action="store_true", help="Refuse release of the iPhone Details plan after its exact 404 extract")
     parser.add_argument("--probe-only", action="store_true", help="Check authenticated stock extraction without running Xcode")
     arguments = parser.parse_args()
     if not arguments.probe_only and not all((arguments.device, arguments.derived_data, arguments.result_bundle)):
         parser.error("Provide a simulator, DerivedData and result bundle, or use --probe-only.")
     iphone = arguments.platform == "iphone"
-    if iphone and arguments.entry != "in-player":
-        parser.error("The iPhone test uses the in-player workflow.")
+    iphone_details = iphone and arguments.entry == "details"
     if not iphone and arguments.deny_extraction and arguments.entry != "details":
         parser.error("Apple TV uses --deny-extraction with its Details workflow.")
     if arguments.forbid_extraction and (not iphone or arguments.deny_extraction):
         parser.error("Use --forbid-extraction by itself for the iPhone workflow.")
+    if arguments.refuse_startup_release and (not iphone_details or not arguments.deny_extraction):
+        parser.error("Use --refuse-startup-release with iPhone Details and --deny-extraction.")
     status = 403 if arguments.forbid_extraction else 404 if arguments.deny_extraction else None
     with TemporaryDirectory(prefix="moonfin-stock-embedded-pgs-") as temporary:
         root = Path(temporary)
@@ -198,9 +210,12 @@ def main():
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.viewer_id = stock["viewer"]
                 relay.fixture_item = stock["item"]
+                relay.stock = stock
                 relay.denied_extract = (f"/Videos/{stock['item']}/{stock['source']}/Subtitles/{stock['bitmap']}/0/Stream.pgssub"
                                         if status is not None else None)
                 relay.extraction_status = status
+                relay.iphone_preplay_pgs = iphone_details
+                relay.refuse_startup_release = arguments.refuse_startup_release
                 relay.quality_stop = None
                 relay.recognizes_subtitle_reads = True
                 relay.inline_capture = None
@@ -228,9 +243,12 @@ def main():
                         "TEST_RUNNER_MOONFIN_IPHONE_EMBEDDED_PGS_KEY": relay.fixture_key,
                         "TEST_RUNNER_MOONFIN_IPHONE_EMBEDDED_PGS_STOCK": json.dumps(stock),
                         "TEST_RUNNER_MOONFIN_IPHONE_EMBEDDED_PGS_STATUS": str(status or 200),
+                        "TEST_RUNNER_MOONFIN_IPHONE_EMBEDDED_PGS_RELEASE_STATUS": str(409 if arguments.refuse_startup_release else 204),
                     })
                     scheme = "MoonfinNative"
-                    tests = ["MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSelectsEmbeddedPGSOnItsActiveSource"]
+                    test = ("testStockJellyfinIPhoneDetailsStartsExactEmbeddedPGSAndAudio" if iphone_details
+                            else "testStockJellyfinIPhoneSelectsEmbeddedPGSOnItsActiveSource")
+                    tests = ["MoonfinNativeUITests/PlaybackInformationUITests/" + test]
                 else:
                     scheme = "MoonfinNativeTV"
                     tests = [SEED, "MoonfinNativeTVUITests/PlaybackInformationUITests/" + TESTS[arguments.entry]]
@@ -250,16 +268,24 @@ def main():
                         started = [event for event in events if event["event"] == "start"]
                         negotiated = [event for event in events if event["event"] == "negotiate"]
                         assert all(event["method"] == "Transcode" for event in started)
-                        assert all(event["requestedAudioIndex"] == stock["audio"] for event in negotiated)
-                        assert relay.receipt["audioRoutes"] == [
-                            {"source": stock["source"], "audio": str(stock["audio"]), "session": event["session"]}
-                            for event in started
-                        ], relay.receipt["audioRoutes"]
+                        audio_routes = relay.receipt["audioRoutes"]
+                        if iphone_details and status is None:
+                            assert [event["requestedAudioIndex"] for event in negotiated] == [None, stock["audio"], stock["audio"]]
+                            assert audio_routes[0]["audio"] in (None, str(stock["defaultAudio"])), audio_routes
+                            expected_audio = [audio_routes[0]["audio"], str(stock["audio"]), str(stock["audio"])]
+                        else:
+                            assert all(event["requestedAudioIndex"] == stock["audio"] for event in negotiated)
+                            expected_audio = [str(stock["audio"])] * len(started)
+                        assert audio_routes == [
+                            {"source": stock["source"], "audio": audio, "session": event["session"]}
+                            for audio, event in zip(expected_audio, started)
+                        ], audio_routes
                         if iphone:
                             encoded = [{"session": route["session"], "index": route["subtitle"]}
                                        for route in relay.receipt["captionRoutes"] if (route["method"] or "").lower() == "encode"]
-                            assert encoded == ([{"session": started[1]["session"], "index": str(stock["bitmap"])}]
-                                               if status == 404 else []), relay.receipt["captionRoutes"]
+                            burn = started[0 if iphone_details else 1] if status == 404 and not arguments.refuse_startup_release else None
+                            assert encoded == ([{"session": burn["session"], "index": str(stock["bitmap"])}]
+                                               if burn else []), relay.receipt["captionRoutes"]
                 finally:
                     relay.shutdown()
                     thread.join()
